@@ -71,6 +71,7 @@ import {
   principal as principalTable,
   sidecarAllocation as sidecarAllocationTable,
   tenant as tenantTable,
+  workflowRunDispatch as workflowRunDispatchTable,
 } from "@intx/db/schema";
 import { createAgentRepoStore, DEFAULT_ASSET_REF } from "@intx/hub-sessions";
 import {
@@ -136,6 +137,13 @@ const MARKER_ONE = "failover-fa11a7-one";
 const MARKER_TWO = "failover-fa11a7-two";
 const MARKER_THREE = "failover-fa11a7-three";
 
+const PAUSE_ONE = "pause-7c41d0-one";
+const PAUSE_TWO = "pause-7c41d0-two";
+const PAUSE_THREE = "pause-7c41d0-three";
+const KEEP_ONE = "keep-2b93e5-one";
+const KEEP_TWO = "keep-2b93e5-two";
+const KEEP_THREE = "keep-2b93e5-three";
+
 const IMPORT_ONE = "route-import-2b9057-one";
 const IMPORT_TWO = "route-import-2b9057-two";
 
@@ -144,6 +152,9 @@ const BODY_STEP_ID = "reply";
 const BODY_STEP_KEY = `${SECTION_ID}.${BODY_STEP_ID}`;
 
 const DeployResponse = type({ id: "string" });
+const Lifecycle = type({
+  standby: type({ state: "string" }).or("null"),
+});
 const RunEvents = type({
   events: type({
     seq: "number",
@@ -516,6 +527,40 @@ async function deployConversation(
     }
     return snapshot;
   };
+  const lifecycleRoute = `/api/tenants/${tenant.tenantId}/workflows/runs/${anchorRunId}`;
+  const requestLifecycle = async (
+    action: "pause" | "wake",
+    body?: { releaseCapacity: boolean },
+  ) => {
+    const res = await apiCall(
+      h.url,
+      "POST",
+      `${lifecycleRoute}/${action}`,
+      body,
+      tenant.user.cookies,
+    );
+    if (res.status !== 202) {
+      throw new Error(
+        `${action} failed: ${String(res.status)} ${JSON.stringify(res.data)}`,
+      );
+    }
+  };
+  const standbyState = async () => {
+    const res = await apiCall(
+      h.url,
+      "GET",
+      `${lifecycleRoute}/lifecycle`,
+      undefined,
+      tenant.user.cookies,
+    );
+    const lifecycle = Lifecycle(res.data);
+    if (res.status !== 200 || lifecycle instanceof type.errors) {
+      throw new Error(
+        `lifecycle read failed: ${String(res.status)} ${JSON.stringify(res.data)}`,
+      );
+    }
+    return lifecycle.standby?.state ?? null;
+  };
   return {
     readRunKey,
     readAllocation,
@@ -525,6 +570,8 @@ async function deployConversation(
     sendMail,
     sendThreadMail,
     exportStep,
+    requestLifecycle,
+    standbyState,
   };
 }
 
@@ -690,6 +737,252 @@ describe.skipIf(!harnessHubEnvAvailable())(
       const carriedReply = thirdTurnRequest.messages?.[secondTurn.length];
       expect(carriedReply?.role).toBe("assistant");
       expect(messageText(carriedReply)).toContain(MARKER_TWO);
+      expect(thirdTurn).toHaveLength(secondTurn.length + 2);
+    });
+
+    test("a paused deployment whose capacity is released is unlinked from its sidecar and continues on another once woken", async () => {
+      const { h, db, mock } = requireSetup();
+      const tenant = await provisionTenant("conversation_pause");
+      const assetId = "ast_conversation_pause_wf";
+      const commitSha = await publishConversation(
+        tenant,
+        assetId,
+        onTriggerConversation(tenant),
+      );
+      const deployment = await deployConversation(tenant, assetId, commitSha);
+      const {
+        readRunKey,
+        readAllocation,
+        inputParks,
+        readTerminal,
+        bodyTerminalStatus,
+        sendThreadMail,
+        exportStep,
+      } = deployment;
+      const mailId = (n: number) =>
+        `<pause-7c41d0-m${String(n)}@${tenant.domain}>`;
+      // The Message-ID of the step's last reply, from its exported thread.
+      const lastReplyId = async (): Promise<string> => {
+        const id = (await exportStep(BODY_STEP_KEY)).connectorState
+          ?.lastMessageId;
+        if (id === undefined) throw new Error("the step has no last reply");
+        return id;
+      };
+
+      // --- Two events -----------------------------------------------------
+      await waitFor(async () => (await readRunKey()) !== null);
+      const first = await readAllocation();
+      if (first?.externalRef == null) {
+        throw new Error("the sidecar has no process id");
+      }
+      const key = await readRunKey();
+      await sendThreadMail({
+        messageId: mailId(1),
+        content: `Opening turn ${PAUSE_ONE}.`,
+      });
+      await waitFor(async () => (await inputParks()) >= 1);
+      const r1 = await lastReplyId();
+      await sendThreadMail({
+        messageId: mailId(2),
+        content: `Second turn ${PAUSE_TWO}.`,
+        inReplyTo: r1,
+        references: [mailId(1), r1],
+      });
+      await waitFor(async () => (await inputParks()) >= 2);
+      const r2 = await lastReplyId();
+
+      // --- Pause: the copy is removed and the deployment unlinked ----------
+      await deployment.requestLifecycle("pause", { releaseCapacity: true });
+      await waitFor(async () => {
+        const state = await deployment.standbyState();
+        if (state === "awake") {
+          throw new Error(`the pause was refused\n${h.output()}`);
+        }
+        return state === "paused";
+      });
+      await waitFor(
+        async () => (await readAllocation())?.status === "unlinked",
+      );
+      const unlinked = await readAllocation();
+      expect(unlinked?.sidecarId).toBeNull();
+      expect(unlinked?.externalRef).toBeNull();
+      expect(await readRunKey()).toBeNull();
+      expect(key).not.toBeNull();
+
+      // --- Mail sent while paused is queued on the Hub ---------------------
+      await sendThreadMail({
+        messageId: mailId(3),
+        content: `Third turn ${PAUSE_THREE}.`,
+        inReplyTo: r2,
+        references: [mailId(1), r1, mailId(2), r2],
+      });
+      const readPendingMail = () =>
+        db.query.workflowRunDispatch.findMany({
+          where: and(
+            eq(workflowRunDispatchTable.anchorRunId, first.anchorRunId),
+            eq(workflowRunDispatchTable.status, "pending"),
+          ),
+        });
+      await waitFor(async () => (await readPendingMail()).length === 1);
+      const [held] = await readPendingMail();
+      if (held === undefined) throw new Error("the held mail has no row");
+
+      // --- Wake: the provisioner chooser places the deployment again ------
+      await deployment.requestLifecycle("wake");
+      await waitFor(async () => {
+        const row = await readAllocation();
+        return (
+          row !== undefined &&
+          row.generation > first.generation &&
+          row.status === "allocated" &&
+          row.externalRef !== null &&
+          row.externalRef !== first.externalRef &&
+          (await readRunKey()) !== null &&
+          (await deployment.standbyState()) === "awake"
+        );
+      });
+      const moved = await readAllocation();
+      expect(moved?.sidecarId).not.toBe(first.sidecarId);
+      expect(moved?.anchorRunId).toBe(first.anchorRunId);
+
+      // --- The held mail is the third event, on the new sidecar ------------
+      await waitFor(async () => (await bodyTerminalStatus(2)) !== undefined);
+      expect(await bodyTerminalStatus(2)).toBe("completed");
+      expect(await readTerminal()).toBeUndefined();
+      // Sent once, and to the new copy only.
+      const delivered = await db.query.workflowRunDispatch.findFirst({
+        where: eq(workflowRunDispatchTable.id, held.id),
+      });
+      expect(delivered?.acknowledgedGeneration).toBe(moved?.generation);
+      expect(delivered?.attemptCount).toBe(1);
+
+      // --- The model saw the whole conversation ---------------------------
+      const secondTurn = withoutCacheMarkers(
+        conversationRequestFor(mock.requests, PAUSE_ONE, PAUSE_TWO).messages ??
+          [],
+      );
+      const thirdTurn = withoutCacheMarkers(
+        conversationRequestFor(mock.requests, PAUSE_ONE, PAUSE_THREE)
+          .messages ?? [],
+      );
+      expect(thirdTurn.slice(0, secondTurn.length)).toEqual(secondTurn);
+      expect(thirdTurn).toHaveLength(secondTurn.length + 2);
+    });
+
+    test("a paused deployment that keeps its capacity runs again on its copy once woken", async () => {
+      const { h, db, mock } = requireSetup();
+      const tenant = await provisionTenant("conversation_keep");
+      const assetId = "ast_conversation_keep_wf";
+      const commitSha = await publishConversation(
+        tenant,
+        assetId,
+        onTriggerConversation(tenant),
+      );
+      const deployment = await deployConversation(tenant, assetId, commitSha);
+      const {
+        readRunKey,
+        readAllocation,
+        inputParks,
+        readTerminal,
+        bodyTerminalStatus,
+        sendThreadMail,
+        exportStep,
+      } = deployment;
+      const mailId = (n: number) =>
+        `<keep-2b93e5-m${String(n)}@${tenant.domain}>`;
+      // The Message-ID of the step's last reply, from its exported thread.
+      const lastReplyId = async (): Promise<string> => {
+        const id = (await exportStep(BODY_STEP_KEY)).connectorState
+          ?.lastMessageId;
+        if (id === undefined) throw new Error("the step has no last reply");
+        return id;
+      };
+
+      // --- Two events -----------------------------------------------------
+      await waitFor(async () => (await readRunKey()) !== null);
+      const first = await readAllocation();
+      if (first?.externalRef == null) {
+        throw new Error("the sidecar has no process id");
+      }
+      const key = await readRunKey();
+      await sendThreadMail({
+        messageId: mailId(1),
+        content: `Opening turn ${KEEP_ONE}.`,
+      });
+      await waitFor(async () => (await inputParks()) >= 1);
+      const r1 = await lastReplyId();
+      await sendThreadMail({
+        messageId: mailId(2),
+        content: `Second turn ${KEEP_TWO}.`,
+        inReplyTo: r1,
+        references: [mailId(1), r1],
+      });
+      await waitFor(async () => (await inputParks()) >= 2);
+      const r2 = await lastReplyId();
+
+      // --- Pause: the copy stays on its sidecar ----------------------------
+      await deployment.requestLifecycle("pause", { releaseCapacity: false });
+      await waitFor(async () => {
+        const state = await deployment.standbyState();
+        if (state === "awake") {
+          throw new Error(`the pause was refused\n${h.output()}`);
+        }
+        return state === "paused";
+      });
+
+      // --- Mail sent while paused is queued on the Hub ---------------------
+      await sendThreadMail({
+        messageId: mailId(3),
+        content: `Third turn ${KEEP_THREE}.`,
+        inReplyTo: r2,
+        references: [mailId(1), r1, mailId(2), r2],
+      });
+      const readPendingMail = () =>
+        db.query.workflowRunDispatch.findMany({
+          where: and(
+            eq(workflowRunDispatchTable.anchorRunId, first.anchorRunId),
+            eq(workflowRunDispatchTable.status, "pending"),
+          ),
+        });
+      await waitFor(async () => (await readPendingMail()).length === 1);
+      const [held] = await readPendingMail();
+      if (held === undefined) throw new Error("the held mail has no row");
+      expect(await readAllocation()).toMatchObject({
+        status: "allocated",
+        generation: first.generation,
+        sidecarId: first.sidecarId,
+        externalRef: first.externalRef,
+      });
+      expect(await readRunKey()).toBe(key);
+
+      // --- Wake: the child runs again on the same copy ---------------------
+      await deployment.requestLifecycle("wake");
+      await waitFor(async () => (await deployment.standbyState()) === "awake");
+      await waitFor(async () => (await bodyTerminalStatus(2)) !== undefined);
+      expect(await bodyTerminalStatus(2)).toBe("completed");
+      expect(await readTerminal()).toBeUndefined();
+      expect(await readAllocation()).toMatchObject({
+        status: "allocated",
+        generation: first.generation,
+        sidecarId: first.sidecarId,
+        externalRef: first.externalRef,
+      });
+      const delivered = await db.query.workflowRunDispatch.findFirst({
+        where: eq(workflowRunDispatchTable.id, held.id),
+      });
+      expect(delivered?.acknowledgedGeneration).toBe(first.generation);
+      expect(delivered?.attemptCount).toBe(1);
+
+      // --- The model saw the whole conversation ---------------------------
+      const secondTurn = withoutCacheMarkers(
+        conversationRequestFor(mock.requests, KEEP_ONE, KEEP_TWO).messages ??
+          [],
+      );
+      const thirdTurn = withoutCacheMarkers(
+        conversationRequestFor(mock.requests, KEEP_ONE, KEEP_THREE).messages ??
+          [],
+      );
+      expect(thirdTurn.slice(0, secondTurn.length)).toEqual(secondTurn);
       expect(thirdTurn).toHaveLength(secondTurn.length + 2);
     });
 
