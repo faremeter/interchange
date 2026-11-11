@@ -16,8 +16,10 @@ import {
   sidecar,
   sidecarAllocation,
   workflowDefinition,
+  workflowRun,
   workflowRunDispatch,
 } from "@intx/db/schema";
+import type { WorkflowStandbyState } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import { RunGrantsFrame, SignalDeliverFrame } from "@intx/types/sidecar";
 import {
@@ -145,6 +147,53 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(settled?.status).toBe("settled");
       expect(settled?.rawMessage).toEqual(rawMessage);
       expect(await store.listUnsettled(ANCHOR_RUN_ID)).toEqual([]);
+    });
+
+    async function enqueueHeldCandidate() {
+      await seedAllocatedSidecar(1);
+      const store = createWorkflowRunDispatchStore(h.db);
+      const enqueued = await store.enqueue({
+        anchorRunId: ANCHOR_RUN_ID,
+        messageId: "held-message",
+        senderAddress: SENDER_ADDRESS,
+        rawMessage: new TextEncoder().encode(
+          "Message-ID: <held@example>\r\n\r\nrun",
+        ),
+        stepGrants: [],
+      });
+      return {
+        id: enqueued.dispatch.id,
+        setStandby: (standbyState: WorkflowStandbyState) =>
+          h.db
+            .update(workflowRun)
+            .set({ standbyState, standbyStateAt: new Date() })
+            .where(eq(workflowRun.id, ANCHOR_RUN_ID)),
+        claim: () =>
+          store.claimNextPending({
+            leaseId: "held-lease",
+            leaseDurationMs: 60_000,
+          }),
+      };
+    }
+
+    test.each(["paused", "resuming"] as const)(
+      "holds a deployment's input on the Hub while it is %s",
+      async (state) => {
+        const { id, setStandby, claim } = await enqueueHeldCandidate();
+        await setStandby(state);
+        expect(await claim()).toBeNull();
+        // A deployment in standby gets its input, which wakes it.
+        await setStandby("standby");
+        expect((await claim())?.id).toBe(id);
+      },
+    );
+
+    test("sends a deployment its input while its pause is carried out", async () => {
+      const { id, setStandby, claim } = await enqueueHeldCandidate();
+      // Its child stops only once every run is quiet, and a run may be
+      // waiting on this input.
+      await setStandby("pausing");
+      expect((await claim())?.id).toBe(id);
     });
 
     test("excludes an executing dispatch even after its database lease expires", async () => {
