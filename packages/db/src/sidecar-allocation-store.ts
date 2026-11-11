@@ -709,6 +709,107 @@ function buildSidecarAllocationStore(
       .orderBy(asc(sidecarAllocationAttempt.generation));
   }
 
+  async function replace(
+    tx: DBExecutor,
+    args: BeginSidecarReplacementArgs,
+  ): Promise<SidecarAllocation | null> {
+    const now = databaseTimestamp(args.now);
+    const initialized = await initializationCompleted(tx, args);
+    if (args.onlyIfInitializationIncomplete && initialized) return null;
+    // The digest stays: the row still names the sidecar being destroyed,
+    // which hosts it for reuse until `destroy` returns, and
+    // `bindReplacementSidecar` records the digest of the next sidecar.
+    const [updated] = await tx
+      .update(sidecarAllocation)
+      .set({
+        status: "replacing",
+        generation: args.expectedGeneration + 1,
+        destroyAttempts: 0,
+        // Provider acceptance alone does not complete a provisioning sequence.
+        // Preserve its budget until a worker has actually initialized.
+        ensureAttempts: initialized ? 0 : sidecarAllocation.ensureAttempts,
+        deploymentCleanupConfirmed: sql`${sidecarAllocation.ensureAcceptedGeneration} is null`,
+        providerHoldReleased: false,
+        initializationLeaseId: null,
+        ensureAcceptedGeneration: null,
+        nextAttemptAt: initialized ? args.firstAttemptAt : args.nextAttemptAt,
+        reconciliationLeaseId: null,
+        reconciliationLeaseExpiresAt: null,
+        connectDeadline: null,
+        failureCode: args.failureCode,
+        failureMessage: args.failureMessage,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(sidecarAllocation.id, args.allocationId),
+          eq(sidecarAllocation.status, args.expectedStatus),
+          eq(sidecarAllocation.generation, args.expectedGeneration),
+          ...leaseCondition(args.expectedLeaseId),
+          ...(args.expectedInitializationLeaseId !== undefined
+            ? [
+                eq(
+                  sidecarAllocation.initializationLeaseId,
+                  args.expectedInitializationLeaseId,
+                ),
+              ]
+            : []),
+        ),
+      )
+      .returning();
+    if (updated === undefined) return null;
+
+    // The run principal's active key is durable proof that this
+    // allocation generation completed restore and deployment. Retire
+    // the key and clear the credential refs with the generation advance
+    // so a replacement cannot mistake stale local sidecar state for a
+    // restored workflow. Leftover refs are the previous attempt, and a
+    // first grant commit would freeze them. The replacement records the
+    // key its sidecar reports, which is the retired key again when it
+    // reuses the replaced sidecar's disk. The refs update holds the
+    // anchor row lock that retiring the key requires.
+    await tx
+      .update(workflowRun)
+      .set({ credentialRefs: null })
+      .where(eq(workflowRun.id, updated.anchorRunId));
+    await retireRunPrincipalKey(tx, updated.tenantId, updated.anchorRunId);
+    // The replacement copy starts awake: a standby request still wanted is
+    // carried out there, a wake has nothing left to do, and an automatic
+    // standby still being confirmed is dropped for a fresh check. A JS
+    // date, since an answer is matched against this value read back,
+    // which drops microseconds.
+    const standbyChangedAt = args.now ?? new Date();
+    await tx
+      .update(workflowRun)
+      .set({
+        standbyState: "entering",
+        standbyStateAt: standbyChangedAt,
+        standbyWakeAt: null,
+        standbyReason:
+          "The deployment moved to replacement capacity, which starts awake",
+      })
+      .where(
+        and(
+          eq(workflowRun.id, updated.anchorRunId),
+          eq(workflowRun.standbyState, "standby"),
+        ),
+      );
+    await tx
+      .update(workflowRun)
+      .set({
+        standbyState: null,
+        standbyStateAt: standbyChangedAt,
+      })
+      .where(
+        and(
+          eq(workflowRun.id, updated.anchorRunId),
+          inArray(workflowRun.standbyState, ["waking", "confirming"]),
+        ),
+      );
+
+    return parseSidecarAllocationRow(updated);
+  }
+
   async function insertSidecarIdentity(
     tx: DBExecutor,
     args: {
@@ -1660,105 +1761,7 @@ function buildSidecarAllocationStore(
     async beginReplacement(
       args: BeginSidecarReplacementArgs,
     ): Promise<SidecarAllocation | null> {
-      const now = databaseTimestamp(args.now);
-      return db.transaction(async (tx) => {
-        const initialized = await initializationCompleted(tx, args);
-        if (args.onlyIfInitializationIncomplete && initialized) return null;
-        // The digest stays: the row still names the sidecar being destroyed,
-        // which hosts it for reuse until `destroy` returns, and
-        // `bindReplacementSidecar` records the digest of the next sidecar.
-        const [updated] = await tx
-          .update(sidecarAllocation)
-          .set({
-            status: "replacing",
-            generation: args.expectedGeneration + 1,
-            destroyAttempts: 0,
-            // Provider acceptance alone does not complete a provisioning sequence.
-            // Preserve its budget until a worker has actually initialized.
-            ensureAttempts: initialized ? 0 : sidecarAllocation.ensureAttempts,
-            deploymentCleanupConfirmed: sql`${sidecarAllocation.ensureAcceptedGeneration} is null`,
-            providerHoldReleased: false,
-            initializationLeaseId: null,
-            ensureAcceptedGeneration: null,
-            nextAttemptAt: initialized
-              ? args.firstAttemptAt
-              : args.nextAttemptAt,
-            reconciliationLeaseId: null,
-            reconciliationLeaseExpiresAt: null,
-            connectDeadline: null,
-            failureCode: args.failureCode,
-            failureMessage: args.failureMessage,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(sidecarAllocation.id, args.allocationId),
-              eq(sidecarAllocation.status, args.expectedStatus),
-              eq(sidecarAllocation.generation, args.expectedGeneration),
-              ...leaseCondition(args.expectedLeaseId),
-              ...(args.expectedInitializationLeaseId !== undefined
-                ? [
-                    eq(
-                      sidecarAllocation.initializationLeaseId,
-                      args.expectedInitializationLeaseId,
-                    ),
-                  ]
-                : []),
-            ),
-          )
-          .returning();
-        if (updated === undefined) return null;
-
-        // The run principal's active key is durable proof that this
-        // allocation generation completed restore and deployment. Retire
-        // the key and clear the credential refs with the generation advance
-        // so a replacement cannot mistake stale local sidecar state for a
-        // restored workflow. Leftover refs are the previous attempt, and a
-        // first grant commit would freeze them. The replacement records the
-        // key its sidecar reports, which is the retired key again when it
-        // reuses the replaced sidecar's disk. The refs update holds the
-        // anchor row lock that retiring the key requires.
-        await tx
-          .update(workflowRun)
-          .set({ credentialRefs: null })
-          .where(eq(workflowRun.id, updated.anchorRunId));
-        await retireRunPrincipalKey(tx, updated.tenantId, updated.anchorRunId);
-        // The replacement copy starts awake: a standby request still wanted is
-        // carried out there, a wake has nothing left to do, and an automatic
-        // standby still being confirmed is dropped for a fresh check. A JS
-        // date, since an answer is matched against this value read back,
-        // which drops microseconds.
-        const standbyChangedAt = args.now ?? new Date();
-        await tx
-          .update(workflowRun)
-          .set({
-            standbyState: "entering",
-            standbyStateAt: standbyChangedAt,
-            standbyWakeAt: null,
-            standbyReason:
-              "The deployment moved to replacement capacity, which starts awake",
-          })
-          .where(
-            and(
-              eq(workflowRun.id, updated.anchorRunId),
-              eq(workflowRun.standbyState, "standby"),
-            ),
-          );
-        await tx
-          .update(workflowRun)
-          .set({
-            standbyState: null,
-            standbyStateAt: standbyChangedAt,
-          })
-          .where(
-            and(
-              eq(workflowRun.id, updated.anchorRunId),
-              inArray(workflowRun.standbyState, ["waking", "confirming"]),
-            ),
-          );
-
-        return parseSidecarAllocationRow(updated);
-      });
+      return db.transaction((tx) => replace(tx, args));
     },
 
     beginRelease,
