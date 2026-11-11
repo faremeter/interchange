@@ -29,7 +29,11 @@ export async function putInStandby(
   await waitFor(
     async () => {
       try {
-        await env.hub.router.putAllocationInStandby(target, CONTROL_TIMEOUT_MS);
+        await env.hub.router.putAllocationInStandby(
+          target,
+          "standby",
+          CONTROL_TIMEOUT_MS,
+        );
         return true;
       } catch (error) {
         if (error instanceof WorkflowControlHistoryPendingError) return false;

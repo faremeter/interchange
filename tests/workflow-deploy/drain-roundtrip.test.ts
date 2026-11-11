@@ -628,6 +628,7 @@ test.skipIf(!harnessDbEnvAvailable())(
           try {
             await env.hub.router.putAllocationInStandby(
               target,
+              "standby",
               CONTROL_TIMEOUT_MS,
             );
             return true;
@@ -828,7 +829,7 @@ test.skipIf(!harnessDbEnvAvailable())(
     expect(running.length).toBeGreaterThan(0);
 
     const refusal = await env.hub.router
-      .putAllocationInStandby(target, CONTROL_TIMEOUT_MS)
+      .putAllocationInStandby(target, "standby", CONTROL_TIMEOUT_MS)
       .then(
         () => undefined,
         (error: unknown) => error,

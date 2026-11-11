@@ -1401,6 +1401,7 @@ export function createWorkflowLifecycleService({
         if (command.action === "standby") {
           const { wakeAt } = await standbyRouter.putAllocationInStandby(
             command.target,
+            "standby",
             STANDBY_CONTROL_TIMEOUT_MS,
             onAnswered,
           );

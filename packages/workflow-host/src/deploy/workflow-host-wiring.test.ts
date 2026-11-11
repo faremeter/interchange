@@ -3080,6 +3080,12 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     expect(reports).toEqual([]);
   });
 
+  const CONTROL_REASONS = {
+    standby: "Put the deployment's workflow child in standby",
+    pause: "Pause the deployment's workflow child",
+    wake: "Wake the deployment's workflow child",
+  };
+
   // Deploy `head` awake for standby and wake controls, with the history
   // tips each standby answer reads.
   async function deployForStandby(
@@ -3104,7 +3110,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       frame,
       spawned,
       dataDir: substrateEnv["SIDECAR_DATA_DIR"],
-      control: (action: "standby" | "wake", requestId: string) =>
+      control: (action: "standby" | "pause" | "wake", requestId: string) =>
         control({
           type: "workflow.control",
           requestId,
@@ -3112,7 +3118,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
           generation: frame.generation,
           runId: deriveWorkflowRunId(head),
           action,
-          reason: `${action === "standby" ? "Put the deployment's workflow child in standby" : "Wake the deployment's workflow child"}`,
+          reason: CONTROL_REASONS[action],
         }),
     };
   }
@@ -3216,6 +3222,131 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await spawned.answerParkedQuery(1, 1);
     expect(spawned.spawnCount()).toBe(2);
   });
+
+  test("a standby asked of a paused child ends the pause: the child runs again and stops once quiet", async () => {
+    const head = "run_standbypaused@example.com";
+    const tips = { "refs/heads/main": "a".repeat(40) };
+    const { spawned, control, dataDir } = await deployForStandby(
+      head,
+      9330,
+      async () => tips,
+    );
+    if (dataDir === undefined) throw new Error("the fixture has no data dir");
+
+    const paused = control("pause", "pause-first");
+    await spawned.putChildInStandby(0);
+    expect(await paused).toEqual({ refTips: tips });
+    expect(await standbyMark(dataDir, head)).toMatchObject({ paused: true });
+
+    // As when the Hub asks for standby after a wake that never got here.
+    const inStandby = control("standby", "standby-after-pause");
+    await spawned.driveReadyFor(1);
+    await spawned.answerParkedQuery(1, 1);
+    await spawned.putChildInStandby(1);
+    expect(await inStandby).toEqual({ refTips: tips });
+    expect(spawned.spawnCount()).toBe(2);
+    const mark = await standbyMark(dataDir, head);
+    expect(mark).toBeDefined();
+    expect(mark).not.toHaveProperty("paused");
+  });
+
+  test("a standby and a pause that share one stop answer as the child ends up: paused", async () => {
+    const head = "run_standbyandpause@example.com";
+    const tips = { "refs/heads/main": "a".repeat(40) };
+    const { spawned, control, dataDir } = await deployForStandby(
+      head,
+      9340,
+      async () => tips,
+    );
+    if (dataDir === undefined) throw new Error("the fixture has no data dir");
+
+    const inStandby = control("standby", "standby-shared");
+    // It is refused while the pause is still being answered.
+    void inStandby.catch(() => undefined);
+    const paused = control("pause", "pause-shared");
+    await spawned.putChildInStandby(0);
+    expect(await paused).toEqual({ refTips: tips });
+    await expect(inStandby).rejects.toThrow(
+      "another request paused it before this one was answered",
+    );
+    expect(await standbyMark(dataDir, head)).toMatchObject({ paused: true });
+  });
+
+  test("an idle check of a paused child is refused, and the child stays paused", async () => {
+    const head = "run_idlecheckpaused@example.com";
+    const tips = { "refs/heads/main": "a".repeat(40) };
+    const { router, frame, spawned, control, dataDir } = await deployForStandby(
+      head,
+      9350,
+      async () => tips,
+    );
+    if (dataDir === undefined) throw new Error("the fixture has no data dir");
+    const paused = control("pause", "pause-first");
+    await spawned.putChildInStandby(0);
+    expect(await paused).toEqual({ refTips: tips });
+
+    const checkIdle = router.control;
+    if (checkIdle === undefined) throw new Error("router.control is undefined");
+    await expect(
+      checkIdle({
+        type: "workflow.control",
+        requestId: "idle-check-paused",
+        agentAddress: head,
+        generation: frame.generation,
+        runId: deriveWorkflowRunId(head),
+        action: "idle-check",
+        minQuietMs: 10_000,
+        reason: "Check idle",
+      }),
+    ).rejects.toThrow(
+      "The deployment was not put in standby: the workflow child is paused",
+    );
+    expect(spawned.spawnCount()).toBe(1);
+    expect(await standbyMark(dataDir, head)).toMatchObject({ paused: true });
+  });
+
+  test.each([true, false])(
+    "a pause of a child in standby whose Hub disconnected (before asking: %p) leaves it in standby",
+    async (closedFirst) => {
+      const head = `run_pauseclosed${closedFirst ? "first" : ""}@example.com`;
+      const tips = { "refs/heads/main": "a".repeat(40) };
+      const { router, frame, spawned, control, dataDir } =
+        await deployForStandby(
+          head,
+          closedFirst ? 9360 : 9370,
+          async () => tips,
+        );
+      if (dataDir === undefined) throw new Error("the fixture has no data dir");
+      const inStandby = control("standby", "standby-first");
+      await spawned.putChildInStandby(0);
+      expect(await inStandby).toEqual({ refTips: tips });
+
+      const pause = router.control;
+      if (pause === undefined) throw new Error("router.control is undefined");
+      const connection = new AbortController();
+      if (closedFirst) connection.abort();
+      const paused = pause(
+        {
+          type: "workflow.control",
+          requestId: "pause-closed",
+          agentAddress: head,
+          generation: frame.generation,
+          runId: deriveWorkflowRunId(head),
+          action: "pause",
+          reason: CONTROL_REASONS.pause,
+        },
+        { signal: connection.signal },
+      );
+      if (!closedFirst) connection.abort();
+      await expect(paused).rejects.toThrow(
+        "The deployment was not paused: the Hub that asked for it disconnected",
+      );
+      const mark = await standbyMark(dataDir, head);
+      expect(mark).toBeDefined();
+      expect(mark).not.toHaveProperty("paused");
+      expect(spawned.spawnCount()).toBe(1);
+    },
+  );
 
   test("a standby attempt a child crash puts off is answered as initializing, so the Hub asks again", async () => {
     const { spawned, control } = await deployForStandby(

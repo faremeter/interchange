@@ -4135,7 +4135,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const lifecycle = service({
           ...opts,
           standbyRouter: {
-            putAllocationInStandby: (target, _timeoutMs, answered) =>
+            putAllocationInStandby: (target, _mode, _timeoutMs, answered) =>
               call("standby", target, answered),
             putAllocationInStandbyIfIdle: (
               target,
