@@ -1618,6 +1618,7 @@ function lifecycleService(
     requestCancellation: async () => "pending",
     requestStandby: async () => "pending",
     requestWake: async () => "pending",
+    requestPause: async () => "pending",
     noteDeploymentInStandby: async () => undefined,
     reconcileNext: async () => false,
     ...overrides,
@@ -1664,7 +1665,7 @@ describe("workflow lifecycle endpoints", () => {
     expect(calls).toEqual([[TENANT_ID, RUN_ID]]);
   });
 
-  test.each(["standby", "wake"] as const)(
+  test.each(["standby", "pause", "wake"] as const)(
     "reading a run does not grant %s",
     async (wanted) => {
       let called = false;
@@ -1676,6 +1677,7 @@ describe("workflow lifecycle endpoints", () => {
         grants: [makeGrant({ action: "read" })],
         lifecycleService: lifecycleService({
           requestStandby: request,
+          requestPause: request,
           requestWake: request,
         }),
       });
@@ -1692,7 +1694,16 @@ describe("workflow lifecycle endpoints", () => {
     ["standby", "terminal", 409],
     ["standby", "cancelling", 409],
     ["standby", "unallocated", 409],
+    ["standby", "paused", 409],
+    ["standby", "resuming", 409],
     ["standby", "not_found", 404],
+    ["pause", "pending", 202],
+    ["pause", "settled", 204],
+    ["pause", "terminal", 409],
+    ["pause", "cancelling", 409],
+    ["pause", "unallocated", 409],
+    ["pause", "resuming", 409],
+    ["pause", "not_found", 404],
     ["wake", "pending", 202],
     ["wake", "settled", 204],
     ["wake", "terminal", 409],
@@ -1710,6 +1721,10 @@ describe("workflow lifecycle endpoints", () => {
           calls.push(`standby ${tenantId} ${runId}`);
           return result;
         },
+        requestPause: async (tenantId, runId) => {
+          calls.push(`pause ${tenantId} ${runId}`);
+          return result;
+        },
         requestWake: async (tenantId, runId) => {
           calls.push(`wake ${tenantId} ${runId}`);
           return result;
@@ -1724,6 +1739,83 @@ describe("workflow lifecycle endpoints", () => {
       status === 202 ? `${runURL()}/lifecycle` : null,
     );
     expect(calls).toEqual([`${wanted} ${TENANT_ID} ${RUN_ID}`]);
+  });
+
+  test.each([
+    ["no body", undefined, false],
+    ["no release", { releaseCapacity: false }, false],
+    ["a release", { releaseCapacity: true }, true],
+  ] as const)(
+    "a pause with %s passes it on",
+    async (_case, body, releaseCapacity) => {
+      const calls: { runId: string; releaseCapacity: boolean }[] = [];
+      const app = createTestApp({
+        grants: [
+          makeGrant({ resource: `workflow-run:${RUN_ID}`, action: "manage" }),
+        ],
+        lifecycleService: lifecycleService({
+          requestPause: async (_tenantId, runId, options) => {
+            calls.push({ runId, releaseCapacity: options.releaseCapacity });
+            return "pending";
+          },
+        }),
+      });
+      const response = await app.request(`${runURL()}/pause`, {
+        method: "POST",
+        ...(body === undefined
+          ? {}
+          : {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+      });
+      expect(response.status).toBe(202);
+      expect(calls).toEqual([{ runId: RUN_ID, releaseCapacity }]);
+    },
+  );
+
+  test("a pause refuses a field it does not know", async () => {
+    let called = false;
+    const app = createTestApp({
+      grants: [
+        makeGrant({ resource: `workflow-run:${RUN_ID}`, action: "manage" }),
+      ],
+      lifecycleService: lifecycleService({
+        requestPause: async () => {
+          called = true;
+          return "pending";
+        },
+      }),
+    });
+    const response = await app.request(`${runURL()}/pause`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ release_capacity: true }),
+    });
+    expect(response.status).toBe(400);
+    expect(called).toBe(false);
+  });
+
+  test("a pause refuses a release that is not a boolean", async () => {
+    let called = false;
+    const app = createTestApp({
+      grants: [
+        makeGrant({ resource: `workflow-run:${RUN_ID}`, action: "manage" }),
+      ],
+      lifecycleService: lifecycleService({
+        requestPause: async () => {
+          called = true;
+          return "pending";
+        },
+      }),
+    });
+    const response = await app.request(`${runURL()}/pause`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ releaseCapacity: "yes" }),
+    });
+    expect(response.status).toBe(400);
+    expect(called).toBe(false);
   });
 
   test("exhausted cleanup reports the required intervention", async () => {

@@ -311,6 +311,15 @@ another park classification. A destroy that cannot be retried still fails the
 run through the existing destroy-failed path. Replacing a worker does not by
 itself record that capacity was lost.
 
+A paused deployment is not failed for capacity it loses: every run is at
+rest with its history on the Hub, so a missed connect deadline, a worker that
+no longer holds the copy, a copy its sidecar reports stopped, or any other
+loss that would release a live deployment removes the copy instead, and the
+deployment stays paused and unlinked, as described below, whether or not its
+pause asked to release its capacity. A wake that came once the removal began
+carries on when it is done. A failure of the copy a wake is placing ends that
+wake instead, as described below for `POST .../wake`.
+
 Before binding replacement capacity, removal of the previous copy must be
 confirmed by undeploy or provider destruction. A returning old worker has a
 cleanup binding without workflow routes.
@@ -434,23 +443,25 @@ arrives means the Hub or the sidecar is broken, which giving up on the request
 cannot fix. Mail, a signal, an approval decision, a due timer, or
 cancellation runs the child again, and the sidecar reports why. Standby keeps
 the deployment on its sidecar, so the sidecar wakes the child itself and the Hub
-only checks that it holds the history. Waking through the Hub and checking the
-history there matter only for resuming a deployment elsewhere, which remains
-separate work. `POST .../wake`
+only checks that it holds the history; a pause, below, relies on that history to
+resume the deployment elsewhere. `POST .../wake`
 records `waking`, and the sweep sends the wake until the sidecar answers; it
 runs the child again or abandons a standby request in progress. An answer
 applies only to the request it carried out, and the Hub takes up the sidecar's
 reports and answers in the order the sidecar sent them, so a report never ends a
 later standby. A child in standby that its sidecar reports though no standby is
-asked for is recorded `waking` and woken the same way, and a `hello` finding
-the child running ends a recorded standby but leaves a pending request to
-its command. The lifecycle status's `standby` field shows the state, when
-it last changed, the earliest timer a child in standby wakes for by itself
-(`wakeAt`), and the reason for a refused standby or wake request, for an
+asked for is recorded `waking` and woken the same way. A `hello` finding
+the child running, or a report of input that woke it, ends a recorded standby
+but leaves a pending request, a wake too, to its command: the report can
+predate a standby or pause that the wake must call off. The lifecycle
+status's `standby` field shows the state, when it last changed, the earliest
+pending timer (`wakeAt`), which a child in standby wakes for by itself and a
+paused one fires only once woken, and the reason for a refused standby, pause
+or wake request, for a wake that could not place a paused deployment, for an
 input that woke the child, for an automatic `standbyAfter` standby, or for a
-cancellation or replacement capacity that
-ended the standby. A command that gets no answer goes out again after a
-wait that doubles up to 30 seconds, and the reason says why, unless all it waits
+cancellation or replacement capacity that ended the standby. A command that
+gets no answer goes out again after a wait that doubles up to 30 seconds, and
+the reason says why, unless all it waits
 for is history still on its way. The sidecar refuses a standby request while mail
 waits for the child: mail in the deployment's inbox would wake the child at
 once, and nothing would wake it for mail taken but not yet committed. A
@@ -460,13 +471,83 @@ left it and the recorded definition still hashes to the approved one, and
 reports it in standby. History written since starts the child,
 which the sidecar reports as a wake. Replacement capacity starts awake: a
 deployment in standby, or entering it for a standby request, is put in standby
-again there once it is deployed and every run waits, one entering it for
-`standbyAfter` starts a fresh wait, and a pending wake has nothing
-left to do.
-Cancellation and expiry end standby. Both routes need `manage` on the
+again there once it is deployed and every run waits, a pending pause is
+carried out there the same way, one entering it for `standbyAfter` starts a
+fresh wait, and a pending wake has nothing left to do.
+Cancellation and expiry end standby.
+
+`POST .../pause` stops the child as a standby request does, recording
+`pausing` and then `paused`, but the sidecar also records the pause, so that
+only a wake or a cancellation runs the child again: mail, a signal, an approval
+decision, a due timer and a sidecar restart leave it stopped, and a restored
+paused record does not start the child even when history was written since.
+Mail the deployment received but has not yet handed to its run when the child
+stops waits for the wake, including mail held for a run that waits on an
+approval, a signal or a timer. Mail whose delivery failed and that the sidecar
+has not yet retried or rejected, or work the child begins before the pause
+takes hold, puts the pause off: the child runs for it, the deployment stays
+`pausing`, and the Hub asks again.
+
+A pause keeps the deployment's copy on its sidecar unless the request sets
+`releaseCapacity`, which a later pause can also set for a deployment already
+paused. A pause under way keeps a release asked of it earlier. Once a
+deployment that is to release its capacity is `paused`, the Hub unlinks it
+from its sidecar. The allocation is replaced as for a lost worker: the copy
+is undeployed, its provider hold is released through `destroy`, and the run's
+key is retired. Instead of asking for capacity again, the allocation is then
+left `unlinked`,
+with no sidecar and nothing held on any provider. The deployment keeps its
+run and address, and an unlinked deployment still takes mail, signals and
+approval decisions, which wait on the Hub. A provider that wants to keep a
+paused deployment's files decides that in its `destroy`; the Hub does not
+carry files over. A cleanup that stops leaves the allocation `destroy_failed`
+and the deployment paused: a wake is refused until an
+operator confirms the copy is gone through `POST .../capacity/recover`, which
+leaves the allocation `unlinked`. After a cleanup disconnect timeout, a
+sidecar that reconnects resumes the unlink instead. A cancellation or expiry
+meanwhile does not wait for either, and abandons the runs' input. The runs
+are `cancelled` when the copy's removal was confirmed and only the provider
+hold is left. Otherwise they fail with the cleanup's reason, as those of any
+deployment whose cleanup stops.
+
+`POST .../wake` of a paused deployment that kept its copy runs the child again
+on it, through `waking` as for standby, and cancels a release that has not
+begun. A timer that came due during the pause fires then. A wake of one whose
+copy is removed, or being removed, records `resuming`. Once the copy is
+removed, the Hub places the deployment as a replacement whose cleanup is done:
+the provisioner chooser is asked with `purpose: "resume"`, whichever
+provisioner held the last copy, `ensure` places the deployment on the same
+sidecar or another, and the run is restored there from the Hub's history, so
+files kept only on the old sidecar are not carried over. A failed `ensure` is
+handled as one of a deployment that never initialized: the chooser is asked
+again with the failures of this wake, within the same budget of ensures.
+`resuming` ends once the new copy has deployed, and a timer that came due
+during the pause fires then. A wake that cannot be placed, because the chooser
+selects nothing, no provisioner matches, the budget is spent, or the new copy
+never connects or fails to deploy, leaves the deployment `paused` and unlinked with the reason
+in the lifecycle status's `standby.reason`, and a later wake tries again.
+
+The first trigger of a deployment paused before it ran commits the run's
+grants from the credential resolution of the copy that was paused, which the
+unlink keeps, as a first trigger just before the pause would have. A new copy
+records the resolution it was given, so credentials the deployer changes
+before the wake reach the new copy while the run keeps the grants it
+committed, as any run started before a pause or a replacement does. Only while
+the new copy is being deployed is a first trigger refused with
+`deployment_not_ready`.
+
+Cancellation and expiry of an unlinked deployment release its allocation with
+no cleanup owed and stop its runs.
+
+The standby, pause and wake routes need `manage` on the
 run and return `202` while the change is pending, `204` when the deployment is
 already in the requested state, and `409` for a terminal or cancelling run,
-or one whose allocation no sidecar can carry the request out on. A wake
+one whose allocation no sidecar can carry the request out on, a standby
+request for a deployment that is pausing, paused or being placed again after a
+pause (`resuming`), and a pause of one being placed again. A paused deployment
+that kept its copy wakes through `waking`, which both routes treat as any
+wake. A pause that sets `releaseCapacity` for a
+deployment already paused returns `202` until its copy is gone. A wake
 request while the Hub is only asking whether the deployment is idle returns
 `204`, as for any awake deployment; once the status reads `entering` for
 `standbyAfter`, it returns `202` and sends `wake` to abandon or reverse the

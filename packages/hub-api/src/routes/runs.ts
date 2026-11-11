@@ -36,6 +36,7 @@ import {
   OfferingDetail,
   SendMailRequest,
   MailResponse,
+  PauseWorkflowRequest,
   RecoverWorkflowCapacityRequest,
   paginatedSchema,
 } from "@intx/types";
@@ -116,6 +117,18 @@ function standbyResponse(
         c,
         "conflict",
         "The deployment's allocation can no longer be dispatched to a sidecar",
+      );
+    case "paused":
+      return errorResponse(
+        c,
+        "conflict",
+        "The deployment is pausing or paused, and only a wake ends a pause",
+      );
+    case "resuming":
+      return errorResponse(
+        c,
+        "conflict",
+        "The deployment is being placed again after a pause and has no copy to stop until it runs again",
       );
     case "settled":
       return c.body(null, 204);
@@ -822,7 +835,7 @@ export function createRunRoutes({
       tags: ["Runs"],
       summary: "Release capacity whose cleanup stopped",
       description:
-        "Releases a `destroy_failed` allocation on the caller's word that its deployment copy and provider hold are gone. The Hub does not verify this. Use it only after confirming removal outside the Hub, since a copy that is still running keeps using the sidecar while the Hub places other work there. Send the allocation generation read from the lifecycle status. Requires the `recover` action on the run, which only the owner role holds by default. Repeating a successful request returns 204. The allocation keeps `sidecar_cleanup_operator_released` with the caller and the stopped cleanup's reason as its failure record.",
+        "Releases a `destroy_failed` allocation on the caller's word that its deployment copy and provider hold are gone. The Hub does not verify this. Use it only after confirming removal outside the Hub, since a copy that is still running keeps using the sidecar while the Hub places other work there. Send the allocation generation read from the lifecycle status. Requires the `recover` action on the run, which only the owner role holds by default. Repeating a successful request returns 204. The allocation keeps `sidecar_cleanup_operator_released` with the caller and the stopped cleanup's reason as its failure record. A paused deployment's allocation is left `unlinked` instead of released, so a wake can place the deployment again.",
       responses: {
         204: { description: "Capacity released" },
         404: jsonResponse("Run or allocation not found", ErrorResponse),
@@ -928,7 +941,7 @@ export function createRunRoutes({
         204: { description: "The deployment is already in standby" },
         404: jsonResponse("Run not found", ErrorResponse),
         409: jsonResponse(
-          "Run is terminal, being cancelled, or its allocation can no longer be dispatched to a sidecar",
+          "Run is terminal, being cancelled, pausing, paused, or being placed again after a pause (`resuming`), or its allocation can no longer be dispatched to a sidecar",
           ErrorResponse,
         ),
         503: jsonResponse(
@@ -956,16 +969,65 @@ export function createRunRoutes({
   );
 
   app.post(
+    "/:runId/pause",
+    requireGrant(idResource("workflow-run", "runId"), "manage"),
+    describeRoute({
+      tags: ["Runs"],
+      summary: "Pause a deployment",
+      description:
+        "Durably requests that a live top-level run's workflow child stop once every run of the deployment only waits on input from outside, as standby does. Unlike standby, nothing but `POST .../wake` runs the child again: mail, signals and approval decisions wait on the Hub, and a timer that comes due fires on the wake. The deployment keeps its copy on its sidecar unless `releaseCapacity` is true: once paused, the Hub then removes the copy and releases its capacity, and keeps the run and address; the Hub does not carry over files held only on the sidecar, and a wake restores the runs from the Hub's history only. Repeating the request with `releaseCapacity` releases the capacity of a deployment already paused. Poll the Location header for progress; a pause the sidecar refuses returns to `awake` with its reason.",
+      responses: {
+        202: {
+          description:
+            "Pause requested, or the release of a paused deployment's capacity",
+        },
+        204: {
+          description:
+            "The deployment is already paused, with its capacity released if that was asked",
+        },
+        404: jsonResponse("Run not found", ErrorResponse),
+        409: jsonResponse(
+          "Run is terminal, being cancelled, being placed again after a pause (`resuming`), or its allocation can no longer be dispatched to a sidecar",
+          ErrorResponse,
+        ),
+        503: jsonResponse(
+          "Workflow lifecycle service unavailable",
+          ErrorResponse,
+        ),
+      },
+    }),
+    validator("json", PauseWorkflowRequest),
+    async (c) => {
+      if (lifecycleService === null)
+        return errorResponse(
+          c,
+          "unavailable",
+          "Workflow lifecycle service unavailable",
+        );
+      const tenantId = c.get("tenant").id;
+      const runId = c.req.param("runId");
+      return standbyResponse(
+        c,
+        tenantId,
+        runId,
+        await lifecycleService.requestPause(tenantId, runId, {
+          releaseCapacity: c.req.valid("json").releaseCapacity === true,
+        }),
+      );
+    },
+  );
+
+  app.post(
     "/:runId/wake",
     requireGrant(idResource("workflow-run", "runId"), "manage"),
     describeRoute({
       tags: ["Runs"],
       summary: "Wake a deployment",
       description:
-        "Durably requests that the workflow child of a deployment in standby run again, or that a standby request in progress be abandoned. Poll the Location header for progress.",
+        "Durably requests that the workflow child of a deployment in standby run again, or that a standby request in progress be abandoned. A paused deployment that kept its copy runs again on it. One whose capacity was released is instead placed again through the provisioner chooser, on any sidecar, and its runs are restored there from the history the Hub holds; files held only on its old sidecar are not carried over. A wake that cannot be placed leaves the deployment paused with its reason, and can be asked for again. Poll the Location header for progress.",
       responses: {
         202: { description: "Wake requested" },
-        204: { description: "The deployment is not in standby" },
+        204: { description: "The deployment is already awake" },
         404: jsonResponse("Run not found", ErrorResponse),
         409: jsonResponse(
           "Run is terminal, being cancelled, or its allocation can no longer be dispatched to a sidecar",
@@ -1035,7 +1097,7 @@ export function createRunRoutes({
         ),
         404: jsonResponse("Run not found", ErrorResponse),
         409: jsonResponse(
-          "Run address is not routable, its allocation is no longer active, the run is stopping or terminal, (`deployer_unavailable`) the definition has invoker-sourced grant requirements and the deployer is not recorded or no longer active, (`workflow_run_principal_inactive`) the first trigger finds the run principal suspended or deactivated, or (`message_id_conflict`) the caller already queued a caller-signed message with that Message-ID for the run with a different payload, or a signal for the run has it as its id",
+          "Run address is not routable, its allocation is no longer active, the run is stopping or terminal, (`deployer_unavailable`) the definition has invoker-sourced grant requirements and the deployer is not recorded or no longer active, (`workflow_run_principal_inactive`) the first trigger finds the run principal suspended or deactivated, (`deployment_not_ready`) the first trigger arrives before the run's deployment is deployed or while a new copy of it is being deployed, or (`message_id_conflict`) the caller already queued a caller-signed message with that Message-ID for the run with a different payload, or a signal for the run has it as its id",
           ErrorResponse,
         ),
         413: jsonResponse(

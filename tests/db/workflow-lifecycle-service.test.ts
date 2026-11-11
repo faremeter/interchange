@@ -1,3 +1,4 @@
+import type { WorkflowStandbyState } from "@intx/types";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import {
   afterAll,
@@ -25,6 +26,8 @@ import {
 import {
   createSidecarAllocationStore,
   createWorkflowRunDispatchStore,
+  loadRunPrincipalActiveKey,
+  retireRunPrincipalKey,
   SidecarReuseRejectedError,
   SIDECAR_CLEANUP_RETRY_EXHAUSTED_FAILURE_CODE,
   SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
@@ -4085,7 +4088,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     describe("standby", () => {
       type StandbyCall = {
-        action: "standby" | "idle-check" | "idle-standby" | "wake";
+        action: "standby" | "pause" | "idle-check" | "idle-standby" | "wake";
         target: { allocationId: string; generation: number };
         minQuietMs?: number;
         answer: PromiseWithResolvers<{ wakeAt?: string }>;
@@ -4135,8 +4138,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const lifecycle = service({
           ...opts,
           standbyRouter: {
-            putAllocationInStandby: (target, _mode, _timeoutMs, answered) =>
-              call("standby", target, answered),
+            putAllocationInStandby: (target, mode, _timeoutMs, answered) =>
+              call(mode, target, answered),
             putAllocationInStandbyIfIdle: (
               target,
               minQuietMs,
@@ -4276,12 +4279,26 @@ describe.skipIf(!harnessDbEnvAvailable())(
       }
 
       async function setStandby(
-        state: "entering" | "standby" | "waking" | null,
+        state: WorkflowStandbyState | null,
+        opts: { releaseCapacity?: boolean } = {},
       ) {
         await h.db
           .update(workflowRun)
-          .set({ standbyState: state, standbyStateAt: current })
+          .set({
+            standbyState: state,
+            standbyStateAt: current,
+            ...(opts.releaseCapacity !== undefined
+              ? { standbyReleaseCapacity: opts.releaseCapacity }
+              : {}),
+          })
           .where(eq(workflowRun.id, runId));
+      }
+
+      const keep = { releaseCapacity: false };
+      const release = { releaseCapacity: true };
+
+      function allocationNow() {
+        return createSidecarAllocationStore(h.db).findById(allocationId);
       }
 
       async function beginReplacement() {
@@ -4333,6 +4350,363 @@ describe.skipIf(!harnessDbEnvAvailable())(
         expect(calls).toHaveLength(1);
       });
 
+      test("a pause is asked of the sidecar once and records the wake time it answered", async () => {
+        const { lifecycle, calls, actions, answer } = standbyService();
+        expect(await lifecycle.requestPause(tenantId, runId, keep)).toBe(
+          "pending",
+        );
+        expect((await standby())?.state).toBe("pausing");
+
+        expect(await lifecycle.reconcileNext()).toBe(true);
+        expect(await nextPass(lifecycle)).toBe(false);
+        expect(actions()).toEqual(["pause"]);
+
+        const wakeAt = new Date(current.getTime() + 60_000).toISOString();
+        await answer(() => calls[0]?.answer.resolve({ wakeAt }));
+        expect(await standby()).toEqual({
+          state: "paused",
+          changedAt: current.toISOString(),
+          wakeAt,
+          reason: null,
+        });
+        expect(await lifecycle.requestPause(tenantId, runId, keep)).toBe(
+          "settled",
+        );
+        // The copy stays, and nothing is asked of the sidecar again.
+        expect(await nextPass(lifecycle)).toBe(false);
+        expect(calls).toHaveLength(1);
+        expect(await allocationNow()).toMatchObject({
+          status: "allocated",
+          generation: 1,
+        });
+      });
+
+      test("a pause that releases its capacity has its copy removed once paused", async () => {
+        const { lifecycle, calls, answer } = standbyService();
+        expect(await lifecycle.requestPause(tenantId, runId, release)).toBe(
+          "pending",
+        );
+        await lifecycle.reconcileNext();
+        await answer(() => calls[0]?.answer.resolve({}));
+        expect((await standby())?.state).toBe("paused");
+        // The copy is still there.
+        expect(await lifecycle.requestPause(tenantId, runId, release)).toBe(
+          "pending",
+        );
+
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(await allocationNow()).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          failureCode: "workflow_paused",
+        });
+        expect((await standby())?.state).toBe("paused");
+        // The copy is being removed.
+        expect(await lifecycle.requestPause(tenantId, runId, release)).toBe(
+          "pending",
+        );
+        await unlinkAllocation();
+        expect(await lifecycle.requestPause(tenantId, runId, release)).toBe(
+          "settled",
+        );
+      });
+
+      test("a pause repeated with a release releases the capacity of a deployment already paused", async () => {
+        await setStandby("paused");
+        const lifecycle = service();
+        expect(await lifecycle.requestPause(tenantId, runId, release)).toBe(
+          "pending",
+        );
+        expect((await standby())?.state).toBe("paused");
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(await allocationNow()).toMatchObject({
+          status: "replacing",
+          failureCode: "workflow_paused",
+        });
+      });
+
+      test("a later pause keeps the release asked of a pause under way", async () => {
+        const lifecycle = service();
+        await lifecycle.requestPause(tenantId, runId, release);
+        expect(await lifecycle.requestPause(tenantId, runId, keep)).toBe(
+          "pending",
+        );
+        await setStandby("paused");
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect((await allocationNow())?.status).toBe("replacing");
+      });
+
+      test("a pause starts without the release of a pause that ended", async () => {
+        const lifecycle = service();
+        await lifecycle.requestPause(tenantId, runId, release);
+        // The sidecar refused that pause, and the child runs.
+        await setStandby(null);
+        expect(await lifecycle.requestPause(tenantId, runId, keep)).toBe(
+          "pending",
+        );
+        await setStandby("paused");
+        expect(await nextPass(lifecycle)).toBe(false);
+        expect((await allocationNow())?.status).toBe("allocated");
+      });
+
+      // What the reconciler leaves once a paused deployment's copy is removed.
+      async function unlinkAllocation() {
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            status: "unlinked",
+            sidecarId: null,
+            ensureAcceptedGeneration: null,
+            deploymentCleanupConfirmed: true,
+            providerHoldReleased: true,
+            nextAttemptAt: null,
+            reconciliationLeaseId: null,
+            reconciliationLeaseExpiresAt: null,
+          })
+          .where(eq(sidecarAllocation.id, allocationId));
+        await h.db.transaction((tx) =>
+          retireRunPrincipalKey(tx, tenantId, runId),
+        );
+      }
+
+      test("the sweep leaves the copy of a paused deployment that keeps its capacity", async () => {
+        await setStandby("paused");
+        const lifecycle = service();
+
+        expect(await nextPass(lifecycle)).toBe(false);
+        expect(await allocationNow()).toMatchObject({
+          status: "allocated",
+          generation: 1,
+        });
+        expect(await loadRunPrincipalActiveKey(h.db, tenantId, runId)).not.toBe(
+          null,
+        );
+      });
+
+      test("the sweep removes the copy of a paused deployment whose capacity is released, and keeps it paused", async () => {
+        await setStandby("paused", { releaseCapacity: true });
+        const lifecycle = service();
+
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(
+          await createSidecarAllocationStore(h.db).findById(allocationId),
+        ).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          failureCode: "workflow_paused",
+        });
+        expect((await standby())?.state).toBe("paused");
+        expect(await loadRunPrincipalActiveKey(h.db, tenantId, runId)).toBe(
+          null,
+        );
+        expect(await nextPass(lifecycle)).toBe(false);
+      });
+
+      test("a wake places an unlinked deployment again through its provisioner chooser", async () => {
+        await setStandby("paused");
+        await unlinkAllocation();
+        const lifecycle = service();
+        expect(await nextPass(lifecycle)).toBe(false);
+
+        expect(await lifecycle.requestWake(tenantId, runId)).toBe("pending");
+        expect((await standby())?.state).toBe("resuming");
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(
+          await createSidecarAllocationStore(h.db).findById(allocationId),
+        ).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          deploymentCleanupConfirmed: true,
+          providerHoldReleased: true,
+          failureCode: "workflow_wake_requested",
+        });
+        expect((await standby())?.state).toBe("resuming");
+      });
+
+      test("a wake once the paused copy's removal began places the deployment when the copy is gone", async () => {
+        await setStandby("paused", { releaseCapacity: true });
+        const lifecycle = service();
+        expect(await nextPass(lifecycle)).toBe(true);
+
+        expect(await lifecycle.requestWake(tenantId, runId)).toBe("pending");
+        expect((await standby())?.state).toBe("resuming");
+        // The reconciler places it once the copy is gone.
+        expect(await nextPass(lifecycle)).toBe(false);
+        expect(await allocationNow()).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          failureCode: "workflow_paused",
+        });
+      });
+
+      test("a wake runs a paused deployment again on the copy it kept, also one whose release had not begun", async () => {
+        await setStandby("paused", { releaseCapacity: true });
+        const { lifecycle, calls, actions, answer } = standbyService();
+        expect(await lifecycle.requestWake(tenantId, runId)).toBe("pending");
+        expect((await standby())?.state).toBe("waking");
+
+        await lifecycle.reconcileNext();
+        expect(actions()).toEqual(["wake"]);
+        await answer(() => calls[0]?.answer.resolve({}));
+        expect((await standby())?.state).toBe("awake");
+        expect(await nextPass(lifecycle)).toBe(false);
+        expect(await allocationNow()).toMatchObject({
+          status: "allocated",
+          generation: 1,
+        });
+        expect(
+          (
+            await h.db.query.workflowRun.findFirst({
+              where: eq(workflowRun.id, runId),
+            })
+          )?.standbyReleaseCapacity,
+        ).toBe(false);
+      });
+
+      test("a wake that cannot place the deployment leaves it paused with its pending timer", async () => {
+        const wakeAt = new Date(current.getTime() + 60_000);
+        await setStandby("paused");
+        await h.db
+          .update(workflowRun)
+          .set({ standbyWakeAt: wakeAt })
+          .where(eq(workflowRun.id, runId));
+        await unlinkAllocation();
+        const lifecycle = service();
+
+        expect(await lifecycle.requestWake(tenantId, runId)).toBe("pending");
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(
+          await createSidecarAllocationStore(h.db).failWithoutInfrastructure({
+            allocationId,
+            expectedStatus: "replacing",
+            expectedGeneration: 2,
+            code: "provisioner_declined",
+            message: "No provisioner",
+          }),
+        ).toMatchObject({ status: "unlinked" });
+
+        expect(await standby()).toMatchObject({
+          state: "paused",
+          wakeAt: wakeAt.toISOString(),
+        });
+      });
+
+      test("a cancellation releases an unlinked deployment and stops its runs", async () => {
+        await setStandby("paused");
+        await unlinkAllocation();
+        const lifecycle = service();
+
+        expect(
+          await lifecycle.requestCancellation(tenantId, runId, "Not needed"),
+        ).toBe("pending");
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(
+          await createSidecarAllocationStore(h.db).findById(allocationId),
+        ).toMatchObject({
+          status: "releasing",
+          deploymentCleanupConfirmed: true,
+          providerHoldReleased: true,
+        });
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(
+          (
+            await h.db.query.workflowRun.findFirst({
+              where: eq(workflowRun.id, runId),
+            })
+          )?.status,
+        ).toBe("cancelled");
+      });
+
+      test("a cancellation fails the runs of a paused deployment whose unlink stopped, without waiting for its capacity", async () => {
+        await setStandby("paused");
+        // The sidecar left before it confirmed the copy's removal.
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            status: "destroy_failed",
+            generation: 2,
+            deploymentCleanupConfirmed: false,
+            nextAttemptAt: null,
+            reconciliationLeaseId: null,
+            reconciliationLeaseExpiresAt: null,
+            failureCode: SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
+            failureMessage: "The sidecar did not reconnect",
+          })
+          .where(eq(sidecarAllocation.id, allocationId));
+        await h.db.transaction((tx) =>
+          retireRunPrincipalKey(tx, tenantId, runId),
+        );
+        const { dispatch } = await createWorkflowRunDispatchStore(h.db).enqueue(
+          {
+            anchorRunId: runId,
+            messageId: "held-mail",
+            senderAddress: "sender@tenant.example",
+            rawMessage: new Uint8Array([1]),
+            stepGrants: [],
+          },
+        );
+        const lifecycle = service();
+        expect(await nextPass(lifecycle)).toBe(false);
+
+        expect(
+          await lifecycle.requestCancellation(tenantId, runId, "Not needed"),
+        ).toBe("pending");
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(
+          await h.db.query.workflowRun.findFirst({
+            where: eq(workflowRun.id, runId),
+          }),
+        ).toMatchObject({
+          status: "failed",
+          failureCode: SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
+        });
+        expect(
+          await createWorkflowRunDispatchStore(h.db).findById(dispatch.id),
+        ).toMatchObject({
+          status: "abandoned",
+          failureCode: SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
+        });
+        // The capacity still waits for the sidecar or an operator.
+        expect(
+          (await createSidecarAllocationStore(h.db).findById(allocationId))
+            ?.status,
+        ).toBe("destroy_failed");
+        expect(await nextPass(lifecycle)).toBe(false);
+      });
+
+      test.each(["entering", "standby"] as const)(
+        "a pause takes over from %s",
+        async (state) => {
+          await setStandby(state);
+          const { lifecycle, actions } = standbyService();
+          expect(await lifecycle.requestPause(tenantId, runId, keep)).toBe(
+            "pending",
+          );
+          expect((await standby())?.state).toBe("pausing");
+          await lifecycle.reconcileNext();
+          expect(actions()).toEqual(["pause"]);
+        },
+      );
+
+      test.each([
+        ["standby", "pausing", "paused"],
+        ["standby", "paused", "paused"],
+        ["standby", "resuming", "resuming"],
+        ["pause", "resuming", "resuming"],
+      ] as const)(
+        "a %s request conflicts with a deployment that is %s",
+        async (request, state, conflict) => {
+          await setStandby(state);
+          const lifecycle = service();
+          expect(
+            await (request === "standby"
+              ? lifecycle.requestStandby(tenantId, runId)
+              : lifecycle.requestPause(tenantId, runId, keep)),
+          ).toBe(conflict);
+          expect((await standby())?.state).toBe(state);
+        },
+      );
+
       test("a standby request and a wake do not wait for a pack receive holding the allocation row", async () => {
         const { lifecycle } = standbyService();
         const locked = Promise.withResolvers<undefined>();
@@ -4357,6 +4731,35 @@ describe.skipIf(!harnessDbEnvAvailable())(
             "pending",
           );
           expect(await lifecycle.requestWake(tenantId, runId)).toBe("pending");
+        } finally {
+          release.resolve(undefined);
+          await receive;
+        }
+      });
+
+      test("a sweep pass over a deployment that is not being woken does not wait for a pack receive holding the allocation row", async () => {
+        await setStandby("entering");
+        const { lifecycle, actions } = standbyService();
+        const locked = Promise.withResolvers<undefined>();
+        const release = Promise.withResolvers<undefined>();
+        const receive = h.db.transaction(async (tx) => {
+          await tx
+            .select()
+            .from(sidecarAllocation)
+            .where(eq(sidecarAllocation.id, allocationId))
+            .for("update");
+          locked.resolve(undefined);
+          await release.promise;
+        });
+        try {
+          await Promise.race([
+            locked.promise,
+            receive.then(() => {
+              throw new Error("Receive ended before locking");
+            }),
+          ]);
+          await lifecycle.reconcileNext();
+          expect(actions()).toEqual(["standby"]);
         } finally {
           release.resolve(undefined);
           await receive;
@@ -4610,6 +5013,52 @@ describe.skipIf(!harnessDbEnvAvailable())(
           expect(calls).toHaveLength(2);
         },
       );
+
+      test.each(["pause", "standby"] as const)(
+        "a pause reaches a standby request still in progress, when the %s's answer is recorded first",
+        async (first) => {
+          const { lifecycle, calls, actions, answer, untilCalls } =
+            standbyService();
+          await lifecycle.requestStandby(tenantId, runId);
+          await lifecycle.reconcileNext();
+          expect(await lifecycle.requestPause(tenantId, runId, keep)).toBe(
+            "pending",
+          );
+          await untilCalls(2);
+          expect(actions()).toEqual(["standby", "pause"]);
+
+          const [enterStandby, pause] = [calls[0], calls[1]];
+          for (const sent of first === "pause"
+            ? [pause, enterStandby]
+            : [enterStandby, pause])
+            await answer(() => sent?.answer.resolve({}));
+          expect((await standby())?.state).toBe("paused");
+          expect(await nextPass(lifecycle)).toBe(false);
+          expect(calls).toHaveLength(2);
+        },
+      );
+
+      test("a standby request another Hub waits to ask again does not hold back a pause", async () => {
+        const { lifecycle, calls, actions, answer } = standbyService();
+        await lifecycle.requestStandby(tenantId, runId);
+        await lifecycle.reconcileNext();
+        await answer(() =>
+          calls[0]?.answer.reject(new WorkflowControlInitializingError()),
+        );
+        await nextPass(lifecycle);
+        await answer(() =>
+          calls[1]?.answer.reject(new WorkflowControlInitializingError()),
+        );
+        expect(actions()).toEqual(["standby", "standby"]);
+
+        // Recorded elsewhere, so this Hub still holds its standby retry, due
+        // after the next pass.
+        expect(await service().requestPause(tenantId, runId, keep)).toBe(
+          "pending",
+        );
+        expect(await nextPass(lifecycle)).toBe(true);
+        expect(actions()).toEqual(["standby", "standby", "pause"]);
+      });
 
       test("a wake after a standby request whose history was still arriving reaches the stopped child", async () => {
         const { lifecycle, calls, actions, answer } = standbyService();
@@ -5037,11 +5486,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
         expect(calls).toHaveLength(2);
       });
 
-      // The sidecar of a deployment in standby misses its connect deadline, and
+      // The sidecar of a deployment in `state` misses its connect deadline, and
       // the classifier reads the committed log: a sleeping run and a run with no
       // log yet answer `not-parked`, as `parked-run.test.ts` covers.
-      async function loseSidecar(verdict: "parked" | "not-parked" | "unknown") {
-        await setStandby("standby");
+      async function loseSidecar(
+        verdict: "parked" | "not-parked" | "unknown",
+        state: WorkflowStandbyState = "standby",
+      ) {
+        await setStandby(state);
         await h.db
           .update(sidecarAllocation)
           .set({
@@ -5129,6 +5581,107 @@ describe.skipIf(!harnessDbEnvAvailable())(
           });
         },
       );
+
+      test.each(["parked", "not-parked"] as const)(
+        "a paused deployment whose sidecar is lost has its copy removed and stays paused, where the classifier answers %s",
+        async (verdict) => {
+          expect(await loseSidecar(verdict, "paused")).toMatchObject({
+            status: "replacing",
+            generation: 2,
+            failureCode: "sidecar_connect_failed",
+          });
+          expect(await service().getStatus(tenantId, runId)).toMatchObject({
+            status: "running",
+            standby: { state: "paused" },
+          });
+        },
+      );
+
+      test("a replacement of a paused deployment removes its copy and keeps it paused", async () => {
+        await setStandby("paused");
+        expect(await beginReplacement()).toMatchObject({
+          status: "replacing",
+          generation: 2,
+        });
+        expect((await standby())?.state).toBe("paused");
+      });
+
+      async function claimForFailure() {
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            reconciliationLeaseId: "lease",
+            reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(sidecarAllocation.id, allocationId));
+        return createSidecarAllocationStore(h.db);
+      }
+      const failure = {
+        allocationId,
+        expectedGeneration: 1,
+        expectedLeaseId: "lease",
+        failureCode: "sidecar_connect_failed",
+        failureMessage: "The sidecar was lost",
+      };
+      const failCopy = {
+        "an unrecoverable release": async (
+          allocations: Awaited<ReturnType<typeof claimForFailure>>,
+        ) =>
+          (await allocations.beginUnrecoverableRelease({
+            ...failure,
+            expectedStatus: "allocated",
+            now: current,
+          })) !== null,
+        "a reported stop": async (
+          allocations: Awaited<ReturnType<typeof claimForFailure>>,
+        ) =>
+          (await allocations.failStoppedDeployment({
+            ...failure,
+            now: current,
+          })) !== null,
+      };
+
+      test.each(["an unrecoverable release", "a reported stop"] as const)(
+        "the copy of a paused deployment is removed instead of failing it after %s",
+        async (kind) => {
+          await setStandby("paused");
+          const allocations = await claimForFailure();
+          expect(await failCopy[kind](allocations)).toBe(true);
+          expect(await allocations.findById(allocationId)).toMatchObject({
+            status: "replacing",
+            generation: 2,
+          });
+          expect(
+            (
+              await h.db.query.workflowRun.findFirst({
+                where: eq(workflowRun.id, runId),
+              })
+            )?.status,
+          ).toBe("running");
+          expect((await standby())?.state).toBe("paused");
+        },
+      );
+
+      test("a woken deployment's new copy that fails to start ends the wake and is removed", async () => {
+        await setStandby("resuming");
+        // The new copy records a key only once it deploys.
+        await h.db.transaction((tx) =>
+          retireRunPrincipalKey(tx, tenantId, runId),
+        );
+        const allocations = await claimForFailure();
+        expect(
+          await allocations.beginUnrecoverableRelease({
+            ...failure,
+            expectedStatus: "allocated",
+            now: current,
+          }),
+        ).toMatchObject({ status: "replacing", generation: 2 });
+        expect(await standby()).toMatchObject({
+          state: "paused",
+          reason:
+            "The wake could not place the deployment, which stays paused: The sidecar was lost",
+        });
+      });
 
       test("replacement capacity ends a wake and the note its retry left", async () => {
         const { lifecycle, calls, answer } = standbyService();
@@ -5421,7 +5974,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         });
       });
 
-      test("an input's report ends a recorded standby or a pending wake, and leaves a pending standby request standing", async () => {
+      test("an input's report ends a recorded standby, and leaves a pending request standing, a wake too", async () => {
         const lifecycle = service();
         const woken = {
           allocationId,
@@ -5430,18 +5983,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
           reason: "Woken by mail",
         };
 
-        await setStandby("entering");
-        await lifecycle.noteDeploymentInStandby(woken);
-        expect((await standby())?.state).toBe("entering");
-
-        for (const ended of ["standby", "waking"] as const) {
-          await setStandby(ended);
+        // The report can predate a pause the wake has to call off.
+        for (const pending of ["entering", "pausing", "waking"] as const) {
+          await setStandby(pending);
           await lifecycle.noteDeploymentInStandby(woken);
-          expect(await standby()).toMatchObject({
-            state: "awake",
-            reason: "Woken by mail",
-          });
+          expect((await standby())?.state).toBe(pending);
         }
+
+        await setStandby("standby");
+        await lifecycle.noteDeploymentInStandby(woken);
+        expect(await standby()).toMatchObject({
+          state: "awake",
+          reason: "Woken by mail",
+        });
       });
 
       test("standbyAfter defers before createdAt + standbyAfter, reschedules from quietForMs, and records standby once quiet", async () => {
