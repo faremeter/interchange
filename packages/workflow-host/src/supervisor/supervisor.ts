@@ -257,6 +257,14 @@ export const DEFAULT_PARKED_QUERY_WATCHDOG_MS = 30_000;
 
 // The wake reason of a respawn `wake()` asked for.
 const REQUESTED_WAKE = "wake";
+// The wake reason of a respawn that lets the child apply a cancellation.
+const CANCELLATION_WAKE = "cancel";
+// What may run a paused child again: the Hub's wake, and a cancellation, which
+// the child applies from its log.
+const WAKES_A_PAUSED_CHILD: ReadonlySet<string> = new Set([
+  REQUESTED_WAKE,
+  CANCELLATION_WAKE,
+]);
 
 // A standby attempt's final check holds dispatch and signals back, and a signal
 // holds its address's frames behind it, a forced stop among them. A check that
@@ -433,8 +441,20 @@ export interface WorkflowSupervisor {
    *
    * A supervisor in standby respawns its child for mail, a signal, a
    * cancellation, its earliest pending timer, or `wake`.
+   *
+   * With `pause`, the stop records the standby paused, as `holdStandby` marks
+   * one: mail waiting in the inbox, or taken by the dispatch and not yet
+   * handed to the child, stays for the wake rather than refusing the attempt
+   * or waking the child. Mail a failed dispatch has not settled yet rejects
+   * with `StandbyDeferredError`, and so does work the child began after it
+   * went quiet, which the child runs again for. A pause that joins once the
+   * stop has recorded the standby leaves the mark to `holdStandby`, which a
+   * pause calls next; the stop still keeps the inbox mail for it.
    */
-  enterStandby(opts?: { minQuietMs?: number }): Promise<StandbyOutcome>;
+  enterStandby(opts?: {
+    minQuietMs?: number;
+    pause?: boolean;
+  }): Promise<StandbyOutcome>;
   /**
    * Whether `enterStandby({ minQuietMs })` would go on to its final check,
    * without starting an attempt: nothing is stopped or held back. Resolves
@@ -444,6 +464,19 @@ export interface WorkflowSupervisor {
    * attempt runs.
    */
   checkIdle(minQuietMs: number): Promise<void>;
+  /**
+   * Pause the child a standby attempt stopped: from then on only `wake` or a
+   * cancellation respawns it, not mail, a signal, its timer, or a restart.
+   * Rejects with `StandbyDeferredError` when the child runs again before the
+   * pause takes hold, and with `StandbyRefusedError` when the pause could not
+   * be recorded, which runs the child again.
+   */
+  holdStandby(): Promise<void>;
+  /**
+   * Whether the child is paused, by a pause still being recorded too, and no
+   * wake is running it again.
+   */
+  isPaused(): boolean;
   /** Abandon a standby attempt in progress, or respawn a child in standby. */
   wake(): Promise<void>;
   /**
@@ -1305,6 +1338,9 @@ export function createWorkflowSupervisor(
     // Set for a conditional attempt: refuse with `StandbyNotIdleError` unless
     // every run has been quiet for at least this many milliseconds.
     readonly minQuietMs?: number;
+    // Set when a pause asks for the attempt: the stop records the standby
+    // paused, so the input it finds waits for the wake.
+    pause: boolean;
   };
   let standbyAttempt: StandbyAttempt | null = null;
   // What asking the child whether it is quiet needs of who asks.
@@ -1325,6 +1361,11 @@ export function createWorkflowSupervisor(
     correlations: ParkedCorrelations;
     outcome: StandbyOutcome;
     wakeTimer: unknown;
+    // What the host recorded for this standby, rewritten when it is paused.
+    recorded: RecordedStandby | null;
+    paused: boolean;
+    // The write of the pause's mark, which a repeated pause waits for.
+    pausing: Promise<void> | null;
   } | null = null;
   let waking: Promise<void> | null = null;
   // Repository writes the child has asked for, so a standby attempt can tell
@@ -2359,7 +2400,8 @@ export function createWorkflowSupervisor(
   let inputSeq = 0;
   // The mail the dispatch took out of the inbox, until the child commits it. A
   // standby attempt is refused while there is one: the stop reads only the
-  // inbox, so nothing would wake the child for it.
+  // inbox, so nothing would wake the child for it. A pause keeps it, since the
+  // respawn of its wake puts it back in the inbox.
   let untakenMail: UntakenMail | null = null;
   // Mail a failed dispatch left in processing/ that no run took, by claim-check
   // identity. The dispatch puts each back in the inbox, or rejects it, before
@@ -2374,7 +2416,8 @@ export function createWorkflowSupervisor(
   let settleWriteFailures = 0;
   // A failed boot or respawn replay can leave mail in processing/ until the
   // next respawn's replay puts it back. A standby stop would end the recycles
-  // that respawn the child, so a standby attempt is refused until then.
+  // that respawn the child, so a standby attempt is refused until then. A
+  // pause keeps it, since its wake is such a respawn.
   let replayLeftMail = false;
   let dispatchRequestId: string | null = null;
   // Takes the child's answer for the signal the dispatch delivered.
@@ -4025,7 +4068,20 @@ export function createWorkflowSupervisor(
     pendingSpawn = pending;
     let startedBy: string | null;
     try {
-      startedBy = await whyRestoreStartsChild(opts, standby);
+      // A paused child starts only for the wake that ends the pause, so
+      // history written since its record does not start it. With no child to
+      // verify another definition, one that is not the approved one fails the
+      // restore.
+      if (standby.paused === true) {
+        if (!(await isApprovedDefinition(opts, standby))) {
+          throw new Error(
+            "workflow-host supervisor: the recorded definition of a paused deployment is not the approved one",
+          );
+        }
+        startedBy = null;
+      } else {
+        startedBy = await whyRestoreStartsChild(opts, standby);
+      }
       // No child reports the definition, so the recorded one lays the steps
       // out.
       if (startedBy === null) {
@@ -4058,13 +4114,17 @@ export function createWorkflowSupervisor(
       sweepDone,
     };
     state = { phase: "standby", restored: true, ...restored };
+    const paused = standby.paused === true;
     inStandby = {
       correlations: standby.parked,
       outcome: standby.wakeAt === undefined ? {} : { wakeAt: standby.wakeAt },
       wakeTimer:
-        standby.wakeAt === undefined
+        standby.wakeAt === undefined || paused
           ? null
           : armStandbyWakeTimer(standby.wakeAt),
+      recorded: standby,
+      paused,
+      pausing: null,
     };
     try {
       bindings.mailBus.registerAddress(bindings.deploymentMailAddress);
@@ -4121,13 +4181,20 @@ export function createWorkflowSupervisor(
       const message = cause instanceof Error ? cause.message : String(cause);
       return `its restart, which could not read its history: ${message}`;
     }
-    if (
-      (await computeWireDefinitionHash(standby.definition)) !==
-      opts.definitionHash
-    ) {
+    if (!(await isApprovedDefinition(opts, standby))) {
       return "its restart, which found a recorded definition that is not the approved one";
     }
     return null;
+  }
+
+  async function isApprovedDefinition(
+    opts: SpawnOpts,
+    standby: RecordedStandby,
+  ): Promise<boolean> {
+    return (
+      (await computeWireDefinitionHash(standby.definition)) ===
+      opts.definitionHash
+    );
   }
 
   // The run's history ref, where its steps record what they are parked on and
@@ -5363,7 +5430,7 @@ export function createWorkflowSupervisor(
       }
       await commitCancellation(opts);
       if (state.phase === "standby") {
-        void wakeFromStandby("cancel").catch((cause: unknown) => {
+        void wakeFromStandby(CANCELLATION_WAKE).catch((cause: unknown) => {
           logger.error`waking a child in standby for a drain cancellation failed: ${cause instanceof Error ? cause.message : String(cause)}`;
         });
       }
@@ -5398,7 +5465,7 @@ export function createWorkflowSupervisor(
       // A child in standby cannot settle the run; the respawned one applies the
       // committed cancellation when it resumes.
       const committed = await commitCancellation(opts);
-      void wakeFromStandby("cancel").catch((cause: unknown) => {
+      void wakeFromStandby(CANCELLATION_WAKE).catch((cause: unknown) => {
         logger.error`waking a child in standby for a cancellation failed: ${cause instanceof Error ? cause.message : String(cause)}`;
       });
       return committed;
@@ -5519,6 +5586,9 @@ export function createWorkflowSupervisor(
         "the workflow supervisor is shutting down",
       );
     }
+    // Waited for below, so a pause being recorded lands before shutdown
+    // resolves.
+    const pausing = inStandby?.pausing ?? null;
     if (inStandby !== null) {
       if (inStandby.wakeTimer !== null) readyClearTimer(inStandby.wakeTimer);
       inStandby = null;
@@ -5646,6 +5716,11 @@ export function createWorkflowSupervisor(
       if (abandonedAttempt !== null) {
         bindings.onShutdownWait?.("attempt");
         await abandonedAttempt.settled;
+      }
+      if (pausing !== null) {
+        bindings.onShutdownWait?.("pause");
+        // Its caller hears whether it was recorded.
+        await pausing.catch(() => undefined);
       }
       if (respawnReplays.size > 0) {
         bindings.onShutdownWait?.("replay");
@@ -5913,8 +5988,10 @@ export function createWorkflowSupervisor(
 
   function enterStandby(opts?: {
     minQuietMs?: number;
+    pause?: boolean;
   }): Promise<StandbyOutcome> {
     const minQuietMs = opts?.minQuietMs;
+    const pause = opts?.pause === true;
     const unavailable = standbyUnavailable();
     if (unavailable !== null) return Promise.reject(unavailable);
     // An attempt still settling answers for itself, even once the child it
@@ -5929,8 +6006,12 @@ export function createWorkflowSupervisor(
           ),
         );
       }
-      // Once the stop has begun, every caller shares the same standby.
-      if (state.phase === "standby") return standbyAttempt.outcome;
+      // Once the stop has begun, every caller shares the same standby. A
+      // pause the stop has already recorded without marks it afterwards.
+      if (state.phase === "standby") {
+        if (pause) standbyAttempt.pause = true;
+        return standbyAttempt.outcome;
+      }
       // An explicit standby calls off a conditional attempt before the stop
       // begins and defers until it settles, so only one cancellable attempt
       // runs at a time and the caller retries cleanly.
@@ -5957,6 +6038,7 @@ export function createWorkflowSupervisor(
           ),
         );
       }
+      if (pause) standbyAttempt.pause = true;
       return standbyAttempt.outcome;
     }
     if (state.phase === "standby" && inStandby !== null) {
@@ -5984,6 +6066,7 @@ export function createWorkflowSupervisor(
       childExited: false,
       correlations: null,
       ...(minQuietMs !== undefined ? { minQuietMs } : {}),
+      pause,
     };
     standbyAttempt = attempt;
     idleCheck?.abandon.abort(
@@ -6054,6 +6137,77 @@ export function createWorkflowSupervisor(
     if (standbyAttempt === null) return;
     standbyAttempt.wakeIfStopped = true;
     abandonStandby(standbyAttempt, reason);
+  }
+
+  // Turns the standby the child is in into a pause: from here only the Hub's
+  // wake or a cancellation runs the child again. Where the host records
+  // standbys, the mark is durable before this returns, also for a repeated
+  // pause, so a restart keeps the pause. A child that runs again first puts
+  // the pause off, as work after it went quiet does, so the caller asks again.
+  async function holdStandby(): Promise<void> {
+    const held = inStandby;
+    if (state.phase !== "standby" || held === null || waking !== null) {
+      throw new StandbyDeferredError(
+        "the workflow child ran again before the pause took hold",
+      );
+    }
+    if (held.pausing !== null) return held.pausing;
+    if (held.paused) return;
+    const record = bindings.recordStandby;
+    const standby = held.recorded;
+    if (record !== undefined && standby === null) {
+      throw new StandbyRefusedError(
+        "the standby the pause would mark was not recorded",
+      );
+    }
+    held.paused = true;
+    if (held.wakeTimer !== null) {
+      readyClearTimer(held.wakeTimer);
+      held.wakeTimer = null;
+    }
+    if (record === undefined || standby === null) return;
+    const pausing = (async () => {
+      try {
+        const recorded: RecordedStandby = { ...standby, paused: true };
+        await record(recorded);
+        held.recorded = recorded;
+      } catch (cause) {
+        held.paused = false;
+        // The Hub hears the child is awake, and a wake the pause held back
+        // while it was written would otherwise be lost.
+        if (inStandby === held && state.phase === "standby") {
+          void wakeFromStandby("a pause that was not recorded").catch(
+            (wakeCause: unknown) => {
+              logger.error`waking a child whose pause was not recorded failed: ${wakeCause instanceof Error ? wakeCause.message : String(wakeCause)}`;
+            },
+          );
+        }
+        throw new StandbyRefusedError(
+          `the pause could not be recorded: ${cause instanceof Error ? cause.message : String(cause)}`,
+          { cause },
+        );
+      }
+      // A wake, a cancellation or a shutdown that came while the pause was
+      // written ended the standby it marks. Checked here, so a pause that
+      // joined the write hears it too.
+      if (inStandby !== held || state.phase !== "standby" || waking !== null) {
+        throw new StandbyDeferredError(
+          "the workflow child left standby before the pause took hold",
+        );
+      }
+    })();
+    held.pausing = pausing;
+    try {
+      await pausing;
+    } finally {
+      held.pausing = null;
+    }
+  }
+
+  function isPaused(): boolean {
+    return (
+      state.phase === "standby" && waking === null && inStandby?.paused === true
+    );
   }
 
   async function wake(): Promise<void> {
@@ -6172,16 +6326,21 @@ export function createWorkflowSupervisor(
     if (untakenMail !== null) {
       fail("mail the dispatch took is still waiting for the child");
     }
-    if (unsettledMail.size > 0 || unansweredMail.size > 0) {
-      fail(
-        "mail a failed dispatch left in processing/ is not back in the inbox or with its run yet",
-      );
-    }
+    const failed = failedDispatchMail();
+    if (failed !== null) fail(failed);
     if (replayLeftMail) {
       fail(
         "mail a failed replay left waits in processing/ for the child to restart",
       );
     }
+  }
+
+  // Mail a failed dispatch left in processing/, which the dispatch puts back in
+  // the inbox, or rejects, after its backoff.
+  function failedDispatchMail(): string | null {
+    return unsettledMail.size > 0 || unansweredMail.size > 0
+      ? "mail a failed dispatch left in processing/ is not back in the inbox or with its run yet"
+      : null;
   }
 
   // The final check, with dispatch and signals held back: stop the child if it
@@ -6470,8 +6629,22 @@ export function createWorkflowSupervisor(
       );
     }
     attempt.correlations = correlations;
-    refuseForHeldMail(attempt);
-    await refuseForInboxMail(attempt);
+    // A pause keeps the mail it finds for the wake: every respawn or restart
+    // that ends a pause replays processing/, which puts mail no run took back
+    // in the inbox. Mail a failed dispatch left is settled first, since the
+    // replay would skip its backoff and a restart would forget its failed
+    // tries. A pause can join while the inbox is read, so the plain
+    // standby's refusal does not settle it.
+    if (!attempt.pause) {
+      refuseForHeldMail(attempt);
+      await refuseForInboxMail(attempt).catch((cause: unknown) => {
+        if (!attempt.pause) throw cause;
+      });
+    }
+    if (attempt.pause) {
+      const failed = failedDispatchMail();
+      if (failed !== null) throw new StandbyDeferredError(failed);
+    }
     const live = currentStandbyCohort(attempt);
     // From here the child's exit is planned, not a crash.
     state = { ...live, phase: "standby", restored: false };
@@ -6514,26 +6687,38 @@ export function createWorkflowSupervisor(
       pendingChildExit = null;
     }
     // The stopped child's held writes never land. A child that wrote after it
-    // reported quiet was working again, so it is woken for that work.
+    // reported quiet was working again, so it is woken for that work, and a
+    // pause waits for it to finish.
     const wroteAfterQuiet = attempt.fence !== null && attempt.fence.length > 0;
     attempt.fence = null;
+    const paused = attempt.pause && !wroteAfterQuiet;
     // Inputs wait for the attempt to settle, so the host records the child as
     // it stopped.
+    let recorded: RecordedStandby | null = null;
     if (record !== undefined) {
       try {
         if (verifiedDefinition === null) {
           throw new Error("no child has reported a verified definition");
         }
-        await record({
+        recorded = {
           parked: correlations,
           ...(outcome.wakeAt !== undefined ? { wakeAt: outcome.wakeAt } : {}),
           tip,
           definition: verifiedDefinition,
-        });
+          ...(paused ? { paused: true as const } : {}),
+        };
+        await record(recorded);
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         if (state.phase === "standby") {
-          inStandby = { correlations, outcome, wakeTimer: null };
+          inStandby = {
+            correlations,
+            outcome,
+            wakeTimer: null,
+            recorded: null,
+            paused: false,
+            pausing: null,
+          };
           void wakeFromStandby("a standby that was not recorded").catch(
             (wakeCause: unknown) => {
               logger.error`waking a child whose standby was not recorded failed: ${wakeCause instanceof Error ? wakeCause.message : String(wakeCause)}`;
@@ -6552,20 +6737,29 @@ export function createWorkflowSupervisor(
         "the workflow supervisor shut down while entering standby",
       );
     }
-    inStandby = {
+    const entered = {
       correlations,
       outcome,
       wakeTimer:
-        outcome.wakeAt === undefined
+        outcome.wakeAt === undefined || paused
           ? null
           : armStandbyWakeTimer(outcome.wakeAt),
+      recorded,
+      paused,
+      pausing: null,
     };
+    inStandby = entered;
     // Mail enqueued after the check before the stop waits in the inbox; mail
-    // enqueued after this read finds the child in standby and wakes it.
-    const mailWaiting = await inboxHoldsMail().catch((cause: unknown) => {
-      logger.error`reading the inbox of the child in standby failed; waking it in case mail waits there: ${cause instanceof Error ? cause.message : String(cause)}`;
-      return true;
-    });
+    // enqueued after this read finds the child in standby and wakes it. A
+    // pause keeps it for its wake, also one that joins after the stop recorded
+    // the standby, while the inbox is read too: `holdStandby` marks that one.
+    const mailWaiting =
+      !attempt.pause &&
+      (await inboxHoldsMail().catch((cause: unknown) => {
+        logger.error`reading the inbox of the child in standby failed; waking it in case mail waits there: ${cause instanceof Error ? cause.message : String(cause)}`;
+        return true;
+      })) &&
+      !attempt.pause;
     if (mailWaiting) {
       void wakeFromStandby("mail").catch((cause: unknown) => {
         logger.error`waking a child in standby for mail waiting in its inbox failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -6581,6 +6775,9 @@ export function createWorkflowSupervisor(
     // runs the child again itself, and a shutdown keeps it stopped.
     if (attempt.abandon.signal.aborted) {
       if (attempt.wakeIfStopped) {
+        // The pause it recorded is called off with it. A pause asked again
+        // before this wake starts marks the child again and keeps it stopped.
+        entered.paused = false;
         void wakeFromStandby("an abandoned standby attempt").catch(
           (cause: unknown) => {
             logger.error`waking a child whose standby was abandoned failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -6588,6 +6785,11 @@ export function createWorkflowSupervisor(
         );
       }
       attempt.abandon.signal.throwIfAborted();
+    }
+    if (attempt.pause && wroteAfterQuiet) {
+      throw new StandbyDeferredError(
+        "the workflow child began work after it went quiet, so the pause waits for it to finish",
+      );
     }
     return outcome;
   }
@@ -6628,6 +6830,11 @@ export function createWorkflowSupervisor(
     }
     if (waking !== null) return waking;
     if (state.phase !== "standby") return;
+    // Input that reaches a paused child waits for the wake that ends the pause.
+    if (inStandby?.paused === true && !WAKES_A_PAUSED_CHILD.has(reason)) {
+      logger.info`a paused workflow child stays stopped: ${reason} does not wake it`;
+      return;
+    }
     const prior = state;
     const priorContext = spawnContext;
     if (priorContext === null) {
@@ -7058,6 +7265,11 @@ export function createWorkflowSupervisor(
     if (state.phase === "standby" || waking !== null) {
       await wakeFromStandby("signal");
     }
+    if (isPaused()) {
+      throw new Error(
+        "supervisor: the workflow child is paused; the signal waits for its wake",
+      );
+    }
     deliveringSignals += 1;
     try {
       await deliverSignalToChild(opts);
@@ -7398,6 +7610,8 @@ export function createWorkflowSupervisor(
     credentialDelivery: () => currentCredentialDelivery,
     enterStandby,
     checkIdle,
+    holdStandby,
+    isPaused,
     wake,
     abandonStandby: abandonCurrentStandby,
   };

@@ -2982,6 +2982,7 @@ async function takeMail(
   baseDir: string,
   messageId: string,
   receivedAt: number,
+  rawMessage?: Uint8Array,
 ): Promise<void> {
   const store = createStubRepoStore(baseDir);
   const repoId = { kind: "workflow-run", id: RUN } as const;
@@ -2991,6 +2992,9 @@ async function takeMail(
     messageId,
     authenticatedSender: SENDER,
     receivedAt,
+    ...(rawMessage !== undefined
+      ? { rawMessage: base64Encode(rawMessage) }
+      : {}),
   });
   await inbox.dequeueToProcessing(store, principal, repoId, ADDRESS);
 }
@@ -4490,6 +4494,87 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
+  test("a pause is put off while mail a failed dispatch left waits to be put back", async () => {
+    let failPutBack = true;
+    const putBackFailed = Promise.withResolvers<undefined>();
+    const inbox = createMemoryInboxPrimitives();
+    const { supervisor, firstSender, first, mailBus } = await setup({
+      inboxPrimitives: {
+        ...inbox,
+        replayProcessingToInbox: async (...args) => {
+          if (args[4]?.onlyIdentities !== undefined && failPutBack) {
+            putBackFailed.resolve(undefined);
+            throw new Error("the inbox could not be written");
+          }
+          return inbox.replayProcessingToInbox(...args);
+        },
+      },
+      // Longer than the test runs, so the put-back is not tried again.
+      dispatchRetryBackoffMs: 60 * 60_000,
+      repoStore: failingPartWrites(() => true),
+    });
+    mailBus.deliver(ADDRESS, textMail());
+    await putBackFailed.promise;
+    failPutBack = false;
+
+    const pausing = supervisor.enterStandby({ pause: true });
+    await answerQuiet(first, firstSender, 1, { quiet: true });
+    await answerQuiet(first, firstSender, 2, { quiet: true });
+    await answerParkedQuery(first, firstSender, 2);
+    await expect(pausing).rejects.toBeInstanceOf(StandbyDeferredError);
+    await expect(pausing).rejects.toThrow(
+      "mail a failed dispatch left in processing/ is not back in the inbox or with its run yet",
+    );
+    expect(sentFrameTypes(first)).not.toContain("shutdown");
+    expect(supervisor.isPaused()).toBe(false);
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause after a failed boot replay stops the child, and the wake's respawn puts the mail back", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    let replays = 0;
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      {
+        beforeSpawn: (baseDir) =>
+          takeMail(
+            inbox,
+            baseDir,
+            "mail-left",
+            1,
+            new TextEncoder().encode("Subject: left\r\n\r\ninput"),
+          ),
+        inboxPrimitives: {
+          ...inbox,
+          replayProcessingToInbox: async (...args) => {
+            replays += 1;
+            if (replays === 1) throw new Error("the boot replay failed");
+            return inbox.replayProcessingToInbox(...args);
+          },
+        },
+      },
+    );
+
+    const paused = supervisor.enterStandby({ pause: true });
+    await actAsChildEnteringStandby(first, firstSender);
+    expect(await paused).toEqual({});
+    expect(supervisor.isPaused()).toBe(true);
+    expect(inbox.messageIds(ADDRESS).processing).toEqual(["mail-left"]);
+
+    const woken = supervisor.wake();
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+    await woken;
+    await takeTrigger(second, secondSender);
+    expect(replays).toBe(2);
+    expect(inbox.messageIds(ADDRESS).inbox).toEqual([]);
+
+    await supervisor.shutdown();
+  });
+
   test("a standby attempt is refused after a failed boot replay, which can leave mail behind", async () => {
     const inbox = createMemoryInboxPrimitives();
     const { supervisor, firstSender, first } = await setup({
@@ -4850,6 +4935,77 @@ describe("supervisor standby and wake", () => {
     const secondSender = await driveReady(second, ipcKeypair);
     await answerParkedQuery(second, secondSender, 1);
     expect(await woke.promise).toBe("work it began after it went quiet");
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause whose child writes after the stop began is put off, and the child runs for that work", async () => {
+    const woke = Promise.withResolvers<string>();
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      { onWake: ({ reason }) => woke.resolve(reason) },
+    );
+
+    const inStandby = supervisor.enterStandby({ pause: true });
+    await answerQuiet(first, firstSender, 1, { quiet: true });
+    await answerQuiet(first, firstSender, 2, { quiet: true });
+    await waitForUpstreamPayloads(
+      first.supervisorToChild,
+      "parked-correlations.request",
+      2,
+    );
+    await sendChildWrite(firstSender, "after-stop");
+    await answerParkedQuery(first, firstSender, 2);
+    await waitForUpstreamPayload(first.supervisorToChild, "shutdown");
+    first.eventChildToSupervisor.close();
+    first.childToSupervisor.close();
+    first.resolveExit?.(0);
+    await expect(inStandby).rejects.toBeInstanceOf(StandbyDeferredError);
+
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+    expect(await woke.promise).toBe("work it began after it went quiet");
+    expect(supervisor.isPaused()).toBe(false);
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause stops a child whose inbox holds mail, which waits there for the wake", async () => {
+    const wakes: string[] = [];
+    const paused: (true | undefined)[] = [];
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      {
+        onWake: ({ reason }) => wakes.push(reason),
+        recordStandby: async (standby) => {
+          paused.push(standby.paused);
+        },
+        inboxPrimitives: {
+          ...createMemoryInboxPrimitives(),
+          async hasInboxEntries() {
+            return true;
+          },
+        },
+      },
+    );
+
+    const inStandby = supervisor.enterStandby({ pause: true });
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    expect(supervisor.isPaused()).toBe(true);
+    expect(tracker.totalSpawns).toBe(1);
+    expect(wakes).toEqual([]);
+    // The stop's one record write marks it paused.
+    expect(paused).toEqual([true]);
+
+    const woken = supervisor.wake();
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    await driveReady(second, ipcKeypair);
+    await woken;
+    expect(wakes).toEqual(["wake"]);
 
     await supervisor.shutdown();
   });
@@ -5976,6 +6132,66 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
+  test("a pause stops a child whose dispatch holds mail for the run's next input, and the wake hands it over once", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    const {
+      supervisor,
+      firstSender,
+      first,
+      tracker,
+      mailBus,
+      ipcKeypair,
+      waits,
+    } = await setupLiveRun({ inboxPrimitives: inbox });
+    await answerParkedQuery(first, firstSender, 1);
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("next turn")),
+    );
+    await waits.nth(1);
+
+    const paused = supervisor.enterStandby({ pause: true });
+    await actAsChildEnteringStandby(first, firstSender);
+    expect(await paused).toEqual({});
+    expect(supervisor.isPaused()).toBe(true);
+    const held = inbox.messageIds(ADDRESS);
+    expect(held.inbox).toEqual([]);
+    expect(held.processing).toHaveLength(1);
+
+    const woken = supervisor.wake();
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    // The respawn put the mail back, and the new dispatch took it again.
+    await waits.nth(2);
+    await answerParkedQuery(second, secondSender, 1, [
+      { runId: RUN, correlationId: "corr-next", parkKind: "input" },
+    ]);
+    await woken;
+    const delivered = await waitForUpstreamPayload(
+      second.supervisorToChild,
+      "signal.deliver",
+    );
+    expect(delivered.data).toMatchObject({
+      runId: RUN,
+      signalName: signalName("corr-next"),
+    });
+    expect(inbox.messageIds(ADDRESS)).toEqual({
+      inbox: [],
+      processing: held.processing,
+      consumed: [],
+    });
+    expect(
+      sentFrameTypes(first).filter(
+        (frameType) =>
+          frameType === "trigger.fire" || frameType === "signal.deliver",
+      ),
+    ).toEqual([]);
+
+    await supervisor.shutdown();
+  });
+
   // A write that never lands, and the final-check deadlines for the test to fire.
   async function setupStuckWrite() {
     const stuckWrite = Promise.withResolvers<undefined>();
@@ -6208,6 +6424,471 @@ describe("supervisor standby and wake", () => {
     await driveReady(second, ipcKeypair);
     expect(await woke.promise).toBe("timer");
 
+    await supervisor.shutdown();
+  });
+
+  test("a paused child stays stopped when its timer fires, and runs again for a wake", async () => {
+    const hour = 60 * 60 * 1000;
+    const now = Date.parse("2026-10-02T00:00:00.000Z");
+    const fireAt = new Date(now + hour).toISOString();
+    // The wake timer is the test's to fire; every other timer runs as usual.
+    let wakeTimer: (() => void) | undefined;
+    const timers = {
+      now: () => now,
+      setTimer: (callback: () => void, ms: number): unknown => {
+        if (ms === hour) {
+          wakeTimer = callback;
+          return null;
+        }
+        const handle = setTimeout(callback, ms);
+        return { clear: () => clearTimeout(handle) };
+      },
+      clearTimer: (handle: unknown): void => {
+        if (
+          typeof handle === "object" &&
+          handle !== null &&
+          "clear" in handle &&
+          typeof handle.clear === "function"
+        )
+          handle.clear();
+      },
+    };
+    const wakes: string[] = [];
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      { onWake: ({ reason }) => wakes.push(reason), timers },
+    );
+
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender, { wakeAt: fireAt });
+    expect(await inStandby).toEqual({ wakeAt: fireAt });
+    await supervisor.holdStandby();
+
+    // A timer that fires anyway finds the child paused.
+    if (wakeTimer === undefined) throw new Error("no wake timer was armed");
+    wakeTimer();
+
+    const woken = supervisor.wake();
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    await driveReady(second, ipcKeypair);
+    await woken;
+    // The first respawn is the wake's: the timer started none before it.
+    expect(wakes).toEqual(["wake"]);
+    expect(tracker.totalSpawns).toBe(2);
+
+    await supervisor.shutdown();
+  });
+
+  test("a repeated pause answers with the first one's mark, and fails when it is not recorded", async () => {
+    const write = Promise.withResolvers<undefined>();
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      {
+        recordStandby: async (standby) => {
+          if (standby.paused === true) await write.promise;
+        },
+      },
+    );
+
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    const pause = supervisor.holdStandby();
+    // As when the Hub asks again after its link dropped during the write.
+    const repeated = supervisor.holdStandby();
+    // Both answers are observed before the write fails.
+    const answered = Promise.allSettled([pause, repeated]);
+    write.reject(new Error("disk full"));
+    await answered;
+    await expect(pause).rejects.toThrow(
+      "the pause could not be recorded: disk full",
+    );
+    await expect(repeated).rejects.toThrow(
+      "the pause could not be recorded: disk full",
+    );
+
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause that was not recorded runs the child again", async () => {
+    const woke = Promise.withResolvers<string>();
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      {
+        onWake: ({ reason }) => woke.resolve(reason),
+        recordStandby: async (standby) => {
+          if (standby.paused === true) throw new Error("disk full");
+        },
+      },
+    );
+
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    await expect(supervisor.holdStandby()).rejects.toThrow(
+      "the pause could not be recorded: disk full",
+    );
+    expect(supervisor.isPaused()).toBe(false);
+
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+    expect(await woke.promise).toBe("a pause that was not recorded");
+
+    await supervisor.shutdown();
+  });
+
+  test("a wake while the pause is recorded runs the child, and puts off every pause waiting on the record", async () => {
+    const write = Promise.withResolvers<undefined>();
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      {
+        recordStandby: async (standby) => {
+          if (standby.paused === true) await write.promise;
+        },
+      },
+    );
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+
+    const pause = supervisor.holdStandby();
+    // A repeated pause joins the record being written.
+    const joined = supervisor.holdStandby();
+    const woken = supervisor.wake();
+    await tracker.awaitChildren(2);
+    // Being woken, it is no longer paused.
+    expect(supervisor.isPaused()).toBe(false);
+    write.resolve(undefined);
+    for (const asked of await Promise.allSettled([pause, joined])) {
+      if (asked.status !== "rejected") throw new Error("a pause took hold");
+      expect(asked.reason).toBeInstanceOf(StandbyDeferredError);
+      expect(asked.reason).toHaveProperty(
+        "message",
+        "the workflow child left standby before the pause took hold",
+      );
+    }
+
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    await driveReady(second, ipcKeypair);
+    await woken;
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause asked while mail wakes the child is put off, and asked again it pauses the child", async () => {
+    const { supervisor, firstSender, first, tracker, mailBus, ipcKeypair } =
+      await setup();
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("hello")),
+    );
+    await tracker.awaitChildren(2);
+    const pause = supervisor.holdStandby();
+    await expect(pause).rejects.toBeInstanceOf(StandbyDeferredError);
+    await expect(pause).rejects.toThrow(
+      "the workflow child ran again before the pause took hold",
+    );
+    expect(supervisor.isPaused()).toBe(false);
+
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+    await takeTrigger(second, secondSender);
+
+    // Asked again, as the Hub does, it stops the child once it is quiet.
+    const paused = supervisor.enterStandby({ pause: true });
+    await actAsChildEnteringStandby(second, secondSender);
+    expect(await paused).toEqual({});
+    await supervisor.holdStandby();
+    expect(supervisor.isPaused()).toBe(true);
+
+    await supervisor.shutdown();
+  });
+
+  test.each([
+    ["mail waits there", async () => true],
+    [
+      "it cannot be read",
+      async (): Promise<boolean> => {
+        throw new Error("the inbox could not be read");
+      },
+    ],
+  ])(
+    "a pause that joins a standby while its inbox is read pauses the child when %s",
+    async (_case, readInbox) => {
+      const reading = Promise.withResolvers<undefined>();
+      const release = Promise.withResolvers<undefined>();
+      const wakes: string[] = [];
+      const recorded: (true | undefined)[] = [];
+      const { supervisor, firstSender, first, tracker } = await setup({
+        onWake: ({ reason }) => wakes.push(reason),
+        recordStandby: async (standby) => {
+          recorded.push(standby.paused);
+        },
+        inboxPrimitives: {
+          ...createMemoryInboxPrimitives(),
+          async hasInboxEntries() {
+            reading.resolve(undefined);
+            await release.promise;
+            return readInbox();
+          },
+        },
+      });
+
+      const inStandby = supervisor.enterStandby();
+      const childStops = actAsChildEnteringStandby(first, firstSender);
+      await reading.promise;
+      const joined = supervisor.enterStandby({ pause: true });
+      release.resolve(undefined);
+      const [standby, pause] = await Promise.all([
+        inStandby,
+        joined,
+        childStops,
+      ]);
+      expect(standby).toEqual({});
+      expect(pause).toEqual({});
+      expect(supervisor.isPaused()).toBe(true);
+      expect(recorded).toEqual([true]);
+      expect(wakes).toEqual([]);
+      expect(tracker.totalSpawns).toBe(1);
+
+      await supervisor.shutdown();
+    },
+  );
+
+  test("a pause that joins while the stop records the standby keeps the inbox mail for the wake", async () => {
+    const writing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const wakes: string[] = [];
+    const recorded: (true | undefined)[] = [];
+    // Mail reaches the inbox after the check, while the stop is recorded.
+    let mailArrived = false;
+    const { supervisor, firstSender, first, tracker } = await setup({
+      onWake: ({ reason }) => wakes.push(reason),
+      recordStandby: async (standby) => {
+        recorded.push(standby.paused);
+        if (recorded.length > 1) return;
+        mailArrived = true;
+        writing.resolve(undefined);
+        await release.promise;
+      },
+      inboxPrimitives: {
+        ...createMemoryInboxPrimitives(),
+        async hasInboxEntries() {
+          return mailArrived;
+        },
+      },
+    });
+
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await writing.promise;
+    const joined = supervisor.enterStandby({ pause: true });
+    release.resolve(undefined);
+    expect(await inStandby).toEqual({});
+    await joined;
+    // A wake for the inbox mail would have started by the next turn.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await supervisor.holdStandby();
+    expect(supervisor.isPaused()).toBe(true);
+    expect(recorded).toEqual([undefined, true]);
+    expect(wakes).toEqual([]);
+    expect(tracker.totalSpawns).toBe(1);
+
+    await supervisor.shutdown();
+  });
+
+  test("a shutdown waits for a pause being recorded", async () => {
+    const write = Promise.withResolvers<undefined>();
+    const waiting = Promise.withResolvers<undefined>();
+    const { supervisor, firstSender, first } = await setup({
+      recordStandby: async (standby) => {
+        if (standby.paused === true) await write.promise;
+      },
+      onShutdownWait: (wait) => {
+        if (wait === "pause") waiting.resolve(undefined);
+      },
+    });
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+
+    const pause = supervisor.holdStandby();
+    let stopped = false;
+    const shutdown = supervisor.shutdown().then(() => {
+      stopped = true;
+    });
+    await waiting.promise;
+    expect(stopped).toBe(false);
+    write.resolve(undefined);
+    await shutdown;
+    await expect(pause).rejects.toThrow(
+      "the workflow child left standby before the pause took hold",
+    );
+  });
+
+  test("a signal to a paused child is refused and starts no child", async () => {
+    const { supervisor, firstSender, first, tracker } = await setup();
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    await supervisor.holdStandby();
+    expect(supervisor.isPaused()).toBe(true);
+
+    await expect(
+      supervisor.deliverSignal({
+        runId: RUN,
+        signalName: "gate",
+        signalId: "sig-1",
+        payload: { approved: true },
+      }),
+    ).rejects.toThrow(
+      "the workflow child is paused; the signal waits for its wake",
+    );
+    expect(tracker.totalSpawns).toBe(1);
+
+    await supervisor.shutdown();
+  });
+
+  test("mail to a paused child starts no child, and stays in the inbox for the wake", async () => {
+    const memory = createMemoryInboxPrimitives();
+    const wakes: string[] = [];
+    const { supervisor, firstSender, first, tracker, mailBus, ipcKeypair } =
+      await setup({
+        onWake: ({ reason }) => wakes.push(reason),
+        inboxPrimitives: memory,
+      });
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    await supervisor.holdStandby();
+
+    await mailBus.deliverSettled(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("held mail")),
+    );
+    expect(tracker.totalSpawns).toBe(1);
+    expect(wakes).toEqual([]);
+    expect(supervisor.isPaused()).toBe(true);
+    expect(memory.messageIds(ADDRESS).inbox.length).toBe(1);
+
+    const woken = supervisor.wake();
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    await driveReady(second, ipcKeypair);
+    await woken;
+    expect(wakes).toEqual(["wake"]);
+
+    await supervisor.shutdown();
+  });
+
+  test("a cancellation runs a paused child", async () => {
+    const woke = Promise.withResolvers<string>();
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      { onWake: ({ reason }) => woke.resolve(reason) },
+    );
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    await supervisor.holdStandby();
+
+    await supervisor.requestCancel({
+      runId: RUN,
+      origin: "hub-admin",
+      reason: "Stop",
+      at: "2026-10-01T00:00:00.000Z",
+    });
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+    expect(await woke.promise).toBe("cancel");
+
+    await supervisor.shutdown();
+  });
+
+  test("mail found by the read after the stop is held when the pause follows the standby answer", async () => {
+    const memory = createMemoryInboxPrimitives();
+    const wakes: string[] = [];
+    let deliverMail = (): Promise<void> => Promise.resolve();
+    let reads = 0;
+    const { supervisor, firstSender, first, tracker, mailBus } = await setup({
+      onWake: ({ reason }) => wakes.push(reason),
+      inboxPrimitives: {
+        ...memory,
+        async hasInboxEntries(...args) {
+          reads += 1;
+          if (reads > 1) return memory.hasInboxEntries(...args);
+          await deliverMail();
+          return false;
+        },
+      },
+    });
+    deliverMail = () =>
+      mailBus.deliverSettled(
+        ADDRESS,
+        inboundDelivery(new TextEncoder().encode("late mail")),
+      );
+
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await inStandby;
+    // As the sidecar wiring does for a pause frame.
+    await supervisor.holdStandby();
+    expect(supervisor.isPaused()).toBe(true);
+    expect(tracker.totalSpawns).toBe(1);
+    expect(wakes).toEqual([]);
+    expect(memory.messageIds(ADDRESS).inbox.length).toBe(1);
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause clears an armed wake timer", async () => {
+    const hour = 60 * 60 * 1000;
+    const now = Date.parse("2026-10-02T00:00:00.000Z");
+    const fireAt = new Date(now + hour).toISOString();
+    const wakeHandle = { wake: true };
+    const cleared: unknown[] = [];
+    const timers = {
+      now: () => now,
+      setTimer: (callback: () => void, ms: number): unknown => {
+        if (ms === hour) return wakeHandle;
+        const handle = setTimeout(callback, ms);
+        return { clear: () => clearTimeout(handle) };
+      },
+      clearTimer: (handle: unknown): void => {
+        cleared.push(handle);
+        if (
+          typeof handle === "object" &&
+          handle !== null &&
+          "clear" in handle &&
+          typeof handle.clear === "function"
+        )
+          handle.clear();
+      },
+    };
+    const { supervisor, firstSender, first } = await setup({ timers });
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender, { wakeAt: fireAt });
+    await inStandby;
+    expect(cleared).not.toContain(wakeHandle);
+    await supervisor.holdStandby();
+    expect(cleared).toContain(wakeHandle);
     await supervisor.shutdown();
   });
 
@@ -6995,6 +7676,44 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
+  test("a pause of a standby that was not recorded is refused, and the child runs again", async () => {
+    const woke = Promise.withResolvers<string>();
+    let paused: Promise<void> | undefined;
+    let pause = (): Promise<void> => Promise.resolve();
+    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
+      {
+        onWake: ({ reason }) => woke.resolve(reason),
+        recordStandby: () => Promise.reject(new Error("disk full")),
+        // Asked while the wake for the unrecorded standby waits on its attempt.
+        onStandbyWait: (waiting) => {
+          if (waiting !== "attempt" || paused !== undefined) return;
+          paused = pause();
+          paused.catch(() => undefined);
+        },
+      },
+    );
+    pause = () => supervisor.holdStandby();
+
+    const inStandby = supervisor.enterStandby();
+    await actAsChildEnteringStandby(first, firstSender);
+    await expect(inStandby).rejects.toThrow(
+      "the standby could not be recorded: disk full",
+    );
+    if (paused === undefined) throw new Error("the pause was never asked");
+    await expect(paused).rejects.toThrow(
+      "the standby the pause would mark was not recorded",
+    );
+
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, secondSender, 1);
+    expect(await woke.promise).toBe("a standby that was not recorded");
+
+    await supervisor.shutdown();
+  });
+
   test("a child that does not report its parked correlations is not in standby", async () => {
     const { supervisor, firstSender, first } = await setup({
       parkedQueryWatchdogMs: 1,
@@ -7014,39 +7733,45 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
-  test("a standby attempt abandoned while its child stops runs the child again", async () => {
-    const woke = Promise.withResolvers<string>();
-    const { supervisor, firstSender, first, tracker, ipcKeypair } = await setup(
-      { onWake: ({ reason }) => woke.resolve(reason) },
-    );
+  test.each([
+    ["standby", undefined],
+    ["pause", { pause: true }],
+  ] as const)(
+    "a %s attempt abandoned while its child stops runs the child again",
+    async (_kind, opts) => {
+      const woke = Promise.withResolvers<string>();
+      const { supervisor, firstSender, first, tracker, ipcKeypair } =
+        await setup({ onWake: ({ reason }) => woke.resolve(reason) });
 
-    const inStandby = supervisor.enterStandby();
-    expect(
-      (await answerQuiet(first, firstSender, 1, { quiet: true })).wait,
-    ).toBe(true);
-    expect(
-      (await answerQuiet(first, firstSender, 2, { quiet: true })).wait,
-    ).toBe(false);
-    await answerParkedQuery(first, firstSender, 2);
-    await waitForUpstreamPayload(first.supervisorToChild, "shutdown");
-    // Past the point a stop can be called off.
-    supervisor.abandonStandby("the Hub that asked for it disconnected");
-    first.eventChildToSupervisor.close();
-    first.childToSupervisor.close();
-    first.resolveExit?.(0);
-    await expect(inStandby).rejects.toThrow(
-      "the Hub that asked for it disconnected",
-    );
+      const inStandby = supervisor.enterStandby(opts);
+      expect(
+        (await answerQuiet(first, firstSender, 1, { quiet: true })).wait,
+      ).toBe(true);
+      expect(
+        (await answerQuiet(first, firstSender, 2, { quiet: true })).wait,
+      ).toBe(false);
+      await answerParkedQuery(first, firstSender, 2);
+      await waitForUpstreamPayload(first.supervisorToChild, "shutdown");
+      // Past the point a stop can be called off.
+      supervisor.abandonStandby("the Hub that asked for it disconnected");
+      first.eventChildToSupervisor.close();
+      first.childToSupervisor.close();
+      first.resolveExit?.(0);
+      await expect(inStandby).rejects.toThrow(
+        "the Hub that asked for it disconnected",
+      );
 
-    await tracker.awaitChildren(2);
-    const second = tracker.children[1];
-    if (second === undefined) throw new Error("second child missing");
-    const secondSender = await driveReady(second, ipcKeypair);
-    await answerParkedQuery(second, secondSender, 1);
-    expect(await woke.promise).toBe("an abandoned standby attempt");
+      await tracker.awaitChildren(2);
+      const second = tracker.children[1];
+      if (second === undefined) throw new Error("second child missing");
+      const secondSender = await driveReady(second, ipcKeypair);
+      await answerParkedQuery(second, secondSender, 1);
+      expect(await woke.promise).toBe("an abandoned standby attempt");
+      expect(supervisor.isPaused()).toBe(false);
 
-    await supervisor.shutdown();
-  });
+      await supervisor.shutdown();
+    },
+  );
 
   // A store whose delta writes, such as a cancellation's commit, wait for
   // `beforeWrite` first.
@@ -8323,6 +9048,10 @@ describe("supervisor restored in standby", () => {
       spawner?: (tracker: SpawnTracker) => SubprocessSpawner;
       recyclePolicy?: Partial<WorkflowSupervisorBindings>;
       beforeTipRead?: () => Promise<void>;
+      timers?: Pick<
+        WorkflowSupervisorBindings,
+        "setTimer" | "clearTimer" | "now"
+      >;
     } = {},
   ) {
     const baseDir = await makeTempDir("standby-restore-");
@@ -8356,6 +9085,7 @@ describe("supervisor restored in standby", () => {
         ? { onSuspensionRegister: opts.onSuspensionRegister }
         : {}),
       ...opts.recyclePolicy,
+      ...opts.timers,
     });
     const restoring = supervisor.restoreInStandby(SPAWN_OPTS, standby);
     return { supervisor, restoring, tracker, mailBus, ipcKeypair, inbox };
@@ -8644,6 +9374,64 @@ describe("supervisor restored in standby", () => {
     },
   );
 
+  test("a paused standby restored over history written since starts no child and arms no timer", async () => {
+    const hour = 3_600_000;
+    const now = Date.parse("2026-10-02T00:00:00.000Z");
+    const wakeAt = new Date(now + hour).toISOString();
+    // The wake timer is recorded, not run; every other timer runs as usual.
+    const armed: number[] = [];
+    const timers = {
+      now: () => now,
+      setTimer: (callback: () => void, ms: number): unknown => {
+        armed.push(ms);
+        if (ms === hour) return null;
+        const handle = setTimeout(callback, ms);
+        return { clear: () => clearTimeout(handle) };
+      },
+      clearTimer: (handle: unknown): void => {
+        if (
+          typeof handle === "object" &&
+          handle !== null &&
+          "clear" in handle &&
+          typeof handle.clear === "function"
+        )
+          handle.clear();
+      },
+    };
+
+    const paused = await restore(
+      { ...recorded, wakeAt, paused: true },
+      { tip: "tip-after-a-cancellation", timers },
+    );
+    expect(await paused.restoring).toEqual({ inStandby: true });
+    expect(armed).not.toContain(hour);
+    await paused.supervisor.shutdown();
+    expect(paused.tracker.totalSpawns).toBe(0);
+
+    // The same record without the pause arms its timer.
+    const standby = await restore({ ...recorded, wakeAt }, { timers });
+    expect(await standby.restoring).toEqual({ inStandby: true });
+    expect(armed).toContain(hour);
+    await standby.supervisor.shutdown();
+  });
+
+  test("a paused standby restored with a definition that is not the approved one fails the restore", async () => {
+    const { supervisor, restoring, tracker } = await restore(
+      {
+        ...recorded,
+        paused: true,
+        definition: { ...TEST_DEFINITION, id: "another-workflow" },
+      },
+      { tip: "tip-after-a-cancellation" },
+    );
+    await expect(restoring).rejects.toThrow(
+      "the recorded definition of a paused deployment is not the approved one",
+    );
+    expect(tracker.totalSpawns).toBe(0);
+
+    await supervisor.shutdown();
+  });
+
   test("a standby restored with a definition that is not the approved one starts the child, and says why", async () => {
     const { supervisor, restoring, tracker, ipcKeypair } = await restore({
       ...recorded,
@@ -8705,6 +9493,51 @@ describe("supervisor restored in standby", () => {
 
     await supervisor.shutdown();
     expect(tracker.totalSpawns).toBe(0);
+  });
+
+  test("a paused standby restored with mail a dispatch took puts it back in the inbox, and only the wake hands it over", async () => {
+    const memory = createMemoryInboxPrimitives();
+    const replayed = Promise.withResolvers<undefined>();
+    const wakes: string[] = [];
+    const { restoring, tracker, ipcKeypair, supervisor } = await restore(
+      { ...recorded, paused: true },
+      {
+        inbox: memory,
+        onWake: (info) => wakes.push(info.reason),
+        beforeRestore: (baseDir) =>
+          takeMail(
+            memory,
+            baseDir,
+            "mail-held",
+            1,
+            new TextEncoder().encode("Subject: held\r\n\r\ninput"),
+          ),
+        inboxPrimitives: {
+          async hasInboxEntries(...args) {
+            const waiting = await memory.hasInboxEntries(...args);
+            replayed.resolve(undefined);
+            return waiting;
+          },
+        },
+      },
+    );
+    expect(await restoring).toEqual({ inStandby: true });
+    await replayed.promise;
+    expect(memory.messageIds(ADDRESS)).toEqual({
+      inbox: ["mail-held"],
+      processing: [],
+      consumed: [],
+    });
+    expect(supervisor.isPaused()).toBe(true);
+
+    const woken = supervisor.wake();
+    const { child, sender } = await driveStartedChild(tracker, ipcKeypair, 1);
+    await woken;
+    await takeTrigger(child, sender);
+    expect(wakes).toEqual(["wake"]);
+    expect(tracker.totalSpawns).toBe(1);
+
+    await supervisor.shutdown();
   });
 
   test("a restored standby whose boot replay fails wakes in case it left mail behind", async () => {
