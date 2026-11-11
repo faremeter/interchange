@@ -91,6 +91,7 @@ function fakeStore(overrides: Partial<AllocationStore> = {}): AllocationStore {
     claimNextReconcilable: async () => null,
     extendReconciliationLease: async () => true,
     failWithoutInfrastructure: notUsed("failWithoutInfrastructure"),
+    getAnchorStandbyState: async () => null,
     listActive: async () => [],
     listForConnectionRepair: overrides.listActive ?? (async () => []),
     listProvisioningAttempts: async () => [],
@@ -112,6 +113,7 @@ function fakeStore(overrides: Partial<AllocationStore> = {}): AllocationStore {
     scheduleReconnectAfterHubStart: notUsed("scheduleReconnectAfterHubStart"),
     scheduleReconnectIfUnscheduled: notUsed("scheduleReconnectIfUnscheduled"),
     scheduleRetry: notUsed("scheduleRetry"),
+    unlinkPausedDeployment: async () => "not_paused",
     wakeReconciliation: async () => true,
     ...overrides,
   };
@@ -4634,6 +4636,279 @@ describe("createSidecarAllocationReconciler", () => {
     });
   });
 
+  describe("a paused deployment", () => {
+    const overflow = (overrides: Partial<SidecarProvisioner> = {}) =>
+      testProvisioner({
+        id: "overflow",
+        bindingFingerprint: "overflow:v1",
+        ...overrides,
+      });
+
+    test("is unlinked once its copy is removed, and nothing is placed", async () => {
+      const replacing = allocation({
+        status: "replacing",
+        generation: 2,
+        sidecarId: "sc-old",
+      });
+      const calls: string[] = [];
+      const retired: [string, number][] = [];
+      let unlinked: unknown;
+      const store = fakeStore({
+        claimNextReconcilable: async () => replacing,
+        getAnchorStandbyState: async () => "paused",
+        unlinkPausedDeployment: async (args) => {
+          unlinked = args;
+          return "unlinked";
+        },
+      });
+      const reconciler = createSidecarAllocationReconciler(
+        deps({
+          store,
+          retired,
+          provisioner: testProvisioner({
+            async ensure() {
+              calls.push("test:ensure");
+              return { kind: "accepted" };
+            },
+            async destroy() {
+              calls.push("test:destroy");
+              return { kind: "destroyed", cleanup: "confirmed" };
+            },
+          }),
+        }),
+      );
+
+      await reconciler.reconcileNext();
+
+      expect(calls).toEqual(["test:destroy"]);
+      expect(unlinked).toEqual({
+        allocationId: "alloc-1",
+        generation: 2,
+        expectedLeaseId: "lease-1",
+        now: NOW,
+      });
+      expect(retired).toEqual([["alloc-1", 2]]);
+    });
+
+    test("is unlinked once its copy is removed and its hold released, without the provisioner that held it", async () => {
+      const removed = allocation({
+        status: "replacing",
+        generation: 2,
+        sidecarId: "sc-old",
+        deploymentCleanupConfirmed: true,
+        providerHoldReleased: true,
+      });
+      const retired: [string, number][] = [];
+      let unlinked = false;
+      const store = fakeStore({
+        claimNextReconcilable: async () => removed,
+        getAnchorStandbyState: async () => "paused",
+        unlinkPausedDeployment: async () => {
+          unlinked = true;
+          return "unlinked";
+        },
+      });
+      // The provisioner that held the copy is no longer registered.
+      const reconciler = createSidecarAllocationReconciler(
+        deps({ store, retired, provisioner: overflow() }),
+      );
+
+      await reconciler.reconcileNext();
+
+      expect(unlinked).toBe(true);
+      expect(retired).toEqual([["alloc-1", 2]]);
+    });
+
+    test("waits for its sidecar, not the provisioner, to confirm a removal whose hold is released", async () => {
+      const removing = allocation({
+        status: "replacing",
+        generation: 2,
+        sidecarId: "sc-old",
+        deploymentCleanupConfirmed: false,
+        providerHoldReleased: true,
+      });
+      const waits: boolean[] = [];
+      const store = fakeStore({
+        claimNextReconcilable: async () => removing,
+        getAnchorStandbyState: async () => "paused",
+        recordCleanupConnection: async ({ connected }) => {
+          waits.push(connected);
+          return allocation({
+            ...removing,
+            connectDeadline: new Date(NOW.getTime() + 60_000),
+          });
+        },
+      });
+      const reconciler = createSidecarAllocationReconciler(
+        deps({ store, ready: false, provisioner: overflow() }),
+      );
+
+      await reconciler.reconcileNext();
+
+      expect(waits).toEqual([false]);
+    });
+
+    // A wake begins as a replacement whose cleanup is done.
+    const resuming = allocation({
+      status: "replacing",
+      generation: 3,
+      deploymentCleanupConfirmed: true,
+      providerHoldReleased: true,
+    });
+
+    function woken(
+      attempts: Awaited<
+        ReturnType<AllocationStore["listProvisioningAttempts"]>
+      > = [],
+    ) {
+      const bindings: unknown[] = [];
+      const failures: Parameters<
+        AllocationStore["failWithoutInfrastructure"]
+      >[0][] = [];
+      const store = fakeStore({
+        claimNextReconcilable: async () => resuming,
+        getAnchorStandbyState: async () => "resuming",
+        listProvisioningAttempts: async () => attempts,
+        bindReplacementSidecar: async (args) => {
+          bindings.push(args.binding);
+          return allocation({
+            ...resuming,
+            ...args.binding,
+            status: "provisioning",
+            generation: 4,
+            sidecarId: args.sidecarId,
+            connectDeadline: args.connectDeadline,
+          });
+        },
+        markAllocated: async () => null,
+        failWithoutInfrastructure: async (args) => {
+          failures.push(args);
+          return allocation({ status: "unlinked", generation: 3 });
+        },
+      });
+      return { store, bindings, failures };
+    }
+
+    test("is placed by the chooser when woken, whatever held its last copy", async () => {
+      const { store, bindings } = woken();
+      const contexts: unknown[] = [];
+      const ensured: string[] = [];
+      // The provisioner that held the last copy is no longer registered.
+      const reconciler = createSidecarAllocationReconciler(
+        deps({
+          store,
+          provisioner: overflow({
+            async ensure() {
+              ensured.push("overflow");
+              return { kind: "accepted" };
+            },
+          }),
+          chooser: (candidates, { purpose, attempts }) => {
+            contexts.push({ purpose, attempts });
+            return candidates[0] ?? null;
+          },
+        }),
+      );
+
+      await reconciler.reconcileNext();
+
+      expect(contexts).toEqual([{ purpose: "resume", attempts: [] }]);
+      expect(bindings).toEqual([
+        {
+          provisionerId: "overflow",
+          provisionerApiVersion: 2,
+          provisionerBindingFingerprint: "overflow:v1",
+        },
+      ]);
+      expect(ensured).toEqual(["overflow"]);
+    });
+
+    test("tells the chooser which ensures of its wake failed", async () => {
+      const { store } = woken([
+        {
+          generation: 3,
+          provisionerId: "test",
+          code: "capacity_exhausted",
+          message: "No capacity left",
+          retryable: false,
+          cleanupRequired: false,
+        },
+      ]);
+      const seen: unknown[] = [];
+      const reconciler = createSidecarAllocationReconciler(
+        deps({
+          store,
+          otherProvisioners: [overflow()],
+          chooser: (candidates, { attempts }) => {
+            seen.push(attempts);
+            return candidates.find(({ id }) => id === "overflow") ?? null;
+          },
+        }),
+      );
+
+      await reconciler.reconcileNext();
+
+      expect(seen).toEqual([
+        [
+          {
+            provisionerId: "test",
+            code: "capacity_exhausted",
+            message: "No capacity left",
+            retryable: false,
+          },
+        ],
+      ]);
+    });
+
+    test("stays without capacity when the chooser selects nothing for its wake", async () => {
+      const { store, bindings, failures } = woken();
+      const reconciler = createSidecarAllocationReconciler(
+        deps({ store, chooser: () => null }),
+      );
+
+      await reconciler.reconcileNext();
+
+      // The store leaves it unlinked and paused, since its wake ended.
+      expect(failures).toMatchObject([
+        {
+          expectedStatus: "replacing",
+          expectedGeneration: 3,
+          code: "provisioner_declined",
+        },
+      ]);
+      expect(bindings).toEqual([]);
+    });
+
+    test("is retired, not fenced, when its wake spends the ensure attempts", async () => {
+      const { failures } = woken();
+      const fences: [string, number][] = [];
+      const retired: [string, number][] = [];
+      const store = fakeStore({
+        claimNextReconcilable: async () => ({
+          ...resuming,
+          ensureAttempts: 10,
+        }),
+        getAnchorStandbyState: async () => "resuming",
+        failWithoutInfrastructure: async (args) => {
+          failures.push(args);
+          return allocation({ status: "unlinked", generation: 3 });
+        },
+      });
+      const reconciler = createSidecarAllocationReconciler(
+        deps({ store, fences, retired }),
+      );
+
+      await reconciler.reconcileNext();
+
+      expect(failures).toMatchObject([
+        { code: "sidecar_provisioning_retry_exhausted" },
+      ]);
+      // The first fence is the reconcile pass's own.
+      expect(fences).toEqual([["alloc-1", 3]]);
+      expect(retired).toEqual([["alloc-1", 3]]);
+    });
+  });
+
   test("backs off before replacing an unknown ensure outcome", async () => {
     const pending = allocation();
     const provisioning = allocation({
@@ -5231,7 +5506,7 @@ describe("createSidecarAllocationReconciler", () => {
       },
       failStoppedDeployment: async (args) => {
         calls.push(["fail", args]);
-        return true;
+        return allocated;
       },
     });
     const reconciler = createSidecarAllocationReconciler(
@@ -5264,6 +5539,50 @@ describe("createSidecarAllocationReconciler", () => {
     ]);
     // The generation is not fenced: its stopped copy stays for inspection.
     expect(fences).toEqual([["alloc-1", 1]]);
+  });
+
+  test("fences the generation a paused deployment's stopped copy leaves", async () => {
+    const allocated = allocation({
+      status: "allocated",
+      generation: 1,
+      sidecarId: "sc-current",
+      ensureAcceptedGeneration: 1,
+      connectDeadline: NOW,
+      reconciliationLeaseId: "lease-1",
+    });
+    let claimed = false;
+    const fences: [string, number][] = [];
+    const store = fakeStore({
+      claimNextReconcilable: async () => {
+        if (claimed) return null;
+        claimed = true;
+        return allocated;
+      },
+      // The store removes a paused deployment's copy instead of failing it.
+      failStoppedDeployment: async () =>
+        allocation({
+          status: "replacing",
+          generation: 2,
+          sidecarId: "sc-current",
+        }),
+    });
+    const reconciler = createSidecarAllocationReconciler(
+      deps({
+        store,
+        fences,
+        ready: true,
+        onReady: async () => {
+          throw new SidecarDeploymentStoppedError("The child ended itself");
+        },
+      }),
+    );
+
+    await reconciler.reconcileNext();
+
+    expect(fences).toEqual([
+      ["alloc-1", 1],
+      ["alloc-1", 2],
+    ]);
   });
 
   test("looks again while the Hub waits for a stopped deployment's history", async () => {
@@ -5611,6 +5930,57 @@ describe("createSidecarAllocationReconciler", () => {
       ["alloc-1", 1],
       ["alloc-1", 2],
     ]);
+  });
+
+  test("ends a wake whose new copy never connects, though its run is parked", async () => {
+    const woken = allocation({
+      status: "allocated",
+      generation: 2,
+      sidecarId: "sc-new",
+      ensureAcceptedGeneration: 2,
+      connectDeadline: NOW,
+    });
+    let released:
+      | Parameters<AllocationStore["beginUnrecoverableRelease"]>[0]
+      | undefined;
+    let replaced = false;
+    let classified = false;
+    const store = fakeStore({
+      claimNextReconcilable: async () => woken,
+      getAnchorStandbyState: async () => "resuming",
+      beginUnrecoverableRelease: async (args) => {
+        released = args;
+        return allocation({ status: "replacing", generation: 3 });
+      },
+      beginReplacement: async () => {
+        replaced = true;
+        return null;
+      },
+    });
+    const reconciler = createSidecarAllocationReconciler(
+      deps({
+        store,
+        ready: false,
+        waitError: new Error("connect timeout"),
+        classifyParkedRun: async () => {
+          classified = true;
+          return { verdict: "parked", reason: "parked before the pause" };
+        },
+      }),
+    );
+
+    await reconciler.reconcileNext();
+
+    expect(released).toMatchObject({
+      allocationId: "alloc-1",
+      expectedStatus: "allocated",
+      expectedGeneration: 2,
+      expectedLeaseId: "lease-1",
+      failureCode: "sidecar_connect_failed",
+      failureMessage: "connect timeout",
+    });
+    expect(replaced).toBe(false);
+    expect(classified).toBe(false);
   });
 
   test.each(["not-parked", "unknown"] as const)(

@@ -47,6 +47,7 @@
 | POST | /api/tenants/:tenantId/workflows/runs/:runId/capacity/release | Release workflow capacity |
 | POST | /api/tenants/:tenantId/workflows/runs/:runId/capacity/recover | Release capacity whose cleanup stopped |
 | POST | /api/tenants/:tenantId/workflows/runs/:runId/standby | Put a deployment in standby |
+| POST | /api/tenants/:tenantId/workflows/runs/:runId/pause | Pause a deployment |
 | POST | /api/tenants/:tenantId/workflows/runs/:runId/wake | Wake a deployment |
 | GET | /api/tenants/:tenantId/workflows/runs/:runId/events | Read a run's event log |
 | POST | /api/tenants/:tenantId/workflows/runs/:runId/mail | Send mail to a run |
@@ -560,7 +561,7 @@ Durably requests release of a terminal top-level run's allocation. Poll the Loca
 ### POST /api/tenants/:tenantId/workflows/runs/:runId/capacity/recover
 Release capacity whose cleanup stopped
 
-Releases a `destroy_failed` allocation on the caller's word that its deployment copy and provider hold are gone. The Hub does not verify this. Use it only after confirming removal outside the Hub, since a copy that is still running keeps using the sidecar while the Hub places other work there. Send the allocation generation read from the lifecycle status. Requires the `recover` action on the run, which only the owner role holds by default. Repeating a successful request returns 204. The allocation keeps `sidecar_cleanup_operator_released` with the caller and the stopped cleanup's reason as its failure record.
+Releases a `destroy_failed` allocation on the caller's word that its deployment copy and provider hold are gone. The Hub does not verify this. Use it only after confirming removal outside the Hub, since a copy that is still running keeps using the sidecar while the Hub places other work there. Send the allocation generation read from the lifecycle status. Requires the `recover` action on the run, which only the owner role holds by default. Repeating a successful request returns 204. The allocation keeps `sidecar_cleanup_operator_released` with the caller and the stopped cleanup's reason as its failure record. A paused deployment's allocation is left `unlinked` instead of released, so a wake can place the deployment again.
 
 Body: RecoverWorkflowCapacityRequest
 
@@ -577,16 +578,29 @@ Durably requests that a live top-level run's workflow child stop once every run 
 202: (no content) -- Standby requested
 204: (no content) -- The deployment is already in standby
 404: ErrorResponse -- Run not found
-409: ErrorResponse -- Run is terminal, being cancelled, or its allocation can no longer be dispatched to a sidecar
+409: ErrorResponse -- Run is terminal, being cancelled, pausing, paused, or being placed again after a pause (`resuming`), or its allocation can no longer be dispatched to a sidecar
+503: ErrorResponse -- Workflow lifecycle service unavailable
+
+### POST /api/tenants/:tenantId/workflows/runs/:runId/pause
+Pause a deployment
+
+Durably requests that a live top-level run's workflow child stop once every run of the deployment only waits on input from outside, as standby does. Unlike standby, nothing but `POST .../wake` runs the child again: mail, signals and approval decisions wait on the Hub, and a timer that comes due fires on the wake. The deployment keeps its copy on its sidecar unless `releaseCapacity` is true: once paused, the Hub then removes the copy and releases its capacity, and keeps the run and address; the Hub does not carry over files held only on the sidecar, and a wake restores the runs from the Hub's history only. Repeating the request with `releaseCapacity` releases the capacity of a deployment already paused. Poll the Location header for progress; a pause the sidecar refuses returns to `awake` with its reason.
+
+Body: PauseWorkflowRequest
+
+202: (no content) -- Pause requested, or the release of a paused deployment's capacity
+204: (no content) -- The deployment is already paused, with its capacity released if that was asked
+404: ErrorResponse -- Run not found
+409: ErrorResponse -- Run is terminal, being cancelled, being placed again after a pause (`resuming`), or its allocation can no longer be dispatched to a sidecar
 503: ErrorResponse -- Workflow lifecycle service unavailable
 
 ### POST /api/tenants/:tenantId/workflows/runs/:runId/wake
 Wake a deployment
 
-Durably requests that the workflow child of a deployment in standby run again, or that a standby request in progress be abandoned. Poll the Location header for progress.
+Durably requests that the workflow child of a deployment in standby run again, or that a standby request in progress be abandoned. A paused deployment that kept its copy runs again on it. One whose capacity was released is instead placed again through the provisioner chooser, on any sidecar, and its runs are restored there from the history the Hub holds; files held only on its old sidecar are not carried over. A wake that cannot be placed leaves the deployment paused with its reason, and can be asked for again. Poll the Location header for progress.
 
 202: (no content) -- Wake requested
-204: (no content) -- The deployment is not in standby
+204: (no content) -- The deployment is already awake
 404: ErrorResponse -- Run not found
 409: ErrorResponse -- Run is terminal, being cancelled, or its allocation can no longer be dispatched to a sidecar
 503: ErrorResponse -- Workflow lifecycle service unavailable
@@ -611,7 +625,7 @@ Body: SendMailRequest
 400: ErrorResponse -- Attachment validation error. Each variant carries a structured code (too_many_attachments, oversize_attachment, disallowed_mime_type, invalid_attachment_name, malformed_base64, oversize_total) with the offending index and limits. A caller-signed message is refused with `malformed_raw_message`, `mail_header_invalid` (From, To, Cc, Bcc, Message-ID, Interchange-Type or Interchange-Tenant-ID) or `mail_signature_invalid`; a structured body from a caller whose key the hub does not hold is refused with `signed_mail_required`. A malformed request body that fails SendMailRequest validation returns the generic error shape instead.
 403: ErrorResponse -- The caller lacks `manage` on the run, (`insufficient_grants`) a delegator lacks a grant the definition requires, or (`mail_send_denied`) no `mail.send` grant of the caller allows mail to the run
 404: ErrorResponse -- Run not found
-409: ErrorResponse -- Run address is not routable, its allocation is no longer active, the run is stopping or terminal, (`deployer_unavailable`) the definition has invoker-sourced grant requirements and the deployer is not recorded or no longer active, (`workflow_run_principal_inactive`) the first trigger finds the run principal suspended or deactivated, or (`message_id_conflict`) the caller already queued a caller-signed message with that Message-ID for the run with a different payload, or a signal for the run has it as its id
+409: ErrorResponse -- Run address is not routable, its allocation is no longer active, the run is stopping or terminal, (`deployer_unavailable`) the definition has invoker-sourced grant requirements and the deployer is not recorded or no longer active, (`workflow_run_principal_inactive`) the first trigger finds the run principal suspended or deactivated, (`deployment_not_ready`) the first trigger arrives before the run's deployment is deployed or while a new copy of it is being deployed, or (`message_id_conflict`) the caller already queued a caller-signed message with that Message-ID for the run with a different payload, or a signal for the run has it as its id
 413: ErrorResponse -- Request body exceeds the maximum allowed size
 503: ErrorResponse -- Run trigger substrate unavailable, or (`sender_key_unavailable`, with `Retry-After`) no signing key is recorded for the caller of a caller-signed message, as while a run's sidecar is replaced
 
@@ -739,7 +753,7 @@ Body: SendMailRequest
 400: ErrorResponse -- Attachment validation error. Each variant carries a structured code (too_many_attachments, oversize_attachment, disallowed_mime_type, invalid_attachment_name, malformed_base64, oversize_total) with the offending index and limits. A caller-signed message is refused with `malformed_raw_message`, `mail_header_invalid` (From, To, Cc, Bcc, Message-ID, Interchange-Type or Interchange-Tenant-ID) or `mail_signature_invalid`; a structured body from a caller whose key the hub does not hold is refused with `signed_mail_required`. A malformed request body that fails SendMailRequest validation returns the generic error shape instead.
 403: ErrorResponse -- The caller lacks `manage` on the deployment, (`insufficient_grants`) a delegator lacks a grant the definition requires, or (`mail_send_denied`) no `mail.send` grant of the caller allows mail to the deployment
 404: ErrorResponse -- Workflow deployment not found
-409: ErrorResponse -- Deployment address is not routable, its allocation is no longer active, its top-level run is stopping or terminal, (`deployer_unavailable`) the definition has invoker-sourced grant requirements and the deployer is not recorded or no longer active, (`workflow_run_principal_inactive`) the first trigger finds the run principal suspended or deactivated, or (`message_id_conflict`) the caller already queued a caller-signed message with that Message-ID for the run with a different payload, or a signal for the run has it as its id
+409: ErrorResponse -- Deployment address is not routable, its allocation is no longer active, its top-level run is stopping or terminal, (`deployer_unavailable`) the definition has invoker-sourced grant requirements and the deployer is not recorded or no longer active, (`workflow_run_principal_inactive`) the first trigger finds the run principal suspended or deactivated, (`deployment_not_ready`) the first trigger arrives before the deployment's copy is deployed or while a new copy of it is being deployed, or (`message_id_conflict`) the caller already queued a caller-signed message with that Message-ID for the run with a different payload, or a signal for the run has it as its id
 413: ErrorResponse -- Request body exceeds the maximum allowed size
 503: ErrorResponse -- Durable workflow dispatch unavailable, or (`sender_key_unavailable`, with `Retry-After`) no signing key is recorded for the caller of a caller-signed message, as while a run's sidecar is replaced
 
@@ -1582,6 +1596,12 @@ Source: packages/types/src/oauth-clients.ts
 `{ agentId: string, agentName: string, id: string, name: string, tenantId: string, description?: string | null, pricing?: { base?: { amount: string, currency: string }, bounds?: { max?: string, min?: string }, methods?: string[], negotiable?: boolean }, schema?: { [string]: unknown } | null }`
 Source: packages/types/src/offerings.ts
 
+### PauseWorkflowRequest
+`{ releaseCapacity?: boolean, + (undeclared): reject }`
+Source: packages/types/src/workflow-lifecycle.ts
+
+**releaseCapacity**: Also remove the deployment's copy from its sidecar and release its provider hold once it is paused; the Hub does not carry over files held only on the sidecar, and a wake restores the runs from the Hub's history only. Without it the copy stays, and a wake runs the deployment again on it.
+
 ### PricingRowResponse
 `{ createdAt: string, currency: string, effectiveFrom: string, id: string, offeringId: string, tenantId: string, cacheReadTokenPrice?: string | null, cacheWriteTokenPrice?: string | null, inputTokenPrice?: string | null, outputTokenPrice?: string | null, perAudioFee?: string | null, perImageFee?: string | null, perRequestFee?: string | null, thinkingTokenPrice?: string | null }`
 Source: packages/types/src/catalog.ts
@@ -1760,16 +1780,16 @@ Source: packages/types/src/workflows.ts
 **status**: Lifecycle state of the definition: `deployed` (a launchable version is active) or `stopped` (deactivated).
 
 ### WorkflowDeploymentResponse
-`{ createdAt: string, definitionAssetId: string, id: string, status: "deployed" | "destroy_failed" | "failed" | "pending" | "recovering" | "released" | "releasing", tenantId: string }`
+`{ createdAt: string, definitionAssetId: string, id: string, status: "deployed" | "destroy_failed" | "failed" | "pending" | "recovering" | "released" | "releasing" | "unlinked", tenantId: string }`
 Source: packages/types/src/workflows.ts
 
-**status**: Deployment lifecycle status. `recovering` means the Hub is replacing deployment capacity. `failed` is a terminal allocation failure with no infrastructure. `destroy_failed` means automatic cleanup stopped. Read `GET /api/tenants/:tenantId/workflows/runs/:runId/lifecycle` for the allocation's failure code and message.
+**status**: Deployment lifecycle status. `recovering` means the Hub is replacing deployment capacity, or removing the copy of a paused deployment. `unlinked` means a paused deployment holds no capacity until a wake places it again. `failed` is a terminal allocation failure with no infrastructure. `destroy_failed` means automatic cleanup stopped. Read `GET /api/tenants/:tenantId/workflows/runs/:runId/lifecycle` for the allocation's failure code and message.
 
 ### WorkflowLifecycleResponse
-`{ allocation: { failureCode: string | null, failureMessage: string | null, generation: number, id: string, status: "allocated" | "destroy_failed" | "failed" | "pending" | "provisioning" | "released" | "releasing" | "replacing" } | null, cancellationDeadline: string | null, cancellationReason: string | null, cancellationRequestedAt: string | null, capacityReleaseAt: string | null, expiresAt: string | null, policy: { capacityRetention?: { cancelled?: string , completed?: string , failed?: string , + (undeclared): reject }, maxDisconnected?: string , maxLifetime?: string , standbyAfter?: string , + (undeclared): reject }, runId: string, standby: { changedAt: string | null, reason: string | null, state: "awake" | "entering" | "standby" | "waking", wakeAt: string | null } | null, status: "cancelled" | "completed" | "deployed" | "failed" | "running" }`
+`{ allocation: { failureCode: string | null, failureMessage: string | null, generation: number, id: string, status: "allocated" | "destroy_failed" | "failed" | "pending" | "provisioning" | "released" | "releasing" | "replacing" | "unlinked" } | null, cancellationDeadline: string | null, cancellationReason: string | null, cancellationRequestedAt: string | null, capacityReleaseAt: string | null, expiresAt: string | null, policy: { capacityRetention?: { cancelled?: string , completed?: string , failed?: string , + (undeclared): reject }, maxDisconnected?: string , maxLifetime?: string , standbyAfter?: string , + (undeclared): reject }, runId: string, standby: { changedAt: string | null, reason: string | null, state: "awake" | "entering" | "paused" | "pausing" | "resuming" | "standby" | "waking", wakeAt: string | null } | null, status: "cancelled" | "completed" | "deployed" | "failed" | "running" }`
 Source: packages/types/src/workflow-lifecycle.ts
 
-**standby**: Null once the run is terminal. `state` is `awake` while the workflow child runs and no standby is asked for, `entering` until the sidecar stops the child, whether a standby request or the policy's `standbyAfter` asked for it, `standby` once the Hub holds the history it left, and `waking` until the child runs again. `wakeAt` is the earliest timer a child in standby wakes for by itself. `reason` says why the state last changed other than as requested: the sidecar refused a standby or wake request, something other than a wake request woke the child in standby, such as mail or a restart that found new history, the sidecar reported the child running, it reported the child in standby though no standby was asked for, the Hub put the child in standby automatically because every run had waited for the policy's `standbyAfter`, a cancellation ended the standby, or the deployment moved to replacement capacity. While a request or an automatic standby is pending it says why the Hub's last attempt was put off. When none was, it is null for a request, which includes a sidecar that is not connected and history still on its way to the Hub, and a request stays pending for as long as that takes; for an automatic standby it says that every run waited long enough for the Hub to start it.
+**standby**: Null once the run is terminal. `state` is `awake` while the workflow child runs and no standby is asked for, `entering` until the sidecar stops the child, whether a standby request or the policy's `standbyAfter` asked for it, `standby` once the Hub holds the history it left, and `waking` until the child runs again. A pause goes through `pausing` to `paused`, where only a wake request runs the child again and input waits on the Hub. A paused deployment that kept its copy wakes through `waking` like one in standby. One whose capacity was released has its copy removed, leaving the allocation `unlinked`, and its wake is `resuming` until the deployment runs on the capacity the provisioner chooser placed it on, or back to `paused` when it could not be placed. `wakeAt` is the earliest pending timer of a child in standby, which wakes for it by itself, or of a paused one, which fires it only once a wake runs the child. `reason` says why the state last changed other than as requested: the sidecar refused a standby, pause or wake request, a wake could not place a paused deployment, something other than a wake request woke the child in standby, such as mail or a restart that found new history, the sidecar reported the child running, it reported the child in standby though no standby was asked for, the Hub put the child in standby automatically because every run had waited for the policy's `standbyAfter`, a cancellation ended the standby, or the deployment moved to replacement capacity. While a request or an automatic standby is pending it says why the Hub's last attempt was put off. When none was, it is null for a request, which includes a sidecar that is not connected and history still on its way to the Hub, and a request stays pending for as long as that takes; for an automatic standby it says that every run waited long enough for the Hub to start it.
 
 ### WorkflowRollbackRequest
 `{ version: string }`

@@ -5,6 +5,7 @@ export const sidecarAllocationStatuses = [
   "provisioning",
   "allocated",
   "replacing",
+  "unlinked",
   "releasing",
   "destroy_failed",
   "released",
@@ -16,9 +17,11 @@ export type SidecarAllocationStatus =
 
 export type DispatchableSidecarAllocationStatus = Extract<
   SidecarAllocationStatus,
-  "pending" | "provisioning" | "allocated" | "replacing"
+  "pending" | "provisioning" | "allocated" | "replacing" | "unlinked"
 >;
 
+// An unlinked deployment has no sidecar but still takes input: it waits on the
+// Hub until a wake places the deployment again.
 export function isSidecarAllocationDispatchable(
   status: SidecarAllocationStatus,
 ): status is DispatchableSidecarAllocationStatus {
@@ -27,6 +30,7 @@ export function isSidecarAllocationDispatchable(
     case "provisioning":
     case "allocated":
     case "replacing":
+    case "unlinked":
       return true;
     case "releasing":
     case "destroy_failed":

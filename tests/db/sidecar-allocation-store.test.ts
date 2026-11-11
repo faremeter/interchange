@@ -47,6 +47,7 @@ import {
   workflowPendingProjection,
   workflowRun,
   runToken,
+  type WorkflowRunCredentialRefs,
 } from "@intx/db/schema";
 import {
   createTestDb,
@@ -3934,6 +3935,637 @@ describe.skipIf(!harnessDbEnvAvailable())(
       );
     });
 
+    test.each([
+      ["resuming", null],
+      ["pausing", "pausing"],
+    ] as const)(
+      "a completed initialization ends only a wake from a pause: %s becomes %s",
+      async (before, after) => {
+        const { store, initialization } =
+          await createClaimedAllocation("alloc-resumed");
+        await store.beginInitialization(initialization);
+        await h.db
+          .update(workflowRun)
+          .set({ standbyState: before, standbyStateAt: new Date() })
+          .where(eq(workflowRun.id, ANCHOR_RUN_ID));
+        await store.completeInitialization({
+          ...initialization,
+          publicKey: "resumed-key",
+          credentialRefs: NO_CREDENTIALS,
+        });
+        // A woken deployment's held input is delivered from here on.
+        expect(
+          (
+            await h.db.query.workflowRun.findFirst({
+              where: eq(workflowRun.id, ANCHOR_RUN_ID),
+            })
+          )?.standbyState ?? null,
+        ).toBe(after);
+      },
+    );
+
+    describe("pausing and waking", () => {
+      async function setAnchorStandby(
+        state: "paused" | "resuming" | null,
+        opts: { releaseCapacity?: boolean } = {},
+      ) {
+        await h.db
+          .update(workflowRun)
+          .set({
+            standbyState: state,
+            standbyStateAt: new Date(),
+            standbyReleaseCapacity: opts.releaseCapacity === true,
+          })
+          .where(eq(workflowRun.id, ANCHOR_RUN_ID));
+      }
+
+      async function anchorRun() {
+        const run = await h.db.query.workflowRun.findFirst({
+          where: eq(workflowRun.id, ANCHOR_RUN_ID),
+        });
+        if (run === undefined) throw new Error("The anchor run is missing");
+        return run;
+      }
+
+      // A deployed copy, paused, that no reconciliation holds.
+      async function pausedDeployment(id: string) {
+        const claimed = await createClaimedAllocation(id);
+        await claimed.store.beginInitialization(claimed.initialization);
+        await claimed.store.completeInitialization({
+          ...claimed.initialization,
+          publicKey: `${id}-key`,
+          credentialRefs: NO_CREDENTIALS,
+        });
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            reconciliationLeaseId: null,
+            reconciliationLeaseExpiresAt: null,
+          })
+          .where(eq(sidecarAllocation.id, id));
+        await setAnchorStandby("paused", { releaseCapacity: true });
+        return claimed;
+      }
+
+      const unlink = (
+        store: Awaited<ReturnType<typeof createClaimedAllocation>>["store"],
+        allocationId: string,
+      ) =>
+        h.db.transaction((tx) =>
+          store.beginUnlink(
+            {
+              allocationId,
+              expectedGeneration: 1,
+              reasonCode: "workflow_paused",
+              reasonMessage: "The deployment was paused",
+            },
+            tx,
+          ),
+        );
+
+      // A paused deployment whose copy the reconciler removed, held by the
+      // claim that removed it.
+      async function removedCopy(id: string) {
+        const { store } = await pausedDeployment(id);
+        expect(await unlink(store, id)).not.toBeNull();
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            deploymentCleanupConfirmed: true,
+            providerHoldReleased: true,
+            reconciliationLeaseId: "lease-unlink",
+            reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(sidecarAllocation.id, id));
+        return store;
+      }
+
+      async function unlinkedDeployment(id: string) {
+        const store = await removedCopy(id);
+        expect(
+          await store.unlinkPausedDeployment({
+            allocationId: id,
+            generation: 2,
+            expectedLeaseId: "lease-unlink",
+          }),
+        ).toBe("unlinked");
+        return store;
+      }
+
+      test("an unlink removes only the copy of a paused deployment whose capacity is released, gives way to an active reconciler, and keeps it paused", async () => {
+        const { store, allocation, initialization } =
+          await createClaimedAllocation("alloc-unlink");
+        await store.beginInitialization(initialization);
+        await store.completeInitialization({
+          ...initialization,
+          publicKey: "deployed-key",
+          credentialRefs: NO_CREDENTIALS,
+        });
+        await setAnchorStandby("paused", { releaseCapacity: true });
+        // The claim that deployed it still holds its lease.
+        expect(await unlink(store, allocation.id)).toBeNull();
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            reconciliationLeaseId: null,
+            reconciliationLeaseExpiresAt: null,
+          })
+          .where(eq(sidecarAllocation.id, allocation.id));
+        await setAnchorStandby(null);
+        expect(await unlink(store, allocation.id)).toBeNull();
+        // A pause that keeps its capacity keeps its copy.
+        await setAnchorStandby("paused");
+        expect(await unlink(store, allocation.id)).toBeNull();
+
+        await setAnchorStandby("paused", { releaseCapacity: true });
+        expect(await unlink(store, allocation.id)).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          ensureAttempts: 0,
+          failureCode: "workflow_paused",
+        });
+        // Its key is retired with the copy, and a replacement does not run
+        // it again.
+        expect(await anchorKey()).toBeNull();
+        expect((await anchorRun()).standbyState).toBe("paused");
+      });
+
+      test("a paused deployment whose copy is removed is left unlinked, and a woken one is placed instead", async () => {
+        const store = await removedCopy("alloc-removed");
+        const unlinked = () =>
+          store.unlinkPausedDeployment({
+            allocationId: "alloc-removed",
+            generation: 2,
+            expectedLeaseId: "lease-unlink",
+          });
+
+        await setAnchorStandby("resuming");
+        expect(await unlinked()).toBe("not_paused");
+        expect((await store.findById("alloc-removed"))?.status).toBe(
+          "replacing",
+        );
+
+        await setAnchorStandby("paused", { releaseCapacity: true });
+        expect(await unlinked()).toBe("unlinked");
+        const row = await store.findById("alloc-removed");
+        expect(row).toMatchObject({
+          status: "unlinked",
+          generation: 2,
+          failureCode: "workflow_paused",
+        });
+        expect(row?.sidecarId).toBeUndefined();
+        expect(row?.nextAttemptAt).toBeUndefined();
+        expect(row?.reconciliationLeaseId).toBeUndefined();
+      });
+
+      test("a wake places an unlinked deployment with its cleanup done and without its earlier failed ensures", async () => {
+        const store = await unlinkedDeployment("alloc-woken");
+        await h.db.insert(sidecarAllocationAttempt).values({
+          allocationId: "alloc-woken",
+          generation: 1,
+          provisionerId: "ec2-spot",
+          code: "capacity_exhausted",
+          message: "No capacity left",
+          retryable: false,
+          cleanupRequired: false,
+        });
+        await setAnchorStandby("resuming");
+
+        const resumed = await h.db.transaction((tx) =>
+          store.beginResume(
+            {
+              allocationId: "alloc-woken",
+              expectedGeneration: 2,
+              reasonCode: "workflow_wake_requested",
+              reasonMessage: "Woken",
+            },
+            tx,
+          ),
+        );
+        expect(resumed).toMatchObject({
+          status: "replacing",
+          generation: 3,
+          ensureAttempts: 0,
+          deploymentCleanupConfirmed: true,
+          providerHoldReleased: true,
+        });
+        expect(resumed?.sidecarId).toBeUndefined();
+        // The deployment ran before, yet the chooser hears of its wake's
+        // failed ensures only.
+        const attemptsOf = {
+          allocationId: "alloc-woken",
+          tenantId: TENANT_ID,
+          anchorRunId: ANCHOR_RUN_ID,
+        };
+        expect(await store.listProvisioningAttempts(attemptsOf)).toEqual([]);
+        const rejected = {
+          generation: 4,
+          provisionerId: "ec2-spot",
+          code: "capacity_exhausted",
+          message: "No capacity left",
+          retryable: false,
+          cleanupRequired: false,
+        };
+        expect(
+          await store.recordProvisioningAttempt({
+            ...attemptsOf,
+            attempt: rejected,
+          }),
+        ).toEqual([rejected]);
+      });
+
+      test("a wake that cannot be placed leaves the deployment unlinked and paused, saying why", async () => {
+        const store = await unlinkedDeployment("alloc-declined");
+        await setAnchorStandby("resuming");
+        // The timer the pause reported is still pending.
+        const wakeAt = new Date("2026-12-01T12:00:00.000Z");
+        await h.db
+          .update(workflowRun)
+          .set({ standbyWakeAt: wakeAt })
+          .where(eq(workflowRun.id, ANCHOR_RUN_ID));
+        await h.db.transaction((tx) =>
+          store.beginResume(
+            {
+              allocationId: "alloc-declined",
+              expectedGeneration: 2,
+              reasonCode: "workflow_wake_requested",
+              reasonMessage: "Woken",
+            },
+            tx,
+          ),
+        );
+
+        const endedAt = new Date("2026-12-01T12:00:00.000Z");
+        expect(
+          await store.failWithoutInfrastructure({
+            allocationId: "alloc-declined",
+            expectedStatus: "replacing",
+            expectedGeneration: 3,
+            code: "provisioner_declined",
+            message: "The sidecar provisioner chooser selected no provisioner",
+            now: endedAt,
+          }),
+        ).toMatchObject({
+          status: "unlinked",
+          failureCode: "provisioner_declined",
+        });
+        const run = await anchorRun();
+        expect(run.status).toBe("running");
+        expect(run.standbyState).toBe("paused");
+        expect(run.standbyStateAt).toEqual(endedAt);
+        expect(run.standbyReason).toBe(
+          "The wake could not place the deployment, which stays paused: The sidecar provisioner chooser selected no provisioner",
+        );
+        expect(run.standbyWakeAt).toEqual(wakeAt);
+      });
+
+      test("a paused deployment whose sidecar is lost has its copy removed instead of failing", async () => {
+        const { store, allocation } = await pausedDeployment("alloc-lost");
+
+        expect(
+          await store.beginUnrecoverableRelease({
+            allocationId: allocation.id,
+            expectedStatus: "allocated",
+            expectedGeneration: 1,
+            expectedLeaseId: "unused",
+            failureCode: "sidecar_connect_failed",
+            failureMessage: "connect timeout",
+          }),
+        ).toBeNull();
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            reconciliationLeaseId: "lease-lost",
+            reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(sidecarAllocation.id, allocation.id));
+        expect(
+          await store.beginUnrecoverableRelease({
+            allocationId: allocation.id,
+            expectedStatus: "allocated",
+            expectedGeneration: 1,
+            expectedLeaseId: "lease-lost",
+            failureCode: "sidecar_connect_failed",
+            failureMessage: "connect timeout",
+          }),
+        ).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          failureCode: "sidecar_connect_failed",
+        });
+        const run = await anchorRun();
+        expect(run.status).toBe("running");
+        expect(run.standbyState).toBe("paused");
+      });
+
+      test("a paused deployment whose cleanup stopped stays paused, and its operator release leaves it unlinked", async () => {
+        const store = await removedCopy("alloc-stuck");
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            deploymentCleanupConfirmed: false,
+            providerHoldReleased: false,
+          })
+          .where(eq(sidecarAllocation.id, "alloc-stuck"));
+
+        expect(
+          await store.markDestroyFailed({
+            allocationId: "alloc-stuck",
+            expectedGeneration: 2,
+            expectedLeaseId: "lease-unlink",
+            code: "sidecar_provisioner_cleanup_rejected",
+            message: "The provider refused",
+          }),
+        ).toMatchObject({ status: "destroy_failed" });
+        expect((await anchorRun()).status).toBe("running");
+
+        const released = await store.releaseStoppedCleanup({
+          tenantId: TENANT_ID,
+          anchorRunId: ANCHOR_RUN_ID,
+          generation: 2,
+          releasedBy: PRINCIPAL_ID,
+        });
+        expect(released).toMatchObject({
+          kind: "released",
+          allocation: {
+            status: "unlinked",
+            failureCode: SIDECAR_CLEANUP_OPERATOR_RELEASED_FAILURE_CODE,
+          },
+        });
+        expect(
+          await store.releaseStoppedCleanup({
+            tenantId: TENANT_ID,
+            anchorRunId: ANCHOR_RUN_ID,
+            generation: 2,
+            releasedBy: PRINCIPAL_ID,
+          }),
+        ).toEqual({ kind: "already_released" });
+        expect((await anchorRun()).standbyState).toBe("paused");
+      });
+
+      test.each<{ given: string; credentialRefs: WorkflowRunCredentialRefs }>([
+        {
+          given: "credentials",
+          credentialRefs: {
+            credentialIds: ["credential-1"],
+            bindings: [
+              {
+                handle: "api",
+                credentialId: "credential-1",
+                consumer: "tool:bundle-id",
+              },
+            ],
+          },
+        },
+        { given: "no credentials", credentialRefs: NO_CREDENTIALS },
+      ])(
+        "an unlink keeps the resolution of a paused copy given $given for a first trigger during the pause",
+        async ({ credentialRefs }) => {
+          const { store, allocation, initialization } =
+            await createClaimedAllocation("alloc-paused-refs");
+          await store.beginInitialization(initialization);
+          await store.completeInitialization({
+            ...initialization,
+            publicKey: "deployed-key",
+            credentialRefs,
+          });
+          await h.db
+            .update(sidecarAllocation)
+            .set({
+              reconciliationLeaseId: null,
+              reconciliationLeaseExpiresAt: null,
+            })
+            .where(eq(sidecarAllocation.id, allocation.id));
+          await setAnchorStandby("paused", { releaseCapacity: true });
+
+          expect(await unlink(store, allocation.id)).not.toBeNull();
+          expect(await anchorKey()).toBeNull();
+          expect((await anchorRun()).credentialRefs).toEqual(credentialRefs);
+        },
+      );
+
+      test("a new copy records the credentials it was given, none included", async () => {
+        await h.db
+          .update(workflowRun)
+          .set({
+            credentialRefs: { credentialIds: ["credential-1"], bindings: [] },
+          })
+          .where(eq(workflowRun.id, ANCHOR_RUN_ID));
+        const { store, initialization } =
+          await createClaimedAllocation("alloc-woken-refs");
+        await store.beginInitialization(initialization);
+        expect(
+          await store.completeInitialization({
+            ...initialization,
+            publicKey: "woken-key",
+            credentialRefs: NO_CREDENTIALS,
+          }),
+        ).toBe(true);
+        expect((await anchorRun()).credentialRefs).toEqual(NO_CREDENTIALS);
+      });
+
+      test("a paused deployment's unlink that timed out on disconnect resumes as an unlink once its sidecar returns", async () => {
+        const { store } = await pausedDeployment("alloc-unlink-away");
+        const dispatches = createWorkflowRunDispatchStore(h.db);
+        const { dispatch } = await dispatches.enqueue({
+          anchorRunId: ANCHOR_RUN_ID,
+          messageId: "held-mail",
+          senderAddress: "sender@tenant.example",
+          rawMessage: new Uint8Array([1]),
+          stepGrants: [],
+        });
+        expect(await unlink(store, "alloc-unlink-away")).not.toBeNull();
+        // The provider released its hold, but the sidecar left before it
+        // confirmed the copy's removal.
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            providerHoldReleased: true,
+            reconciliationLeaseId: "lease-unlink",
+            reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(sidecarAllocation.id, "alloc-unlink-away"));
+        expect(
+          await store.markDestroyFailed({
+            allocationId: "alloc-unlink-away",
+            expectedGeneration: 2,
+            expectedLeaseId: "lease-unlink",
+            code: SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
+            message: "The sidecar did not reconnect",
+            countAttempt: false,
+          }),
+        ).toMatchObject({ status: "destroy_failed" });
+
+        expect(
+          await store.resumeCleanupAfterDisconnect("alloc-unlink-away", 2),
+        ).toBe(true);
+        expect((await store.findById("alloc-unlink-away"))?.status).toBe(
+          "replacing",
+        );
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            deploymentCleanupConfirmed: true,
+            reconciliationLeaseId: "lease-resumed",
+            reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(sidecarAllocation.id, "alloc-unlink-away"));
+        expect(
+          await store.unlinkPausedDeployment({
+            allocationId: "alloc-unlink-away",
+            generation: 2,
+            expectedLeaseId: "lease-resumed",
+          }),
+        ).toBe("unlinked");
+        expect(await store.findById("alloc-unlink-away")).toMatchObject({
+          status: "unlinked",
+          failureCode: "workflow_paused",
+        });
+        const run = await anchorRun();
+        expect(run.status).toBe("running");
+        expect(run.standbyState).toBe("paused");
+        expect((await dispatches.findById(dispatch.id))?.status).toBe(
+          "pending",
+        );
+      });
+
+      test("a sidecar refusing a wake's new copy removes it and leaves the deployment paused", async () => {
+        const { store, initialization } =
+          await createClaimedAllocation("alloc-wake-refused");
+        expect(await store.beginInitialization(initialization)).toBe(true);
+        await setAnchorStandby("resuming");
+
+        // The claim deploying the copy still holds its lease.
+        expect(
+          await store.rejectInitialization({
+            ...initialization,
+            message: "No active slot",
+          }),
+        ).toMatchObject({
+          status: "replacing",
+          generation: 2,
+          failureCode: "sidecar_deployment_rejected",
+        });
+        const run = await anchorRun();
+        expect(run.status).toBe("running");
+        expect(run.standbyState).toBe("paused");
+        expect(run.standbyReason).toBe(
+          "The wake could not place the deployment, which stays paused: No active slot",
+        );
+      });
+
+      test("an unlink leaves alone the copy a wake is placing", async () => {
+        const { store, allocation } =
+          await createClaimedAllocation("alloc-wake-copy");
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            reconciliationLeaseId: null,
+            reconciliationLeaseExpiresAt: null,
+          })
+          .where(eq(sidecarAllocation.id, allocation.id));
+        await setAnchorStandby("resuming");
+
+        expect(await unlink(store, allocation.id)).toBeNull();
+        expect(await store.findById(allocation.id)).toMatchObject({
+          status: "allocated",
+          generation: 1,
+        });
+      });
+
+      test("a wake places the deployment without the failed ensures of earlier placements, a failed wake's included", async () => {
+        const { store } = await pausedDeployment("alloc-early-wake");
+        const attemptsOf = {
+          allocationId: "alloc-early-wake",
+          tenantId: TENANT_ID,
+          anchorRunId: ANCHOR_RUN_ID,
+        };
+        // A failed ensure from before the deployment first ran.
+        await h.db.insert(sidecarAllocationAttempt).values({
+          allocationId: "alloc-early-wake",
+          generation: 0,
+          provisionerId: "ec2-spot",
+          code: "capacity_exhausted",
+          message: "No capacity left",
+          retryable: true,
+          cleanupRequired: true,
+        });
+        expect(await unlink(store, "alloc-early-wake")).toMatchObject({
+          status: "replacing",
+          generation: 2,
+        });
+
+        // A wake once the removal began, which the provisioner refuses.
+        await setAnchorStandby("resuming");
+        expect(await store.listProvisioningAttempts(attemptsOf)).toEqual([]);
+        const refused = {
+          generation: 2,
+          provisionerId: "ec2-spot",
+          code: "capacity_exhausted",
+          message: "No capacity left",
+          retryable: false,
+          cleanupRequired: false,
+        };
+        expect(
+          await store.recordProvisioningAttempt({
+            ...attemptsOf,
+            attempt: refused,
+          }),
+        ).toEqual([refused]);
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            deploymentCleanupConfirmed: true,
+            providerHoldReleased: true,
+            // A first deploy of the wake's new copy failed before.
+            firstDeployFailedAt: new Date("2026-12-01T00:00:00.000Z"),
+            reconciliationLeaseId: "lease-wake",
+            reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+          })
+          .where(eq(sidecarAllocation.id, "alloc-early-wake"));
+        expect(
+          await store.beginUnrecoverableRelease({
+            allocationId: "alloc-early-wake",
+            expectedStatus: "replacing",
+            expectedGeneration: 2,
+            expectedLeaseId: "lease-wake",
+            failureCode: "capacity_exhausted",
+            failureMessage: "No capacity left",
+          }),
+        ).toMatchObject({ status: "replacing", generation: 2 });
+        expect(
+          (await store.findById("alloc-early-wake"))?.firstDeployFailedAt,
+        ).toBeUndefined();
+        expect((await anchorRun()).standbyState).toBe("paused");
+
+        // Another wake starts without that refusal.
+        await setAnchorStandby("resuming");
+        expect(await store.listProvisioningAttempts(attemptsOf)).toEqual([]);
+      });
+
+      test("an unlinked deployment is released with nothing to clean up", async () => {
+        const store = await unlinkedDeployment("alloc-ended");
+
+        const releasing = await store.beginRelease({
+          allocationId: "alloc-ended",
+          expectedStatus: "unlinked",
+          expectedGeneration: 2,
+        });
+        expect(releasing).toMatchObject({
+          status: "releasing",
+          generation: 3,
+          deploymentCleanupConfirmed: true,
+          providerHoldReleased: true,
+        });
+        expect(
+          await store.markReleased({
+            allocationId: "alloc-ended",
+            generation: 3,
+          }),
+        ).toMatchObject({ status: "released" });
+      });
+    });
+
     test("a proven rejection survives disconnect and a new reconciliation claim", async () => {
       const { store, allocation, initialization } =
         await createClaimedAllocation("alloc-rejected-disconnected");
@@ -6703,8 +7335,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
           ...failure,
           expectedLeaseId: "lease-stale",
         }),
-      ).toBe(false);
-      expect(await store.failStoppedDeployment(failure)).toBe(true);
+      ).toBeNull();
+      expect(await store.failStoppedDeployment(failure)).toMatchObject({
+        status: "allocated",
+        generation: 1,
+      });
 
       // It rests on its connection like a ready allocation and keeps the
       // reason it failed.
@@ -6750,7 +7385,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           failureCode: SIDECAR_DEPLOYMENT_STOPPED_FAILURE_CODE,
           failureMessage: "The child ended itself",
         }),
-      ).toBe(true);
+      ).toMatchObject({ status: "allocated" });
       // The sidecar reconnects during the failed retention, which wakes a
       // pass that finds the anchor terminal and settles as ready.
       await stopped.store.wakeReconciliation(

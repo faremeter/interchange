@@ -1035,6 +1035,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           address: `${id}@test.interchange`,
           status,
           credentialRefs: { credentialIds: [credentialId], bindings: [] },
+          publicKey: `key-${id}`,
         });
       }
       return credentialId;

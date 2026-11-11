@@ -91,11 +91,11 @@ export const sidecarAllocation = pgTable(
     index("sidecar_allocation_dispatchable_anchor_idx")
       .on(t.anchorRunId)
       .where(
-        sql`${t.status} in ('pending', 'provisioning', 'allocated', 'replacing')`,
+        sql`${t.status} in ('pending', 'provisioning', 'allocated', 'replacing', 'unlinked')`,
       ),
     check(
       "sidecar_allocation_status_check",
-      sql`${t.status} in ('pending', 'provisioning', 'allocated', 'replacing', 'releasing', 'destroy_failed', 'released', 'failed')`,
+      sql`${t.status} in ('pending', 'provisioning', 'allocated', 'replacing', 'unlinked', 'releasing', 'destroy_failed', 'released', 'failed')`,
     ),
     check("sidecar_allocation_generation_check", sql`${t.generation} >= 0`),
     check(
