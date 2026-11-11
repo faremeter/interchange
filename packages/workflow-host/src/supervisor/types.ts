@@ -388,12 +388,12 @@ export interface WorkflowSupervisorBindings {
   /**
    * Test seam, unset in production. Called each time a shutdown waits for
    * work it owns before it resolves: `cancellation` for a drain deadline's
-   * cancellation, `attempt` for a standby attempt it called off, `replay` for
-   * a respawn's replay of `processing/`, `writes` for repository writes
-   * started off the control pump.
+   * cancellation, `attempt` for a standby attempt it called off, `pause` for
+   * a pause being recorded, `replay` for a respawn's replay of `processing/`,
+   * `writes` for repository writes started off the control pump.
    */
   onShutdownWait?: (
-    waiting: "cancellation" | "attempt" | "replay" | "writes",
+    waiting: "cancellation" | "attempt" | "pause" | "replay" | "writes",
   ) => void;
   /**
    * Test seam, unset in production. Called each time a respawn, before it
