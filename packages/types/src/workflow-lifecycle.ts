@@ -110,6 +110,16 @@ export const workflowStandbyStates = [
 ] as const;
 export type WorkflowStandbyState = (typeof workflowStandbyStates)[number];
 
+// Input for a deployment in one of these states waits on the Hub: nothing but
+// a wake request may run a paused child, and a wake may move it to a sidecar
+// that never saw input sent to the old one. A pause still being carried out
+// gets its input, since its child stops only once every run is quiet, and so
+// does a wake running a paused child again on its copy.
+export const workflowInputHoldStates = [
+  "paused",
+  "resuming",
+] as const satisfies readonly WorkflowStandbyState[];
+
 export const WorkflowLifecycleResponse = type({
   runId: "string",
   status: "'deployed' | 'running' | 'completed' | 'failed' | 'cancelled'",

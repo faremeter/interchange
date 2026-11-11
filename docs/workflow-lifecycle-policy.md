@@ -487,6 +487,11 @@ approval, a signal or a timer. Mail whose delivery failed and that the sidecar
 has not yet retried or rejected, or work the child begins before the pause
 takes hold, puts the pause off: the child runs for it, the deployment stays
 `pausing`, and the Hub asks again.
+While a deployment is `paused` or `resuming`, the Hub keeps its mail, signals
+and approval decisions in their dispatch rows instead of sending them to a
+child that must not run. A deployment that is `pausing` still gets its input,
+since its child stops only once every run is quiet, and a run waiting on input
+would otherwise hold the pause off for good.
 
 A pause keeps the deployment's copy on its sidecar unless the request sets
 `releaseCapacity`, which a later pause can also set for a deployment already
@@ -501,7 +506,7 @@ run and address, and an unlinked deployment still takes mail, signals and
 approval decisions, which wait on the Hub. A provider that wants to keep a
 paused deployment's files decides that in its `destroy`; the Hub does not
 carry files over. A cleanup that stops leaves the allocation `destroy_failed`
-and the deployment paused: a wake is refused until an
+and the deployment paused, its input held: a wake is refused until an
 operator confirms the copy is gone through `POST .../capacity/recover`, which
 leaves the allocation `unlinked`. After a cleanup disconnect timeout, a
 sidecar that reconnects resumes the unlink instead. A cancellation or expiry
@@ -512,29 +517,34 @@ deployment whose cleanup stops.
 
 `POST .../wake` of a paused deployment that kept its copy runs the child again
 on it, through `waking` as for standby, and cancels a release that has not
-begun. A timer that came due during the pause fires then. A wake of one whose
-copy is removed, or being removed, records `resuming`. Once the copy is
-removed, the Hub places the deployment as a replacement whose cleanup is done:
-the provisioner chooser is asked with `purpose: "resume"`, whichever
-provisioner held the last copy, `ensure` places the deployment on the same
-sidecar or another, and the run is restored there from the Hub's history, so
-files kept only on the old sidecar are not carried over. A failed `ensure` is
-handled as one of a deployment that never initialized: the chooser is asked
-again with the failures of this wake, within the same budget of ensures.
-`resuming` ends once the new copy has deployed, and a timer that came due
+begun. A timer that came due during the pause fires then. Its held input goes
+to the sidecar as soon as the wake is recorded, before the sidecar has run the
+child: mail waits in the deployment's inbox until it does, and a signal or
+approval decision the child still refuses is sent again after a backoff. A
+pause asked before the wake reaches the sidecar leaves that mail in the inbox
+for the next wake. A wake of one whose copy is removed, or being
+removed, records `resuming`. Once the copy is removed, the Hub places the
+deployment as a replacement whose cleanup is done: the provisioner chooser is
+asked with `purpose: "resume"`, whichever provisioner held the last copy,
+`ensure` places the deployment on the same sidecar or another, and the run is
+restored there from the Hub's history, so files kept only on the old sidecar
+are not carried over. A failed `ensure` is handled as one of a deployment that
+never initialized: the chooser is asked again with the failures of this wake,
+within the same budget of ensures. `resuming` ends once the new copy has
+deployed, its held input is delivered from then on, and a timer that came due
 during the pause fires then. A wake that cannot be placed, because the chooser
 selects nothing, no provisioner matches, the budget is spent, or the new copy
 never connects or fails to deploy, leaves the deployment `paused` and unlinked with the reason
 in the lifecycle status's `standby.reason`, and a later wake tries again.
 
-The first trigger of a deployment paused before it ran commits the run's
-grants from the credential resolution of the copy that was paused, which the
-unlink keeps, as a first trigger just before the pause would have. A new copy
-records the resolution it was given, so credentials the deployer changes
-before the wake reach the new copy while the run keeps the grants it
-committed, as any run started before a pause or a replacement does. Only while
-the new copy is being deployed is a first trigger refused with
-`deployment_not_ready`.
+A deployment that has not run yet queues its first mail while it is paused
+too. The run's grants are committed from the credential resolution of the
+copy that was paused, which the unlink keeps, as a first trigger just before
+the pause would have. A new copy records the resolution it was given, so
+credentials the deployer changes before the wake reach the new copy while the
+run keeps the grants it committed, as any run started before a pause or a
+replacement does. Only while the new copy is being deployed is a first
+trigger refused with `deployment_not_ready`.
 
 Cancellation and expiry of an unlinked deployment release its allocation with
 no cleanup owed and stop its runs.
