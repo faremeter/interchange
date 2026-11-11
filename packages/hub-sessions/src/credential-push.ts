@@ -26,6 +26,7 @@ import {
   findRotatedCredentialIds,
   getDescendantTenants,
   reresolveCurrentMaterials,
+  runPrincipalHasActiveKey,
 } from "@intx/db";
 import type { DB } from "@intx/db";
 import type { CredentialCipher } from "@intx/types";
@@ -67,18 +68,27 @@ export async function pushCredentialRotation(
     return;
   }
   try {
-    // Only a deployment anchor carries `credentialRefs`, and it is cleared
-    // when the anchor's allocation generation advances. The refs hold few
-    // ids and no index covers them, so the credential filter runs here.
-    const runs = await db.query.workflowRun.findMany({
-      where: and(
-        inArray(workflowRun.tenantId, tenantIds),
-        inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
-        isNotNull(workflowRun.address),
-        isNotNull(workflowRun.credentialRefs),
-      ),
-      columns: { id: true, address: true, credentialRefs: true },
-    });
+    // Only a deployment anchor carries `credentialRefs`. A paused
+    // deployment keeps them after its copy is removed, and removing a copy
+    // retires the run key, so the key filter leaves out a deployment with no
+    // copy to push to. The refs hold few ids and no index covers them, so the
+    // credential filter runs here.
+    const runs = await db
+      .select({
+        id: workflowRun.id,
+        address: workflowRun.address,
+        credentialRefs: workflowRun.credentialRefs,
+      })
+      .from(workflowRun)
+      .where(
+        and(
+          inArray(workflowRun.tenantId, tenantIds),
+          inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
+          isNotNull(workflowRun.address),
+          isNotNull(workflowRun.credentialRefs),
+          runPrincipalHasActiveKey(workflowRun.tenantId, workflowRun.id),
+        ),
+      );
     const addresses = new Set<string>();
     for (const run of runs) {
       if (run.credentialRefs?.credentialIds.includes(credentialId) !== true) {

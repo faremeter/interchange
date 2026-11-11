@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
+  boolean,
   check,
   index,
   jsonb,
@@ -164,18 +165,29 @@ export const workflowRun = pgTable(
     // of standby: `entering` until its sidecar stops the child for a request,
     // `confirming` while an automatic `standbyAfter` standby is in flight or
     // awaiting confirmation, `standby` once the Hub holds the history the child
-    // left, `waking` until the child runs again. Null while the child runs and
-    // no standby is asked for, which includes an idle check.
+    // left, `waking` until the child runs again. A pause goes through
+    // `pausing` to `paused`, and the wake of one whose copy was removed is
+    // `resuming` until a new copy runs it. Null while the child runs and no
+    // standby is asked for, which includes an idle check.
     standbyState: text("standby_state").$type<StoredWorkflowStandbyState>(),
     standbyStateAt: timestamp("standby_state_at"),
-    // The earliest pending timer a child in standby is woken for.
+    // The earliest pending timer of a child in standby, which wakes it, or of
+    // a paused one, which fires it once a wake runs the child.
     standbyWakeAt: timestamp("standby_wake_at"),
     // Why the standby state last changed other than as requested: the
-    // sidecar refused a standby or wake request, something other than a wake
-    // request woke the child in standby, the sidecar reported the child
-    // running or in standby though none was asked for, the deployment is
-    // being cancelled, or it moved to replacement capacity.
+    // sidecar refused a standby, pause or wake request, a wake could not place
+    // a paused deployment, something other than a wake request woke the child
+    // in standby, the sidecar reported the child running or in standby though
+    // none was asked for, the deployment is being cancelled, or it moved to
+    // replacement capacity.
     standbyReason: text("standby_reason"),
+    // Whether a pause also removes the deployment's copy from its sidecar and
+    // releases its provider hold. Read only while `pausing` or `paused`: a
+    // pause request sets it and a wake clears it, while a refused or cancelled
+    // pause can leave it behind.
+    standbyReleaseCapacity: boolean("standby_release_capacity")
+      .notNull()
+      .default(false),
     capacityReleaseAt: timestamp("capacity_release_at"),
     // When unrecoverable capacity loss happened while accepted history could
     // still settle some runs. Set on the anchor instead of failing its live

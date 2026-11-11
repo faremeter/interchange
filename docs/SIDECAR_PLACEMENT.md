@@ -573,13 +573,28 @@ capacity, or both to implement another policy such as round-robin selection or
 priority with overflow. The chooser receives the matching provisioners and a
 context:
 
-| Field         | Meaning                                                            |
-| ------------- | ------------------------------------------------------------------ |
-| `purpose`     | `probe` or `deployment`                                            |
-| `tenantId`    | The deploying tenant                                               |
-| `anchorRunId` | The deployment's anchor run, also while its probe is being placed  |
-| `signal`      | Aborts when the Hub stops waiting for the choice                   |
-| `attempts`    | The ensures that failed for this probe or deployment, oldest first |
+| Field         | Meaning                                                                  |
+| ------------- | ------------------------------------------------------------------------ |
+| `purpose`     | `probe`, `deployment`, or `resume` for a paused deployment a wake places |
+| `tenantId`    | The deploying tenant                                                     |
+| `anchorRunId` | The deployment's anchor run, also while its probe is being placed        |
+| `signal`      | Aborts when the Hub stops waiting for the choice                         |
+| `attempts`    | The ensures that failed for this probe, deployment or wake, oldest first |
+
+### Choosing for a wake
+
+A paused deployment keeps its copy, and a wake runs it again there without
+asking the chooser, unless its pause released its capacity or the copy was
+lost. The Hub then removes the copy and releases its provider hold, leaving the
+allocation `unlinked` (see
+[workflow lifecycle](workflow-lifecycle-policy.md)). A wake places it again
+through the chooser with `purpose: "resume"`, whichever provisioner held its
+last copy, as a first deployment is placed: the chooser starts with no
+attempts, is asked again after each failed `ensure` of this wake, and may
+return the same provisioner or another. Each wake gets the full budget of
+ensures. Returning `null`, a chooser error, a policy that no provisioner
+matches, or a spent budget leaves the deployment paused and unlinked instead
+of failing it.
 
 ### Choosing again after a failed ensure
 
@@ -633,14 +648,15 @@ matches, the deployment fails with the last failure's code.
 
 Limits:
 
-- A probe and a deployment each get at most 10 ensures. After the tenth the Hub
-  no longer asks the chooser.
+- A probe, a deployment and each wake of a paused deployment get at most 10
+  ensures. After the tenth the Hub no longer asks the chooser.
 - A probe is retried inside the deploy request, without backoff. Each attempt is
   its own probe; the periodic probe cleanup destroys a failed one, so a
   provisioner slow to destroy does not delay the next attempt.
-- A deployment is moved only until it first finishes initializing. After that
-  it keeps its provisioner: a retryable failure retries it and a non-retryable
-  one fails the deployment.
+- A deployment is moved only until it first finishes initializing, and again
+  while a wake places it (see [Choosing for a wake](#choosing-for-a-wake)).
+  Once its copy has initialized it keeps its provisioner: a retryable failure
+  retries it and a non-retryable one fails the deployment.
 - A deployment's failed attempts are stored, so the chooser sees them after a
   Hub restart. State a chooser keeps itself, such as a round-robin counter,
   belongs to one Hub process. The Hub asks again for a choice it could not act
@@ -649,8 +665,9 @@ Limits:
   attempts.
 - A deployment chooser that throws, exceeds the operation timeout, or returns a
   provisioner outside the matching set fails the deployment with
-  `sidecar_provisioner_choice_failed`. In the deploy request the same error
-  fails the request.
+  `sidecar_provisioner_choice_failed`, except for a wake, which leaves the
+  deployment paused (see [Choosing for a wake](#choosing-for-a-wake)). In the
+  deploy request the same error fails the request.
 - An accepted `ensure` whose sidecar never connects, unavailable sidecar
   inventory, and a probe sidecar with no room for its deployment still fail
   without asking the chooser.
@@ -660,4 +677,7 @@ Limits:
   and another provisioner matches. The deployment waits out the five-minute
   provider-availability grace under
   [Release and replacement cleanup](#release-and-replacement-cleanup) and fails
-  with `provisioner_unavailable`.
+  with `provisioner_unavailable`. A paused deployment's unlink and a wake no
+  longer need it once the copy's provider hold is released: its sidecar
+  confirms the removal, and the deployment is left unlinked or placed by the
+  chooser.

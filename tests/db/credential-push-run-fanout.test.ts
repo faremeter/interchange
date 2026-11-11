@@ -546,6 +546,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           address: `${id}@tnt.test`,
           status,
           credentialRefs: { credentialIds, bindings: [] },
+          publicKey: `key-${id}`,
         });
       }
 
@@ -579,6 +580,32 @@ describe.skipIf(!harnessDbEnvAvailable())(
             })),
           ).toEqual([{ id: "cred_a", secret: "sk-rotated", version: 2 }]);
         }
+      });
+
+      test("skips a paused deployment whose copy was removed", async () => {
+        await rotateCredA();
+        // The unlink retired the run key and kept the paused copy's refs.
+        await seedWorkflowRun(h.db, {
+          id: "dep_paused",
+          tenantId: "tnt_root",
+          definitionId: "wfd_1",
+          anchorRunId: "dep_paused",
+          address: "dep_paused@tnt.test",
+          status: "running",
+          credentialRefs: { credentialIds: ["cred_a"], bindings: [] },
+        });
+        await seedDeployment("dep_root", "tnt_root", "running", ["cred_a"]);
+
+        const frames: Reconciled[] = [];
+        await pushCredentialRotation(
+          h.db,
+          reconcilingRouter(frames),
+          "tnt_root",
+          "cred_a",
+          createNoopCredentialCipher(),
+        );
+
+        expect(frames.map((f) => f.address)).toEqual(["dep_root@tnt.test"]);
       });
 
       test("sends nothing to a deployment once the credential is revoked", async () => {

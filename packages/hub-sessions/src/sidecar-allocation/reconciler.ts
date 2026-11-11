@@ -63,6 +63,7 @@ type AllocationStore = Pick<
   | "claimNextReconcilable"
   | "extendReconciliationLease"
   | "failWithoutInfrastructure"
+  | "getAnchorStandbyState"
   | "listActive"
   | "listForConnectionRepair"
   | "listProvisioningAttempts"
@@ -84,6 +85,7 @@ type AllocationStore = Pick<
   | "scheduleReconnectAfterHubStart"
   | "scheduleReconnectIfUnscheduled"
   | "scheduleRetry"
+  | "unlinkPausedDeployment"
   | "wakeReconciliation"
 >;
 
@@ -461,7 +463,8 @@ export function createSidecarAllocationReconciler({
     if (
       status === "failed" ||
       status === "released" ||
-      status === "destroy_failed"
+      status === "destroy_failed" ||
+      status === "unlinked"
     )
       throw new Error(
         `Cannot wait for a provisioner while allocation ${allocation.id} is ${status}`,
@@ -633,15 +636,21 @@ export function createSidecarAllocationReconciler({
     });
   }
 
-  // `failure` is the last of `attempts`. A chooser that selects nothing
-  // fails the deployment for that reason.
+  // `failure` is the last of `attempts`, absent for a wake's first choice. A
+  // chooser that selects nothing fails the deployment for that reason, or
+  // leaves a woken one paused.
   async function chooseNextProvisioner(
     allocation: SidecarAllocation,
     leaseId: string,
     attempts: readonly SidecarProvisioningAttempt[],
-    failure: EnsureFailure,
+    failure?: EnsureFailure,
   ): Promise<ProvisionerChoice> {
     const policy = await resolvePlacementPolicy(allocation);
+    const purpose =
+      (await allocationStore.getAnchorStandbyState(allocation.anchorRunId)) ===
+      "resuming"
+        ? "resume"
+        : "deployment";
     let selection: SidecarProvisionerSelection;
     try {
       selection = await withReconciliationLease(
@@ -650,7 +659,7 @@ export function createSidecarAllocationReconciler({
         "Sidecar provisioner choice",
         ({ signal }) =>
           plugins.selectProvisioner(policy, {
-            purpose: "deployment",
+            purpose,
             tenantId: allocation.tenantId,
             anchorRunId: allocation.anchorRunId,
             signal,
@@ -668,14 +677,19 @@ export function createSidecarAllocationReconciler({
     } catch (error) {
       if (error instanceof ReconciliationLeaseLostError) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      logger.error`Could not choose a provisioner for allocation ${allocation.id} after ${failure.code}: ${message}`;
+      logger.error`Could not choose a provisioner for allocation ${allocation.id}${failure === undefined ? "" : ` after ${failure.code}`}: ${message}`;
       return { code: PROVISIONER_CHOICE_FAILED, message };
     }
     if (selection.ok) return { provisioner: selection.provisioner };
-    return selection.reason === "no_match"
+    if (selection.reason === "no_match")
+      return {
+        code: "provisioner_no_match",
+        message: formatProvisionerMismatches(selection.mismatches),
+      };
+    return failure === undefined
       ? {
-          code: "provisioner_no_match",
-          message: formatProvisionerMismatches(selection.mismatches),
+          code: "provisioner_declined",
+          message: "The sidecar provisioner chooser selected no provisioner",
         }
       : { code: failure.code, message: failure.message };
   }
@@ -697,24 +711,53 @@ export function createSidecarAllocationReconciler({
       : { attempts, failure };
   }
 
-  // A replacement the chooser has a say in follows a failed ensure of a
-  // deployment that never initialized: `beginReplacement` advanced the
-  // generation by one from the ensure that failed. Any other replacement
-  // keeps its provisioner.
+  // A paused deployment is left unlinked and a woken one is placed by the
+  // chooser, so neither needs the provisioner that held its copy once that
+  // copy's hold is released. Any other replacement needs it until its next
+  // sidecar is bound.
+  async function placedWithoutCurrentProvisioner(
+    allocation: SidecarAllocation,
+  ): Promise<boolean> {
+    const standby = await allocationStore.getAnchorStandbyState(
+      allocation.anchorRunId,
+    );
+    return standby === "paused" || standby === "resuming";
+  }
+
+  // A replacement the chooser has a say in places a deployment woken from a
+  // pause, or follows a failed ensure of a deployment that never
+  // initialized: `beginReplacement` advanced the generation by one from the
+  // ensure that failed. Any other replacement keeps its provisioner, which
+  // removed the copy it replaces.
   async function chooseReplacementProvisioner(
     allocation: SidecarAllocation,
     leaseId: string,
-    current: SidecarProvisioner,
+    current: SidecarProvisioner | undefined,
   ): Promise<ProvisionerChoice> {
     const failed = await failedEnsuresAt(allocation, allocation.generation - 1);
-    return failed === null
-      ? { provisioner: current }
-      : chooseNextProvisioner(
-          allocation,
-          leaseId,
-          failed.attempts,
-          failed.failure,
-        );
+    if (failed !== null)
+      return chooseNextProvisioner(
+        allocation,
+        leaseId,
+        failed.attempts,
+        failed.failure,
+      );
+    if (
+      (await allocationStore.getAnchorStandbyState(allocation.anchorRunId)) ===
+      "resuming"
+    ) {
+      const attempts = await allocationStore.listProvisioningAttempts({
+        allocationId: allocation.id,
+        tenantId: allocation.tenantId,
+        anchorRunId: allocation.anchorRunId,
+      });
+      return chooseNextProvisioner(allocation, leaseId, attempts ?? []);
+    }
+    if (current !== undefined) return { provisioner: current };
+    const selected = provisionerFor(allocation);
+    return "error" in selected
+      ? { code: "provisioner_unavailable", message: selected.error }
+      : selected;
   }
 
   // The ensure may have started capacity, so cleanup comes before the next
@@ -911,8 +954,16 @@ export function createSidecarAllocationReconciler({
       // fails it for the reason it gave, unless a Hub restart has since
       // dropped that report. A stopped copy is not replaced.
       const stopped = router.reportedDeploymentFailure(target);
+      // A wake whose new copy never connected ends without asking the chooser
+      // again, so the deployment stays paused, though its runs are parked.
       let replaceParked = false;
-      if (stopped === undefined && classifyParkedRun !== undefined) {
+      if (
+        stopped === undefined &&
+        classifyParkedRun !== undefined &&
+        (await allocationStore.getAnchorStandbyState(
+          allocation.anchorRunId,
+        )) !== "resuming"
+      ) {
         let classification: {
           verdict: "parked" | "not-parked" | "unknown";
           reason: string;
@@ -998,17 +1049,20 @@ export function createSidecarAllocationReconciler({
         }
         if (error instanceof SidecarDeploymentStoppedError) {
           // The capacity stays: the stopped copy's files are kept for
-          // inspection until the retention for failed runs releases them.
-          await finishReconciliation(allocation.id, () =>
-            allocationStore.failStoppedDeployment({
+          // inspection until the retention for failed runs releases them. A
+          // paused deployment's copy is removed instead, at its next
+          // generation.
+          await finishReconciliation(allocation.id, async () => {
+            const stopped = await allocationStore.failStoppedDeployment({
               allocationId: allocation.id,
               expectedGeneration: allocation.generation,
               expectedLeaseId: leaseId,
               failureCode: SIDECAR_DEPLOYMENT_STOPPED_FAILURE_CODE,
               failureMessage: error.message,
               now: now(),
-            }),
-          );
+            });
+            if (stopped?.status === "replacing") fence(stopped);
+          });
           return;
         }
         if (error instanceof SessionLaunchError && error.leakedAgent) {
@@ -1371,12 +1425,16 @@ export function createSidecarAllocationReconciler({
     }
   }
 
+  // A replacement's `current` is the provisioner that removed the copy it
+  // replaces, absent when there was none to remove.
   async function bindAndEnsure(
     allocation: SidecarAllocation,
     leaseId: string,
-    current: SidecarProvisioner,
-    replacement: boolean,
+    placement:
+      | { readonly replacement: false; readonly current: SidecarProvisioner }
+      | { readonly replacement: true; readonly current?: SidecarProvisioner },
   ): Promise<void> {
+    const { replacement } = placement;
     if (
       !(await allocationStore.hasRunnableAnchor(allocation.anchorRunId, now()))
     ) {
@@ -1390,9 +1448,13 @@ export function createSidecarAllocationReconciler({
       if (releasing !== null) fence(releasing);
       return;
     }
-    const choice: ProvisionerChoice = replacement
-      ? await chooseReplacementProvisioner(allocation, leaseId, current)
-      : { provisioner: current };
+    const choice: ProvisionerChoice = placement.replacement
+      ? await chooseReplacementProvisioner(
+          allocation,
+          leaseId,
+          placement.current,
+        )
+      : { provisioner: placement.current };
     if (!("provisioner" in choice)) {
       await failWithoutInfrastructure(allocation, leaseId, "replacing", choice);
       return;
@@ -1932,7 +1994,7 @@ export function createSidecarAllocationReconciler({
             });
       if (failed !== null) {
         logger.error`Provisioning retry budget exhausted for allocation ${allocation.id} after ${String(allocation.ensureAttempts)} attempts. Last failure: ${lastFailure ?? "No failure reason recorded"}`;
-        if (failed.status === "failed")
+        if (failed.status === "failed" || failed.status === "unlinked")
           router.retireAllocation({
             allocationId: failed.id,
             generation: failed.generation,
@@ -1946,6 +2008,15 @@ export function createSidecarAllocationReconciler({
       allocation.sidecarId === undefined
     ) {
       await completeRelease(allocation, leaseId);
+      return;
+    }
+    // A wake places an unlinked deployment as a replacement with no copy left
+    // to remove, so the provisioner that held its last copy has no say.
+    if (
+      allocation.status === "replacing" &&
+      allocation.sidecarId === undefined
+    ) {
+      await finishReplacementCleanup(allocation, leaseId);
       return;
     }
     const cleanup: CleanupProgress = {
@@ -1970,6 +2041,16 @@ export function createSidecarAllocationReconciler({
     if ("error" in selected) {
       if (allocation.status === "releasing" && cleanup.providerHoldReleased) {
         await finishDeploymentCleanup(allocation, leaseId, cleanup);
+        return;
+      }
+      if (
+        allocation.status === "replacing" &&
+        cleanup.providerHoldReleased &&
+        (await placedWithoutCurrentProvisioner(allocation))
+      ) {
+        if (cleanup.confirmed)
+          await finishReplacementCleanup(allocation, leaseId);
+        else await finishDeploymentCleanup(allocation, leaseId, cleanup);
         return;
       }
       if (
@@ -2010,10 +2091,39 @@ export function createSidecarAllocationReconciler({
     if (!(await destroyCurrent(allocation, leaseId, provisioner, cleanup)))
       return;
     if (allocation.status === "replacing") {
-      await bindAndEnsure(allocation, leaseId, provisioner, true);
+      await finishReplacementCleanup(allocation, leaseId, provisioner);
       return;
     }
     await completeRelease(allocation, leaseId);
+  }
+
+  // With the copy removed and its provider hold released, a paused deployment
+  // is left unlinked until a wake places it again; any other is placed now.
+  async function finishReplacementCleanup(
+    allocation: SidecarAllocation,
+    leaseId: string,
+    current?: SidecarProvisioner,
+  ): Promise<void> {
+    const unlinked = await allocationStore.unlinkPausedDeployment({
+      allocationId: allocation.id,
+      generation: allocation.generation,
+      expectedLeaseId: leaseId,
+      now: now(),
+    });
+    if (unlinked === null) return;
+    if (unlinked === "unlinked") {
+      cleanupPreparationDeadlines.delete(allocation.id);
+      router.retireAllocation({
+        allocationId: allocation.id,
+        generation: allocation.generation,
+      });
+      logger.info`Allocation ${allocation.id} unlinked its paused deployment from its sidecar`;
+      return;
+    }
+    await bindAndEnsure(allocation, leaseId, {
+      replacement: true,
+      ...(current !== undefined ? { current } : {}),
+    });
   }
 
   async function reconcile(
@@ -2024,7 +2134,8 @@ export function createSidecarAllocationReconciler({
     if (
       allocation.status === "released" ||
       allocation.status === "failed" ||
-      allocation.status === "destroy_failed"
+      allocation.status === "destroy_failed" ||
+      allocation.status === "unlinked"
     ) {
       return;
     }
@@ -2081,7 +2192,10 @@ export function createSidecarAllocationReconciler({
           }
           return;
         }
-        await bindAndEnsure(allocation, leaseId, selected.provisioner, false);
+        await bindAndEnsure(allocation, leaseId, {
+          replacement: false,
+          current: selected.provisioner,
+        });
         return;
       }
       case "provisioning": {
