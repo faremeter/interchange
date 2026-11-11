@@ -558,9 +558,12 @@ export type SidecarAllocationRouter = {
    * run waits, however long that takes, or the connection closes; `timeoutMs`
    * bounds only the Hub's handling of that answer. `onAnswered` runs when the
    * Hub takes up the answer, in order with the other frames on its connection.
+   * With `mode` `pause`, only a wake, a standby request that ends the pause,
+   * or a cancellation runs the child again.
    */
   putAllocationInStandby(
     target: AllocatedSidecarTarget,
+    mode: "standby" | "pause",
     timeoutMs: number,
     onAnswered?: () => void,
   ): Promise<{ readonly wakeAt?: string }>;
@@ -5670,7 +5673,8 @@ export function createSidecarRouter(
       }
       const isStandby =
         entry.meta.action === "standby" ||
-        entry.meta.action === "standby-if-idle";
+        entry.meta.action === "standby-if-idle" ||
+        entry.meta.action === "pause";
       if (
         entry.meta.action === "stop" ||
         entry.meta.action === "retain" ||
@@ -5876,12 +5880,13 @@ export function createSidecarRouter(
 
   async function putAllocationInStandby(
     target: AllocatedSidecarTarget,
+    mode: "standby" | "pause",
     timeoutMs: number,
     onAnswered?: () => void,
   ): Promise<{ readonly wakeAt?: string }> {
     const result = await sendStandbyControl(
       target,
-      { action: "standby" },
+      { action: mode },
       timeoutMs,
       {
         untilAnswered: true,
@@ -5939,7 +5944,7 @@ export function createSidecarRouter(
   async function sendStandbyControl(
     target: AllocatedSidecarTarget,
     control:
-      | { action: "standby" }
+      | { action: "standby" | "pause" }
       | { action: "standby-if-idle" | "idle-check"; minQuietMs: number }
       | { action: "wake" },
     timeoutMs: number,
@@ -5995,7 +6000,9 @@ export function createSidecarRouter(
                 reason:
                   control.action === "wake"
                     ? "Wake the deployment's workflow child"
-                    : "Put the deployment's workflow child in standby",
+                    : control.action === "pause"
+                      ? "Pause the deployment's workflow child"
+                      : "Put the deployment's workflow child in standby",
               };
         answer = sendWorkflowControlOnConnection(
           connection,
