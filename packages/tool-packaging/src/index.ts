@@ -10,7 +10,8 @@
 //
 // Two surface areas:
 //
-//   - Hub-side (deploy assembly):
+//   - Hub-side (deploy assembly), also at `@intx/tool-packaging/resolve` so
+//     the Hub does not load the materializers that write to a local disk:
 //       createClosureResolver({ source })
 //         → resolveClosure(pins) → ToolPackageManifest
 //
@@ -29,22 +30,7 @@
 //       — lays out a probe frame's frozen closure without importing
 //       author code. Asset delivery is the caller-supplied callback.
 
-export {
-  type ClosureResolver,
-  type ClosureResolverConfig,
-  type MaterializedRef,
-  type Packument,
-  type PackumentFetcher,
-  type PackumentVersion,
-  type PeerDependencyViolation,
-  type RegistryConfig,
-  type RegistrySource,
-  AssetRegistrySource,
-  HttpRegistrySource,
-  ManifestInvalidError,
-  createClosureResolver,
-  parsePin,
-} from "./resolver";
+export * from "./resolve";
 
 export {
   type TarballCache,
@@ -71,11 +57,6 @@ export {
   type ClosureMaterializationErrorCategory,
   ClosureMaterializationError,
 } from "./materialization-internal";
-
-export {
-  type ExtractPackageJSONOutcome,
-  extractTarballPackageJSON,
-} from "./package-json-extract";
 
 export { hostPlatform, parseToolRegistries } from "./materialization-config";
 
