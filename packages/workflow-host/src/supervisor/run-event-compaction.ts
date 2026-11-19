@@ -59,10 +59,9 @@ export type CompactRunEventsOpts = {
 export async function compactRunEvents(
   opts: CompactRunEventsOpts,
 ): Promise<{ compacted: boolean }> {
-  const fs = await import("node:fs/promises");
-  const path = await import("node:path");
+  const reads = opts.substrate.directoryReads;
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const eventsDir = path.join(
+  const eventsDir = reads.path.join(
     dir,
     WORKFLOW_RUN_RUNS_PREFIX,
     opts.runId,
@@ -75,7 +74,7 @@ export async function compactRunEvents(
   // consistent if another writer raced in between.
   let filenames: string[];
   try {
-    filenames = await fs.readdir(eventsDir);
+    filenames = await reads.readdir(eventsDir);
   } catch (cause) {
     if (isErrnoNotFound(cause)) return { compacted: false };
     throw cause;
@@ -87,9 +86,8 @@ export async function compactRunEvents(
     seqs.push(seq);
   }
   if (seqs.length === 0) return { compacted: false };
-  const lastRaw = await fs.readFile(
-    path.join(eventsDir, eventFileName(Math.max(...seqs))),
-    "utf8",
+  const lastRaw = await reads.readTextFile(
+    reads.path.join(eventsDir, eventFileName(Math.max(...seqs))),
   );
   let parsed: unknown;
   try {

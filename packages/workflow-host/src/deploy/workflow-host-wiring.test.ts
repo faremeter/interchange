@@ -23,7 +23,11 @@ import {
   workflowRunRepoIdForAddress,
 } from "@intx/types/workflow-run-id";
 import { createInMemoryTransport } from "@intx/mail-memory";
-import { syncRemovedPathDurable } from "@intx/storage-isogit/node";
+import {
+  syncRemovedPathDurable,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import type { RepoId, RepoStore } from "@intx/hub-sessions";
 import {
   ControlPayload,
@@ -126,6 +130,7 @@ function deployHostBindings() {
 
 function createMinimalStubRepoStore(): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(_repoId: RepoId): string {
       return "/tmp/unused";
     },
@@ -146,7 +151,7 @@ function createMinimalStubRepoStore(): RepoStore {
       return { commitSha: "stub-sha", newlyTerminalRuns: [] };
     },
   };
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the wiring test exercises only getRepoDir and the substrate writes
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the wiring test exercises only getRepoDir, directoryReads and the substrate writes
   return new Proxy(stub as RepoStore, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -263,11 +268,12 @@ describe("createSidecarWorkflowSupervisor", () => {
     );
 
     const readStub: Partial<RepoStore> = {
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir(repoId: RepoId): string {
         return path.join(tempBase, repoId.kind, repoId.id);
       },
     };
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; onRunStart reads only via getRepoDir working-tree reads
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; onRunStart reads only through getRepoDir and directoryReads
     const repoStore = new Proxy(readStub as RepoStore, {
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver);
@@ -461,6 +467,7 @@ function createSpawnTestRepoStore(
           },
         }
       : {}),
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(tempBase, repoId.kind, repoId.id);
     },
@@ -490,7 +497,7 @@ function createSpawnTestRepoStore(
       return { commitSha: "stub-sha", newlyTerminalRuns: [] };
     },
   };
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; only getRepoDir, the substrate writes and writeTree are exercised
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; only getRepoDir, directoryReads, the substrate writes and writeTree are exercised
   return new Proxy(stub as RepoStore, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -6969,11 +6976,12 @@ describe("assembleRunCredentialsSnapshot", () => {
   // the sink's working-tree read looks.
   function createReadStubRepoStore(tempBase: string): RepoStore {
     const stub: Partial<RepoStore> = {
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir(repoId: RepoId): string {
         return path.join(tempBase, repoId.kind, repoId.id);
       },
     };
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the sink reads only via getRepoDir working-tree reads
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the sink reads only through getRepoDir and directoryReads
     return new Proxy(stub as RepoStore, {
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver);

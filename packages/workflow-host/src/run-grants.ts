@@ -1,5 +1,5 @@
 // Per-run grants read primitives shared by the two sidecar modules that
-// resolve a run's authorization from disk: the supervisor wiring
+// resolve a run's authorization: the supervisor wiring
 // (`workflow-host-wiring.ts`), which reads a run's grants at the
 // `onRunStart` barrier, and the in-process child runtime
 // (`substrate-factory.ts`), which reads the PARENT run's grants
@@ -7,13 +7,10 @@
 // `runs/<runId>/grants.json` file in a deployment's `workflow-run` repo,
 // so the read lives in one place.
 //
-// The module's dependency surface is deliberately narrow -- node fs/path,
-// arktype, and the substrate `RepoStore` type -- so importing it into the
+// The module's dependency surface is deliberately narrow -- arktype and
+// the substrate `RepoStore` type -- so importing it into the
 // child subprocess module does not drag the supervisor wiring
 // (`workflow-host-wiring.ts`) into the child binary.
-
-import { readFile } from "node:fs/promises";
-import { join as pathJoin } from "node:path";
 
 import { type } from "arktype";
 
@@ -35,8 +32,9 @@ export const RunGrantsFile = type({
 
 /**
  * Read a single run's grants from `runs/<runId>/grants.json` inside the
- * deployment's `workflow-run` repo. The read is a working-tree read via
- * `getRepoDir`, so it observes the tip the grants handler wrote.
+ * deployment's `workflow-run` repo. The read goes through the store's
+ * `directoryReads` at `getRepoDir`, a working-tree read, so it observes
+ * the tip the grants handler wrote.
  *
  * Returns the run's grants when the file exists. Returns `undefined`
  * -- distinct from an empty grants array -- when the file is ABSENT
@@ -55,10 +53,11 @@ export async function readRunGrants(args: {
     kind: "workflow-run",
     id: args.anchorRunId,
   });
-  const filePath = pathJoin(dir, workflowRunGrantsPath(args.runId));
+  const reads = args.repoStore.directoryReads;
+  const filePath = reads.path.join(dir, workflowRunGrantsPath(args.runId));
   let raw: string;
   try {
-    raw = await readFile(filePath, "utf8");
+    raw = await reads.readTextFile(filePath);
   } catch (cause) {
     if (isErrnoNotFound(cause)) return undefined;
     throw cause;

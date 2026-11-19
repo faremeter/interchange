@@ -45,6 +45,8 @@ import { type } from "arktype";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
 import { WorkflowRunRecord } from "./workflow-run-record";
 import {
@@ -91,6 +93,7 @@ function deployHostBindings() {
 
 function createSpawnTestRepoStore(tempBase: string): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(tempBase, repoId.kind, repoId.id);
     },

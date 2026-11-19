@@ -82,6 +82,8 @@ import {
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 const DEFAULT_SIZES = [1, 5, 10, 20];
 
@@ -201,6 +203,7 @@ function makeReadyDrivingSpawner(pidBase: number) {
 
 function createSpawnTestRepoStore(tempBase: string): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(tempBase, repoId.kind, repoId.id);
     },

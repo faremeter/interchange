@@ -35,6 +35,8 @@ import {
   assembleSignedContent,
   type MessageHeaders,
 } from "@intx/mime";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import {
@@ -97,7 +99,6 @@ import {
   type ControlChannelSender,
   type ControlPayload,
 } from "../ipc/index";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -191,6 +192,7 @@ async function readPrefixEntries(
 
 function createStubRepoStore(baseDir: string): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
     },
