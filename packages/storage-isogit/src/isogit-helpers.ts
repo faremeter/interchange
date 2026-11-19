@@ -1,12 +1,12 @@
 import git from "isomorphic-git";
 import { type } from "arktype";
-import type { StorageRuntime } from "./runtime";
+import type { NormalizedStorageRuntime } from "./runtime";
 
 const CommitObject = type({ tree: "string" });
 const TreeEntry = type({ oid: "string", type: "string" });
 
 export async function readCommitObject(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   oid: string,
 ) {
@@ -20,7 +20,7 @@ export async function readCommitObject(
 }
 
 export async function readTreeEntries(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   oid: string,
 ) {

@@ -11,7 +11,7 @@ import {
   pathExists,
   syncPath,
   syncTree,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 import { forgetRefsSynced } from "./sync-record";
 
@@ -90,7 +90,7 @@ export const REF_WRITE_PREFIX = "ref-write-";
  * place unsynced.
  */
 export async function writeRefDurably(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   ref: string,
   oid: string,
@@ -160,7 +160,7 @@ export async function writeRefDurably(
  * repository that a store which did not sync may have written.
  */
 export async function syncRepositoryDurably(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<void> {
   await syncTree(runtime, runtime.path.join(dir, ".git"));
@@ -169,7 +169,7 @@ export async function syncRepositoryDurably(
 
 /** Restore selected index entries to the currently visible HEAD. */
 export async function restoreIndexAfterFailedCommit(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   filepaths: readonly string[],
 ): Promise<void> {
@@ -191,7 +191,10 @@ export async function restoreIndexAfterFailedCommit(
   }
 }
 
-async function readIfPresent(runtime: StorageRuntime, filepath: string) {
+async function readIfPresent(
+  runtime: NormalizedStorageRuntime,
+  filepath: string,
+) {
   try {
     return await runtime.fs.readFile(filepath);
   } catch (cause) {
@@ -203,7 +206,7 @@ async function readIfPresent(runtime: StorageRuntime, filepath: string) {
 // isomorphic-git reports a ref file that is empty or holds no oid, such as
 // one truncated by a full disk, as missing, so confirm an unborn branch with
 // reads of the ref files before trusting it.
-async function resolveHead(runtime: StorageRuntime, dir: string) {
+async function resolveHead(runtime: NormalizedStorageRuntime, dir: string) {
   try {
     return await git.resolveRef({ fs: runtime.fs.git, dir, ref: "HEAD" });
   } catch (cause) {
@@ -240,7 +243,7 @@ async function resolveHead(runtime: StorageRuntime, dir: string) {
 // index that already matches: on a full disk, the likeliest reason a
 // checkpoint fails, rewriting it could truncate it.
 async function writeIndex(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   indexPath: string,
   contents: Uint8Array,
 ): Promise<void> {
@@ -265,7 +268,7 @@ async function writeIndex(
  * UncertainRefPublicationError is taken to mean the ref was never written.
  */
 export async function createIndexRollback(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   paths: readonly string[],
 ): Promise<(failure: unknown) => Promise<void>> {
@@ -451,7 +454,7 @@ export async function createIndexRollback(
  * The first flush publishes the object namespace; only then is the ref moved.
  */
 export async function commitDurably(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   args: DurableCommitArgs,
 ): Promise<string> {

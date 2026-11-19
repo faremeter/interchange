@@ -10,11 +10,11 @@ import {
 } from "@intx/crypto";
 import { initRepo } from "./node";
 import { initRepo as initRepoOn, makeDurableRoot } from "./init";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import {
   normalizeRuntime,
   promiseFsMethods,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 import { SYNC_RECORDS_MAX } from "./sync-record";
 import { recordingRuntime, treeOf } from "./sync.test-helpers";
@@ -232,7 +232,7 @@ describe("initRepo durability", () => {
 
   test("a call after a failed flush flushes the repository it finds", async () => {
     const root = await tempDir();
-    const node = createNodeIsogitRuntime();
+    const node = createNodeStorageRuntime();
     const dir = path.join(root, "repo");
     // Counts only flushes after .git exists; the build flushes earlier too.
     let flushes = 0;
@@ -255,7 +255,7 @@ describe("initRepo durability", () => {
 
   test("on a runtime that only flushes, makes the mark and the build durable before each step that needs them", async () => {
     const root = await tempDir();
-    const node = createNodeIsogitRuntime();
+    const node = createNodeStorageRuntime();
     const building = path.join(root, ".git-init");
     await leaveCrashedBuild(building, ["HEAD"]);
     const steps: string[] = [];
@@ -420,7 +420,7 @@ describe("initRepo durability", () => {
 
   test("makes its mark durable before it writes any Git file", async () => {
     const root = await tempDir();
-    const node = createNodeIsogitRuntime();
+    const node = createNodeStorageRuntime();
     const building = path.join(root, ".git-init");
     const synced: { path: string; holds: string[] }[] = [];
     const runtime = normalizeRuntime({
@@ -446,7 +446,7 @@ describe("initRepo durability", () => {
     const root = await tempDir();
     const building = path.join(root, ".git-init");
     await leaveCrashedBuild(building, ["left"]);
-    const node = createNodeIsogitRuntime();
+    const node = createNodeStorageRuntime();
     const base = promiseFsMethods(node.fs);
     const failure = { unlink: true };
     const steps: string[] = [];
@@ -566,12 +566,12 @@ describe("initRepo durability", () => {
     const root = await tempDir();
     const synced: string[] = [];
     const base = normalizeRuntime({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       sync: async (p) => {
         synced.push(p);
       },
     });
-    const runtime: StorageRuntime = {
+    const runtime: NormalizedStorageRuntime = {
       ...base,
       fs: {
         ...base.fs,

@@ -1,7 +1,7 @@
 import { hasCode } from "@intx/types/has-code";
 import { hexDecode } from "@intx/types/hex";
 
-import { pathExists, type StorageRuntime } from "./runtime";
+import { pathExists, type NormalizedStorageRuntime } from "./runtime";
 
 // Version 2 pack index layout: magic, version, a 256-entry fanout of
 // cumulative object counts by first byte, the sorted object names, a CRC
@@ -109,7 +109,7 @@ function indexHolds({ bytes, view }: PackIndexNames, name: Uint8Array) {
  * away first.
  */
 export async function packedObjectLookup(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   packDir: string,
   entries: readonly string[],
 ): Promise<(oid: string) => string | undefined> {
@@ -135,7 +135,7 @@ export async function packedObjectLookup(
  * holding nothing.
  */
 export function createObjectPresence(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): (oid: string) => Promise<boolean> {
   const objectsDir = runtime.path.join(dir, ".git", "objects");

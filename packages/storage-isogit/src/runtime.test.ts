@@ -5,12 +5,12 @@ import path from "node:path";
 
 import git, { type CallbackFsClient, type FsClient } from "isomorphic-git";
 import { createIsogitStorage } from "./index";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import {
   normalizeRuntime,
   pathExists,
   syncPaths,
-  type IsogitRuntime,
+  type StorageRuntime,
 } from "./runtime";
 
 const tempDirs: string[] = [];
@@ -46,7 +46,7 @@ function callbackFs(): CallbackFsClient {
   };
 }
 
-function runtimeWith(fsClient: FsClient): IsogitRuntime {
+function runtimeWith(fsClient: FsClient): StorageRuntime {
   return {
     fs: fsClient,
     path,
@@ -57,7 +57,7 @@ function runtimeWith(fsClient: FsClient): IsogitRuntime {
 describe("normalizeRuntime", () => {
   test("normalizes promise filesystem operations", async () => {
     const dir = await tempDir();
-    const runtime = normalizeRuntime(createNodeIsogitRuntime());
+    const runtime = normalizeRuntime(createNodeStorageRuntime());
     const nested = path.join(dir, "one", "two");
     const filepath = path.join(nested, "value.txt");
 
@@ -102,7 +102,7 @@ describe("normalizeRuntime", () => {
 
   test("routes atomic rename through the host runtime", async () => {
     const calls: [string, string][] = [];
-    const host = createNodeIsogitRuntime();
+    const host = createNodeStorageRuntime();
     const runtime = normalizeRuntime({
       ...host,
       rename: (oldPath, newPath) => {
@@ -121,7 +121,7 @@ test("storage flushes after completed mutation boundaries", async () => {
   const dir = await tempDir();
   let flushes = 0;
   const storage = createIsogitStorage({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     flush: () => {
       flushes += 1;
       return Promise.resolve();
@@ -145,7 +145,7 @@ test("flushes commit objects and the published branch ref exactly once", async (
   const refPath = path.join(dir, ".git", "refs", "heads", "main");
   const observedRefs: (string | null)[] = [];
   const storage = createIsogitStorage({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     flush: async () => {
       const ref = await fs.promises.readFile(refPath, "utf8").catch(() => null);
       observedRefs.push(ref?.trim() ?? null);
@@ -173,7 +173,7 @@ test("flushes a new branch before publishing it through HEAD", async () => {
   const branchPath = path.join(dir, ".git", "refs", "heads", "durable-branch");
   const observations: { branchExists: boolean; head: string }[] = [];
   const storage = createIsogitStorage({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     flush: async () => {
       const [head, branchExists] = await Promise.all([
         fs.promises.readFile(headPath, "utf8"),
@@ -291,7 +291,7 @@ test("pathExists answers false only for a missing path, and throws any other fai
 
 describe("syncPaths", () => {
   const withSync = (sync: (p: string) => Promise<void>) =>
-    normalizeRuntime({ ...createNodeIsogitRuntime(), sync });
+    normalizeRuntime({ ...createNodeStorageRuntime(), sync });
   const paths = Array.from({ length: 40 }, (_, i) => `p${String(i)}`);
 
   test("syncs every path, at most 16 at once", async () => {

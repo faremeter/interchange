@@ -1,6 +1,6 @@
 import git from "isomorphic-git";
 
-import type { StorageRuntime } from "./runtime";
+import type { NormalizedStorageRuntime } from "./runtime";
 import type { PackMaterializationLimits } from "./materialization-limits";
 
 /**
@@ -29,7 +29,7 @@ import type { PackMaterializationLimits } from "./materialization-limits";
  * job. The cumulative ceiling is what this owns.
  */
 export async function writeTreeToDisk(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   targetDir: string,
   treeOid: string,
@@ -49,7 +49,7 @@ interface CheckoutTally {
 }
 
 async function writeTreeInto(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   targetDir: string,
   treeOid: string,

@@ -1,6 +1,6 @@
 import git from "isomorphic-git";
 
-import type { StorageRuntime } from "./runtime";
+import type { NormalizedStorageRuntime } from "./runtime";
 import type { PackMaterializationLimits } from "./materialization-limits";
 
 // A gitDir this helper produces holds exactly one pack, so the pack filename
@@ -42,7 +42,7 @@ function readPackObjectCount(pack: Uint8Array): number {
  * dir it keeps.
  */
 export async function indexPackIntoGitDir(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   gitDir: string,
   pack: Uint8Array,
   commitSha: string,

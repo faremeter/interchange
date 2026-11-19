@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { repairDamagedPacks } from "./pack-repair";
 import { normalizeRuntime } from "./runtime";
 
-const runtime = normalizeRuntime(createNodeIsogitRuntime());
+const runtime = normalizeRuntime(createNodeStorageRuntime());
 const tempDirs: string[] = [];
 
 async function tempRepo(): Promise<string> {
