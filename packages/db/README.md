@@ -13,10 +13,12 @@ agent repo metadata).
 
 ## Surface
 
-- `@intx/db` — the client (`createDB`), config validator, migration
-  runner, grant store, credential resolution, tenant hierarchy
-  helpers, and the `parseRow` functions.
-- `@intx/db/schema` — the Drizzle table exports, used by callers
+- `@intx/db` -- the client (`createDB`), config validator, grant
+  store, credential resolution, tenant hierarchy helpers, and the
+  `parseRow` functions.
+- `@intx/db/migrate` -- the migration runner, kept off the root so
+  importers of the store do not load its filesystem code.
+- `@intx/db/schema` -- the Drizzle table exports, used by callers
   that compose queries against the schema directly.
 
 ```ts

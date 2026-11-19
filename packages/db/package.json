@@ -14,6 +14,11 @@
       "intx-src": "./src/schema/index.ts",
       "types": "./dist/schema/index.d.ts",
       "default": "./dist/schema/index.js"
+    },
+    "./migrate": {
+      "intx-src": "./src/migrate.ts",
+      "types": "./dist/migrate.d.ts",
+      "default": "./dist/migrate.js"
     }
   },
   "dependencies": {
