@@ -32,6 +32,7 @@ import { deriveRunPrincipalId } from "@intx/hub-common";
 import {
   createAgentRepoStore,
   createEventCollectorRegistry,
+  createRepoDirectoryReads,
   createSidecarRouter,
   createWorkflowDispatchService,
   dequeueToProcessing,
@@ -112,12 +113,14 @@ function stubAssetService(): AssetService {
 }
 
 function stubRepoStore(): RepoStore {
+  const directoryReads = createRepoDirectoryReads(createNodeStorageRuntime());
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the trigger reads only committed reads from the repo store
   return new Proxy({} as RepoStore, {
-    get: (_target, prop) =>
-      prop === "openCommittedReads"
-        ? async () => null
-        : () => notImpl(`repoStore.${String(prop)}`),
+    get: (_target, prop) => {
+      if (prop === "directoryReads") return directoryReads;
+      if (prop === "openCommittedReads") return async () => null;
+      return () => notImpl(`repoStore.${String(prop)}`);
+    },
   });
 }
 
@@ -561,16 +564,26 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
 
       test("queues mail it cannot check against Git, and hands its deployment to the dispatch projection", async () => {
+        const directoryReads = createRepoDirectoryReads(
+          createNodeStorageRuntime(),
+        );
         // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the trigger reads only committed reads from the repo store
         const unreadableEvents = new Proxy({} as RepoStore, {
-          get: (_target, prop) =>
-            prop === "openCommittedReads"
-              ? async (_principal: unknown, _repoId: unknown, ref: string) => {
-                  if (ref === WORKFLOW_RUN_CLAIM_CHECK_REF)
-                    throw new Error("events ref unreadable");
-                  return null;
-                }
-              : () => notImpl(`repoStore.${String(prop)}`),
+          get: (_target, prop) => {
+            if (prop === "directoryReads") return directoryReads;
+            if (prop === "openCommittedReads") {
+              return async (
+                _principal: unknown,
+                _repoId: unknown,
+                ref: string,
+              ) => {
+                if (ref === WORKFLOW_RUN_CLAIM_CHECK_REF)
+                  throw new Error("events ref unreadable");
+                return null;
+              };
+            }
+            return () => notImpl(`repoStore.${String(prop)}`);
+          },
         });
         const revisited: string[] = [];
         const routed: Parameters<SidecarRouter["routeMail"]>[] = [];

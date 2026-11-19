@@ -6,11 +6,13 @@ import { createInMemoryGrantStore } from "@intx/authz";
 import type { DB } from "@intx/db";
 import {
   createEventCollectorRegistry,
+  createRepoDirectoryReads,
   createSidecarRouter,
   type AssetService,
   type RepoStore,
   type SessionService,
 } from "@intx/hub-sessions";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import { createApp } from "./app";
 import type { TenantEnv } from "./context";
@@ -45,7 +47,9 @@ function createRegistrationApp() {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- registration-only placeholder
     assetService: {} as AssetService,
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- registration-only placeholder
-    repoStore: {} as RepoStore,
+    repoStore: {
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
+    } as RepoStore,
     maxTarballBytes: 10_000_000,
   });
 }

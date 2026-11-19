@@ -9,11 +9,13 @@ import type { DB } from "@intx/db";
 
 import { createApp } from "../app";
 import {
+  createRepoDirectoryReads,
   createSidecarEmitter,
   type EventCollectorRegistry,
   type SessionService,
   type SidecarRouter,
 } from "@intx/hub-sessions";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import type { PrincipalRow } from "../context";
 import type { GetSession } from "../session";
 import {
@@ -276,7 +278,9 @@ function createTestApp(opts: TestAppOpts) {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- stub; these tests exercise the token mint/revoke surface, which never calls into assetService or repoStore. Passing non-null gates the git-token routes on (see app.ts mountHubRoutes).
       assetService: {} as never,
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- stub; see assetService above.
-      repoStore: {} as never,
+      repoStore: {
+        directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
+      } as never,
       maxTarballBytes: 10_000_000,
     }),
     db,
