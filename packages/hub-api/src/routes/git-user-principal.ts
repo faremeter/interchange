@@ -108,6 +108,9 @@ export function makeUploadPackStore(
   principal: UserPrincipal,
 ): UploadPackRepoStore {
   return {
+    get directoryReads() {
+      return repoStore.directoryReads;
+    },
     async listRefs(_p, repoId): Promise<RefEntry[]> {
       return repoStore.listRefs(principal, repoId);
     },

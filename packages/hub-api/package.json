@@ -21,7 +21,6 @@
     "@intx/hub-sessions": "workspace:*",
     "@intx/log": "workspace:*",
     "@intx/mime": "workspace:*",
-    "@intx/storage-isogit": "workspace:*",
     "@intx/types": "workspace:*",
     "@intx/workflow-deploy": "workspace:*",
     "arktype": "catalog:",
@@ -33,6 +32,7 @@
     "ssri": "catalog:"
   },
   "devDependencies": {
+    "@intx/storage-isogit": "workspace:*",
     "@intx/workflow": "workspace:*",
     "@types/ssri": "catalog:",
     "openapi-types": "^12.1.3",

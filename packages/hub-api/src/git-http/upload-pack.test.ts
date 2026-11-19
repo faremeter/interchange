@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 import type { RepoId } from "@intx/types/repo";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import {
   handleUploadPack,
   UPLOAD_PACK_RESULT_CONTENT_TYPE,
@@ -143,6 +146,7 @@ function principalWith(refPattern: string): UploadPackPrincipal {
 function repoStoreFor(dir: string, refs: RefEntry[]): UploadPackRepoStore {
   return {
     listRefs: async () => refs.slice(),
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: async () => dir,
   };
 }
@@ -484,6 +488,7 @@ describe("handleUploadPack substrate error translation", () => {
       listRefs: async () => {
         throw new Error("authorize_denied: token expired");
       },
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir: async () => dir,
     };
     const body = concat(pkt(`want ${c3}\n`), flush(), pkt("done\n"));
@@ -511,6 +516,7 @@ describe("handleUploadPack substrate error translation", () => {
       listRefs: async () => {
         throw new Error("disk on fire");
       },
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir: async () => dir,
     };
     const body = concat(pkt(`want ${c3}\n`), flush(), pkt("done\n"));
@@ -541,5 +547,32 @@ describe("handleUploadPack channel routing", () => {
     for (const f of frames) {
       expect(f.channel).toBe(1);
     }
+  });
+});
+
+describe("handleUploadPack on a runtime other than the host filesystem", () => {
+  test("builds the pack from the repository the runtime holds", async () => {
+    const { dir, c3 } = await makeLinearRepo();
+    const virtualDir = `/${path.basename(dir)}`;
+    const store: UploadPackRepoStore = {
+      listRefs: async () => [{ name: "refs/heads/main", sha: c3 }],
+      directoryReads: createRepoDirectoryReads(
+        createRootedStorageRuntime(path.dirname(dir)),
+      ),
+      getRepoDir: async () => virtualDir,
+    };
+    const body = concat(pkt(`want ${c3}\n`), flush(), pkt("done\n"));
+
+    const response = await handleUploadPack(
+      store,
+      principalWith("**"),
+      REPO_ID,
+      uploadPackRequest(body),
+    );
+
+    expect(response.status).toBe(200);
+    const { frames } = splitNakAndFrames(await readAll(response));
+    expect(frames.some((frame) => frame.channel === 1)).toBe(true);
+    expect(fs.existsSync(virtualDir)).toBe(false);
   });
 });
