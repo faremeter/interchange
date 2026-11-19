@@ -12,7 +12,7 @@ import {
   writeRefDurably,
 } from "./commit-helpers";
 import { createIsogitStore } from "./node";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { withRepoDirLock } from "./repo-lock";
 import { normalizeRuntime } from "./runtime";
 import { recordingRuntime, treeOf } from "./sync.test-helpers";
@@ -108,7 +108,7 @@ test.each([
     let writeFaults = failure === "snapshot write" ? 1 : 0;
     let flushes = 0;
     const runtime = normalizeRuntime({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -174,7 +174,7 @@ test("rollback leaves the index unchanged when an uncertain ref write cannot be 
   const refPath = path.join(dir, ".git", "refs", "heads", "main");
   let armed = false;
   const runtime = normalizeRuntime({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     fs: {
       promises: {
         ...fs.promises,
@@ -216,7 +216,7 @@ test("rollback leaves the index unchanged when HEAD is neither outcome of an unc
   const indexPath = path.join(dir, ".git", "index");
   const indexBefore = await fs.promises.readFile(indexPath);
 
-  const runtime = normalizeRuntime(createNodeIsogitRuntime());
+  const runtime = normalizeRuntime(createNodeStorageRuntime());
   await withRepoDirLock(runtime, dir, async () => {
     const rollback = await createIndexRollback(runtime, dir, ["tool-output"]);
     await git.writeRef({
@@ -254,7 +254,7 @@ test("rollback leaves the index unchanged when an unborn branch's ref cannot be 
   const refPath = path.join(dir, ".git", "refs", "heads", "main");
   let armed = false;
   const runtime = normalizeRuntime({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     fs: {
       promises: {
         ...fs.promises,
@@ -312,7 +312,7 @@ test("rollback resets a nested checkpoint path and nothing beside it", async () 
     filepath: ["state/checkpoint/pending", "state/beside"],
   });
 
-  const runtime = normalizeRuntime(createNodeIsogitRuntime());
+  const runtime = normalizeRuntime(createNodeStorageRuntime());
   await withRepoDirLock(runtime, dir, async () => {
     const rollback = await createIndexRollback(runtime, dir, [
       "state/checkpoint",
@@ -348,7 +348,7 @@ test("rollback keeps HEAD's mode for an executable and a symlink", async () => {
     filepath: ["tool-output/tool", "tool-output/link"],
   });
 
-  const runtime = normalizeRuntime(createNodeIsogitRuntime());
+  const runtime = normalizeRuntime(createNodeStorageRuntime());
   await withRepoDirLock(runtime, dir, async () => {
     const rollback = await createIndexRollback(runtime, dir, ["tool-output"]);
     await rollback(new Error("injected checkpoint failure"));
@@ -380,7 +380,7 @@ test("rollback rewrites an unreadable working file's entry with zeroed stats", a
 
   let armed = false;
   const runtime = normalizeRuntime({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     fs: {
       promises: {
         ...fs.promises,
@@ -421,7 +421,7 @@ test("rollback reports a repair whose index read fails", async () => {
 
   let repairing = false;
   const runtime = normalizeRuntime({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     fs: {
       promises: {
         ...fs.promises,

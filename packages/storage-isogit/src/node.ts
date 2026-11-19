@@ -10,11 +10,11 @@ import {
   type DurableMirrorReads,
   type ParkedReplyTargetBuffer,
 } from "./index";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { IsogitStore as RuntimeIsogitStore } from "./store";
 import { assertPackInflationWithinBounds } from "./pack-inflation-guard";
 import type { PackMaterializationLimits } from "./materialization-limits";
-export { createNodeIsogitRuntime } from "./node-runtime";
+export { createNodeStorageRuntime } from "./node-runtime";
 export { syncPathDurable, syncRemovedPathDurable } from "./node-durability";
 export { countLooseObjects, gitBytes } from "./node-metrics";
 
@@ -28,17 +28,17 @@ export {
   type StagedPack,
   type IncludeShaPredicate,
   type InitRepoOpts,
-  type IsogitPath,
-  type IsogitRuntime,
+  type StoragePath,
+  type StorageRuntime,
   DEFAULT_PACK_MATERIALIZATION_LIMITS,
   type PackMaterializationLimits,
   HUB_REF_NAMESPACE,
   RefNotDurableError,
 } from "./index";
 
-export const runtime = createNodeIsogitRuntime();
+export const runtime = createNodeStorageRuntime();
 const storage = createIsogitStorage(runtime);
-const { storageRuntime } = storage;
+const { normalizedRuntime } = storage;
 
 export const {
   collectReachableObjects,
@@ -86,7 +86,7 @@ export async function indexPackIntoGitDir(
 
 export class IsogitStore extends RuntimeIsogitStore {
   constructor(dir: string, signer?: CommitSigner) {
-    super(storageRuntime, storageRuntime.path.resolve(dir), signer);
+    super(normalizedRuntime, normalizedRuntime.path.resolve(dir), signer);
   }
 }
 

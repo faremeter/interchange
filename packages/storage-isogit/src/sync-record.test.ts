@@ -8,8 +8,8 @@ import { RefNotDurableError, writeRefDurably } from "./commit-helpers";
 import { initRepo } from "./init";
 import { createDurableObjectWrites } from "./loose-objects";
 import { initAgentRepo } from "./node";
-import { createNodeIsogitRuntime } from "./node-runtime";
-import { normalizeRuntime, type StorageRuntime } from "./runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
+import { normalizeRuntime, type NormalizedStorageRuntime } from "./runtime";
 import {
   holdSyncRecord,
   SYNC_RECORDS_MAX,
@@ -38,7 +38,7 @@ test("the first sync of a repository in a process syncs every object directory, 
   const dir = await tempDir();
   await initAgentRepo(dir);
   await writeRefDurably(
-    normalizeRuntime(createNodeIsogitRuntime()),
+    normalizeRuntime(createNodeStorageRuntime()),
     dir,
     "refs/heads/events",
     "e".repeat(40),
@@ -132,12 +132,12 @@ async function manyRepos(count: number) {
     ),
   );
   const base = normalizeRuntime({
-    ...createNodeIsogitRuntime(),
+    ...createNodeStorageRuntime(),
     sync: async (p) => {
       synced.push(p);
     },
   });
-  const runtime: StorageRuntime = {
+  const runtime: NormalizedStorageRuntime = {
     ...base,
     fs: {
       ...base.fs,

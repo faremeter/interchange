@@ -8,16 +8,16 @@ export function decodeUTF8(bytes: Uint8Array): string {
   return textDecoder.decode(bytes);
 }
 
-export interface IsogitPath {
+export interface StoragePath {
   join(...parts: string[]): string;
   relative(from: string, to: string): string;
   resolve(filepath: string): string;
 }
 
 /** Minimal host capabilities required by the storage implementation. */
-export interface IsogitRuntime {
+export interface StorageRuntime {
   readonly fs: FsClient;
-  readonly path: IsogitPath;
+  readonly path: StoragePath;
   /** Atomically move one namespace entry from `oldPath` to `newPath`. */
   rename(oldPath: string, newPath: string): Promise<void>;
   /** Flush pending backend writes at a completed mutation boundary. */
@@ -184,14 +184,14 @@ export interface StorageFileSystem {
 }
 
 /** Normalized internal view derived from the public runtime contract. */
-export interface StorageRuntime {
+export interface NormalizedStorageRuntime {
   readonly fs: StorageFileSystem;
-  readonly path: IsogitPath;
+  readonly path: StoragePath;
   flush?(): Promise<void>;
   sync?(path: string): Promise<void>;
 }
 
-function createStorageFileSystem(runtime: IsogitRuntime): StorageFileSystem {
+function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
   const stat = async (filepath: string) =>
     fileStat(await callFs(runtime.fs, "stat", [filepath]), "stat");
   const lstat = async (filepath: string) =>
@@ -297,7 +297,9 @@ function createStorageFileSystem(runtime: IsogitRuntime): StorageFileSystem {
   };
 }
 
-export function normalizeRuntime(runtime: IsogitRuntime): StorageRuntime {
+export function normalizeRuntime(
+  runtime: StorageRuntime,
+): NormalizedStorageRuntime {
   return {
     fs: createStorageFileSystem(runtime),
     path: runtime.path,
@@ -311,7 +313,7 @@ export function normalizeRuntime(runtime: IsogitRuntime): StorageRuntime {
 }
 
 export async function syncPath(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   path: string,
 ): Promise<void> {
   await runtime.sync?.(path);
@@ -328,7 +330,7 @@ const SYNC_CONCURRENCY = 16;
  * does not race them.
  */
 export async function syncPaths(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   paths: readonly string[],
 ): Promise<void> {
   if (runtime.sync === undefined) return;
@@ -339,7 +341,7 @@ export async function syncPaths(
 
 /** Sync every file and directory under `root`, and `root` itself. */
 export async function syncTree(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   root: string,
 ): Promise<void> {
   if (runtime.sync === undefined) return;
@@ -357,7 +359,7 @@ export async function syncTree(
 }
 
 export async function pathExists(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   filepath: string,
 ): Promise<boolean> {
   try {
@@ -369,6 +371,8 @@ export async function pathExists(
   }
 }
 
-export async function flushRuntime(runtime: StorageRuntime): Promise<void> {
+export async function flushRuntime(
+  runtime: NormalizedStorageRuntime,
+): Promise<void> {
   await runtime.flush?.();
 }

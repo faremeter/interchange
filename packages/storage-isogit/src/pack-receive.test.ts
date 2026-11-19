@@ -12,7 +12,7 @@ import {
   type StagedPack,
 } from "./node";
 import { collectReachableObjects } from "./node";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { syncObjectsAndRefs } from "./sync-record";
 import {
   PACK_COUNT_LIMIT,
@@ -20,7 +20,7 @@ import {
   UNPACK_LIMIT,
 } from "./pack-receive";
 import { repairDamagedPacks } from "./pack-repair";
-import { normalizeRuntime, type StorageRuntime } from "./runtime";
+import { normalizeRuntime, type NormalizedStorageRuntime } from "./runtime";
 import { recordingRuntime } from "./sync.test-helpers";
 
 const tempDirs: string[] = [];
@@ -503,7 +503,7 @@ test("a failed publish waits for the objects in flight before it removes the sta
   let failed = false;
   const othersWaiting = Promise.withResolvers<undefined>();
   const released = Promise.withResolvers<undefined>();
-  const node = createNodeIsogitRuntime();
+  const node = createNodeStorageRuntime();
   const base = normalizeRuntime({
     ...node,
     rename: async () => {
@@ -527,7 +527,7 @@ test("a failed publish waits for the objects in flight before it removes the sta
     },
   });
   let inFlightAtRemove: number | undefined;
-  const runtime: StorageRuntime = {
+  const runtime: NormalizedStorageRuntime = {
     ...base,
     fs: {
       ...base.fs,
@@ -580,7 +580,7 @@ test("a publish that moves a pack flushes on a runtime that only flushes", async
   const pack = await createPackFromRepo(source.dir, source.oids);
   const targetDir = await tempDir();
   await initAgentRepo(targetDir);
-  const { sync: _sync, ...node } = createNodeIsogitRuntime();
+  const { sync: _sync, ...node } = createNodeStorageRuntime();
   const steps: string[] = [];
   const runtime = normalizeRuntime({
     ...node,
@@ -621,7 +621,7 @@ test("a failed publish of a large pack takes the pack back out", async () => {
   const pack = await createPackFromRepo(source.dir, source.oids);
   const targetDir = await tempDir();
   await initAgentRepo(targetDir);
-  const node = createNodeIsogitRuntime();
+  const node = createNodeStorageRuntime();
   let renames = 0;
   const runtime = normalizeRuntime({
     ...node,
@@ -643,7 +643,7 @@ test("a publish whose sync fails once the index lands keeps the pack and its ind
   const pack = await createPackFromRepo(source.dir, source.oids);
   const targetDir = await tempDir();
   await initAgentRepo(targetDir);
-  const node = createNodeIsogitRuntime();
+  const node = createNodeStorageRuntime();
   let renames = 0;
   const runtime = normalizeRuntime({
     ...node,
@@ -1128,7 +1128,7 @@ test("a large resend into a repository whose torn pack was set aside reads back"
     path.join(packDir, "pack-0123.pack"),
     pack.subarray(0, Math.floor(pack.byteLength / 2)),
   );
-  const runtime = normalizeRuntime(createNodeIsogitRuntime());
+  const runtime = normalizeRuntime(createNodeStorageRuntime());
 
   expect((await repairDamagedPacks(runtime, targetDir)).setAside).toEqual([
     {

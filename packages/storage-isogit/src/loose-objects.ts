@@ -6,7 +6,7 @@ import {
   promiseFsMethods,
   syncPath,
   syncPaths,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 import {
   forgetSyncRecord,
@@ -18,7 +18,10 @@ import {
 // directory stays in one storage namespace, where the runtime makes it atomic.
 const STAGING_DIR_NAME = "pack-staging";
 
-export function stagingRootOf(runtime: StorageRuntime, dir: string): string {
+export function stagingRootOf(
+  runtime: NormalizedStorageRuntime,
+  dir: string,
+): string {
   return runtime.path.join(dir, ".git", "objects", STAGING_DIR_NAME);
 }
 
@@ -30,7 +33,7 @@ const logger = getLogger(["storage-isogit", "loose-objects"]);
 // a later sync of the same file can succeed though the kernel dropped what
 // the failed one was writing back, so such an object is not synced again
 // but written again.
-const failedKeptSyncs = new WeakMap<StorageRuntime, Set<string>>();
+const failedKeptSyncs = new WeakMap<NormalizedStorageRuntime, Set<string>>();
 
 /**
  * Writes loose objects so a crash leaves each one whole or absent: each is
@@ -55,7 +58,7 @@ export interface LooseObjectWriter {
  * stays in one storage namespace.
  */
 export function createLooseObjectWriter(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   tempDir: string,
   tempPrefix: string,
@@ -146,7 +149,7 @@ export function createLooseObjectWriter(
  * `finish` returns.
  */
 export function createDurableObjectWrites(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   durable: (oid: string) => boolean,
 ): { fs: FsClient; finish(): Promise<void> } {

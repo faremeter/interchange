@@ -26,7 +26,7 @@ provide their own filesystem:
 import type { FsClient } from "isomorphic-git";
 import { createIsogitStorage } from "@intx/storage-isogit";
 
-type IsogitRuntime = {
+type StorageRuntime = {
   fs: FsClient;
   rename(oldPath: string, newPath: string): Promise<void>;
   path: {

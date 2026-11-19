@@ -34,8 +34,8 @@ import type { CommitSigner } from "./signer";
 import {
   normalizeRuntime,
   pathExists,
-  type IsogitRuntime,
   type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 
 export type { ContextStore, AuditStore, CommitSigner };
@@ -43,7 +43,7 @@ export type { StagedPack } from "./pack-receive";
 export type { IncludeShaPredicate } from "./pack-send";
 export type { DurableMirrorReads, ParkedReplyTargetBuffer };
 export type { InitRepoOpts } from "./init";
-export type { IsogitPath, IsogitRuntime } from "./runtime";
+export type { StoragePath, StorageRuntime } from "./runtime";
 export { writeTreeToDisk } from "./write-tree";
 export { indexPackIntoGitDir } from "./index-pack";
 export { HUB_REF_NAMESPACE } from "./hub-refs";
@@ -54,18 +54,22 @@ export {
 } from "./materialization-limits";
 
 function bindRepoDir<TArgs extends readonly unknown[], TResult>(
-  runtime: StorageRuntime,
-  operation: (runtime: StorageRuntime, dir: string, ...args: TArgs) => TResult,
+  runtime: NormalizedStorageRuntime,
+  operation: (
+    runtime: NormalizedStorageRuntime,
+    dir: string,
+    ...args: TArgs
+  ) => TResult,
 ): (dir: string, ...args: TArgs) => TResult {
   return (dir, ...args) =>
     operation(runtime, runtime.path.resolve(dir), ...args);
 }
 
 /** Bind the complete storage API to one filesystem runtime. */
-export function createIsogitStorage(runtime: IsogitRuntime) {
-  const storageRuntime = normalizeRuntime(runtime);
+export function createIsogitStorage(runtime: StorageRuntime) {
+  const normalizedRuntime = normalizeRuntime(runtime);
   return {
-    storageRuntime,
+    normalizedRuntime,
     createIsogitStore: async (
       dir: string,
       signer?: CommitSigner,
@@ -76,42 +80,48 @@ export function createIsogitStorage(runtime: IsogitRuntime) {
         ParkedReplyTargetBuffer &
         TurnReplyTargetStore
     > => {
-      const resolvedDir = storageRuntime.path.resolve(dir);
-      await initAgentRepo(storageRuntime, resolvedDir);
-      return new IsogitStore(storageRuntime, resolvedDir, signer);
+      const resolvedDir = normalizedRuntime.path.resolve(dir);
+      await initAgentRepo(normalizedRuntime, resolvedDir);
+      return new IsogitStore(normalizedRuntime, resolvedDir, signer);
     },
-    initRepo: bindRepoDir(storageRuntime, initRepo),
-    makeDurableRoot: bindRepoDir(storageRuntime, makeDurableRoot),
-    initAgentRepo: bindRepoDir(storageRuntime, initAgentRepo),
-    switchBranch: bindRepoDir(storageRuntime, switchBranch),
-    createAndSwitchBranch: bindRepoDir(storageRuntime, createAndSwitchBranch),
-    currentBranch: bindRepoDir(storageRuntime, currentBranch),
-    listBranches: bindRepoDir(storageRuntime, listBranches),
-    logHistory: bindRepoDir(storageRuntime, logHistory),
-    pathExists: bindRepoDir(storageRuntime, pathExists),
-    createObjectPresence: bindRepoDir(storageRuntime, createObjectPresence),
-    stagePack: bindRepoDir(storageRuntime, stagePack),
-    writeRefDurably: bindRepoDir(storageRuntime, writeRefDurably),
-    syncRepositoryDurably: bindRepoDir(storageRuntime, syncRepositoryDurably),
+    initRepo: bindRepoDir(normalizedRuntime, initRepo),
+    makeDurableRoot: bindRepoDir(normalizedRuntime, makeDurableRoot),
+    initAgentRepo: bindRepoDir(normalizedRuntime, initAgentRepo),
+    switchBranch: bindRepoDir(normalizedRuntime, switchBranch),
+    createAndSwitchBranch: bindRepoDir(
+      normalizedRuntime,
+      createAndSwitchBranch,
+    ),
+    currentBranch: bindRepoDir(normalizedRuntime, currentBranch),
+    listBranches: bindRepoDir(normalizedRuntime, listBranches),
+    logHistory: bindRepoDir(normalizedRuntime, logHistory),
+    pathExists: bindRepoDir(normalizedRuntime, pathExists),
+    createObjectPresence: bindRepoDir(normalizedRuntime, createObjectPresence),
+    stagePack: bindRepoDir(normalizedRuntime, stagePack),
+    writeRefDurably: bindRepoDir(normalizedRuntime, writeRefDurably),
+    syncRepositoryDurably: bindRepoDir(
+      normalizedRuntime,
+      syncRepositoryDurably,
+    ),
     createDurableObjectWrites: bindRepoDir(
-      storageRuntime,
+      normalizedRuntime,
       createDurableObjectWrites,
     ),
-    syncObjectsAndRefs: bindRepoDir(storageRuntime, syncObjectsAndRefs),
-    holdSyncRecord: bindRepoDir(storageRuntime, holdSyncRecord),
-    removeStagedPacks: bindRepoDir(storageRuntime, removeStagedPacks),
+    syncObjectsAndRefs: bindRepoDir(normalizedRuntime, syncObjectsAndRefs),
+    holdSyncRecord: bindRepoDir(normalizedRuntime, holdSyncRecord),
+    removeStagedPacks: bindRepoDir(normalizedRuntime, removeStagedPacks),
     removeOrphanPackIndexes: bindRepoDir(
-      storageRuntime,
+      normalizedRuntime,
       removeOrphanPackIndexes,
     ),
-    repairDamagedPacks: bindRepoDir(storageRuntime, repairDamagedPacks),
-    createDeployPack: bindRepoDir(storageRuntime, createDeployPack),
-    createNegotiatedPack: bindRepoDir(storageRuntime, createNegotiatedPack),
+    repairDamagedPacks: bindRepoDir(normalizedRuntime, repairDamagedPacks),
+    createDeployPack: bindRepoDir(normalizedRuntime, createDeployPack),
+    createNegotiatedPack: bindRepoDir(normalizedRuntime, createNegotiatedPack),
     collectReachableObjects: bindRepoDir(
-      storageRuntime,
+      normalizedRuntime,
       collectReachableObjects,
     ),
-    writeTreeToDisk: bindRepoDir(storageRuntime, writeTreeToDisk),
-    indexPackIntoGitDir: bindRepoDir(storageRuntime, indexPackIntoGitDir),
+    writeTreeToDisk: bindRepoDir(normalizedRuntime, writeTreeToDisk),
+    indexPackIntoGitDir: bindRepoDir(normalizedRuntime, indexPackIntoGitDir),
   };
 }

@@ -1,4 +1,4 @@
-import type { StorageRuntime } from "./runtime";
+import type { NormalizedStorageRuntime } from "./runtime";
 
 // A Map iterates in insertion order, so re-inserting a key on each use keeps
 // the key used least recently first.
@@ -47,9 +47,9 @@ const EVICTION_REPORT_INTERVAL_MS = 60_000;
 export function createEvictionReporter(
   report: (dropped: number) => void,
   intervalMs = EVICTION_REPORT_INTERVAL_MS,
-): (runtime: StorageRuntime, dropped: number) => void {
+): (runtime: NormalizedStorageRuntime, dropped: number) => void {
   type Count = { dropped: number; reportedAt: number; scheduled: boolean };
-  const counts = new WeakMap<StorageRuntime, Count>();
+  const counts = new WeakMap<NormalizedStorageRuntime, Count>();
   function flush(count: Count): void {
     if (count.dropped === 0) return;
     report(count.dropped);

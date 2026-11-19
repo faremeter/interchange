@@ -2,10 +2,10 @@ import FS from "@isomorphic-git/lightning-fs";
 import { Buffer as BrowserBuffer } from "buffer";
 
 import { browserPath } from "./browser-path";
-import type { IsogitRuntime } from "./runtime";
+import type { StorageRuntime } from "./runtime";
 
-export type BrowserIsogitRuntime = {
-  runtime: IsogitRuntime & { flush(): Promise<void> };
+export type BrowserStorageRuntime = {
+  runtime: StorageRuntime & { flush(): Promise<void> };
   fs: FS;
 };
 
@@ -22,9 +22,9 @@ function ensureBuffer(): void {
  * name and pass it to every consumer; a second owner for the same name may
  * clear the first owner's active data.
  */
-export function createBrowserIsogitRuntime(
+export function createBrowserStorageRuntime(
   name = "interchange",
-): BrowserIsogitRuntime {
+): BrowserStorageRuntime {
   ensureBuffer();
   const fs = new FS(name, { wipe: true });
   return {

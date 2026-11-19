@@ -2,9 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { syncPathDurable } from "./node-durability";
-import type { IsogitRuntime } from "./runtime";
+import type { StorageRuntime } from "./runtime";
 
-export function createNodeIsogitRuntime(): IsogitRuntime {
+export function createNodeStorageRuntime(): StorageRuntime {
   return {
     fs,
     path,
