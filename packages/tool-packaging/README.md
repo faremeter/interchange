@@ -6,6 +6,9 @@ pipeline actually guarantees end-to-end; downstream code (the session
 service, the deploy-flow integration tests) leans
 on it as written.
 
+The Hub imports the resolver from `@intx/tool-packaging/resolve`, which
+leaves out the materializers that write to a local disk.
+
 ## Closure resolution contract
 
 A closure package's body, and the JS it pulls in transitively, may

@@ -52,7 +52,10 @@ import {
   type GrantRequirement,
   type GrantWalkSnapshot,
 } from "@intx/types";
-import type { PackumentFetcher, RegistryConfig } from "@intx/tool-packaging";
+import type {
+  PackumentFetcher,
+  RegistryConfig,
+} from "@intx/tool-packaging/resolve";
 import type { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import { isMailAcceptNamespaceResource } from "@intx/types/mail-accept";

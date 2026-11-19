@@ -28,7 +28,7 @@ import type {
 import { DeploymentRejectedError } from "@intx/types/sidecar";
 import type { CredentialCipher } from "@intx/types";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { type RegistryConfig } from "@intx/tool-packaging";
+import { type RegistryConfig } from "@intx/tool-packaging/resolve";
 import type {
   SourceRefPin,
   WorkflowProjectionWithSources,

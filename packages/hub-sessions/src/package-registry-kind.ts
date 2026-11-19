@@ -14,7 +14,7 @@
 // Any top-level entry outside this set fails the push.
 
 import { getLogger } from "@intx/log";
-import { extractTarballPackageJSON } from "@intx/tool-packaging";
+import { extractTarballPackageJSON } from "@intx/tool-packaging/resolve";
 import type { PackageJSON } from "@intx/types/package-json";
 
 import {

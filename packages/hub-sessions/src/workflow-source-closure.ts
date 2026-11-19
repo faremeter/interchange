@@ -20,7 +20,7 @@ import {
   type RegistryConfig,
   HttpRegistrySource,
   createClosureResolver,
-} from "@intx/tool-packaging";
+} from "@intx/tool-packaging/resolve";
 import type {
   ToolPackageManifest,
   ToolPackageManifestEntry,

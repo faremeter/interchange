@@ -33,7 +33,7 @@ import {
   HttpRegistrySource,
   createClosureResolver,
   parsePin,
-} from "@intx/tool-packaging";
+} from "@intx/tool-packaging/resolve";
 import type { WorkflowSourceAssetMount } from "@intx/types/sidecar";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import {

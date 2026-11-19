@@ -9,6 +9,11 @@
       "intx-src": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./resolve": {
+      "intx-src": "./src/resolve.ts",
+      "types": "./dist/resolve.d.ts",
+      "default": "./dist/resolve.js"
     }
   },
   "dependencies": {
