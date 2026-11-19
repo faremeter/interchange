@@ -190,10 +190,9 @@ async function readBlob(
   opts: WorkflowRunBlobSubstrateOpts,
   key: string,
 ): Promise<Uint8Array> {
-  const fs = await import("node:fs/promises");
-  const path = await import("node:path");
+  const reads = opts.substrate.directoryReads;
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const blobPath = path.join(
+  const blobPath = reads.path.join(
     dir,
     WORKFLOW_RUN_RUNS_PREFIX,
     opts.runId,
@@ -201,7 +200,7 @@ async function readBlob(
     key,
   );
   try {
-    return await fs.readFile(blobPath);
+    return await reads.readFile(blobPath);
   } catch (cause) {
     if (isErrnoNotFound(cause)) {
       throw new Error(

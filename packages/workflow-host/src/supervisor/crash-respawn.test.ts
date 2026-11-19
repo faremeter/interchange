@@ -42,6 +42,8 @@ import {
   waitForUpstreamPayload,
   TEST_DEFINITION_HASH,
 } from "@intx/workflow-host/testing";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import {
   createWorkflowSupervisor,
@@ -96,6 +98,7 @@ function createStubRepoStore(
   writeRecorder?: WriteRecorder,
 ): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
     },
