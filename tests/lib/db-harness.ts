@@ -9,7 +9,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import { createDB, dropSchema, runMigrations, type DBConfig } from "@intx/db";
+import { createDB, type DBConfig } from "@intx/db";
+import { dropSchema, runMigrations } from "@intx/db/migrate";
 import { sql } from "drizzle-orm";
 
 import { REPO_ROOT, optionalKey, parseEnvFileSync, requireKey } from "./env";
