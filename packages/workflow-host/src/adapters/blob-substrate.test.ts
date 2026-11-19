@@ -13,9 +13,10 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "@intx/hub-sessions";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 
 import { createWorkflowRunBlobSubstrate } from "./blob-substrate";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -167,6 +168,32 @@ describe("workflow-host BlobSubstrate adapter — blob path", () => {
     expect(ref.startsWith("blob:")).toBe(true);
     const restored = await adapter.resolveRef(ref);
     expect(restored).toEqual(original);
+  });
+
+  test("resolveRef reads a blob from a repo kept in a runtime other than the host filesystem", async () => {
+    const virtualDataDir = `/intx-blob-${crypto.randomUUID()}`;
+    const substrate = createRepoStore({
+      runtime: createRootedStorageRuntime(await makeTempDir("blob-rooted-")),
+      dataDir: virtualDataDir,
+      signingKey,
+      handlers: { skill: permissiveHandler },
+      authorize: allowAll,
+    });
+    const adapter = createWorkflowRunBlobSubstrate({
+      substrate,
+      repoId: { kind: "skill", id: "deployment-blob-rooted" },
+      principal: TEST_PRINCIPAL,
+      runId: "run-blob-rooted",
+      ref: REF,
+      inlineMaxBytes: 16,
+    });
+    const original = { payload: "z".repeat(64) };
+
+    const { ref } = await adapter.recordOutput("step-rooted", 1, original);
+
+    expect(ref.startsWith("blob:")).toBe(true);
+    expect(await adapter.resolveRef(ref)).toEqual(original);
+    expect(fs.existsSync(virtualDataDir)).toBe(false);
   });
 
   test("blob key is the independently-derived sha256 of the encoded JSON", async () => {

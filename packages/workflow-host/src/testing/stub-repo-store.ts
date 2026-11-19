@@ -19,6 +19,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import type { CommittedReads, RepoId, RepoStore } from "@intx/hub-sessions";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 export type StubRepoStoreOpts = {
   /**
@@ -37,6 +39,7 @@ export function createStubRepoStore(
   opts: StubRepoStoreOpts = {},
 ): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
     },

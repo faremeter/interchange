@@ -39,6 +39,8 @@ import {
 } from "@intx/workflow-host/testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import {
   createDeploymentAddressRegistry,
   createMultistepDrainRouter,
@@ -225,6 +227,7 @@ describe("deploy-failure registry leak", () => {
     // A minimal RepoStore that honors `getRepoDir` + `writeTree`, so the
     // SPAWNER failure is the one this test exercises.
     const repoStoreStub: Partial<RepoStore> = {
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir(repoId: RepoId): string {
         return pathJoin(tmpDir, repoId.kind, repoId.id);
       },
@@ -347,6 +350,7 @@ describe("deploy-failure registry leak", () => {
     const tmpDir = mkdtempSync(pathJoin(tmpdir(), "single-step-unwind-"));
 
     const repoStoreStub: Partial<RepoStore> = {
+      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir(repoId: RepoId): string {
         return pathJoin(tmpDir, repoId.kind, repoId.id);
       },

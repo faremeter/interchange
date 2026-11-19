@@ -15,6 +15,8 @@ import {
   type RepoStore as RuntimeRepoStore,
   type WorkflowEvent,
 } from "@intx/workflow";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import { collectParkedApprovalCorrelations } from "./parked-correlations";
 
@@ -149,6 +151,7 @@ function relayingRun(
  */
 function createStubSubstrate(baseDir: string): SubstrateRepoStore {
   const stub: Partial<SubstrateRepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(id: RepoId): string {
       return path.join(baseDir, id.kind, id.id);
     },

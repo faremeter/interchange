@@ -59,10 +59,9 @@ export type CompactRunEventsOpts = {
 export async function compactRunEvents(
   opts: CompactRunEventsOpts,
 ): Promise<{ compacted: boolean }> {
-  const fs = await import("node:fs/promises");
-  const path = await import("node:path");
+  const reads = opts.substrate.directoryReads;
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const eventsDir = path.join(dir, RUNS_PREFIX, opts.runId, EVENTS_DIR);
+  const eventsDir = reads.path.join(dir, RUNS_PREFIX, opts.runId, EVENTS_DIR);
 
   // Cheap pre-check off the working tree to skip an empty commit when there
   // is nothing to seal (already combined, or not yet terminal). The delta
@@ -70,7 +69,7 @@ export async function compactRunEvents(
   // consistent if another writer raced in between.
   let filenames: string[];
   try {
-    filenames = await fs.readdir(eventsDir);
+    filenames = await reads.readdir(eventsDir);
   } catch (cause) {
     if (isErrnoNotFound(cause)) return { compacted: false };
     throw cause;
@@ -82,9 +81,8 @@ export async function compactRunEvents(
     seqs.push(seq);
   }
   if (seqs.length === 0) return { compacted: false };
-  const lastRaw = await fs.readFile(
-    path.join(eventsDir, `${String(Math.max(...seqs))}.json`),
-    "utf8",
+  const lastRaw = await reads.readTextFile(
+    reads.path.join(eventsDir, `${String(Math.max(...seqs))}.json`),
   );
   let parsed: unknown;
   try {

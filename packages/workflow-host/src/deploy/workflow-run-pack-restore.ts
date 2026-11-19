@@ -1,9 +1,8 @@
-import { promises as fs } from "node:fs";
-import path from "node:path";
-
+import { flushRuntime } from "@intx/storage-isogit";
 import {
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RESTORE_REFS,
+  type LocalRepoStore,
   type RepoId,
   type RepoStore,
 } from "@intx/hub-sessions/substrate";
@@ -43,7 +42,7 @@ async function holdsOnlyGenesis(
 }
 
 async function materializeRestoredRefs(
-  substrate: RepoStore,
+  substrate: LocalRepoStore,
   repoId: RepoId,
 ): Promise<void> {
   const hubPrincipal = { kind: "hub" } as const;
@@ -94,12 +93,17 @@ async function materializeRestoredRefs(
     await walk("");
   }
 
+  const { fs, path } = substrate.normalizedRuntime;
   const repoDir = path.resolve(substrate.getRepoDir(repoId));
-  const repoPrefix = `${repoDir}${path.sep}`;
   const destinations = new Map<string, string>();
   for (const relPath of files.keys()) {
-    const destination = path.resolve(repoDir, ...relPath.split("/"));
-    if (!destination.startsWith(repoPrefix)) {
+    const destination = path.resolve(path.join(repoDir, ...relPath.split("/")));
+    const inside = path.relative(repoDir, destination);
+    if (
+      inside === "" ||
+      inside.split(/[\\/]/)[0] === ".." ||
+      path.resolve(inside) === inside
+    ) {
       throw new Error(
         `workflow_run_restore_invalid: path ${relPath} escapes the workflow-run repository`,
       );
@@ -108,7 +112,10 @@ async function materializeRestoredRefs(
   }
   for (const entry of await fs.readdir(repoDir)) {
     if (entry === ".git") continue;
-    await fs.rm(path.join(repoDir, entry), { recursive: true, force: true });
+    await fs.remove(path.join(repoDir, entry), {
+      recursive: true,
+      force: true,
+    });
   }
   for (const [relPath, file] of files) {
     const destination = destinations.get(relPath);
@@ -120,6 +127,9 @@ async function materializeRestoredRefs(
     await fs.mkdir(path.dirname(destination), { recursive: true });
     await fs.writeFile(destination, await file.read());
   }
+  // Grant reads and in-flight discovery read the working tree, so a runtime
+  // that buffers writes must persist it before the restore counts as done.
+  await flushRuntime(substrate.normalizedRuntime);
 }
 
 /**
@@ -129,7 +139,7 @@ async function materializeRestoredRefs(
  * as a new sidecar-authored update.
  */
 export function createWorkflowRunPackRestorer(args: {
-  substrate: RepoStore;
+  substrate: LocalRepoStore;
   markRestored(repoId: RepoId, ref: string, commitSha: string): void;
   deriveWorkflowRunRepoId: (agentAddress: string) => string;
 }): WorkflowRunPackRestorer {

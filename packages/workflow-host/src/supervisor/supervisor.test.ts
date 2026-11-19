@@ -52,6 +52,8 @@ import {
   inboundDelivery,
 } from "@intx/workflow-host/testing";
 import { resumeFromLog } from "@intx/workflow/state-machine";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import {
   createWorkflowSupervisor,
@@ -689,6 +691,7 @@ function createStubRepoStore(opts: {
     return merged;
   }
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       opts.onGetRepoDir?.(repoId);
       return path.join(opts.baseDir, repoId.kind, repoId.id);

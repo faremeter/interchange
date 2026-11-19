@@ -48,6 +48,8 @@ import {
   TEST_DEFINITION_HASH,
   inboundDelivery,
 } from "@intx/workflow-host/testing";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import {
   createWorkflowSupervisor,
@@ -66,6 +68,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 
 function createStubRepoStore(baseDir: string): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
     },

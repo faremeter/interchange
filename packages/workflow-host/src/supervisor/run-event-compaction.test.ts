@@ -16,9 +16,11 @@ import type {
   RepoId,
   WorkflowRunSupervisorPrincipal,
 } from "@intx/hub-sessions";
+import type { StorageRuntime } from "@intx/storage-isogit";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 
 import { compactRunEvents } from "./run-event-compaction";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const allowAll: AuthorizeFn = () => ({ allowed: true });
@@ -46,11 +48,14 @@ function ev(seq: number, type: string): string {
   return JSON.stringify({ seq, type, runId: "run-1" });
 }
 
-async function setup(anchorRunId: string) {
-  const dataDir = await makeTempDir("compact-");
+async function setup(
+  anchorRunId: string,
+  storage?: { runtime: StorageRuntime; dataDir: string },
+) {
+  const dataDir = storage?.dataDir ?? (await makeTempDir("compact-"));
   const repoId: RepoId = { kind: "workflow-run", id: anchorRunId };
   const substrate = createRepoStore({
-    runtime: createNodeStorageRuntime(),
+    runtime: storage?.runtime ?? createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
@@ -121,6 +126,42 @@ describe("compactRunEvents", () => {
       runId: "run-1",
     });
     expect(again.compacted).toBe(false);
+  });
+
+  test("folds a run kept in a runtime other than the host filesystem", async () => {
+    const virtualDataDir = `/intx-compact-${crypto.randomUUID()}`;
+    const { repoId, substrate, supervisor, anchorRunId } = await setup(
+      "dep-rooted",
+      {
+        runtime: createRootedStorageRuntime(await makeTempDir("compact-root-")),
+        dataDir: virtualDataDir,
+      },
+    );
+    await substrate.writeTreePreservingPrefix(supervisor, repoId, REF, {
+      preservePrefix: "runs/run-1/events/",
+      merge: async () => ({
+        "runs/run-1/events/0.json": ev(0, "RunStarted"),
+        "runs/run-1/events/1.json": ev(1, "RunCompleted"),
+      }),
+      message: "seed events",
+    });
+
+    const result = await compactRunEvents({
+      substrate,
+      repoId,
+      ref: REF,
+      anchorRunId,
+      runId: "run-1",
+    });
+
+    expect(result.compacted).toBe(true);
+    const events = await createWorkflowRunReader(substrate).readRunEvents(
+      repoId,
+      REF,
+      "run-1",
+    );
+    expect(events.map((e) => e.seq)).toEqual([0, 1]);
+    expect(fs.existsSync(virtualDataDir)).toBe(false);
   });
 
   test("leaves an in-flight (non-terminal) run untouched", async () => {

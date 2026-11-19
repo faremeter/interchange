@@ -10,10 +10,10 @@
 //
 // Working-tree-read pattern: the substrate's `getRepoDir(repoId)` is a
 // pure path computation; sibling production adapters
-// (`adapters/repo-store.ts`, `adapters/blob-substrate.ts`,
-// `adapters/spawn-child.ts`) read working-tree contents directly via
-// `node:fs/promises`. Self-discovery follows the same path so a
-// startup scan does not need to consult the git object database.
+// (`adapters/blob-substrate.ts`) read working-tree contents directly
+// through the substrate's storage runtime. Self-discovery follows the
+// same path so a startup scan does not need to consult the git object
+// database.
 
 import type {
   RepoId,
@@ -70,13 +70,12 @@ export interface DiscoverRunsOpts {
 export async function discoverInFlightRuns(
   opts: DiscoverRunsOpts,
 ): Promise<readonly DiscoveredRun[]> {
-  const fs = await import("node:fs/promises");
-  const path = await import("node:path");
+  const reads = opts.substrate.directoryReads;
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const runsDir = path.join(dir, RUNS_PREFIX);
+  const runsDir = reads.path.join(dir, RUNS_PREFIX);
   let runDirs: string[];
   try {
-    runDirs = await fs.readdir(runsDir);
+    runDirs = await reads.readdir(runsDir);
   } catch (cause) {
     if (isErrnoNotFound(cause)) return [];
     throw cause;

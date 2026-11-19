@@ -45,6 +45,8 @@ import {
 } from "@intx/workflow-host/testing";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import { stepWorkspaceDir } from "../child/substrate-factory";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
 import {
   createMultistepDrainRouter,
@@ -120,6 +122,7 @@ function deployHostBindings() {
 
 function createSpawnTestRepoStore(tempBase: string): RepoStore {
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(tempBase, repoId.kind, repoId.id);
     },

@@ -7,6 +7,8 @@ import { RefNotDurableError } from "@intx/storage-isogit";
 import { waitUntil } from "@intx/types/testing";
 import type { InboundDelivery } from "@intx/types/message-id";
 import { inboundDelivery } from "@intx/workflow-host/testing";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import {
   createDeploymentAddressRegistry,
   createMultistepDrainRouter,
@@ -60,6 +62,7 @@ function createRecordingUnderlyingRepoStore(
   const forgottenTips: { repoId: RepoId; ref: string }[] = [];
   const cursors = new Map<string, string | null>();
   const stub: Partial<RepoStore> = {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(_repoId: RepoId): string {
       return "/tmp/unused";
     },

@@ -14,6 +14,10 @@ import {
   type RepoStore as RuntimeRepoStore,
   type WorkflowEvent,
 } from "@intx/workflow";
+import type { StorageRuntime } from "@intx/storage-isogit";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import { discoverInFlightRuns } from "./self-discovery";
 
@@ -23,10 +27,15 @@ const repoId: RepoId = { kind: "workflow-run", id: "dep-1" };
 /**
  * A substrate stub that resolves `getRepoDir` the way the real substrate does
  * (`<baseDir>/<kind>/<id>`) and surfaces any other method as a precise failure.
- * `getRepoDir` is the only method the enumeration exercises.
+ * `getRepoDir` and `directoryReads` are the only members the enumeration
+ * exercises.
  */
-function createStubSubstrate(baseDir: string): SubstrateRepoStore {
+function createStubSubstrate(
+  baseDir: string,
+  runtime: StorageRuntime,
+): SubstrateRepoStore {
   const stub: Partial<SubstrateRepoStore> = {
+    directoryReads: createRepoDirectoryReads(runtime),
     getRepoDir(id: RepoId): string {
       return path.join(baseDir, id.kind, id.id);
     },
@@ -125,18 +134,27 @@ function sectionRunWithChild(
 
 async function setup(
   runs: { runId: string; events: WorkflowEvent[] }[],
+  rooted = false,
 ): Promise<{
   substrate: SubstrateRepoStore;
   runtimeRepoStore: RuntimeRepoStore;
 }> {
-  const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "self-discovery-"));
-  const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
+  const hostDir = await fs.mkdtemp(path.join(os.tmpdir(), "self-discovery-"));
+  // A rooted runtime keeps the repository below `hostDir` while the
+  // substrate names it by a path the host does not have.
+  const baseDir = rooted ? `/intx-discovery-${crypto.randomUUID()}` : hostDir;
+  const runtime = rooted
+    ? createRootedStorageRuntime(hostDir)
+    : createNodeStorageRuntime();
+  const onHost = (target: string) =>
+    rooted ? path.join(hostDir, target) : target;
+  const runsDir = onHost(path.join(baseDir, repoId.kind, repoId.id, "runs"));
   const runtimeRepoStore = createInMemoryRepoStore();
   for (const run of runs) {
     await fs.mkdir(path.join(runsDir, run.runId), { recursive: true });
     await runtimeRepoStore.appendBatch(run.runId, run.events);
   }
-  return { substrate: createStubSubstrate(baseDir), runtimeRepoStore };
+  return { substrate: createStubSubstrate(baseDir, runtime), runtimeRepoStore };
 }
 
 describe("discoverInFlightRuns", () => {
@@ -170,5 +188,20 @@ describe("discoverInFlightRuns", () => {
       "dep-run",
       "sibling-run",
     ]);
+  });
+
+  test("lists runs from a repository in a runtime other than the host filesystem", async () => {
+    const { substrate, runtimeRepoStore } = await setup(
+      [{ runId: "dep-run", events: parkedRun("dep-run", "s", "corr-1") }],
+      true,
+    );
+
+    const discovered = await discoverInFlightRuns({
+      substrate,
+      repoId,
+      runtimeRepoStore,
+    });
+
+    expect(discovered.map((r) => r.runId)).toEqual(["dep-run"]);
   });
 });
