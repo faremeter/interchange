@@ -446,7 +446,8 @@ describe("initRepo durability", () => {
     const root = await tempDir();
     const building = path.join(root, ".git-init");
     await leaveCrashedBuild(building, ["left"]);
-    const node = createNodeStorageRuntime();
+    // Without removeTree, so every removal goes through the fs below.
+    const { removeTree: _removeTree, ...node } = createNodeStorageRuntime();
     const base = promiseFsMethods(node.fs);
     const failure = { unlink: true };
     const steps: string[] = [];

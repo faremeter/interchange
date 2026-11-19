@@ -157,6 +157,65 @@ describe("forced remove", () => {
     expect(fs.existsSync(path.join(dir, "tree"))).toBe(false);
   });
 
+  test("removes a tree through the runtime's removeTree when it has one", async () => {
+    const dir = await tempDir();
+    await fs.promises.mkdir(path.join(dir, "tree", "deep"), {
+      recursive: true,
+    });
+    await fs.promises.writeFile(path.join(dir, "tree", "deep", "f"), "x");
+    const removed: unknown[][] = [];
+    let lstats = 0;
+    const runtime = normalizeRuntime({
+      ...runtimeWith({
+        promises: {
+          ...fs.promises,
+          lstat: (target: string) => {
+            lstats += 1;
+            return fs.promises.lstat(target);
+          },
+        },
+      }),
+      removeTree: (target, options) => {
+        removed.push([target, options]);
+        return fs.promises.rm(target, { recursive: true, ...options });
+      },
+    });
+
+    await runtime.fs.remove(path.join(dir, "tree"), {
+      recursive: true,
+      force: true,
+    });
+
+    expect(fs.existsSync(path.join(dir, "tree"))).toBe(false);
+    expect(removed).toEqual([[path.join(dir, "tree"), { force: true }]]);
+    expect(lstats).toBe(0);
+  });
+
+  // A runtime that maps paths but spreads Node's client would carry Node's
+  // `rm`, which knows nothing of the mapping.
+  test("never calls an rm the client happens to carry", async () => {
+    const dir = await tempDir();
+    await fs.promises.mkdir(path.join(dir, "tree"));
+    await fs.promises.writeFile(path.join(dir, "tree", "f"), "x");
+    let rms = 0;
+    const promises = {
+      ...fs.promises,
+      rm: () => {
+        rms += 1;
+        return Promise.reject(new Error("not the runtime's"));
+      },
+    };
+    const runtime = normalizeRuntime(runtimeWith({ promises }));
+
+    await runtime.fs.remove(path.join(dir, "tree"), {
+      recursive: true,
+      force: true,
+    });
+
+    expect(fs.existsSync(path.join(dir, "tree"))).toBe(false);
+    expect(rms).toBe(0);
+  });
+
   // A concurrent remover takes the nested file right after the walk lstats it.
   function nestedRace(nested: string): StorageRuntime {
     return runtimeWith({
