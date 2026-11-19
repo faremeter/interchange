@@ -94,6 +94,7 @@ export {
   type TriggerRecycleOpts,
   type DispatchLegMark,
   type DispatchRoundtripMark,
+  type DispatchDiagnostics,
   type DispatchStructuralCounters,
   type DispatchSubstrateLeg,
   type WorkflowSupervisor,

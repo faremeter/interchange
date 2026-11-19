@@ -10,6 +10,7 @@ export {
   resolveDeploymentAssetMounts,
   type SidecarDeployRouter,
 } from "./workflow-host-wiring";
+export type { DispatchDiagnostics } from "../supervisor/types";
 export {
   createDeploymentAddressRegistry,
   createMultistepCredentialsRouter,

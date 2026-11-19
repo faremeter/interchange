@@ -44,12 +44,6 @@ import { type } from "arktype";
 
 import { getLogger } from "@intx/log";
 
-import {
-  sampleStructuralCounters,
-  forceRepack,
-  type RepackToggle,
-} from "./dispatch-attribution";
-
 import { generateKeyPair } from "@intx/crypto";
 import {
   claimCheckIdentity,
@@ -1083,7 +1077,7 @@ export function createWorkflowSupervisor(
     const atMs = performance.now();
     let counters: DispatchStructuralCounters | undefined;
     try {
-      counters = sampleStructuralCounters(
+      counters = bindings.dispatchDiagnostics?.sampleStructuralCounters(
         bindings.repoStore.getRepoDir(bindings.workflowRunRepoId),
       );
     } catch (cause) {
@@ -1110,19 +1104,28 @@ export function createWorkflowSupervisor(
   // §10c forced-repack A/B (measurement-only). Absent toggle => never
   // repacks; the dispatch path forks no `git gc`. When wired, the
   // dispatch loop calls `maybeRepack` once per dispatched message after
-  // `markConsumed`, and every `everyMessages`-th message forces a repack
+  // `markConsumed`, and every `repackEveryMessages`-th message forces a repack
   // of the workflow-run repo under the single-writer discipline (the
   // dispatch loop is the sole writer and blocks on the synchronous gc, so
   // no commit can interleave).
-  const repackToggle: RepackToggle | undefined = bindings.repackEveryMessages;
+  const diagnostics = bindings.dispatchDiagnostics;
+  const repackEvery = diagnostics?.repackEveryMessages;
+  if (
+    repackEvery !== undefined &&
+    !(Number.isInteger(repackEvery) && repackEvery > 0)
+  ) {
+    throw new Error(
+      `createWorkflowSupervisor: dispatchDiagnostics.repackEveryMessages must be a positive integer, got ${String(repackEvery)}`,
+    );
+  }
   let dispatchedSinceRepack = 0;
   function maybeRepack(runId: string): void {
-    if (repackToggle === undefined) return;
+    if (diagnostics === undefined || repackEvery === undefined) return;
     dispatchedSinceRepack += 1;
-    if (dispatchedSinceRepack < repackToggle.everyMessages) return;
+    if (dispatchedSinceRepack < repackEvery) return;
     dispatchedSinceRepack = 0;
     const repoDir = bindings.repoStore.getRepoDir(bindings.workflowRunRepoId);
-    const result = forceRepack(repoDir);
+    const result = diagnostics.forceRepack(repoDir);
     if (!result.ok) {
       logger.warn`forced repack failed after ${runId}: ${result.detail}`;
       return;
@@ -1134,7 +1137,7 @@ export function createWorkflowSupervisor(
     // contaminating any leg's per-message series. The structural counters
     // sampled right after confirm loose-object count collapsed -- the
     // direct evidence the gc ran.
-    const after = sampleStructuralCounters(repoDir);
+    const after = diagnostics.sampleStructuralCounters(repoDir);
     logger.info`forced repack after ${runId}: ${result.durationMs.toFixed(1)}ms; looseObjects now ${String(after.looseObjects)}, gitBytes now ${String(after.gitBytes)}`;
   }
 

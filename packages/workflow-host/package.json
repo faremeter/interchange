@@ -20,6 +20,11 @@
       "types": "./dist/deploy/index.d.ts",
       "default": "./dist/deploy/index.js"
     },
+    "./deploy/node": {
+      "intx-src": "./src/deploy/node.ts",
+      "types": "./dist/deploy/node.d.ts",
+      "default": "./dist/deploy/node.js"
+    },
     "./child": {
       "intx-src": "./src/child/program.ts",
       "types": "./dist/child/program.d.ts",

@@ -730,20 +730,41 @@ export interface WorkflowSupervisorBindings {
    */
   onDispatchLegTiming?: (mark: DispatchLegMark) => void;
   /**
-   * D2 §10c forced-repack A/B toggle (measurement-only). When supplied
-   * with a non-zero `everyMessages`, the dispatch loop forces a
-   * `git gc`/repack of the workflow-run repo every `everyMessages`-th
-   * dispatched message (after `markConsumed`, under the single-writer
-   * discipline). This exists solely to discriminate pack-growth from
-   * tree-fan-out as the dominant per-message substrate cost: if forcing a
-   * repack flattens the per-leg slope the cost is loose-object/pack
-   * growth (cheap pack/gc fix); if it does not, the cost is the
-   * per-commit root-tree rewrite scaling with `runs/` + `consumed/`
-   * fan-out (run-model change). Absent in production -- the dispatch path
-   * forks no `git gc` when this is unset.
+   * Measurement-only operations on the workflow-run repository directory,
+   * which depend on the host's filesystem and a `git` binary: the counter
+   * sample each leg end mark carries when `onDispatchLegTiming` is wired, and
+   * the repack forced every `repackEveryMessages`-th dispatched message,
+   * whether or not an observer is wired. Without it, leg marks carry no
+   * counters and nothing forces a repack.
    */
-  repackEveryMessages?: { everyMessages: number };
+  dispatchDiagnostics?: DispatchDiagnostics;
 }
+
+/**
+ * Host-supplied operations on a repository directory for dispatch
+ * measurement: a structural counter sample and a forced repack.
+ */
+export type DispatchDiagnostics = {
+  /**
+   * D2 §10c forced-repack A/B toggle (measurement-only): the dispatch loop
+   * forces a `git gc`/repack of the workflow-run repo every
+   * `repackEveryMessages`-th dispatched message (after `markConsumed`,
+   * under the single-writer discipline). A positive integer. This exists
+   * solely to discriminate pack-growth from tree-fan-out as the dominant
+   * per-message substrate cost: if forcing a repack flattens the per-leg
+   * slope the cost is loose-object/pack growth (cheap pack/gc fix); if it
+   * does not, the cost is the per-commit root-tree rewrite scaling with
+   * `runs/` + `consumed/` fan-out (run-model change). Absent, the dispatch
+   * path forks no `git gc`.
+   */
+  readonly repackEveryMessages?: number;
+  sampleStructuralCounters(repoDir: string): DispatchStructuralCounters;
+  forceRepack(repoDir: string): {
+    ok: boolean;
+    durationMs: number;
+    detail: string;
+  };
+};
 
 /**
  * The five per-message substrate legs the D2 attribution splits the
@@ -780,7 +801,8 @@ export type DispatchSubstrateLeg =
  * Structural counters sampled at a `leg` mark's `"end"` phase so the D2
  * attribution can explain WHY a leg grows, not merely that it does
  * (design §10b). All are cheap filesystem reads against the workflow-run
- * repo's on-disk working tree, taken only when the observer is wired.
+ * repo's on-disk working tree, taken only when the observer and the host's
+ * `dispatchDiagnostics` are both wired.
  *
  *   - `runsFanOut`     — entry count under `runs/` (the stable top-level run
  *                        plus any internal body-child runs).
@@ -834,8 +856,8 @@ export type DispatchLegMark = {
   phase: "start" | "end";
   atMs: number;
   /**
-   * Sampled only on the `"end"` phase; absent on `"start"` and when the
-   * sample fails.
+   * Sampled only on the `"end"` phase; absent on `"start"`, when the host
+   * supplies no `dispatchDiagnostics`, and when the sample fails.
    */
   counters?: DispatchStructuralCounters;
 };

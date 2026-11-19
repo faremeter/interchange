@@ -79,6 +79,7 @@ import {
   type WorkflowSupervisor,
 } from "../supervisor/supervisor";
 import type {
+  DispatchDiagnostics,
   DispatchLegMark,
   DispatchRoundtripMark,
   RecordedStandby,
@@ -428,12 +429,11 @@ export type CreateSidecarWorkflowSupervisorOpts = {
    */
   onDispatchLegTiming?: (mark: DispatchLegMark) => void;
   /**
-   * D2 §10c forced-repack A/B toggle, forwarded verbatim to the
-   * supervisor's `repackEveryMessages` binding. Absent in production;
-   * the deploy router wires it (off the same benchmark env gate) only
-   * for the D2 attribution run.
+   * The counter sample and forced repack, with the D2 §10c repack toggle,
+   * the measurement-only observer above runs, forwarded to the supervisor's
+   * `dispatchDiagnostics`. Without it, leg marks carry no counters.
    */
-  repackEveryMessages?: { everyMessages: number };
+  dispatchDiagnostics?: DispatchDiagnostics;
   /**
    * Consumed-dedup retention horizon (ms), forwarded to the
    * supervisor's `consumedRetentionMs` binding. The boot edge resolves
@@ -1006,11 +1006,11 @@ export function createSidecarDeployRouter<
    */
   onDispatchLegTiming?: (mark: DispatchLegMark) => void;
   /**
-   * D2 §10c forced-repack A/B toggle the multi-step branch forwards to
-   * each supervisor it constructs. Resolved at the sidecar boot edge from
-   * the same benchmark env gate; absent in ordinary production.
+   * The counter sample and forced repack, with the D2 §10c repack toggle,
+   * the measurement-only observer above runs in each supervisor. The Node
+   * sidecar passes `nodeDispatchDiagnostics`.
    */
-  repackEveryMessages?: { everyMessages: number };
+  dispatchDiagnostics?: DispatchDiagnostics;
   /**
    * Consumed-dedup retention horizon (ms) forwarded to every supervisor
    * the router constructs. The sidecar boot edge resolves the operator's
@@ -1932,8 +1932,8 @@ export function createSidecarDeployRouter<
         ...(deps.onDispatchLegTiming !== undefined
           ? { onDispatchLegTiming: deps.onDispatchLegTiming }
           : {}),
-        ...(deps.repackEveryMessages !== undefined
-          ? { repackEveryMessages: deps.repackEveryMessages }
+        ...(deps.dispatchDiagnostics !== undefined
+          ? { dispatchDiagnostics: deps.dispatchDiagnostics }
           : {}),
         ...(deps.consumedRetentionMs !== undefined
           ? { consumedRetentionMs: deps.consumedRetentionMs }
@@ -3174,8 +3174,8 @@ export function createSidecarWorkflowSupervisor(
     ...(opts.onDispatchLegTiming !== undefined
       ? { onDispatchLegTiming: opts.onDispatchLegTiming }
       : {}),
-    ...(opts.repackEveryMessages !== undefined
-      ? { repackEveryMessages: opts.repackEveryMessages }
+    ...(opts.dispatchDiagnostics !== undefined
+      ? { dispatchDiagnostics: opts.dispatchDiagnostics }
       : {}),
     ...(opts.consumedRetentionMs !== undefined
       ? { consumedRetentionMs: opts.consumedRetentionMs }

@@ -70,6 +70,7 @@ import {
   type WorkflowSupervisorBindings,
 } from "./index";
 import { commitCancelRequested } from "./cancel-signing";
+import { nodeDispatchDiagnostics } from "./dispatch-attribution";
 import {
   createControlChannelSender,
   createEventChannelSender,
@@ -1385,6 +1386,7 @@ describe("createWorkflowSupervisor", () => {
     failControlWrite?: () => boolean;
     onDispatchTiming?: WorkflowSupervisorBindings["onDispatchTiming"];
     onDispatchLegTiming?: WorkflowSupervisorBindings["onDispatchLegTiming"];
+    dispatchDiagnostics?: WorkflowSupervisorBindings["dispatchDiagnostics"];
     onGetRepoDir?: (repoId: RepoId) => void;
     reportsRunEnds?: true;
   }) {
@@ -1467,6 +1469,9 @@ describe("createWorkflowSupervisor", () => {
         : {}),
       ...(opts.onDispatchLegTiming !== undefined
         ? { onDispatchLegTiming: opts.onDispatchLegTiming }
+        : {}),
+      ...(opts.dispatchDiagnostics !== undefined
+        ? { dispatchDiagnostics: opts.dispatchDiagnostics }
         : {}),
     };
     const supervisor = supervisors.track(createWorkflowSupervisor(bindings));
@@ -1809,6 +1814,7 @@ describe("createWorkflowSupervisor", () => {
     const markChanges = createChangeNotifier();
     const wired = await spawnWithRunStart({
       baseDir,
+      dispatchDiagnostics: nodeDispatchDiagnostics,
       onDispatchLegTiming: (mark) => {
         marks.push(mark);
         markChanges.notify();
@@ -1849,6 +1855,7 @@ describe("createWorkflowSupervisor", () => {
       const wired = await spawnWithRunStart({
         baseDir: await makeTempDir(prefix),
         ...observers,
+        dispatchDiagnostics: nodeDispatchDiagnostics,
         onGetRepoDir: (repoId) => {
           if (repoId.kind === "workflow-run") reads += 1;
         },

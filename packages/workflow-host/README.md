@@ -412,8 +412,9 @@ bindings against its own infrastructure. The in-tree sidecar's
 supervisor and deploy router live in this package
 (`src/deploy/workflow-host-wiring.ts`). The host entry passes the Bun
 spawners from `apps/sidecar/src/workflow-child-spawner.ts` and
-`apps/sidecar/src/workflow-probe-spawner.ts`. The child binary
-closes the factory in `apps/sidecar/src/workflow-child-bindings.ts`.
+`apps/sidecar/src/workflow-probe-spawner.ts`, and the dispatch diagnostics
+from `@intx/workflow-host/deploy/node`. The child binary closes the
+factory in `apps/sidecar/src/workflow-child-bindings.ts`.
 
 ## Child Entry
 
