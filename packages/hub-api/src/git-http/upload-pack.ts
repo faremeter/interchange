@@ -14,14 +14,10 @@
  * that vocabulary is not used here.)
  */
 
-import fs from "node:fs";
 import git from "isomorphic-git";
 import type { RepoId } from "@intx/types/repo";
 import { glob } from "@intx/hub-common";
-import {
-  createNegotiatedPack,
-  collectReachableObjects,
-} from "@intx/storage-isogit/node";
+import type { RepoDirectoryReads } from "@intx/hub-sessions/substrate";
 import { readPktLine, writePktLine, writeFlush, writeErr } from "./pkt-line";
 import { chunkPackToSideBand } from "./side-band-64k";
 import type { RefEntry } from "./advertise-refs";
@@ -46,13 +42,17 @@ export type UploadPackPrincipal = {
  * Repository-store capability the upload-pack handler depends on. The
  * substrate or a repo-direct adapter implements this; the handler does
  * not care which. `listRefs` provides the ref names + tip SHAs the
- * refPattern is matched against; `getRepoDir` returns the on-disk path
- * passed to `createNegotiatedPack`.
+ * refPattern is matched against; `getRepoDir` returns the repository
+ * directory, a path read through `directoryReads`, that the pack is
+ * built from.
  */
 export interface UploadPackRepoStore {
+  readonly directoryReads: RepoDirectoryReads;
   listRefs(principal: UploadPackPrincipal, repoId: RepoId): Promise<RefEntry[]>;
   getRepoDir(principal: UploadPackPrincipal, repoId: RepoId): Promise<string>;
 }
+
+type Repo = { readonly reads: RepoDirectoryReads; readonly dir: string };
 
 type ParsedRequest = {
   wants: string[];
@@ -121,7 +121,7 @@ type CommitIndexEntry = {
 type CommitIndex = ReadonlyMap<string, CommitIndexEntry>;
 
 async function walkAllowedAndIndex(
-  dir: string,
+  repo: Repo,
   allowedTipShas: readonly string[],
 ): Promise<{ allowed: Set<string>; perCommit: CommitIndex }> {
   const allowed = new Set<string>();
@@ -135,13 +135,17 @@ async function walkAllowedAndIndex(
     seenCommits.add(oid);
     let commit;
     try {
-      commit = await git.readCommit({ fs, dir, oid });
+      commit = await git.readCommit({
+        fs: repo.reads.gitFs,
+        dir: repo.dir,
+        oid,
+      });
     } catch {
       // Tip SHA points at something that no longer reads as a commit;
       // skip rather than fail the whole walk.
       continue;
     }
-    const objects = await collectReachableObjects(dir, oid);
+    const objects = await repo.reads.collectReachableObjects(repo.dir, oid);
     const objectSet = new Set(objects);
     perCommit.set(oid, { objects: objectSet, parents: commit.commit.parent });
     for (const o of objects) allowed.add(o);
@@ -187,9 +191,13 @@ function reachableFromIndex(
   return reachable;
 }
 
-async function shaExistsAsCommit(dir: string, sha: string): Promise<boolean> {
+async function shaExistsAsCommit(repo: Repo, sha: string): Promise<boolean> {
   try {
-    await git.readCommit({ fs, dir, oid: sha });
+    await git.readCommit({
+      fs: repo.reads.gitFs,
+      dir: repo.dir,
+      oid: sha,
+    });
     return true;
   } catch {
     return false;
@@ -202,7 +210,7 @@ type WantClassification =
   | { kind: "unknown" };
 
 async function classifyWants(
-  dir: string,
+  repo: Repo,
   wants: readonly string[],
   allowedObjects: ReadonlySet<string>,
 ): Promise<WantClassification> {
@@ -224,11 +232,11 @@ async function classifyWants(
   let sawUnknown = false;
   for (const want of wants) {
     if (allowedObjects.has(want)) {
-      if (await shaExistsAsCommit(dir, want)) continue;
+      if (await shaExistsAsCommit(repo, want)) continue;
       sawUnknown = true;
       continue;
     }
-    const exists = await shaExistsAsCommit(dir, want);
+    const exists = await shaExistsAsCommit(repo, want);
     if (exists) {
       sawForbidden = true;
     } else {
@@ -359,7 +367,10 @@ export async function handleUploadPack(
   }
 
   try {
-    const dir = await repoStore.getRepoDir(principal, repoId);
+    const repo: Repo = {
+      reads: repoStore.directoryReads,
+      dir: await repoStore.getRepoDir(principal, repoId),
+    };
     const allRefs = await repoStore.listRefs(principal, repoId);
     const refPattern = principal.tokenClaims.refPattern;
     const allowedTips = allRefs
@@ -367,11 +378,11 @@ export async function handleUploadPack(
       .map((r) => r.sha);
 
     const { allowed: allowedObjects, perCommit } = await walkAllowedAndIndex(
-      dir,
+      repo,
       allowedTips,
     );
 
-    const classification = await classifyWants(dir, wants, allowedObjects);
+    const classification = await classifyWants(repo, wants, allowedObjects);
     if (classification.kind === "forbidden") {
       return errorResponse("forbidden ref");
     }
@@ -380,8 +391,8 @@ export async function handleUploadPack(
     }
 
     const wantedObjects = reachableFromIndex(wants, perCommit);
-    const result = await createNegotiatedPack(
-      dir,
+    const result = await repo.reads.createNegotiatedPack(
+      repo.dir,
       wants,
       haves,
       (oid) => allowedObjects.has(oid),
