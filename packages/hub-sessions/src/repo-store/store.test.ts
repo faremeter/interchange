@@ -673,7 +673,7 @@ describe("RepoStore", () => {
     const entries = fs.readdirSync(dir);
     expect(entries.length).toBeGreaterThan(1);
 
-    // Each entry is gone once the walk unlinks it or removes its directory.
+    // Each entry is gone once its removal resolves.
     const removed: string[] = [];
     const record = (target: unknown) => {
       const removedPath = String(target);
@@ -681,25 +681,17 @@ describe("RepoStore", () => {
         removed.push(removedPath);
       }
     };
-    const unlink = fs.promises.unlink.bind(fs.promises);
-    const rmdir = fs.promises.rmdir.bind(fs.promises);
-    const unlinkSpy = spyOn(fs.promises, "unlink").mockImplementation(
-      async (target) => {
-        await unlink(target);
-        record(target);
-      },
-    );
-    const rmdirSpy = spyOn(fs.promises, "rmdir").mockImplementation(
-      async (target) => {
-        await rmdir(target);
+    const rm = fs.promises.rm.bind(fs.promises);
+    const rmSpy = spyOn(fs.promises, "rm").mockImplementation(
+      async (target, options) => {
+        await rm(target, options);
         record(target);
       },
     );
     try {
       await store.removeRepo(repoId, { last: "record.json" });
     } finally {
-      unlinkSpy.mockRestore();
-      rmdirSpy.mockRestore();
+      rmSpy.mockRestore();
     }
 
     expect(fs.existsSync(dir)).toBe(false);
@@ -8558,10 +8550,10 @@ describe("RepoStore prepared pack receive", () => {
     }
   });
 
-  // Holds removeRepo's removal of `repoDir` until the test releases it.
-  // `touchedStaging` tells if a staged pack under `repoDir` was touched
-  // while the removal was held. A staged pack removal starts with an
-  // lstat of its dir.
+  // Holds removeRepo's removal of `repoDir` at its last step, the recursive
+  // rm of `repoDir`, until the test releases it. `touchedStaging` tells if a
+  // staged pack under `repoDir` was touched while the removal was held. A
+  // staged pack removal lstats or removes its dir.
   function holdRepoRemoval(repoDir: string): {
     reached: Promise<void>;
     release: () => void;
@@ -8578,31 +8570,35 @@ describe("RepoStore prepared pack receive", () => {
       releaseRemoval = resolve;
     });
     const lstatSpy = spyOn(fs.promises, "lstat");
-    let heldFrom: number | null = null;
-    let heldTo: number | null = null;
-    const rmdir = fs.promises.rmdir.bind(fs.promises);
-    const rmdirSpy = spyOn(fs.promises, "rmdir").mockImplementation(
-      async (target) => {
+    const touchedDuringHold: string[] = [];
+    let holding = false;
+    const rm = fs.promises.rm.bind(fs.promises);
+    const rmSpy = spyOn(fs.promises, "rm").mockImplementation(
+      async (target, options) => {
+        if (holding) touchedDuringHold.push(String(target));
         if (target === repoDir) {
-          heldFrom = lstatSpy.mock.calls.length;
+          const lstatsBefore = lstatSpy.mock.calls.length;
+          holding = true;
           markReached();
           await released;
-          heldTo = lstatSpy.mock.calls.length;
+          holding = false;
+          touchedDuringHold.push(
+            ...lstatSpy.mock.calls
+              .slice(lstatsBefore)
+              .map(([lstatTarget]) => String(lstatTarget)),
+          );
         }
-        return rmdir(target);
+        return rm(target, options);
       },
     );
     return {
       reached,
       release: releaseRemoval,
       touchedStaging: () =>
-        heldFrom !== null &&
-        lstatSpy.mock.calls
-          .slice(heldFrom, heldTo ?? undefined)
-          .some(([target]) => String(target).startsWith(stagingRoot)),
+        touchedDuringHold.some((target) => target.startsWith(stagingRoot)),
       restore: () => {
         releaseRemoval();
-        rmdirSpy.mockRestore();
+        rmSpy.mockRestore();
         lstatSpy.mockRestore();
       },
     };

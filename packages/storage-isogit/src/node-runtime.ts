@@ -35,6 +35,8 @@ const nodeRuntime: StorageRuntime = {
   fs,
   path,
   rename: (oldPath, newPath) => fs.promises.rename(oldPath, newPath),
+  removeTree: (target, { force }) =>
+    fs.promises.rm(target, { recursive: true, force }),
   sync: syncPathDurable,
   writeFileDurable: writeFileSynced,
 };
