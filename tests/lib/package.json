@@ -37,6 +37,10 @@
     "./crypto": {
       "types": "./crypto.ts",
       "default": "./crypto.ts"
+    },
+    "./module-graph": {
+      "types": "./module-graph.ts",
+      "default": "./module-graph.ts"
     }
   },
   "dependencies": {

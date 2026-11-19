@@ -31,7 +31,7 @@ import type {
   HarnessConfig,
   InferenceSource,
 } from "@intx/types/inference-config";
-import { type RegistryConfig } from "@intx/tool-packaging";
+import { type RegistryConfig } from "@intx/tool-packaging/resolve";
 import type {
   SourceRefPin,
   WorkflowProjectionWithSources,
