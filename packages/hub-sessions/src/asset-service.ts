@@ -13,7 +13,6 @@
 // createRepoStore. There is no class because there is no per-instance
 // mutable state — every method is a pure function over the deps.
 
-import fs from "node:fs";
 import { eq } from "drizzle-orm";
 import git from "isomorphic-git";
 import { type DB, pgErrorCode, PG_UNIQUE_VIOLATION } from "@intx/db";
@@ -357,7 +356,11 @@ export function createAssetService(deps: {
     const dir = repoStore.getRepoDir({ kind: asset.kind, id: asset.id });
     let commitSha: string;
     try {
-      commitSha = await git.resolveRef({ fs, dir, ref });
+      commitSha = await git.resolveRef({
+        fs: repoStore.directoryReads.gitFs,
+        dir,
+        ref,
+      });
     } catch (cause) {
       throw new AssetServiceError(
         "not_found",
@@ -365,7 +368,11 @@ export function createAssetService(deps: {
         cause,
       );
     }
-    const { commit } = await git.readCommit({ fs, dir, oid: commitSha });
+    const { commit } = await git.readCommit({
+      fs: repoStore.directoryReads.gitFs,
+      dir,
+      oid: commitSha,
+    });
     return { dir, treeOid: commit.tree };
   }
 
@@ -381,7 +388,7 @@ export function createAssetService(deps: {
     );
     try {
       const { blob } = await git.readBlob({
-        fs,
+        fs: repoStore.directoryReads.gitFs,
         dir,
         oid: treeOid,
         filepath: params.path,
@@ -411,12 +418,20 @@ export function createAssetService(deps: {
       "listAssetBlobs",
     );
     if (params.dir === "") {
-      const { tree } = await git.readTree({ fs, dir, oid: treeOid });
+      const { tree } = await git.readTree({
+        fs: repoStore.directoryReads.gitFs,
+        dir,
+        oid: treeOid,
+      });
       return tree.filter((e) => e.type === "blob").map((e) => e.path);
     }
     let currentOid = treeOid;
     for (const segment of params.dir.split("/")) {
-      const { tree } = await git.readTree({ fs, dir, oid: currentOid });
+      const { tree } = await git.readTree({
+        fs: repoStore.directoryReads.gitFs,
+        dir,
+        oid: currentOid,
+      });
       const entry = tree.find((e) => e.path === segment);
       if (entry === undefined || entry.type !== "tree") {
         throw new AssetServiceError(
@@ -426,7 +441,11 @@ export function createAssetService(deps: {
       }
       currentOid = entry.oid;
     }
-    const { tree } = await git.readTree({ fs, dir, oid: currentOid });
+    const { tree } = await git.readTree({
+      fs: repoStore.directoryReads.gitFs,
+      dir,
+      oid: currentOid,
+    });
     return tree.filter((e) => e.type === "blob").map((e) => e.path);
   }
 

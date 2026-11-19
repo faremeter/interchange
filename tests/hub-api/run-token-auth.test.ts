@@ -30,9 +30,11 @@ import {
   workflowRun,
 } from "@intx/db/schema";
 import { createApp, type GetSession } from "@intx/hub-api";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import {
   createAssetService,
   createEventCollectorRegistry,
+  createRepoDirectoryReads,
   createSidecarRouter,
   type AssetService,
   type RepoStore,
@@ -192,7 +194,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
                 // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- unused by the stubbed deploy
                 assetService: {} as AssetService,
                 // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- unused by the stubbed deploy
-                repoStore: {} as RepoStore,
+                repoStore: {
+                  directoryReads: createRepoDirectoryReads(
+                    createNodeStorageRuntime(),
+                  ),
+                } as RepoStore,
               }
             : { assetService: null, repoStore: null }),
         ...(workflowAllocationService !== undefined

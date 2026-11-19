@@ -17,8 +17,8 @@ const ANCHOR = "run-anchor";
 const ADDRESS = "run_anchor@workers.example";
 const AT = "2026-10-01T00:00:00.000Z";
 
-// The reader only consults `getRepoDir`. Every other method rejects so a
-// drift onto a write path fails loudly.
+// The reader only consults `getRepoDir` and `directoryReads`. Every other
+// method rejects so a drift onto a write path fails loudly.
 function repoStoreFor(root: string): RepoStore {
   const unused = () =>
     Promise.reject(new Error("parked-run test: method not wired"));

@@ -3,7 +3,9 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createApp } from "@intx/hub-api";
+import { createRepoDirectoryReads } from "@intx/hub-sessions";
 import { setup, getLogger } from "@intx/log";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import * as allTypes from "@intx/types";
 
 await setup({ dev: true });
@@ -171,7 +173,9 @@ const app = createApp({
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- stub; only /openapi.json is called
   assetService: {} as never,
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- stub; only /openapi.json is called
-  repoStore: {} as never,
+  repoStore: {
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
+  } as never,
   maxTarballBytes: 10_000_000,
 });
 const res = await app.request("/openapi.json");

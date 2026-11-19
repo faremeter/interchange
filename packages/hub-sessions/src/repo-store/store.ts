@@ -1942,8 +1942,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // Materialize the working tree for the paths this write touched:
     // remove each deleted path, then write each put file. The store's own
     // reads resolve through the object store, but some consumers (the
-    // workflow-run claim-check processing scan) read these files straight
-    // from disk, so the working tree must mirror the committed change.
+    // workflow-run claim-check processing scan) read these files from the
+    // working tree through `directoryReads`, so the working tree must mirror
+    // the committed change.
     // Only the deleted paths and the put paths are touched, so this is
     // O(change), not O(repo). It runs only after validation passes, so a
     // rejected push leaves the working tree untouched — the failure
