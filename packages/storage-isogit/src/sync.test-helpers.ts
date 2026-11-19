@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { normalizeRuntime } from "./runtime";
 
 /**
@@ -9,7 +9,7 @@ import { normalizeRuntime } from "./runtime";
  * and fails each sync for which `failing.sync` returns true.
  */
 export function recordingRuntime(dir: string) {
-  const node = createNodeIsogitRuntime();
+  const node = createNodeStorageRuntime();
   const steps: string[] = [];
   const failing: { sync: (p: string) => boolean } = { sync: () => false };
   const name = (p: string) => path.relative(dir, p);

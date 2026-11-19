@@ -4,7 +4,7 @@ import {
   promiseFsMethods,
   syncPath,
   syncPaths,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 import { hasCode } from "@intx/types/has-code";
 import { REF_WRITE_PREFIX } from "./commit-helpers";
@@ -119,7 +119,7 @@ export type StagedPack = {
  * `packages/hub-sessions/src/repo-store/store.ts`).
  */
 export async function stagePack(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   pack: Uint8Array,
   transferId: string,
@@ -407,7 +407,7 @@ export async function stagePack(
  * writer.
  */
 export async function removeStagedPacks(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<void> {
   await runtime.fs.remove(stagingRootOf(runtime, dir), {
@@ -436,7 +436,7 @@ export async function removeStagedPacks(
  * it names went with the pack.
  */
 export async function removeOrphanPackIndexes(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<string[]> {
   const packDir = runtime.path.join(dir, ".git", "objects", "pack");

@@ -1,6 +1,6 @@
 import git from "isomorphic-git";
 import { collectReachableObjects } from "./object-walk";
-import type { StorageRuntime } from "./runtime";
+import type { NormalizedStorageRuntime } from "./runtime";
 
 /**
  * Create a git packfile containing a ref's tip commit and its tree.
@@ -8,7 +8,7 @@ import type { StorageRuntime } from "./runtime";
  * Used by the hub to produce the packs a deploy frame carries.
  */
 export async function createDeployPack(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   ref: string,
 ): Promise<{ pack: Uint8Array; commitSha: string }> {
@@ -44,7 +44,7 @@ export async function createDeployPack(
 export type IncludeShaPredicate = (sha: string) => boolean | Promise<boolean>;
 
 async function collectCommitChain(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   start: string,
 ): Promise<string[]> {
@@ -64,7 +64,7 @@ async function collectCommitChain(
 }
 
 async function reachableFromCommits(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   commits: readonly string[],
 ): Promise<Set<string>> {
@@ -121,7 +121,7 @@ export type CreateNegotiatedPackOptions = {
 };
 
 export async function createNegotiatedPack(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   wants: readonly string[],
   haves: readonly string[],

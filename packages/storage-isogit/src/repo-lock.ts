@@ -1,4 +1,4 @@
-import type { StorageRuntime } from "./runtime";
+import type { NormalizedStorageRuntime } from "./runtime";
 
 /**
  * Process-wide per-directory serialization for a store's object-store
@@ -23,7 +23,7 @@ import type { StorageRuntime } from "./runtime";
 const locks = new Map<string, Promise<void>>();
 
 export async function withRepoDirLock<T>(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   fn: () => Promise<T>,
 ): Promise<T> {

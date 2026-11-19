@@ -3,7 +3,7 @@ import { hexEncode } from "@intx/types/hex";
 
 import { isWholePackIndex, trailerMatches } from "./pack-index";
 import { stagePack } from "./pack-receive";
-import { syncPaths, type StorageRuntime } from "./runtime";
+import { syncPaths, type NormalizedStorageRuntime } from "./runtime";
 import { syncObjectsAndRefs } from "./sync-record";
 
 // Out of `objects/pack`, which is all isomorphic-git lists.
@@ -36,7 +36,7 @@ export type DamagedPackRepair = {
 };
 
 async function listOrEmpty(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<string[]> {
   try {
@@ -59,7 +59,7 @@ async function isWholePack(bytes: Uint8Array): Promise<boolean> {
 // index, from which nothing can be recovered. Answers the names of the
 // packs this run set aside and the paths of the indexes whose pack is gone.
 async function setAsideDamagedPacks(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   damagedDir: string,
 ): Promise<{ setAside: Set<string>; lostIndexes: string[] }> {
@@ -108,7 +108,7 @@ async function setAsideDamagedPacks(
 // Why the pack at `packPath` stays set aside, or undefined once its
 // objects are received again.
 async function receiveAgain(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   packPath: string,
 ): Promise<string | undefined> {
@@ -140,7 +140,7 @@ async function receiveAgain(
  * read of the repository before it runs can still fail at a damaged index.
  */
 export async function repairDamagedPacks(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<DamagedPackRepair> {
   const damagedDir = runtime.path.join(dir, ".git", DAMAGED_PACKS_DIR);

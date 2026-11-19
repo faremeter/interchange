@@ -1,13 +1,13 @@
 import git from "isomorphic-git";
 import type { ContextCommit } from "@intx/types/runtime";
 import { AUTHOR } from "./init";
-import { flushRuntime, type StorageRuntime } from "./runtime";
+import { flushRuntime, type NormalizedStorageRuntime } from "./runtime";
 
 /**
  * Switch the working tree to the named branch. The branch must already exist.
  */
 export async function switchBranch(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   ref: string,
 ): Promise<void> {
@@ -19,7 +19,7 @@ export async function switchBranch(
  * Create a new branch at HEAD and immediately switch to it.
  */
 export async function createAndSwitchBranch(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   name: string,
 ): Promise<void> {
@@ -35,7 +35,7 @@ export async function createAndSwitchBranch(
  * Return the name of the currently checked-out branch.
  */
 export async function currentBranch(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<string> {
   const branch = await git.currentBranch({ fs: runtime.fs.git, dir });
@@ -49,7 +49,7 @@ export async function currentBranch(
  * List all local branches.
  */
 export async function listBranches(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<string[]> {
   return git.listBranches({ fs: runtime.fs.git, dir });
@@ -59,7 +59,7 @@ export async function listBranches(
  * Return recent commits as ContextCommit entries.
  */
 export async function logHistory(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   limit = 10,
 ): Promise<ContextCommit[]> {

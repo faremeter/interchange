@@ -12,7 +12,7 @@ import {
   writeRefDurably,
 } from "./node";
 import { createDurableObjectWrites } from "./loose-objects";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { normalizeRuntime } from "./runtime";
 import { syncObjectsAndRefs } from "./sync-record";
 import { recordingRuntime } from "./sync.test-helpers";
@@ -343,7 +343,7 @@ test("git fsck accepts the loose objects a publish writes", async () => {
 test("git fsck accepts the objects of a durable write", async () => {
   const dir = await tempDir();
   await initRepo(dir);
-  const runtime = normalizeRuntime(createNodeIsogitRuntime());
+  const runtime = normalizeRuntime(createNodeStorageRuntime());
   const durable = createDurableObjectWrites(runtime, dir, () => false);
   const blob = await git.writeBlob({
     fs: durable.fs,

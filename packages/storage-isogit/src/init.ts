@@ -9,7 +9,7 @@ import {
   syncPath,
   syncPaths,
   syncTree,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 import {
   createEvictionReporter,
@@ -33,7 +33,7 @@ const HUB_AUTHOR = {
 const DEFAULT_GITIGNORE = "keys/\n";
 
 async function isGitRepo(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<boolean> {
   return pathExists(runtime, runtime.path.join(dir, ".git"));
@@ -43,7 +43,7 @@ async function isGitRepo(
 // that must be synced before a crash cannot lose them: each it made, and
 // the directory that holds the outermost.
 async function makeDirs(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<string[]> {
   const missing: string[] = [];
@@ -61,7 +61,7 @@ async function makeDirs(
 
 // `dir` and each directory above it, up to and including `root`.
 function holdersUpTo(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   root: string,
 ): string[] {
@@ -87,7 +87,7 @@ function holdersUpTo(
  * A `durableRoot` that already exists is left to whoever made it.
  */
 export async function makeDurableRoot(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<void> {
   const made = await makeDirs(runtime, dir);
@@ -107,7 +107,7 @@ const BUILD_MARK_TEXT =
 // short. Anything else there is not this code's, so the call refuses to
 // touch it.
 async function removeLeftBuild(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   building: string,
 ): Promise<void> {
   const refuse = (cause?: unknown) =>
@@ -155,7 +155,10 @@ async function removeLeftBuild(
 // a repository built anew is not taken for the old one. It covers as many
 // repositories as the sync records, and past that drops the one used least
 // recently, which costs only a repeat of its syncs.
-const syncedHolders = new WeakMap<StorageRuntime, Map<string, string>>();
+const syncedHolders = new WeakMap<
+  NormalizedStorageRuntime,
+  Map<string, string>
+>();
 const reportHolderEvictions = createEvictionReporter((dropped) => {
   logger.warn`Synced holders dropped past the cap of ${String(SYNC_RECORDS_MAX)} repositories since the last report: ${String(dropped)}; the next call for each of those repositories syncs its directories again`;
 });
@@ -163,7 +166,7 @@ const reportHolderEvictions = createEvictionReporter((dropped) => {
 const holdersKey = (holding: readonly string[]) => holding.join("\0");
 
 function recordHoldersSynced(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   repo: string,
   holding: readonly string[],
 ): void {
@@ -221,7 +224,7 @@ export type InitRepoOpts = {
  * the rename and those steps.
  */
 export async function initRepo(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   opts: InitRepoOpts = {},
 ): Promise<void> {
@@ -307,7 +310,7 @@ export async function initRepo(
  * Idempotent: safe to call on a directory that already contains a git repo.
  */
 export async function initAgentRepo(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): Promise<void> {
   await runtime.fs.mkdir(dir, { recursive: true });

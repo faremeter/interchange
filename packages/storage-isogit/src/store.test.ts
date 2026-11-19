@@ -12,7 +12,7 @@ import {
   listBranches,
   logHistory,
 } from "./node";
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import { base64Encode } from "@intx/types";
 import { IsogitStore } from "./node";
 import { collectReachableObjects, initAgentRepo } from "./node";
@@ -97,7 +97,7 @@ function createFixedStatFs(filepath: string) {
 function withFailingFlush(
   fail: (flushCount: number) => Promise<void> | void,
 ): ReturnType<typeof createIsogitStorage> {
-  const runtime = createNodeIsogitRuntime();
+  const runtime = createNodeStorageRuntime();
   let flushCount = 0;
   return createIsogitStorage({
     ...runtime,
@@ -1038,7 +1038,7 @@ describe("audit and error durability retries", () => {
         throw new Error("injected checkpoint staging failure");
       });
       const storage = createIsogitStorage({
-        ...createNodeIsogitRuntime(),
+        ...createNodeStorageRuntime(),
         fs: { promises: { ...fs.promises, writeFile: indexWrites.writeFile } },
         async flush() {
           if (!armed) return;
@@ -1157,7 +1157,7 @@ describe("audit and error durability retries", () => {
       let fail = false;
       const failureMessage = `injected checkpoint ${failure} failure`;
       const storage = createIsogitStorage({
-        ...createNodeIsogitRuntime(),
+        ...createNodeStorageRuntime(),
         fs: {
           promises: {
             ...fs.promises,
@@ -1221,7 +1221,7 @@ describe("audit and error durability retries", () => {
     );
     let fail = false;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: fsClient,
       async flush() {
         if (!fail) return;
@@ -1256,7 +1256,7 @@ describe("audit and error durability retries", () => {
     const indexWrites = countIndexWrites(dir);
     let armed = false;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -1331,7 +1331,7 @@ describe("audit and error durability retries", () => {
     const turnsPath = path.join(dir, "turns.jsonl");
     let armed = false;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -1391,7 +1391,7 @@ describe("audit and error durability retries", () => {
     let armed = false;
     let failRefReads = false;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -1464,7 +1464,7 @@ describe("audit and error durability retries", () => {
       const dir = await tempDir();
       const indexWrites = countIndexWrites(dir);
       const storage = createIsogitStorage({
-        ...createNodeIsogitRuntime(),
+        ...createNodeStorageRuntime(),
         fs: { promises: { ...fs.promises, writeFile: indexWrites.writeFile } },
       });
       const store = await storage.createIsogitStore(dir);
@@ -1502,7 +1502,7 @@ describe("audit and error durability retries", () => {
     let failRefRead = false;
     let failFlush = false;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -1594,7 +1594,7 @@ describe("audit and error durability retries", () => {
     const indexWrites = countIndexWrites(dir);
     let diskFull = false;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -1951,7 +1951,7 @@ describe("metadata and turns writes", () => {
       },
     };
     return {
-      runtime: { ...createNodeIsogitRuntime(), fs: { promises } },
+      runtime: { ...createNodeStorageRuntime(), fs: { promises } },
       pauseNextWrite() {
         const reached = Promise.withResolvers<boolean>();
         const released = Promise.withResolvers<boolean>();
@@ -1993,7 +1993,7 @@ describe("metadata and turns writes", () => {
 
   test("a failed publish keeps the prior metadata and removes the staged file", async () => {
     const dir = await tempDir();
-    const node = createNodeIsogitRuntime();
+    const node = createNodeStorageRuntime();
     let failRename = false;
     const store = await createIsogitStorage({
       ...node,
@@ -2045,7 +2045,7 @@ describe("metadata and turns writes", () => {
 
   test("a failed turns publish keeps the prior turns and removes the staged file", async () => {
     const dir = await tempDir();
-    const node = createNodeIsogitRuntime();
+    const node = createNodeStorageRuntime();
     let failRename = false;
     const store = await createIsogitStorage({
       ...node,
@@ -2540,7 +2540,7 @@ describe("commit({ message }) overload", () => {
     let blobReads = 0;
     let peakBlobReads = 0;
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: {
         promises: {
           ...fs.promises,
@@ -2599,7 +2599,7 @@ describe("commit({ message }) overload", () => {
   test("reopening preserves new and same-sized overwritten outputs at commit", async () => {
     const dir = await tempDir();
     const storage = createIsogitStorage({
-      ...createNodeIsogitRuntime(),
+      ...createNodeStorageRuntime(),
       fs: createFixedStatFs(path.join(dir, "tool-output", "same-key")),
     });
     const store = await storage.createIsogitStore(dir);

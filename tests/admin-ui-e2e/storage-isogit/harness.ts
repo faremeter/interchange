@@ -68,7 +68,7 @@ async function writeAndFlush(databaseName: string): Promise<WriteResult> {
   );
   await staged.publish(() => false);
   // This package does not depend on isomorphic-git, so it writes the loose ref.
-  await storage.storageRuntime.fs.writeFile(
+  await storage.normalizedRuntime.fs.writeFile(
     "/target/.git/refs/heads/deploy",
     `${commitSha}\n`,
   );

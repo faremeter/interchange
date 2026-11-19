@@ -1,6 +1,6 @@
 import { expect, setSystemTime, test } from "bun:test";
 
-import { createNodeIsogitRuntime } from "./node-runtime";
+import { createNodeStorageRuntime } from "./node-runtime";
 import {
   createEvictionReporter,
   evictLeastRecent,
@@ -35,8 +35,8 @@ test("drops are reported per runtime at once, and not again within a minute", ()
   const report = createEvictionReporter((dropped) => {
     reports.push(dropped);
   });
-  const one = normalizeRuntime(createNodeIsogitRuntime());
-  const other = normalizeRuntime(createNodeIsogitRuntime());
+  const one = normalizeRuntime(createNodeStorageRuntime());
+  const other = normalizeRuntime(createNodeStorageRuntime());
   const start = Date.now();
   try {
     setSystemTime(start);
@@ -61,7 +61,7 @@ test("drops within the interval are reported when it ends, though none follow", 
     reports.push(dropped);
     if (reports.length === 2) trailing.resolve(undefined);
   }, 20);
-  const runtime = normalizeRuntime(createNodeIsogitRuntime());
+  const runtime = normalizeRuntime(createNodeStorageRuntime());
 
   report(runtime, 1);
   report(runtime, 2);

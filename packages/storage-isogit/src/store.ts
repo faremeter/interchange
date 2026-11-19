@@ -35,7 +35,7 @@ import {
   flushRuntime,
   pathExists,
   type FileSystemStat,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 import { hasCode } from "@intx/types/has-code";
 import { hexEncode } from "@intx/types/hex";
@@ -108,7 +108,7 @@ function parseMetadata(raw: unknown): MetadataData {
  * repos, so a missing parent is lost data, and the read throws.
  */
 async function readCommitChain(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   limit: number,
 ): Promise<Awaited<ReturnType<typeof git.readCommit>>[]> {
@@ -128,7 +128,7 @@ async function readCommitChain(
 }
 
 async function readCommitLog(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   limit: number,
 ): Promise<ContextCommit[]> {
@@ -182,7 +182,7 @@ function sanitizeCallId(callId: string): string {
 // A symlinked directory would put spills outside the repository, and git.add
 // would stage it as a link without its outputs.
 async function requireToolOutputDirectoryIfPresent(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   fullPath: string,
 ): Promise<boolean> {
   let entry: FileSystemStat;
@@ -213,7 +213,7 @@ function decodeJsonlLines(text: string): unknown[] {
 }
 
 async function readBlobAtCommit(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   oid: string,
   filepath: string,
@@ -319,7 +319,7 @@ export class IsogitStore
     ParkedReplyTargetBuffer,
     TurnReplyTargetStore
 {
-  private readonly runtime: StorageRuntime;
+  private readonly runtime: NormalizedStorageRuntime;
   private readonly dir: string;
   private readonly signer: CommitSigner | undefined;
   private pendingConnectorState: ConnectorThreadState | null = null;
@@ -330,7 +330,11 @@ export class IsogitStore
   // the files can still hold the failed checkpoint's partial state.
   private checkpoint: "open" | "retrying" | "complete" | "failed" = "complete";
 
-  constructor(runtime: StorageRuntime, dir: string, signer?: CommitSigner) {
+  constructor(
+    runtime: NormalizedStorageRuntime,
+    dir: string,
+    signer?: CommitSigner,
+  ) {
     this.runtime = runtime;
     this.dir = dir;
     this.signer = signer;

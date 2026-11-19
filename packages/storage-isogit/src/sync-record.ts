@@ -10,7 +10,7 @@ import {
   syncPath,
   syncPaths,
   syncTree,
-  type StorageRuntime,
+  type NormalizedStorageRuntime,
 } from "./runtime";
 
 const logger = getLogger(["storage-isogit", "sync-record"]);
@@ -36,14 +36,20 @@ type SyncRecord = {
   refsSynced: boolean;
 };
 export const SYNC_RECORDS_MAX = 65536;
-const syncRecords = new WeakMap<StorageRuntime, Map<string, SyncRecord>>();
-const recordHolds = new WeakMap<StorageRuntime, Map<string, number>>();
+const syncRecords = new WeakMap<
+  NormalizedStorageRuntime,
+  Map<string, SyncRecord>
+>();
+const recordHolds = new WeakMap<
+  NormalizedStorageRuntime,
+  Map<string, number>
+>();
 
 const reportEvictions = createEvictionReporter((dropped) => {
   logger.warn`Sync records dropped past the cap of ${String(SYNC_RECORDS_MAX)} repositories since the last report: ${String(dropped)}; the next write to each of those repositories syncs every object directory and ref again`;
 });
 
-function recordsOf(runtime: StorageRuntime): Map<string, SyncRecord> {
+function recordsOf(runtime: NormalizedStorageRuntime): Map<string, SyncRecord> {
   let records = syncRecords.get(runtime);
   if (records === undefined) {
     records = new Map();
@@ -54,14 +60,14 @@ function recordsOf(runtime: StorageRuntime): Map<string, SyncRecord> {
 
 // The repository's record, made the one used most recently.
 function touchRecord(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   resolved: string,
 ): SyncRecord | undefined {
   return touchEntry(recordsOf(runtime), resolved);
 }
 
 function addRecord(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   resolved: string,
   record: SyncRecord,
 ): void {
@@ -85,7 +91,7 @@ function addRecord(
  * covers.
  */
 export function holdSyncRecord(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
 ): () => void {
   const resolved = runtime.path.resolve(dir);
@@ -106,19 +112,25 @@ export function holdSyncRecord(
   };
 }
 
-export function forgetSyncRecord(runtime: StorageRuntime, dir: string): void {
+export function forgetSyncRecord(
+  runtime: NormalizedStorageRuntime,
+  dir: string,
+): void {
   syncRecords.get(runtime)?.delete(runtime.path.resolve(dir));
 }
 
 /** Record that a ref write may have left a ref in place unsynced. */
-export function forgetRefsSynced(runtime: StorageRuntime, dir: string): void {
+export function forgetRefsSynced(
+  runtime: NormalizedStorageRuntime,
+  dir: string,
+): void {
   const record = syncRecords.get(runtime)?.get(runtime.path.resolve(dir));
   if (record !== undefined) record.refsSynced = false;
 }
 
 /** Record that an object is about to be renamed into `fanout`. */
 export function noteFanoutWrite(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   fanout: string,
 ): void {
@@ -141,7 +153,7 @@ export function noteFanoutWrite(
  * not sync wrote needs `syncRepositoryDurably` once first.
  */
 export async function syncObjectsAndRefs(
-  runtime: StorageRuntime,
+  runtime: NormalizedStorageRuntime,
   dir: string,
   fanouts: readonly string[] = [],
 ): Promise<void> {

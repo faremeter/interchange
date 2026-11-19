@@ -1,10 +1,10 @@
 import { createIsogitStorage } from "./index";
-import { createBrowserIsogitRuntime } from "./browser-runtime";
+import { createBrowserStorageRuntime } from "./browser-runtime";
 
 export * from "./index";
 export {
-  createBrowserIsogitRuntime,
-  type BrowserIsogitRuntime,
+  createBrowserStorageRuntime,
+  type BrowserStorageRuntime,
 } from "./browser-runtime";
 
 /**
@@ -14,7 +14,7 @@ export {
  * and pass the returned API to every consumer in the page or worker.
  */
 export function createBrowserIsogitStorage(name = "interchange") {
-  const { runtime, fs } = createBrowserIsogitRuntime(name);
+  const { runtime, fs } = createBrowserStorageRuntime(name);
   return {
     ...createIsogitStorage(runtime),
     runtime,
