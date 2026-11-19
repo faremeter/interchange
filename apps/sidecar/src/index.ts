@@ -68,6 +68,7 @@ import {
   writeFileAtomicDurable,
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
+import { nodeDispatchDiagnostics } from "@intx/workflow-host/deploy/node";
 import { createWorkflowProbeExecutor } from "@intx/workflow-host/probe";
 import type { SidecarBootSubstrateEnv } from "@intx/workflow-host/child";
 
@@ -211,7 +212,7 @@ const onDispatchLegTiming: ((mark: DispatchLegMark) => void) | undefined =
 // exists to discriminate pack-growth from tree-fan-out, never to run in
 // production.
 const repackEveryRaw = process.env["SIDECAR_REPACK_EVERY_MESSAGES"];
-let repackEveryMessages: { everyMessages: number } | undefined;
+let repackEveryMessages: number | undefined;
 if (repackEveryRaw !== undefined && repackEveryRaw.trim() !== "") {
   const parsed = Number.parseInt(repackEveryRaw, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -219,7 +220,7 @@ if (repackEveryRaw !== undefined && repackEveryRaw.trim() !== "") {
       `SIDECAR_REPACK_EVERY_MESSAGES must be a positive integer, got ${repackEveryRaw}`,
     );
   }
-  repackEveryMessages = { everyMessages: parsed };
+  repackEveryMessages = parsed;
 }
 
 // Consumed-dedup retention horizon (ms). Resolved here at the boot edge
@@ -652,7 +653,10 @@ const orchestrator = createSidecarOrchestrator({
       publishWorkflowSuspensionRelease,
       ...(onDispatchTiming !== undefined ? { onDispatchTiming } : {}),
       ...(onDispatchLegTiming !== undefined ? { onDispatchLegTiming } : {}),
-      ...(repackEveryMessages !== undefined ? { repackEveryMessages } : {}),
+      dispatchDiagnostics:
+        repackEveryMessages === undefined
+          ? nodeDispatchDiagnostics
+          : { ...nodeDispatchDiagnostics, repackEveryMessages },
       ...(consumedRetentionMs !== undefined ? { consumedRetentionMs } : {}),
       ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
     });

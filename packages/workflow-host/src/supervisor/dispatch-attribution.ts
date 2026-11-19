@@ -2,12 +2,13 @@
 //
 // This module is the off-by-default observability + A/B surface the D2
 // latency re-attribution drives. NONE of it runs in production: the
-// supervisor only reaches these helpers when an `onDispatchLegTiming`
-// observer is wired (an env-gated seam beside the 4.7 latency gate's)
-// and only consults the repack toggle when the boot edge supplies a
-// non-zero repack interval. With the observer unwired and the toggle
-// absent, the supervisor samples no clock, reads no directory, and forks
-// no `git gc` -- the dispatch path is byte-for-byte unchanged.
+// sidecar hands these helpers to each supervisor as its
+// `dispatchDiagnostics`, and the supervisor calls them only when an
+// `onDispatchLegTiming` observer is wired (an env-gated seam beside the 4.7
+// latency gate's) or the boot edge supplies a non-zero repack interval.
+// With the observer unwired and the toggle absent, the supervisor samples
+// no clock, reads no directory, and forks no `git gc` -- the dispatch path
+// is byte-for-byte unchanged.
 //
 // The counters are deliberately filesystem-level reads against the
 // workflow-run repo's on-disk working tree (resolved via
@@ -30,7 +31,7 @@ import {
 } from "@intx/hub-sessions/substrate";
 import { countLooseObjects, gitBytes } from "@intx/storage-isogit/node";
 
-import type { DispatchStructuralCounters } from "./types";
+import type { DispatchDiagnostics, DispatchStructuralCounters } from "./types";
 
 /**
  * Count the immediate child entries of `dir`. Returns 0 when the
@@ -104,22 +105,6 @@ export function sampleStructuralCounters(
 }
 
 /**
- * Measurement-only forced-repack toggle for the §10c A/B. When the boot
- * edge supplies a non-zero `everyMessages`, the supervisor invokes
- * `maybeRepack` once per dispatched message (after `markConsumed`, still
- * under the single-writer discipline -- the dispatch loop processes one
- * message at a time and no concurrent commit is in flight at that point),
- * and every `everyMessages`-th message forces a `git gc`/repack of the
- * workflow-run repo. If forcing a repack flattens the per-leg slope, the
- * cost is loose-object/pack growth (cheap pack/gc fix); if it does not,
- * the cost is the per-commit root-tree rewrite scaling with `runs/` +
- * `consumed/` fan-out (run-model change). Absent toggle => never repacks.
- */
-export type RepackToggle = {
-  everyMessages: number;
-};
-
-/**
  * Force a synchronous `git gc` of the repo at `repoDir`. Synchronous
  * (`spawnSync`) so the supervisor's single-writer invariant is trivially
  * preserved: the dispatch loop is the sole caller and blocks here, so no
@@ -152,3 +137,9 @@ export function forceRepack(repoDir: string): {
   }
   return { ok: true, durationMs, detail: "" };
 }
+
+/** Diagnostics over a repository on the Node filesystem with a `git` binary. */
+export const nodeDispatchDiagnostics: DispatchDiagnostics = {
+  sampleStructuralCounters,
+  forceRepack,
+};

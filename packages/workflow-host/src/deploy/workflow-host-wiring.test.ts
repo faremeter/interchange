@@ -73,6 +73,7 @@ import {
   validateWorkflowProjection,
   type SidecarDeployRouter,
 } from "./workflow-host-wiring";
+import type { DispatchDiagnostics } from "../supervisor/types";
 import { conversationStateRoot } from "../conversation-state-root";
 import {
   createDeploymentAddressRegistry,
@@ -920,6 +921,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
      * the threaded value echoed in the message.
      */
     readyTimeoutMs?: number;
+    dispatchDiagnostics?: DispatchDiagnostics;
     /**
      * Fixed keypair the keyStore's `loadOrGenerateKey` returns for the head.
      * The B-key test pins the single-step deploy ack to this agent key; when
@@ -1049,6 +1051,9 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         : {}),
       ...(opts.readyTimeoutMs !== undefined
         ? { readyTimeoutMs: opts.readyTimeoutMs }
+        : {}),
+      ...(opts.dispatchDiagnostics !== undefined
+        ? { dispatchDiagnostics: opts.dispatchDiagnostics }
         : {}),
       ...(opts.updateWorkflowRunRecordCredentials !== undefined
         ? {
@@ -2889,6 +2894,32 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       sources: { "step-1": [makeInferenceSource("step-1")] },
     });
   }
+
+  test("a deploy hands the router's dispatch diagnostics to its supervisor", async () => {
+    const diagnostics: DispatchDiagnostics = {
+      // Each supervisor refuses this toggle, so the deploy fails only when
+      // the router passed the diagnostics on.
+      repackEveryMessages: 0,
+      sampleStructuralCounters: () => ({
+        runsFanOut: 0,
+        consumedFanOut: 0,
+        looseObjects: 0,
+        gitBytes: 0,
+      }),
+      forceRepack: () => ({ ok: true, durationMs: 0, detail: "" }),
+    };
+    const spawner = makeReadyDrivingSpawner(9660);
+    const { router } = await buildMultistepFixture({
+      spawner: spawner.spawner,
+      dispatchDiagnostics: diagnostics,
+    });
+
+    await expect(
+      router.deploy(
+        singleStepFrame("run_diagnostics@example.com", "wf-diagnostics"),
+      ),
+    ).rejects.toThrow("repackEveryMessages must be a positive integer, got 0");
+  });
 
   test("restore re-spawns a persisted single-step deployment and re-registers its head on a fresh transport", async () => {
     const dataDir = await createTempBaseDir("sidecar-restore-restart-data-");

@@ -57,6 +57,7 @@ export {
 } from "./recycle";
 
 export type {
+  DispatchDiagnostics,
   DispatchStructuralCounters,
   DispatchSubstrateLeg,
   DispatchLegMark,
