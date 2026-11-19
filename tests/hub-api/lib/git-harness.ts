@@ -96,7 +96,8 @@ import path from "node:path";
 
 import postgres from "postgres";
 
-import { runMigrations, dropSchema, type DBConfig } from "@intx/db";
+import type { DBConfig } from "@intx/db";
+import { runMigrations, dropSchema } from "@intx/db/migrate";
 import {
   REPO_ROOT,
   loadEnvFile,

@@ -17,7 +17,8 @@ import path from "node:path";
 
 import postgres from "postgres";
 
-import { runMigrations, type DBConfig } from "@intx/db";
+import type { DBConfig } from "@intx/db";
+import { runMigrations } from "@intx/db/migrate";
 
 import { loadHarnessDbConfig, randomSchemaName } from "./db-harness";
 import { REPO_ROOT, loadEnvFile, requireKey } from "./env";
