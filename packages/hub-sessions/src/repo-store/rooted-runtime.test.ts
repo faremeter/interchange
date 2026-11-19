@@ -8,6 +8,8 @@ import { generateKeyPair } from "@intx/crypto";
 import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 import type { KeyPair } from "@intx/types/runtime";
 
+import { readProcessingEntry } from "../workflow-run-kind";
+import { createWorkflowRunReader } from "../workflow-run-reader";
 import { createRepoStore, type LocalRepoStore } from "./store";
 import type { KindHandler, Principal, RepoId } from "./types";
 
@@ -19,6 +21,12 @@ const VIRTUAL_DATA_DIR = `/intx-rooted-runtime-${crypto.randomUUID()}`;
 const handler: KindHandler = {
   kind: "skill",
   directoryPrefix: "skills",
+  validatePush: () => ({ ok: true }),
+  onRefUpdated: () => undefined,
+};
+const workflowRunHandler: KindHandler = {
+  kind: "workflow-run",
+  directoryPrefix: "workflow-runs",
   validatePush: () => ({ ok: true }),
   onRefUpdated: () => undefined,
 };
@@ -50,7 +58,7 @@ async function rootedStore(
     runtime: createRootedStorageRuntime(root),
     dataDir,
     signingKey,
-    handlers: { skill: handler },
+    handlers: { skill: handler, "workflow-run": workflowRunHandler },
     authorize: () => ({ allowed: true }),
   });
   return { store, root };
@@ -199,5 +207,45 @@ describe("repo store on a runtime other than the Node filesystem", () => {
         force: true,
       }),
     ).rejects.toMatchObject({ code: "EROFS" });
+  });
+
+  test("the workflow-run reader reads runs from the store's runtime", async () => {
+    const { store } = await rootedStore();
+    const runRepo: RepoId = { kind: "workflow-run", id: "run_one" };
+    await store.initRepo(runRepo);
+    await store.writeTree(principal, runRepo, REF, {
+      files: { "runs/r1/events/0.json": JSON.stringify({ type: "Started" }) },
+      message: "Record an event",
+    });
+    const reader = createWorkflowRunReader(store);
+
+    expect(await reader.hasRepository(runRepo)).toBe(true);
+    expect(await reader.listRunIds(runRepo, REF)).toEqual(["r1"]);
+    const events = await reader.readRunEvents(runRepo, REF, "r1");
+    expect(events.map((event) => event.type)).toEqual(["Started"]);
+  });
+
+  test("reads a processing entry from the checkout in the store's runtime", async () => {
+    const { store } = await rootedStore();
+    const runRepo: RepoId = { kind: "workflow-run", id: "run_two" };
+    const address = "agent@workers.example";
+    await store.initRepo(runRepo);
+    await store.writeTree(principal, runRepo, REF, {
+      files: {
+        [`addresses/${encodeURIComponent(address)}/processing/5-msg-1.json`]:
+          JSON.stringify({ messageId: "msg-1", receivedAt: 5, address }),
+      },
+      message: "Record a processing entry",
+    });
+
+    const entry = await readProcessingEntry(
+      store,
+      principal,
+      runRepo,
+      address,
+      "msg-1",
+    );
+
+    expect(entry?.envelope.messageId).toBe("msg-1");
   });
 });

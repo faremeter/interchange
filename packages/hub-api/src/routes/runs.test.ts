@@ -369,10 +369,11 @@ function createMockEventCollectors(
 // Run-event log fixtures
 //
 // The turns/events routes read the durable, git-backed run-event log through
-// the workflow-run reader, which consults only `RepoStore.getRepoDir`. These
-// helpers seed a temp git repo with a run's committed events and a RepoStore
-// stub that points the reader at it; every other RepoStore method throws so a
-// read path that drifts onto an unwired method fails loudly.
+// the workflow-run reader, which consults only `RepoStore.getRepoDir` and
+// `RepoStore.directoryReads`. These helpers seed a temp git repo with a run's
+// committed events and a RepoStore stub that points the reader at it; every
+// other RepoStore method throws so a read path that drifts onto an unwired
+// method fails loudly.
 // ---------------------------------------------------------------------------
 
 async function seedRunEventsRepo(

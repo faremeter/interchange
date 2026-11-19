@@ -187,10 +187,10 @@
 //     layer's pre-resolved authz verdict, mirroring the convention
 //     used by the other kinds.
 
-import fs from "node:fs";
 import { type } from "arktype";
 import { getLogger } from "@intx/log";
 import { RefNotDurableError } from "@intx/storage-isogit";
+import { hasCode } from "@intx/types/has-code";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import { ControlParkKind } from "@intx/types/runtime-core";
 import { correlationIdFromSignalName } from "@intx/types/signals";
@@ -4537,29 +4537,27 @@ export async function readProcessingEntry(
 ): Promise<ReadProcessingEntryResult> {
   const addressSegment = addressSegmentFor(address);
   const repoDir = store.getRepoDir(repoId);
-  const processingDir = `${repoDir}/${WORKFLOW_RUN_ADDRESSES_PREFIX}/${addressSegment}/${WORKFLOW_RUN_PROCESSING_DIR}`;
+  const reads = store.directoryReads;
+  const processingDir = reads.path.join(
+    repoDir,
+    WORKFLOW_RUN_ADDRESSES_PREFIX,
+    addressSegment,
+    WORKFLOW_RUN_PROCESSING_DIR,
+  );
   let filenames: string[];
   try {
-    filenames = await fs.promises.readdir(processingDir);
+    filenames = await reads.readdir(processingDir);
   } catch (cause) {
     // A missing processing directory is the legitimate "no entry yet"
     // state; any other failure surfaces.
-    if (
-      cause instanceof Error &&
-      (cause as NodeJS.ErrnoException).code === "ENOENT"
-    ) {
-      return null;
-    }
+    if (hasCode(cause) && cause.code === "ENOENT") return null;
     throw cause;
   }
   for (const filename of filenames) {
     if (parseQueueFilename(filename)?.identity !== identity) continue;
-    const blobPath = `${processingDir}/${filename}`;
-    const bytes = await fs.promises.readFile(blobPath);
-    const envelope = decodeQueueEnvelopeOrThrow(
-      new Uint8Array(bytes),
-      blobPath,
-    );
+    const blobPath = reads.path.join(processingDir, filename);
+    const bytes = await reads.readFile(blobPath);
+    const envelope = decodeQueueEnvelopeOrThrow(bytes, blobPath);
     return { envelope };
   }
   return null;

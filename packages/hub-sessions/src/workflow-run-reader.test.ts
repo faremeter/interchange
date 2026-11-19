@@ -12,10 +12,11 @@ import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 const REF = "refs/heads/main";
 const REPO_ID: RepoId = { kind: "workflow-run", id: "run_test" };
 
-// The reader only consults `getRepoDir` and `resolveRef`; the remaining
-// RepoStore methods throw so any drift onto a substrate method this read
-// path does not own fails loudly rather than returning a misleading empty
-// result. `tipReads` records whether each `resolveRef` read durably.
+// The reader only consults `getRepoDir`, `directoryReads` and `resolveRef`;
+// the remaining RepoStore methods throw so any drift onto a substrate method
+// this read path does not own fails loudly rather than returning a
+// misleading empty result. `tipReads` records whether each `resolveRef`
+// read durably.
 function repoStoreFor(
   dirById: Map<string, string>,
   tipReads: boolean[] = [],
@@ -187,6 +188,19 @@ describe("WorkflowRunReader", () => {
       (await missing.readLatestRunEvents(REPO_ID, REF, () => true)).tip,
     ).toBeNull();
     expect(await missing.hasRepository(REPO_ID)).toBe(false);
+  });
+
+  test("reads a missing repository from a runtime that rejects with a bare code", async () => {
+    const store = repoStoreFor(new Map([[REPO_ID.id, dir]]));
+    const reader = createWorkflowRunReader({
+      ...store,
+      directoryReads: {
+        ...store.directoryReads,
+        stat: () => Promise.reject({ code: "ENOENT" }),
+      },
+    });
+
+    expect(await reader.hasRepository(REPO_ID)).toBe(false);
   });
 
   test("pins the ref and reads only the latest blob of selected runs", async () => {

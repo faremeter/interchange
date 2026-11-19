@@ -7,6 +7,9 @@ import type { DB } from "@intx/db";
 import { asset as assetTable } from "@intx/db/schema";
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/runtime";
+import type { StorageRuntime } from "@intx/storage-isogit";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 
 import {
   AssetServiceError,
@@ -17,7 +20,6 @@ import { createRepoStore } from "./repo-store";
 import type { AuthorizeFn, Principal, RepoStore } from "./repo-store";
 import { skillKindHandler, skillAuthorize } from "./skill-kind";
 import { workflowKindHandler, workflowAuthorize } from "./workflow-kind";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // ---------------------------------------------------------------------------
 // DB stub
@@ -157,11 +159,13 @@ async function makeTempDir(prefix: string): Promise<string> {
 
 let signingKey: KeyPair;
 
-async function createSkillRepoStore(): Promise<RepoStore> {
+async function createSkillRepoStore(
+  runtime: StorageRuntime,
+  dataDir: string,
+): Promise<RepoStore> {
   if (signingKey === undefined) {
     signingKey = await generateKeyPair();
   }
-  const dataDir = await makeTempDir("asset-svc-");
   const authorize: AuthorizeFn = (principal, repoId, ref, action) => {
     if (repoId.kind === "workflow") {
       return workflowAuthorize(principal, repoId, ref, action);
@@ -169,7 +173,7 @@ async function createSkillRepoStore(): Promise<RepoStore> {
     return skillAuthorize(principal, repoId, ref, action);
   };
   return createRepoStore({
-    runtime: createNodeStorageRuntime(),
+    runtime,
     dataDir,
     signingKey,
     handlers: { skill: skillKindHandler, workflow: workflowKindHandler },
@@ -209,7 +213,10 @@ describe("AssetService", () => {
 
   beforeEach(async () => {
     dbFixture = makeDB();
-    repoStore = await createSkillRepoStore();
+    repoStore = await createSkillRepoStore(
+      createNodeStorageRuntime(),
+      await makeTempDir("asset-svc-"),
+    );
     service = createAssetService({ db: dbFixture.db, repoStore });
   });
 
@@ -474,6 +481,44 @@ describe("AssetService", () => {
       });
       const text = new TextDecoder().decode(bytes);
       expect(text).toContain("name: greet");
+    });
+
+    test("reads blobs from a repo store on a runtime other than the host filesystem", async () => {
+      const virtualDataDir = `/intx-asset-svc-${crypto.randomUUID()}`;
+      const rooted = createAssetService({
+        db: dbFixture.db,
+        repoStore: await createSkillRepoStore(
+          createRootedStorageRuntime(await makeTempDir("asset-svc-rooted-")),
+          virtualDataDir,
+        ),
+      });
+      const asset = await rooted.createAsset({
+        tenantId: "tnt_1",
+        kind: "skill",
+        name: "greet",
+      });
+      dbFixture.nextFindFirstAssetId(asset.id);
+      await rooted.populateAsset({
+        assetId: asset.id,
+        ref: "refs/heads/main",
+        tree: VALID_SKILL_TREE,
+        principal: HUB,
+      });
+
+      dbFixture.nextFindFirstAssetId(asset.id);
+      const bytes = await rooted.readAssetBlob({
+        assetId: asset.id,
+        path: "greet/SKILL.md",
+      });
+      dbFixture.nextFindFirstAssetId(asset.id);
+      const names = await rooted.listAssetBlobs({
+        assetId: asset.id,
+        dir: "greet",
+      });
+
+      expect(new TextDecoder().decode(bytes)).toContain("name: greet");
+      expect(names).toEqual(["SKILL.md"]);
+      expect(fs.existsSync(virtualDataDir)).toBe(false);
     });
 
     test("listAssetBlobs returns only blob entries (skips subtrees)", async () => {

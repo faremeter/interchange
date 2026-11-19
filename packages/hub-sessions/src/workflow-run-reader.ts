@@ -1,6 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import git from "isomorphic-git";
+import { hasCode } from "@intx/types/has-code";
 
 import type { RepoId } from "./repo-store/types";
 import type { RepoStore } from "./repo-store/types";
@@ -93,6 +92,8 @@ export interface WorkflowRunReader {
 export function createWorkflowRunReader(
   repoStore: RepoStore,
 ): WorkflowRunReader {
+  // Read at each call: a store can be handed over before it holds reads.
+  const gitFs = () => repoStore.directoryReads.gitFs;
   function repoDirOrNull(repoId: RepoId): string | null {
     try {
       return repoStore.getRepoDir(repoId);
@@ -112,7 +113,11 @@ export function createWorkflowRunReader(
     ref: string,
   ): Promise<string | null> {
     try {
-      return await git.resolveRef({ fs, dir, ref });
+      return await git.resolveRef({
+        fs: gitFs(),
+        dir,
+        ref,
+      });
     } catch (cause) {
       if (
         cause instanceof git.Errors.NotFoundError ||
@@ -132,7 +137,7 @@ export function createWorkflowRunReader(
     let tree: Awaited<ReturnType<typeof git.readTree>>;
     try {
       tree = await git.readTree({
-        fs,
+        fs: gitFs(),
         dir,
         oid,
         filepath: WORKFLOW_RUN_RUNS_PREFIX,
@@ -158,7 +163,12 @@ export function createWorkflowRunReader(
     const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
     let runTree: Awaited<ReturnType<typeof git.readTree>>;
     try {
-      runTree = await git.readTree({ fs, dir, oid, filepath: runDir });
+      runTree = await git.readTree({
+        fs: gitFs(),
+        dir,
+        oid,
+        filepath: runDir,
+      });
     } catch (cause) {
       if (cause instanceof git.Errors.NotFoundError) return [];
       throw cause;
@@ -180,7 +190,11 @@ export function createWorkflowRunReader(
       );
     }
     if (combined !== undefined) {
-      const blob = await git.readBlob({ fs, dir, oid: combined.oid });
+      const blob = await git.readBlob({
+        fs: gitFs(),
+        dir,
+        oid: combined.oid,
+      });
       const source = `${runDir}/${WORKFLOW_RUN_EVENTS_FILE}`;
       const events: WorkflowRunEvent[] = [];
       for (const line of splitCombinedEventLog(
@@ -194,7 +208,12 @@ export function createWorkflowRunReader(
     const eventsDir = `${runDir}/${WORKFLOW_RUN_EVENTS_DIR}`;
     let tree: Awaited<ReturnType<typeof git.readTree>>;
     try {
-      tree = await git.readTree({ fs, dir, oid, filepath: eventsDir });
+      tree = await git.readTree({
+        fs: gitFs(),
+        dir,
+        oid,
+        filepath: eventsDir,
+      });
     } catch (cause) {
       if (cause instanceof git.Errors.NotFoundError) return [];
       throw cause;
@@ -204,7 +223,11 @@ export function createWorkflowRunReader(
       if (entry.type !== "blob") continue;
       const path = `${eventsDir}/${entry.path}`;
       const seq = requireEventSeq(entry.path, path);
-      const blob = await git.readBlob({ fs, dir, oid: entry.oid });
+      const blob = await git.readBlob({
+        fs: gitFs(),
+        dir,
+        oid: entry.oid,
+      });
       const parsed = parseEventObject(
         new TextDecoder().decode(blob.blob),
         path,
@@ -242,11 +265,11 @@ export function createWorkflowRunReader(
     const dir = repoDirOrNull(repoId);
     if (dir === null) return false;
     try {
-      await fs.promises.stat(path.join(dir, ".git"));
+      const reads = repoStore.directoryReads;
+      await reads.stat(reads.path.join(dir, ".git"));
       return true;
     } catch (cause) {
-      if (cause instanceof Error && "code" in cause && cause.code === "ENOENT")
-        return false;
+      if (hasCode(cause) && cause.code === "ENOENT") return false;
       throw cause;
     }
   }
@@ -270,12 +293,20 @@ export function createWorkflowRunReader(
     // absent path and a missing object with the same NotFoundError, and
     // callers act on an empty result, so only a path absent from a readable
     // parent tree may read as "no history".
-    const root = await git.readTree({ fs, dir, oid: tip });
+    const root = await git.readTree({
+      fs: gitFs(),
+      dir,
+      oid: tip,
+    });
     const runsEntry = root.tree.find(
       (entry) => entry.path === WORKFLOW_RUN_RUNS_PREFIX,
     );
     if (runsEntry === undefined) return { tip, events };
-    const runsTree = await git.readTree({ fs, dir, oid: runsEntry.oid });
+    const runsTree = await git.readTree({
+      fs: gitFs(),
+      dir,
+      oid: runsEntry.oid,
+    });
     for (const entry of runsTree.tree) {
       if (entry.type !== "tree" || !include(entry.path)) continue;
       events.set(
@@ -292,7 +323,11 @@ export function createWorkflowRunReader(
     runTreeOid: string,
   ): Promise<WorkflowRunEvent | null> {
     const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
-    const runTree = await git.readTree({ fs, dir, oid: runTreeOid });
+    const runTree = await git.readTree({
+      fs: gitFs(),
+      dir,
+      oid: runTreeOid,
+    });
     const combined = runTree.tree.find(
       (entry) =>
         entry.type === "blob" && entry.path === WORKFLOW_RUN_EVENTS_FILE,
@@ -307,7 +342,11 @@ export function createWorkflowRunReader(
       );
     }
     if (combined !== undefined) {
-      const blob = await git.readBlob({ fs, dir, oid: combined.oid });
+      const blob = await git.readBlob({
+        fs: gitFs(),
+        dir,
+        oid: combined.oid,
+      });
       const source = `${runDir}/${WORKFLOW_RUN_EVENTS_FILE}`;
       const last = splitCombinedEventLog(
         new TextDecoder().decode(blob.blob),
@@ -316,7 +355,11 @@ export function createWorkflowRunReader(
     }
     if (perEventDir === undefined) return null;
     const eventsDir = `${runDir}/${WORKFLOW_RUN_EVENTS_DIR}`;
-    const tree = await git.readTree({ fs, dir, oid: perEventDir.oid });
+    const tree = await git.readTree({
+      fs: gitFs(),
+      dir,
+      oid: perEventDir.oid,
+    });
     let latest: { seq: number; oid: string; path: string } | undefined;
     for (const entry of tree.tree) {
       if (entry.type !== "blob") continue;
@@ -326,7 +369,11 @@ export function createWorkflowRunReader(
         latest = { seq, oid: entry.oid, path };
     }
     if (latest === undefined) return null;
-    const blob = await git.readBlob({ fs, dir, oid: latest.oid });
+    const blob = await git.readBlob({
+      fs: gitFs(),
+      dir,
+      oid: latest.oid,
+    });
     const parsed = parseEventObject(
       new TextDecoder().decode(blob.blob),
       latest.path,
