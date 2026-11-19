@@ -29,6 +29,7 @@ import { createIsogitStorage } from "@intx/storage-isogit";
 type StorageRuntime = {
   fs: FsClient;
   rename(oldPath: string, newPath: string): Promise<void>;
+  removeTree?: (path: string, options: { force: boolean }) => Promise<void>;
   path: {
     dirname(filepath: string): string;
     join(...parts: string[]): string;
@@ -48,25 +49,28 @@ type StorageRuntime = {
 The storage layer derives its other filesystem operations from `FsClient`,
 including recursive directory creation and removal, existence checks, and
 UTF-8 text reads. `rename` remains explicit because packs, loose objects, refs
-and new repositories are published by an atomic rename. A backend that
-buffers writes, such as the browser one, implements `flush` to hand them to its
-storage at each completed mutation boundary. A flush that fails must keep the
-writes it did not hand over, so the next one that succeeds hands them over:
-the store takes what it reads as held once such a flush returns. A runtime
-is the identity of its storage: what this package records about a storage,
-such as which paths it has synced, it keeps per runtime object, so every
-store over one storage must get the same runtime. `createNodeStorageRuntime`
-returns the same one each time. A backend whose writes reach the disk only once
-a file or directory is synced, such as a POSIX filesystem, must implement
-`sync` to make one path's contents or entries durable. A pack publish,
-`writeRefDurably`, `createDurableObjectWrites` and `initRepo` sync each file
-before they rename it into place and each directory after an entry lands in it;
-the agent store's own commits rely on `flush` alone. `initRepo` syncs the
-directories up to and including its `durableRoot`, and the one that holds
-`durableRoot`, which need not be readable, only when it makes `durableRoot`. A
-caller whose other writes can make `durableRoot` first calls `makeDurableRoot`
-before them, which makes a `durableRoot` that does not exist yet and syncs it
-with the directory that holds it. A pack publish and
+and new repositories are published by an atomic rename. A runtime may
+implement `removeTree` to remove a tree in one call, as Node's does with its
+recursive `rm`; without it a recursive removal walks the tree through `fs`, so
+a client whose `fs` happens to carry an `rm` of its own never has it called. A
+backend that buffers writes, such as the browser one, implements `flush` to
+hand them to its storage at each completed mutation boundary. A flush that
+fails must keep the writes it did not hand over, so the next one that succeeds
+hands them over: the store takes what it reads as held once such a flush
+returns. A runtime is the identity of its storage: what this package records
+about a storage, such as which paths it has synced, it keeps per runtime
+object, so every store over one storage must get the same runtime.
+`createNodeStorageRuntime` returns the same one each time. A backend whose
+writes reach the disk only once a file or directory is synced, such as a POSIX
+filesystem, must implement `sync` to make one path's contents or entries
+durable. A pack publish, `writeRefDurably`, `createDurableObjectWrites` and
+`initRepo` sync each file before they rename it into place and each directory
+after an entry lands in it; the agent store's own commits rely on `flush`
+alone. `initRepo` syncs the directories up to and including its `durableRoot`,
+and the one that holds `durableRoot`, which need not be readable, only when it
+makes `durableRoot`. A caller whose other writes can make `durableRoot` first
+calls `makeDurableRoot` before them, which makes a `durableRoot` that does not
+exist yet and syncs it with the directory that holds it. A pack publish and
 `createDurableObjectWrites` also sync an object they keep because the
 repository holds it already, its loose file or the pack and index that hold it,
 since a writer that did not sync can have left it, unless the caller names it

@@ -33,6 +33,13 @@ export interface StorageRuntime {
    */
   rename(oldPath: string, newPath: string): Promise<void>;
   /**
+   * Remove the tree at `path` in one call, as Node's recursive `rm` does,
+   * where `force` also ignores an entry already gone anywhere in it.
+   * Optional: without it, a recursive removal walks the tree an entry at a
+   * time through `fs`.
+   */
+  removeTree?(path: string, options: { force: boolean }): Promise<void>;
+  /**
    * Hand the writes the runtime holds in its own buffers to its storage, at
    * a completed mutation boundary. A flush that fails keeps every write it
    * did not hand over, so the next flush that succeeds hands it over: the
@@ -312,6 +319,10 @@ function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
     options: RemoveOptions = {},
   ): Promise<void> {
     const force = options.force === true;
+    if (options.recursive === true && runtime.removeTree !== undefined) {
+      await runtime.removeTree(filepath, { force });
+      return;
+    }
     try {
       await removeEntry(filepath, options.recursive === true, force);
     } catch (cause) {
