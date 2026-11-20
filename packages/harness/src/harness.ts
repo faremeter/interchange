@@ -69,6 +69,12 @@ export const MAIL_FETCH_FAILED_FLAG = "$FetchFailed";
  * sends it a second time. The callback is the only programmatic surface
  * a caller has to observe the failure.
  *
+ * The harness sets the router's turn mode to `thread` when it commits
+ * start or continue mail, and when it restores a thread from disk. A reply
+ * goes on the thread from then on. Before that, no thread exists: a reply
+ * gets `TurnAnswersNoMailError` from `composeReply`, and the harness drops
+ * it.
+ *
  * The callback may be synchronous or async; the reply drain awaits its
  * resolution so an async callback's rejection is observed (and logged)
  * rather than surfacing as an unhandled promise rejection.
@@ -156,6 +162,7 @@ export function createWrappedStorageOverrides(
       const loaded = await baseStorage.load(signal);
       if (!isInMemoryStateAuthoritative()) {
         connectorRouter.restore(loaded.connectorState);
+        connectorRouter.answerThread();
       }
       return loaded;
     },
@@ -454,8 +461,10 @@ export async function createHarness<EnvReq extends MailEnv>(
             // `agent.deliver` gives it no hook at the point the reactor takes
             // the message up, so it cannot bind a per-message target to the
             // turn that answers it: a passthrough that arrived during another
-            // sender's turn would take that sender's reply. Replies to
-            // passthrough mail therefore go to the connector thread.
+            // sender's turn would take that sender's reply. A reply to
+            // passthrough mail therefore goes to the connector thread when
+            // a restore or an earlier start or continue commit set the turn
+            // mode, and to nobody when no thread exists.
             if (stopped) return;
             agent.deliver(message);
             return;
