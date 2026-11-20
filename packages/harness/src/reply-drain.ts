@@ -17,9 +17,10 @@
 // through a single chain: two replies fired in quick succession do not
 // interleave their compose / send / onReplySent sequence -- the second
 // waits for the first's receipt to advance the thread before composing
-// against it. A per-reply failure (compose, send, or onReplySent) is
-// surfaced to `onSendFailed` and the reply is dropped with the thread left
-// at its pre-send state; an abnormal stream termination (e.g. an agent
+// against it. The drain reports each per-reply failure to `onSendFailed`.
+// A compose or send failure drops the reply and leaves the thread at its
+// pre-send state. A persist failure (`onReplySent` threw) comes after the
+// reply went out. An abnormal stream termination (e.g. an agent
 // stream backpressure violation) is surfaced to `onTerminated`. Neither
 // escapes the returned `done` promise -- it always resolves -- so a caller
 // can await teardown without guarding a rejection.
@@ -72,12 +73,15 @@ export interface ConnectorReplyDrainOpts {
   ) => void | Promise<void>;
   /**
    * Invoked when `composeReply`, `send`, or `onReplySent` throws for one
-   * reply. The reply is dropped and the connector thread stays at its
+   * reply. The failure names the phase that threw. A reply that failed in
+   * the `persist` phase already went out, and the connector thread holds
+   * whatever `onReplySent` changed before it threw. A reply that failed in
+   * any other phase is dropped, and the connector thread stays at its
    * pre-send value. The drain awaits the callback (so an async callback's
    * rejection is observed and logged, not left as an unhandled rejection)
    * and absorbs any error it raises.
    */
-  onSendFailed?: (cause: unknown) => void | Promise<void>;
+  onSendFailed?: (failure: ReplySendFailure) => void | Promise<void>;
   /**
    * Invoked when the stream's `for await` loop exits abnormally -- the
    * documented case is a backpressure error thrown by the agent event
@@ -88,18 +92,38 @@ export interface ConnectorReplyDrainOpts {
 }
 
 /**
+ * The phase in which a reply failed:
+ *
+ * - `compose`: `composeReply` threw, or the drain stopped before it reached
+ *   the reply. Nothing was sent.
+ * - `send`: `send` threw. The transport did not ack the reply.
+ * - `persist`: `onReplySent` threw after the send acked. The reply went out,
+ *   but `onReplySent` did not finish recording it.
+ */
+export type ReplyFailurePhase = "compose" | "send" | "persist";
+
+/**
+ * A failed reply: the `phase` that failed and the `cause` it threw.
+ */
+export interface ReplySendFailure {
+  readonly phase: ReplyFailurePhase;
+  readonly cause: unknown;
+}
+
+/**
  * The settled outcome of one reply the drain processed. `ok` distinguishes a
  * durably-sent reply (the send acked and `onReplySent` advanced the thread)
  * from a failed one (compose, send, or `onReplySent` threw). A caller gating a
  * side effect on the reply reaching the transport awaits the barrier and acts
- * only on `ok: true`; `ok: false` carries the failure `cause` so the caller can
- * surface it rather than treat the reply as sent. A reply that `composeReply`
+ * only on `ok: true`; `ok: false` carries the failure `phase` and `cause` so
+ * the caller can surface it rather than treat the reply as sent, and can tell
+ * a reply that went out from one that did not. A reply that `composeReply`
  * gave no recipient settles as `ok: true` with a `null` receipt: nothing was
  * sent, and nothing is left to send.
  */
 export type ReplySettlement =
   | { readonly ok: true; readonly receipt: SendReceipt | null }
-  | { readonly ok: false; readonly cause: unknown };
+  | ({ readonly ok: false } & ReplySendFailure);
 
 export interface ConnectorReplyDrain {
   /**
@@ -145,13 +169,13 @@ export interface ConnectorReplyDrain {
   waitForReplyAfter(n: number): Promise<ReplySettlement>;
 }
 
-async function invokeAbsorbing(
-  callback: (cause: unknown) => void | Promise<void>,
-  cause: unknown,
+async function invokeAbsorbing<T>(
+  callback: (arg: T) => void | Promise<void>,
+  arg: T,
   label: string,
 ): Promise<void> {
   try {
-    await callback(cause);
+    await callback(arg);
   } catch (callbackError) {
     logger.error`${label} callback threw: ${callbackError}`;
   }
@@ -185,6 +209,7 @@ export function driveConnectorReplies(
 
   const terminalSettlement = (): ReplySettlement => ({
     ok: false,
+    phase: "compose",
     cause: new Error(
       "connector reply drain terminated before the reply was sent",
     ),
@@ -241,6 +266,7 @@ export function driveConnectorReplies(
         if (event.type !== "connector.reply") continue;
         const content = event.data.content;
         replyChain = replyChain.then(async () => {
+          let phase: ReplyFailurePhase = "compose";
           try {
             const parts = opts.composeReply();
             if (parts === null) {
@@ -248,25 +274,32 @@ export function driveConnectorReplies(
               recordSettlement({ ok: true, receipt: null });
               return;
             }
+            phase = "send";
             const receipt = await opts.send({
               ...parts,
               content,
               type: "conversation.message",
             });
+            phase = "persist";
             await opts.onReplySent(receipt, parts.references ?? []);
             recordSettlement({ ok: true, receipt });
           } catch (cause) {
-            // The reply is dropped and the connector thread stays at its
-            // pre-send value. Surface the loss to `onSendFailed` in addition
+            // Before the `persist` phase the reply is dropped and the
+            // connector thread stays at its pre-send value; in it, the reply
+            // already went out. Surface the loss to `onSendFailed` in addition
             // to the operator-facing log so programmatic consumers (retries,
             // alerting) can observe what the log alone hides. Record the
             // failure on the barrier too, so a per-turn caller awaiting this
             // reply sees `ok: false` rather than treating it as sent.
-            logger.error`Failed to send connector reply: ${cause}`;
+            logger.error`Failed to send connector reply in its ${phase} phase: ${cause}`;
             if (opts.onSendFailed !== undefined) {
-              await invokeAbsorbing(opts.onSendFailed, cause, "onSendFailed");
+              await invokeAbsorbing(
+                opts.onSendFailed,
+                { phase, cause },
+                "onSendFailed",
+              );
             }
-            recordSettlement({ ok: false, cause });
+            recordSettlement({ ok: false, phase, cause });
           }
         });
       }
