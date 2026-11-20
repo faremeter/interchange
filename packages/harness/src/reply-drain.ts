@@ -7,11 +7,13 @@
 // sent reply the parent of the next one. The caller's `composeReply`
 // decides the recipient: the turn's `passthrough` sender when one is set,
 // otherwise the active connector thread. When it returns no recipient, the
-// drain drops the reply and logs it. The drain composes when the agent
-// emits the reply, not when the turn starts. `sendConnectorReply` sends one
-// reply, and the drain calls it for each event. The harness composition
-// layer (`createHarness`) uses the drain. A caller that sends each reply
-// from its own turn, such as the workflow-host step invoker, calls
+// drain drops the reply and logs it. A turn in `none` mode makes
+// `composeReply` throw `TurnAnswersNoMailError`, and the drain reports that
+// as a compose failure. The drain composes when the agent emits the reply,
+// not when the turn starts. `sendConnectorReply` sends one reply, and the
+// drain calls it for each event. The harness composition layer
+// (`createHarness`) uses the drain. A caller that sends each reply from its
+// own turn, such as the workflow-host step invoker, calls
 // `sendConnectorReply` directly.
 //
 // The loop subscribes an agent event stream and serializes every reply
@@ -47,9 +49,11 @@ export interface ConnectorReplySendOpts {
    * Produce the threading headers (`to`, `cc`, `inReplyTo`, `references`,
    * `subject`) for the reply. Returns `null` when the reply has no
    * recipient; `sendConnectorReply` then drops the reply without a send,
-   * logs it, and settles it as `ok` with no receipt. Throws when no thread
-   * is active; `sendConnectorReply` catches the throw and settles the reply
-   * as failed in the `compose` phase.
+   * logs it, and settles it as `ok` with no receipt. Throws
+   * `TurnAnswersNoMailError` when the turn mode is `none`, also when a
+   * thread is active, and throws when the turn mode is `thread` and no
+   * thread is active. `sendConnectorReply` catches either throw and settles
+   * the reply as failed in the `compose` phase.
    */
   composeReply: () => ConnectorReplyParts | null;
   /**

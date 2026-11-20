@@ -558,6 +558,76 @@ describe("createHarness outbound pipeline", () => {
     }
   });
 
+  // The harness sets the turn mode to `thread` when it restores a thread
+  // from disk, so a reply before any new thread mail goes on the restored
+  // thread and advances it.
+  test("a reply before any thread mail after a restore goes to the thread", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "unprompted reply" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const restored: ConnectorThreadState = {
+      threadRoot: "<root@example.com>",
+      lastMessageId: "<alice-last@example.com>",
+      replyTo: "alice@example.com",
+      cc: [],
+    };
+    storage.setConnectorState(restored);
+    await storage.writeTurns([]);
+    await storage.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        thinking: 0,
+      },
+    });
+    await storage.commit({ message: "restored thread" });
+
+    const failures: unknown[] = [];
+    const states: (ConnectorThreadState | null)[] = [];
+    const harness = await createHarness(emptyDef(), {
+      ...outboundEnv(transport, storage),
+      onReplySendFailed: (failure) => {
+        failures.push(failure);
+      },
+      onConnectorStateChanged: (state) => {
+        states.push(state);
+      },
+    });
+
+    try {
+      harness.deliver(
+        createInboundMessage({
+          from: "alice@example.com",
+          to: AGENT_ADDRESS,
+          content: "Direct",
+          interchangeType: "conversation.message",
+        }),
+      );
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()[0]).toMatchObject({
+        content: "unprompted reply",
+        to: "alice@example.com",
+        inReplyTo: "<alice-last@example.com>",
+        references: ["<alice-last@example.com>"],
+      });
+      expect(failures).toEqual([]);
+      expect(states).toEqual([
+        restored,
+        {
+          ...restored,
+          lastMessageId: "<sent-1@test>",
+          lastReferences: ["<alice-last@example.com>"],
+        },
+      ]);
+    } finally {
+      await harness.close();
+    }
+  });
+
   describe("createHarness own address", () => {
     // The connector router learns the agent's own address from the
     // harness, so mail to the agent does not list the agent among the
