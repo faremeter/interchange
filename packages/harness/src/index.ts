@@ -62,5 +62,7 @@ export type {
   AgentEventStream,
   ConnectorReplyDrain,
   ConnectorReplyDrainOpts,
+  ReplyFailurePhase,
+  ReplySendFailure,
   ReplySettlement,
 } from "./reply-drain";
