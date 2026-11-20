@@ -128,9 +128,12 @@ export interface StepPrimitive extends PrimitiveBase {
    * step replies only on a turn that answers mail: its input is a Mail, or
    * it is the approval resume of a turn whose input was a Mail. On any
    * other turn the final text is only step output. Absent means `false`,
-   * resolved in `runStep`. Only the step of a single-step deployment can
-   * send the reply today: a step of a multi-step deployment sends no mail,
-   * also when it sets this option.
+   * resolved in `runStep`. Every agent step can send the reply. Two steps
+   * that set this option and answer the same Mail both reply. A reply goes
+   * out at most once. If the step crashes after the send and before it
+   * commits its turn, the step fails and does not run again. The step's
+   * conversation then does not contain that turn: not its inbound mail and
+   * not its reply. The next reply threads from the last committed message.
    */
   replyByMail?: boolean;
 }
