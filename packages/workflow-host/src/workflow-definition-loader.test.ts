@@ -22,6 +22,7 @@ import {
   loadWorkflowDefinitionFromClosure,
   loadWorkflowDirectorRegistryFromClosure,
   loadWorkflowLoopFnsFromClosure,
+  loadWorkflowPluginToolDefinitionsFromClosure,
   projectWorkflowDefinitionFromClosure,
 } from "./workflow-definition-loader";
 
@@ -1338,6 +1339,39 @@ async function closureWireHash(packageDir: string): Promise<string> {
     await projectWorkflowDefinitionFromClosure({ packageDir, definition }),
   );
 }
+
+describe("plugin package resolution", () => {
+  async function pluginToolsAt(packageDir: string, plugins = [PLUGIN_NAME]) {
+    return loadWorkflowPluginToolDefinitionsFromClosure({
+      packageDir,
+      plugins,
+    });
+  }
+
+  test("refuses a plugin name that is not a package name", async () => {
+    const packageDir = await createPluginClosure([{ name: "lsp" }]);
+
+    await expect(pluginToolsAt(packageDir, ["../escape"])).rejects.toThrow(
+      'plugin package "../escape" is not a legal npm package name',
+    );
+  });
+
+  test("refuses a plugin slot whose manifest names another package", async () => {
+    const packageDir = await createPluginClosure([{ name: "lsp" }]);
+    await fs.writeFile(
+      path.join(packageDir, "node_modules", PLUGIN_NAME, "package.json"),
+      JSON.stringify({
+        name: "@fixture/other",
+        version: "1.0.0",
+        interchange: { tools: "./tools.js" },
+      }),
+    );
+
+    await expect(pluginToolsAt(packageDir)).rejects.toThrow(
+      `whose package.json names it "@fixture/other"; a plugin must be installed under its own name`,
+    );
+  });
+});
 
 describe("projectWorkflowDefinitionFromClosure", () => {
   test("projects each declared plugin with the tools the closure's copy declares", async () => {

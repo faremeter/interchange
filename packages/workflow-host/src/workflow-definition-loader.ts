@@ -275,7 +275,7 @@ async function resolveDirectorPackageDir(
   const slash = directorId.lastIndexOf("/");
   if (slash <= 0) return undefined;
   const packageName = directorId.slice(0, slash);
-  if (!isLegalDirectorPackageName(packageName)) return undefined;
+  if (!isLegalPackageName(packageName)) return undefined;
 
   const workflowReal = await fs.realpath(workflowPackageDir);
   if (packageName === workflowPackageName) {
@@ -295,16 +295,17 @@ async function resolveDirectorPackageDir(
   }
 }
 
-// A director-id prefix is an npm package name, not a path. Unscoped names
-// are a single segment; scoped names are exactly `@scope/name`. `.` and
-// `..` are not segments -- `packageName.includes("..")` would also reject
-// a legal name like `foo..bar`, so each slash-separated piece is checked
-// on its own. The name is also capped at npm's 214-character limit, which
-// keeps the slot lookup below NAME_MAX so it cannot fail with ENAMETOOLONG.
+// A director-id prefix or a plugin name is an npm package name, not a path.
+// Unscoped names are a single segment; scoped names are exactly
+// `@scope/name`. `.` and `..` are not segments --
+// `packageName.includes("..")` would also reject a legal name like
+// `foo..bar`, so each slash-separated piece is checked on its own. The name
+// is also capped at npm's 214-character limit, which keeps the slot lookup
+// below NAME_MAX so it cannot fail with ENAMETOOLONG.
 const PACKAGE_NAME_SEGMENT = /^[A-Za-z0-9._-]+$/;
 const NPM_PACKAGE_NAME_MAX_LENGTH = 214;
 
-function isLegalDirectorPackageName(name: string): boolean {
+function isLegalPackageName(name: string): boolean {
   if (name.length > NPM_PACKAGE_NAME_MAX_LENGTH) return false;
   if (name.startsWith("@")) {
     const parts = name.split("/");
@@ -704,6 +705,13 @@ async function loadPluginPackageFactories(args: {
   pluginName: string;
   importModule: (importUrl: string) => Promise<unknown>;
 }): Promise<AnnotatedPluginFactory[]> {
+  // The name becomes a path below; a name that is not a plain package name
+  // could join its way out of `node_modules/`.
+  if (!isLegalPackageName(args.pluginName)) {
+    throw new Error(
+      `plugin package ${JSON.stringify(args.pluginName)} is not a legal npm package name, so it cannot name a dependency of the workflow package`,
+    );
+  }
   // Resolve the plugin package from the workflow package's laid-out
   // `node_modules/`. The closure materializer symlinks each direct
   // dependency into the requirer's `node_modules/`, so a declared plugin
@@ -726,6 +734,13 @@ async function loadPluginPackageFactories(args: {
   }
 
   const pkgJson = await readPackageJSON(pluginPkgDir);
+  // The plugin name is what the operator approves the plugin's tools under,
+  // so the package found under it must name itself the same.
+  if (pkgJson.name !== args.pluginName) {
+    throw new Error(
+      `plugin package ${JSON.stringify(args.pluginName)} resolves to a package at ${pluginPkgDir} whose package.json names it ${JSON.stringify(pkgJson.name)}; a plugin must be installed under its own name`,
+    );
+  }
   const entryRel = pkgJson.interchange?.tools;
   if (entryRel === undefined) {
     throw new Error(
