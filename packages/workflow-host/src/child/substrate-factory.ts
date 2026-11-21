@@ -1112,8 +1112,9 @@ export function createSidecarStepBuildEnv(
     // store for its deployment's life. A cold step opens a store per
     // invocation over the per-attempt local store, and stamps the state with
     // the invocation; its conversation's `settle` commits it once the turn
-    // settles, so a resume of the same invocation restores the conversation
-    // that turn left. The workdir and tools stay local in both cases.
+    // settles, so the next invocation of the step's place, or a resume of the
+    // same invocation, continues the conversation that turn left. The workdir
+    // and tools stay local in both cases.
     let storage: ContextStore & AuditStore;
     let coldStore: DurableConversationStore | undefined;
     if (deps.durableConversation !== undefined) {
@@ -1148,12 +1149,14 @@ export function createSidecarStepBuildEnv(
     // marker shares `kind: "approval"` but has no `suspendedCall`, and on
     // resume the reactor clears its gate WITHOUT re-running the approved
     // call. So the resume must find a `suspendedCall`-bearing op for its
-    // correlationId, mirroring the reactor's own discriminator. Two failure
+    // correlationId, mirroring the reactor's own discriminator. Three failure
     // modes make that false: the runtime reopened the wrong `attempt`'s
     // store (`stepStorageRoot` above), so no pending op matches at all and
-    // the reactor comes up gateless -- a silent forever-hang; or the only
+    // the reactor comes up gateless -- a silent forever-hang; the only
     // match is an async marker, so the gate clears and the approved call is
-    // silently skipped. Make either loud here, at the single seam that both
+    // silently skipped; or the committed state carries another invocation's
+    // stamp, so the store rolled it back and dropped the gate. Make each
+    // loud here, at the single seam that both
     // opened the store AND knows an approval resume must find its gate,
     // rather than letting it surface as a hang or a skipped call. The
     // warm path keys its durable store per agent (not per attempt) and
@@ -1177,7 +1180,7 @@ export function createSidecarStepBuildEnv(
       );
       if (!hasPendingGate) {
         throw new Error(
-          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}) reopened a ContextStore with no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. The cold-path store is keyed by attempt (${storeDir}); a resume that finds no suspendedCall-bearing pending operation here means it reopened the wrong attempt's store (the reactor would come up gateless and the decision would correlate against nothing) or matched only an async pending marker (the reactor would clear the gate without re-running the approved call). This is a keying violation, not a recoverable state.`,
+          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}) reopened a ContextStore with no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. The cold-path store is keyed by attempt (${storeDir}); a resume that finds no suspendedCall-bearing pending operation here means it reopened the wrong attempt's store (the reactor would come up gateless and the decision would correlate against nothing), matched only an async pending marker (the reactor would clear the gate without re-running the approved call), or found the committed state of the step's place stamped by another invocation, so the store rolled that state back and dropped its pending operations. This is a keying violation, not a recoverable state.`,
         );
       }
     }
