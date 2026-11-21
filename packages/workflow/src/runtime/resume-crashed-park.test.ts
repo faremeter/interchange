@@ -13,10 +13,15 @@
 import { describe, test, expect } from "bun:test";
 
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
-import { correlationIdFromSignalName, signalName } from "@intx/types";
+import {
+  correlationIdFromSignalName,
+  signalName,
+  type StepPlace,
+} from "@intx/types";
 import type { ConversationTurn } from "@intx/types/runtime";
 
 import {
+  action,
   createInMemoryBlobSubstrate,
   createInMemoryRepoStore,
   createInMemoryScheduler,
@@ -26,7 +31,9 @@ import {
   resumeFromLog,
   runtimeRun,
   step,
+  type ActionInvoker,
   type ParkedApprovalOp,
+  type ReadParkedApprovalOps,
   type SignalChannel,
   type StepInvoker,
   type WorkflowDefinition,
@@ -56,6 +63,7 @@ function buildEnv(
   opts: {
     repoStore: ReturnType<typeof createInMemoryRepoStore>;
     invokeStep: StepInvoker;
+    invokeAction?: ActionInvoker;
     signalChannel: SignalChannel;
     readParkedApprovalOps?: WorkflowRuntimeEnv["readParkedApprovalOps"];
     persistRecoveredPark?: WorkflowRuntimeEnv["persistRecoveredPark"];
@@ -79,6 +87,9 @@ function buildEnv(
     newId: (prefix) => `${prefix}-${Math.random().toString(36).slice(2, 8)}`,
     drain: createNoopDrainController(def),
     hasUpstreamSignalResolver: true,
+    ...(opts.invokeAction !== undefined
+      ? { invokeAction: opts.invokeAction }
+      : {}),
     ...(opts.readParkedApprovalOps !== undefined
       ? { readParkedApprovalOps: opts.readParkedApprovalOps }
       : {}),
@@ -93,6 +104,7 @@ function buildEnv(
 async function seedCrashedPark(
   repoStore: ReturnType<typeof createInMemoryRepoStore>,
   runId: string,
+  stepId = "s",
 ): Promise<void> {
   await repoStore.append(runId, {
     kind: "RunStarted",
@@ -106,7 +118,7 @@ async function seedCrashedPark(
     kind: "StepStarted",
     seq: 2,
     at,
-    stepId: "s",
+    stepId,
     attempt: 1,
     input: { ref: "inline:null" },
   });
@@ -124,11 +136,12 @@ describe("resume classifier recovers a crash-mid-park approval step", () => {
     const corr = "corr-crashed-park";
     const channel = createInMemorySignalChannel();
     const repoStore = createInMemoryRepoStore();
-    const readCalls: { runId: string; stepId: string; attempt: number }[] = [];
+    const readCalls: Parameters<ReadParkedApprovalOps>[0][] = [];
     const persistCalls: {
       runId: string;
       stepId: string;
       attempt: number;
+      place: StepPlace;
       correlationId: string;
       awaitedBefore: number;
     }[] = [];
@@ -176,10 +189,19 @@ describe("resume classifier recovers a crash-mid-park approval step", () => {
     );
 
     // The classifier consulted the binding for exactly the crashed step-attempt.
-    expect(readCalls).toEqual([{ runId, stepId: "s", attempt: 1 }]);
+    expect(readCalls).toEqual([
+      { runId, stepId: "s", attempt: 1, place: { stepPath: ["s"] } },
+    ]);
     // The park's state was made durable once, before its SignalAwaited.
     expect(persistCalls).toEqual([
-      { runId, stepId: "s", attempt: 1, correlationId: corr, awaitedBefore: 0 },
+      {
+        runId,
+        stepId: "s",
+        attempt: 1,
+        place: { stepPath: ["s"] },
+        correlationId: corr,
+        awaitedBefore: 0,
+      },
     ]);
     // The agent was not re-invoked as a fresh park.
     expect(invoked).toBe(0);
@@ -353,5 +375,58 @@ describe("resume classifier recovers a crash-mid-park approval step", () => {
     expect(last.error.message).toContain(
       "parks on at most one control-plane suspension",
     );
+  });
+});
+
+describe("resume classifier settles a crashed action at a long place", () => {
+  test("a crashed action under a long step path settles crash-mid-invocation and runs its onFailure handler", async () => {
+    // The action's place key is over the size limit of a state directory
+    // name. The host refuses to write state at such a key, so its park read
+    // at that key returns no ops. This read models that host read.
+    const runId = "run-crashed-long-action";
+    const withHandler = defineWorkflow({
+      id: "resume-crashed-long-action",
+      trigger: { type: "manual" },
+      steps: {
+        act: action({ handler: "act", onFailure: "rescue" }),
+        rescue: action({ handler: "rescue", after: ["act"] }),
+      },
+    });
+    const repoStore = createInMemoryRepoStore();
+    const handlers: string[] = [];
+    const readPlaces: StepPlace[] = [];
+    const env = buildEnv(withHandler, {
+      repoStore,
+      invokeStep: async () => {
+        throw new Error("the workflow has no agent step");
+      },
+      invokeAction: async ({ handler }) => {
+        handlers.push(handler);
+        return { output: null };
+      },
+      signalChannel: createInMemorySignalChannel(),
+      readParkedApprovalOps: async ({ place }) => {
+        readPlaces.push(place);
+        return [];
+      },
+    });
+
+    await seedCrashedPark(repoStore, runId, "act");
+
+    const result = await runtimeRun(withHandler, env, {
+      runId,
+      stepPathPrefix: ["c".repeat(130), "d".repeat(130)],
+    }).complete;
+
+    const failed = result.events.find(
+      (e) => e.kind === "StepFailed" && e.stepId === "act",
+    );
+    if (failed?.kind !== "StepFailed") throw new Error("no StepFailed");
+    expect(failed.error.code).toBe("crash-mid-invocation");
+    expect(readPlaces).toEqual([
+      { stepPath: ["c".repeat(130), "d".repeat(130), "act"] },
+    ]);
+    expect(handlers).toEqual(["rescue"]);
+    expect(result.events.some((e) => e.kind === "RunFailed")).toBe(false);
   });
 });
