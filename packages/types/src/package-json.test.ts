@@ -4,7 +4,9 @@ import { type } from "arktype";
 import {
   PackageJSON,
   ToolCredentialDeclarationArray,
+  WorkflowPackageJSON,
   canonicalEntryPath,
+  declaredDependencyMap,
   isLegalPackageName,
   isContainedEntryPath,
 } from "./package-json";
@@ -232,4 +234,47 @@ describe("isLegalPackageName", () => {
   ])("refuses %p", (name) => {
     expect(isLegalPackageName(name)).toBe(false);
   });
+});
+
+describe("WorkflowPackageJSON", () => {
+  // A host may hand the loader a frozen closure manifest.
+  test("accepts frozen dependency maps of package names to ranges", () => {
+    const result = WorkflowPackageJSON(
+      Object.freeze({
+        name: "wf",
+        version: "1.0.0",
+        dependencies: { dep: "^1.0.0" },
+        optionalDependencies: { "@scope/opt": "1.0.0" },
+      }),
+    );
+    if (result instanceof type.errors) throw new Error(result.summary);
+    expect(declaredDependencyMap(result.dependencies)).toEqual({
+      dep: "^1.0.0",
+    });
+  });
+
+  test.each([
+    ["dependencies", null],
+    ["optionalDependencies", null],
+    ["dependencies", []],
+    ["optionalDependencies", []],
+  ] as const)("reads a %s field of %p as no dependencies", (field, value) => {
+    const result = WorkflowPackageJSON(
+      Object.freeze({ name: "wf", version: "1.0.0", [field]: value }),
+    );
+    if (result instanceof type.errors) throw new Error(result.summary);
+    expect(declaredDependencyMap(result[field])).toBeUndefined();
+  });
+
+  test.each([["dep"], "dep", { dep: 1 }])(
+    "refuses %p as a dependency map",
+    (dependencies) => {
+      const result = WorkflowPackageJSON({
+        name: "wf",
+        version: "1.0.0",
+        dependencies,
+      });
+      expect(result instanceof type.errors).toBe(true);
+    },
+  );
 });

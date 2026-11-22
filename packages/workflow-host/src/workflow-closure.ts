@@ -35,17 +35,29 @@ export interface ClosurePackage {
   resolveEntry(entryRel: string, fieldLabel: string): Promise<ClosureEntry>;
 }
 
+/**
+ * The workflow package's manifest as the closure read it. It keeps
+ * `dependencies` and `optionalDependencies` as the package declares them:
+ * the loader reaches only the packages they name, and checks them itself.
+ */
+export type WorkflowRootManifest = PackageJSON & {
+  readonly dependencies?: unknown;
+  readonly optionalDependencies?: unknown;
+};
+
 /** The workflow package of a closure and the dependencies it can reach. */
 export interface WorkflowClosure {
-  readonly root: ClosurePackage;
+  readonly root: ClosurePackage & { readonly manifest: WorkflowRootManifest };
   /**
    * The package the closure holds as the workflow package's direct
    * dependency `name`, or `undefined` when it holds none under that name.
-   * `name` is a legal npm package name; the caller checks that the returned
-   * manifest names it. Throws `UnreadableClosureDependencyError` when the
+   * `name` is a legal npm package name the workflow package's manifest
+   * declares as a dependency; the caller checks that the returned manifest
+   * names it. Throws `UnreadableClosureDependencyError` when the
    * closure holds something under `name` whose manifest it cannot read, and
-   * any other error when the lookup itself fails or the manifest it read is
-   * malformed.
+   * any other error when the lookup itself fails, the manifest it read is
+   * malformed, or what it holds under `name` is a copy the workflow package
+   * bundled rather than a package the closure pinned.
    */
   dependency(name: string): Promise<ClosurePackage | undefined>;
 }

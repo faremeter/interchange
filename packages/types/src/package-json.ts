@@ -80,6 +80,46 @@ export const PackageJSON = type({
 export type PackageJSON = typeof PackageJSON.infer;
 
 /**
+ * A dependency-map field as npm reads it, so the Hub and the definition
+ * loader agree on what a package declares: a null field, an empty array or
+ * an object of package names to ranges. It only checks, without a morph, so
+ * a frozen manifest validates; `declaredDependencyMap` reads it.
+ */
+export const DependencyField = type("Record<string, string>")
+  .narrow(
+    // arktype's `Record` admits an array, whose indices and `length` would
+    // then read as declared package names.
+    (map, ctx) =>
+      !Array.isArray(map) ||
+      map.length === 0 ||
+      ctx.mustBe("an object of package names to ranges"),
+  )
+  .or("null");
+export type DependencyField = typeof DependencyField.infer;
+
+/** The map a `DependencyField` declares, or `undefined` when it has none. */
+export function declaredDependencyMap(
+  field: DependencyField | undefined,
+): Record<string, string> | undefined {
+  return field === null || field === undefined || Array.isArray(field)
+    ? undefined
+    : field;
+}
+
+/**
+ * A workflow package's own `package.json`: a `PackageJSON` whose
+ * `dependencies` and `optionalDependencies` are validated too, because the
+ * definition loader reaches only the packages they declare. Every other
+ * manifest stays a `PackageJSON`, so a third-party package whose dependency
+ * fields npm tolerates but this schema would not still resolves and loads.
+ */
+export const WorkflowPackageJSON = PackageJSON.and({
+  "dependencies?": DependencyField,
+  "optionalDependencies?": DependencyField,
+});
+export type WorkflowPackageJSON = typeof WorkflowPackageJSON.infer;
+
+/**
  * True when `entry`, a path relative to a package or repository root, stays
  * inside it: an absolute path or a `..` traversal returns false. The check
  * uses POSIX path semantics so the result does not depend on the host's
@@ -103,10 +143,11 @@ export function isContainedEntryPath(entry: string): boolean {
  * Bun cannot import a module file whose name holds `?`, and neither Bun nor
  * Node one whose name holds `\`.
  *
- * The workflow definition loader refuses every entry this rejects. The
- * push-time workflow validator checks a single-package workflow's entries
- * with it too, so such a push fails before it reaches the loader. A closure
- * still has to refuse an escape through its own layout, such as a symlink.
+ * The workflow definition loader refuses every entry this rejects. Both the
+ * push-time workflow validator (single-package workflows) and source-closure
+ * resolution (monorepo workflow members) check entries with it so invalid
+ * paths fail before they reach the loader. A closure still has to refuse an
+ * escape through its own layout, such as a symlink.
  */
 export function canonicalEntryPath(entry: string): string | undefined {
   if (/[\0?\\]/.test(entry)) return undefined;
@@ -131,7 +172,7 @@ export const WORKFLOW_ENTRY_FIELDS = [
  * are valid package-relative module paths.
  */
 export function findInvalidWorkflowEntryPathReason(
-  pkg: PackageJSON,
+  pkg: WorkflowPackageJSON,
 ): string | null {
   for (const field of WORKFLOW_ENTRY_FIELDS) {
     const fieldEntry = pkg.interchange?.[field];

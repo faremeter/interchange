@@ -64,6 +64,39 @@ export async function openNodeWorkflowClosure(
     // could join its way out of `node_modules/`.
     if (!isLegalPackageName(name)) return undefined;
     const slot = path.join(workflowReal, "node_modules", name);
+    // The materializer links each pinned package in from its store copy
+    // outside the workflow package, under a scope directory of its own
+    // making. Any other slot is something the package's own tarball shipped,
+    // which no pin backs: a bundled copy, a link that points back inside the
+    // package, or one under a scope directory the tarball made a link.
+    try {
+      if (
+        (
+          await fs.lstat(path.join(workflowReal, "node_modules"))
+        ).isSymbolicLink()
+      ) {
+        throw bundledDependencyError(name, slot, packageDir);
+      }
+      if (
+        name.startsWith("@") &&
+        (await fs.lstat(path.dirname(slot))).isSymbolicLink()
+      ) {
+        throw bundledDependencyError(name, slot, packageDir);
+      }
+      if (!(await fs.lstat(slot)).isSymbolicLink()) {
+        throw bundledDependencyError(name, slot, packageDir);
+      }
+      const linked = path.resolve(path.dirname(slot), await fs.readlink(slot));
+      if (linked !== workflowReal && isInsideDirectory(workflowReal, linked)) {
+        throw bundledDependencyError(name, slot, packageDir);
+      }
+    } catch (cause) {
+      if (isAbsentSlotError(cause)) return undefined;
+      if (isUnreadableSlotError(cause)) {
+        throw new UnreadableClosureDependencyError(name, { cause });
+      }
+      throw cause;
+    }
     // The store copy the materializer's symlink points at lives outside the
     // `node_modules/` tree, so the package directory is the slot's real path.
     let slotReal: string;
@@ -75,6 +108,13 @@ export async function openNodeWorkflowClosure(
         throw new UnreadableClosureDependencyError(name, { cause });
       }
       throw cause;
+    }
+    // A store copy that resolves back inside the package is not one either.
+    if (
+      slotReal !== workflowReal &&
+      isInsideDirectory(workflowReal, slotReal)
+    ) {
+      throw bundledDependencyError(name, slotReal, packageDir);
     }
     try {
       return nodePackage({
@@ -118,9 +158,20 @@ function nodePackage(args: {
   };
 }
 
+function bundledDependencyError(
+  name: string,
+  where: string,
+  packageDir: string,
+): Error {
+  return new Error(
+    `workflow dependency ${JSON.stringify(name)} at ${where} is not linked in from outside the workflow package at ${packageDir}, so it is a copy the package bundled rather than a pinned package`,
+  );
+}
+
 // A slot that is not there: no such entry, a non-directory component on the
-// way to it, a self-referential symlink, or a path over NAME_MAX (precluded by
-// the 214-char npm-name cap, but kept for defense in depth).
+// way to it, a symlink cycle behind the link the slot holds, or a path over
+// NAME_MAX (precluded by the 214-char npm-name cap, but kept for defense in
+// depth).
 function isAbsentSlotError(cause: unknown): boolean {
   const code = errnoCode(cause);
   return (
@@ -249,10 +300,12 @@ async function resolveContainedEntry(
   }
   // A runtime can import a directory through its index file, and another
   // host refuses one, so only a file loads the same everywhere.
-  if (!(await fs.stat(realEntryAbs)).isFile()) {
+  const entryStat = await fs.stat(realEntryAbs);
+  if (!entryStat.isFile()) {
+    const kind = entryStat.isDirectory() ? "a directory" : "a non-file";
     throw new Error(
-      `${fieldLabel} entry path ${JSON.stringify(entryRel)} for workflow package at ${shownDir} names a directory, not a module file`,
+      `${fieldLabel} entry path ${JSON.stringify(entryRel)} for workflow package at ${shownDir} names ${kind}, not a module file`,
     );
   }
-  return entryAbs;
+  return realEntryAbs;
 }

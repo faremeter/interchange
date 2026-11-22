@@ -580,6 +580,35 @@ describe("workflowKindHandler.validatePush codebase shape", () => {
     expect(result.reason).toMatch(/does not escape the package/);
   });
 
+  test("rejects a workflow package whose dependencies are not a name-to-range map", async () => {
+    const files = {
+      [PACKAGE_JSON_PATH]: codebasePackageJSON({ dependencies: ["dep"] }),
+    };
+    const result = await validate(
+      uniqueRepoId("codebase-array-deps"),
+      [PACKAGE_JSON_PATH],
+      files,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("unreachable");
+    expect(result.reason).toMatch(/dependencies must be an object/);
+  });
+
+  test("accepts a workflow package whose dependency fields are null", async () => {
+    const files = {
+      [PACKAGE_JSON_PATH]: codebasePackageJSON({
+        dependencies: null,
+        optionalDependencies: null,
+      }),
+    };
+    const result = await validate(
+      uniqueRepoId("codebase-null-deps"),
+      [PACKAGE_JSON_PATH],
+      files,
+    );
+    expect(result).toEqual({ ok: true });
+  });
+
   test.each(["directors", "loops", "actions"])(
     "rejects an interchange.%s entry the loader would refuse",
     async (field) => {

@@ -394,8 +394,10 @@ describe("createWorkflowProbeExecutor", () => {
       // refuses rather than advertising a grant set missing the director. This
       // is the only approval checkpoint for a director -- the runtime does not
       // re-gate director:<id> against the approved set.
+      // The error says where a director has to come from, since an author
+      // republishing an older workflow meets it for an undeclared package.
       await expect(executor.probe(probeFrame())).rejects.toThrow(
-        /unresolvable director/,
+        /unresolvable director: .*a package it lists in "dependencies" or "optionalDependencies"/,
       );
     },
     SPAWN_TEST_TIMEOUT_MS,
