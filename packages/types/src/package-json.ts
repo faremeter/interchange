@@ -81,10 +81,23 @@ export type PackageJSON = typeof PackageJSON.infer;
 
 // arktype's `Record` admits an array, whose indices and `length` would then
 // read as declared package names.
-const DependencyMap = type("Record<string, string>").narrow(
+export const DependencyMap = type("Record<string, string>").narrow(
   (map, ctx) =>
     !Array.isArray(map) || ctx.mustBe("an object of package names to ranges"),
 );
+
+/**
+ * A dependency-map field of a package's manifest as npm reads it: a null
+ * field and an empty array are no dependencies. Returns `undefined` for
+ * those and the value otherwise, still to be checked as a map. The closure
+ * resolver and the store layout both read an ordinary package's fields
+ * through this, so neither refuses a manifest the other accepts.
+ */
+export function lenientDependencyField(value: unknown): unknown {
+  if (value === null) return undefined;
+  if (Array.isArray(value) && value.length === 0) return undefined;
+  return value;
+}
 
 /**
  * A workflow package's own `package.json`: a `PackageJSON` whose

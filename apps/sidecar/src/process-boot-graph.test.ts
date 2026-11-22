@@ -262,7 +262,6 @@ test("probe and authoring imports exclude unused host and execution schemas", as
     "@intx/hub-agent",
     "@intx/tool-packaging",
     "isomorphic-git",
-    "npm-registry-fetch",
     "tar",
   ];
   expect(

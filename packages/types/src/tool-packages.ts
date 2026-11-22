@@ -183,9 +183,10 @@ export type ToolPackageSource = typeof ToolPackageSource.infer;
  * whose `os` or `cpu` does not include the host's value are skipped
  * with a `platform.mismatch.skipped` debug log.
  *
- * `tarballUrl` is preserved for registry-sourced entries so the sidecar
- * can fetch without re-resolving against the registry's packument; the
- * hub recorded the exact URL the registry served at resolution time.
+ * `tarballUrl` records the `dist.tarball` of a registry-sourced entry
+ * whose packument version names one, so the sidecar can fetch without
+ * re-resolving; without one the sidecar fetches the registry's canonical
+ * tarball path.
  */
 export const ToolPackageManifestEntry = type({
   name: "string",
