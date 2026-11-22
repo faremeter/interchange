@@ -580,6 +580,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
 
       const bindings: RunWorkflowChildBindings = {
         substrate,
+        cleanupRunStorage: async () => undefined,
         workflowRunRepoId,
         workflowRunRef: WORKFLOW_RUN_REF,
         principal,

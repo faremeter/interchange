@@ -254,6 +254,7 @@ function makeRunChild(
 ): ReturnType<typeof createSidecarRunChild> {
   return createSidecarRunChild({
     substrate,
+    cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: REF,
     principal: PRINCIPAL,

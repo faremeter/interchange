@@ -12,6 +12,7 @@ import {
   computeLiveDefinitionHash,
   createInMemoryRepoStore,
   createTerminalChildHandle,
+  loopBodyRunId,
   unavailableActionCredentials,
 } from "@intx/workflow";
 import { beginDelivery, commitBuffered } from "@intx/workflow/runtime";
@@ -502,6 +503,7 @@ function buildBindings(opts: {
   const childKeyPair = opts.childKeyPair;
   return {
     substrate,
+    cleanupRunStorage: async () => undefined,
     workflowRunRepoId: { kind: "workflow-run", id: "deployment-x" },
     workflowRunRef: "refs/heads/main",
     principal,
@@ -1978,46 +1980,70 @@ describe("runWorkflowChild", () => {
     expect(ghostExists).toBe(false);
   });
 
-  // A step's workspace lives for one attempt whatever the number of steps,
-  // so every deployment reclaims each run's scratch once the run ends.
-  test.each([0, 1, 2])(
-    "fires cleanupRunStorage once per run at run granularity, never before terminal, for a deployment of %i steps",
-    async (stepCount) => {
-      const baseDir = await makeTempDir("child-cold-cleanup-");
+  // A top-level loop runs each iteration as a spawned run whose handle the
+  // run loop builds. The iteration's teardown reclaims its storage once the
+  // iteration is terminal, also when its step failed.
+  test.each([
+    { outcome: "completed", fails: false },
+    { outcome: "failed", fails: true },
+  ])(
+    "reclaims a $outcome top-level loop iteration's storage from its teardown",
+    async ({ fails }) => {
+      const baseDir = await makeTempDir("child-loop-cleanup-");
       const supervisorKeyPair = await generateKeyPair();
       const childKeyPair = await generateKeyPair();
       const channelId = generateChannelId();
       const hmacKey = generateHmacKey();
-      const stepIds = Array.from(
-        { length: stepCount },
-        (_, i) => `step-${String(i + 1)}`,
-      );
       const {
         packageDir: closurePackageDir,
         approvedHash: definitionHash,
         definition,
-      } = await materializeClosure("child-def-", {
-        ...emptyWorkflowDefinition(),
-        steps: Object.fromEntries(stepIds.map((id) => [id, agentStep(id)])),
-        stepOrder: stepIds,
-      });
-      for (const messageId of ["msg-1", "msg-2"]) {
-        await seedProcessingEntry(
-          baseDir,
-          { kind: "workflow-run", id: "deployment-x" },
-          {
-            address: "deployment-x@example.com",
-            messageId,
-            receivedAt: 1,
-            text: `body ${messageId}`,
+      } = await materializeClosure(
+        "child-loop-def-",
+        {
+          id: "test-loop-workflow",
+          triggers: [],
+          steps: {
+            rework: {
+              kind: "loop",
+              id: "rework",
+              body: {
+                id: "test-loop-iteration",
+                triggers: [],
+                steps: { s: agentStep("s") },
+                stepOrder: ["s"],
+              },
+              while: "once",
+              carry: "next",
+              input: { from: "trigger.payload" },
+              maxIterations: 2,
+              onExhausted: "exhausted",
+              drainBehavior: "cancel",
+            },
+            exhausted: {
+              kind: "escalation",
+              id: "exhausted",
+              to: "operator",
+              after: ["rework"],
+            },
           },
-        );
-      }
-
+          stepOrder: ["rework", "exhausted"],
+        },
+        "export const once = () => false;\nexport const next = (_output, input) => input;\n",
+      );
+      await seedProcessingEntry(
+        baseDir,
+        { kind: "workflow-run", id: "deployment-x" },
+        {
+          address: "deployment-x@example.com",
+          messageId: "msg-1",
+          receivedAt: 1,
+          text: "body msg-1",
+        },
+      );
       const supervisorToChild = createMemoryNdjsonStream();
       const childToSupervisor = createMemoryNdjsonStream();
       const eventStream = createMemoryFrameStream();
-
       const env = parseSpawnTimeEnv(
         makeSpawnEnv({
           channelId,
@@ -2027,33 +2053,33 @@ describe("runWorkflowChild", () => {
           closurePackageDir,
         }),
       );
-
-      // Record every runId the run-loop asks to reclaim, in order. A run's
-      // entry must appear only after that run reaches its terminal status,
-      // and exactly once -- proving run (not step) granularity and that no
-      // in-flight run's subtree is touched. The callback reports each
-      // reclamation so the test waits on the reclamation itself.
+      const iterationRunId = loopBodyRunId("run-1", "rework", 0);
       const cleaned: string[] = [];
       const reclaimed = createChangeNotifier();
       const bindings: RunWorkflowChildBindings = {
         ...buildBindings({ baseDir, childKeyPair }),
+        // A loop body registers as a suspendable body, which needs an
+        // executor. The definition has no onTrigger section to run on it.
+        runSuspendableChild: () =>
+          Promise.reject(new Error("the definition has no onTrigger section")),
+        invokeStep: async () => {
+          if (fails) throw new Error("the iteration step failed");
+          return { output: null };
+        },
         cleanupRunStorage: (runId: string) => {
           cleaned.push(runId);
           reclaimed.notify();
           return Promise.resolve();
         },
       };
-
       const supervisorSender = createControlChannelSender({
         privateKeySeed: supervisorKeyPair.privateKey,
         channelId,
         writer: supervisorToChild.writer,
       });
-
       await sendAuthoritySet(supervisorSender, {
         snapshot: AUTHORITY_SNAPSHOT,
       });
-
       const runPromise = runWorkflowChild({
         env,
         definition,
@@ -2062,12 +2088,8 @@ describe("runWorkflowChild", () => {
         eventWriter: eventStream.writer,
         bindings,
       });
-
       await waitForUpstreamPayload(childToSupervisor, "ready");
 
-      // Two independent runs. The stub `invokeStep` returns immediately, so
-      // each run reaches terminal on its own; the run-loop fires cleanup per
-      // run with that run's id.
       await supervisorSender.send({
         type: "trigger.fire",
         data: {
@@ -2077,31 +2099,18 @@ describe("runWorkflowChild", () => {
           payload: textMail("body msg-1"),
         },
       });
-      await supervisorSender.send({
-        type: "trigger.fire",
-        data: {
-          runId: "run-2",
-          mailIdentity: { messageId: "msg-2" },
-          receivedAt: 2,
-          payload: textMail("body msg-2"),
-        },
-      });
-      // Both runs reach terminal asynchronously; the run-loop fires cleanup
-      // in each run's completion continuation. Wait for both reclamations
-      // before tearing the loop down so the assertion observes the per-run
-      // firing rather than racing the shutdown.
-      await reclaimed.until(() => cleaned.length >= 2);
+      // The iteration's teardown calls the cleanup. The run loop does not
+      // call it for the top-level run, whose scratch the host keeps.
+      await reclaimed.until(() => cleaned.length >= 1);
+      await waitForUpstreamPayload(childToSupervisor, "terminal.event");
       await supervisorSender.send({
         type: "shutdown",
         data: { reason: "test done" },
       });
       supervisorToChild.close();
+      await runPromise;
 
-      const result = await runPromise;
-      expect(result.triggeredRunIds).toEqual(["run-1", "run-2"]);
-      // Exactly one reclamation per run, keyed by that run's id -- never a
-      // per-step or per-attempt call, never another run's id.
-      expect([...cleaned].sort()).toEqual(["run-1", "run-2"]);
+      expect(cleaned).toEqual([iterationRunId]);
     },
   );
 
@@ -2128,18 +2137,10 @@ describe("runWorkflowChild", () => {
         closurePackageDir,
       }),
     );
-    // Each run reaches terminal on its own, and the run-loop then reclaims
-    // it, so the reclamation is the signal that the run's log is complete.
-    const cleaned: string[] = [];
-    const reclaimed = createChangeNotifier();
-    const bindings: RunWorkflowChildBindings = {
-      ...buildBindings({ baseDir, childKeyPair }),
-      cleanupRunStorage: (runId: string) => {
-        cleaned.push(runId);
-        reclaimed.notify();
-        return Promise.resolve();
-      },
-    };
+    // Each run reaches terminal on its own, and the child then emits its
+    // terminal.event, so that frame is the signal that the run's log is
+    // complete.
+    const bindings = buildBindings({ baseDir, childKeyPair });
     const supervisorSender = createControlChannelSender({
       privateKeySeed: supervisorKeyPair.privateKey,
       channelId,
@@ -2178,7 +2179,7 @@ describe("runWorkflowChild", () => {
         payload: textMail("legacy"),
       },
     });
-    await reclaimed.until(() => cleaned.length >= 2);
+    await waitForUpstreamPayloads(childToSupervisor, "terminal.event", 2);
     await supervisorSender.send({
       type: "shutdown",
       data: { reason: "test done" },
@@ -3893,6 +3894,7 @@ async function startOneStepChild(opts: {
 
   const bindings: RunWorkflowChildBindings = {
     substrate,
+    cleanupRunStorage: async () => undefined,
     workflowRunRepoId,
     workflowRunRef: "refs/heads/main",
     principal,

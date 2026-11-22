@@ -223,6 +223,7 @@ function sharedDeps(
 ) {
   return {
     substrate,
+    cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: REF,
     principal: PRINCIPAL,
