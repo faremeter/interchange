@@ -79,16 +79,34 @@ export const PackageJSON = type({
 }).onUndeclaredKey("ignore");
 export type PackageJSON = typeof PackageJSON.infer;
 
+// arktype's `Record` admits an array, whose indices and `length` would then
+// read as declared package names.
+export const DependencyMap = type("Record<string, string>").narrow(
+  (map, ctx) =>
+    !Array.isArray(map) || ctx.mustBe("an object of package names to ranges"),
+);
+
 /**
- * A dependency-map field as npm reads it, so the Hub and the definition
- * loader agree on what a package declares: a null field, an empty array or
- * an object of package names to ranges. It only checks, without a morph, so
- * a frozen manifest validates; `declaredDependencyMap` reads it.
+ * A dependency-map field of a package's manifest as npm reads it: a null
+ * field and an empty array are no dependencies. Returns `undefined` for
+ * those and the value otherwise, still to be checked as a map. The closure
+ * resolver and the store layout both read an ordinary package's fields
+ * through this, so neither refuses a manifest the other accepts.
+ */
+export function lenientDependencyField(value: unknown): unknown {
+  if (value === null) return undefined;
+  if (Array.isArray(value) && value.length === 0) return undefined;
+  return value;
+}
+
+/**
+ * A dependency-map field read as the closure resolver and the store layout
+ * read it, so they and the Hub agree on what a package declares: a null
+ * field, an empty array or a `DependencyMap`. It only checks, without a
+ * morph, so a frozen manifest validates; `declaredDependencyMap` reads it.
  */
 export const DependencyField = type("Record<string, string>")
   .narrow(
-    // arktype's `Record` admits an array, whose indices and `length` would
-    // then read as declared package names.
     (map, ctx) =>
       !Array.isArray(map) ||
       map.length === 0 ||
