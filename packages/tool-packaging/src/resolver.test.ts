@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import ssri from "ssri";
 import * as tar from "tar";
 import { promises as fs } from "node:fs";
@@ -16,6 +16,12 @@ import {
   parsePin,
 } from "./index";
 import { RegistryTransportError } from "./registry-http";
+
+const stubs: { mockRestore(): void }[] = [];
+
+afterEach(() => {
+  for (const stub of stubs.splice(0)) stub.mockRestore();
+});
 
 function packument(
   name: string,
@@ -890,6 +896,52 @@ describe("resolveClosure optionalDependencies", () => {
     expect(manifest.entries[0]?.name).toBe("root-pkg");
   });
 
+  // A registry whose `broken` package serves a version with no dist, read
+  // through the default packument fetch.
+  function sourceWithBrokenVersion(
+    dependencyField: string,
+    broken: unknown = {
+      name: "broken",
+      versions: { "1.0.0": { name: "broken", version: "1.0.0" } },
+    },
+  ): HttpRegistrySource {
+    const served: Record<string, unknown> = {
+      "/root-pkg": {
+        name: "root-pkg",
+        versions: {
+          "1.0.0": {
+            name: "root-pkg",
+            version: "1.0.0",
+            dist: {
+              tarball: "https://r.test/root.tgz",
+              integrity: "sha512-AAAA",
+            },
+            [dependencyField]: { broken: "^1.0.0" },
+          },
+        },
+      },
+      "/broken": broken,
+    };
+    const answer = (input: string | URL | Request): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const body = served[url.pathname];
+      return Promise.resolve(
+        body === undefined
+          ? new Response("missing", { status: 404 })
+          : Response.json(body),
+      );
+    };
+    stubs.push(
+      spyOn(globalThis, "fetch").mockImplementation(
+        Object.assign(answer, { preconnect: fetch.preconnect }),
+      ),
+    );
+    return new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+    });
+  }
+
   test("resolves a version served without a tarball URL, leaving the canonical one", async () => {
     const source = new HttpRegistrySource({
       name: "r",
@@ -912,6 +964,77 @@ describe("resolveClosure optionalDependencies", () => {
 
     expect(manifest.entries.map((entry) => entry.name)).toEqual(["bare"]);
     expect(manifest.entries[0]?.tarballUrl).toBeUndefined();
+  });
+
+  test("reads an empty dependencies array and a null peer meta entry as npm does", async () => {
+    const source = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: {
+          "1.0.0": {
+            name,
+            version: "1.0.0",
+            dist: { integrity: "sha512-AAAA" },
+            dependencies: [],
+            peerDependenciesMeta: { react: null },
+          },
+        },
+      }),
+    });
+
+    const manifest = await createClosureResolver({ source }).resolveClosure([
+      { name: "legacy", version: "1.0.0" },
+    ]);
+
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["legacy"]);
+  });
+
+  function withPeerMeta(peerDependenciesMeta: unknown): HttpRegistrySource {
+    return new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: {
+          "1.0.0": {
+            name,
+            version: "1.0.0",
+            dist: { integrity: "sha512-AAAA" },
+            peerDependencies: { react: "^17.0.0" },
+            peerDependenciesMeta,
+          },
+        },
+      }),
+    });
+  }
+
+  test.each([
+    ["an array", []],
+    ["a string", "react"],
+    ["a null entry", { react: null }],
+    ["an entry that is not an object", { react: "optional" }],
+    ["a falsy optional", { react: { optional: 0 } }],
+  ])(
+    "reads a peer meta that is %s as marking nothing, as npm does",
+    async (_label, peerDependenciesMeta) => {
+      // The unmet peer is required, so the walk fails on the peer rather
+      // than on a malformed version.
+      await expect(
+        createClosureResolver({
+          source: withPeerMeta(peerDependenciesMeta),
+        }).resolveClosure([{ name: "legacy", version: "1.0.0" }]),
+      ).rejects.toBeInstanceOf(ManifestInvalidError);
+    },
+  );
+
+  test("reads a truthy optional in a peer meta entry as optional, as npm does", async () => {
+    const manifest = await createClosureResolver({
+      source: withPeerMeta({ react: { optional: "true" } }),
+    }).resolveClosure([{ name: "legacy", version: "1.0.0" }]);
+
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["legacy"]);
   });
 
   test("refuses a dependency name that is not a package name, before any request", async () => {
@@ -943,6 +1066,104 @@ describe("resolveClosure optionalDependencies", () => {
       'dependency name "/10.0.0.5:8443/admin" is not a legal npm package name',
     );
     expect(requested).toEqual(["legacy"]);
+  });
+
+  test("reads a null dist.tarball as absent", async () => {
+    const source = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: {
+          "1.0.0": {
+            name,
+            version: "1.0.0",
+            dist: { tarball: null, integrity: "sha512-AAAA" },
+          },
+        },
+      }),
+    });
+
+    const manifest = await createClosureResolver({ source }).resolveClosure([
+      { name: "legacy", version: "1.0.0" },
+    ]);
+
+    expect(manifest.entries[0]?.tarballUrl).toBeUndefined();
+  });
+
+  test.each([
+    [
+      "names another package",
+      { name: "other", version: "1.0.0" },
+      /names itself "other"/,
+    ],
+    [
+      "carries no semver version",
+      { name: "legacy", version: "one" },
+      /version "one" is not semver/,
+    ],
+  ])("refuses a picked version that %s", async (_case, fields, message) => {
+    const source = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: {
+          "1.0.0": { ...fields, dist: { integrity: "sha512-AAAA" } },
+        },
+      }),
+    });
+
+    await expect(
+      createClosureResolver({ source }).resolveClosure([
+        { name: "legacy", version: "1.0.0" },
+      ]),
+    ).rejects.toThrow(message);
+  });
+
+  test("reads a null dependencies field as no dependencies", async () => {
+    const source = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: {
+          "1.0.0": {
+            name,
+            version: "1.0.0",
+            dist: { integrity: "sha512-AAAA" },
+            dependencies: null,
+          },
+        },
+      }),
+    });
+
+    const manifest = await createClosureResolver({ source }).resolveClosure([
+      { name: "legacy", version: "1.0.0" },
+    ]);
+
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["legacy"]);
+  });
+
+  test("an optional dependency served without dist is skipped, not failed", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithBrokenVersion("optionalDependencies"),
+    });
+
+    const manifest = await resolver.resolveClosure([
+      { name: "root-pkg", version: "1.0.0" },
+    ]);
+    expect(manifest.entries.map((e) => e.name)).toEqual(["root-pkg"]);
+  });
+
+  test("a dependency served without dist aborts the walk with its name", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithBrokenVersion("dependencies"),
+    });
+
+    await expect(
+      resolver.resolveClosure([{ name: "root-pkg", version: "1.0.0" }]),
+    ).rejects.toThrow(/malformed version of broken for \^1\.0\.0: dist/);
   });
 
   // A tarball URL the sidecar's fetch refuses must not be frozen into a
@@ -1027,6 +1248,64 @@ describe("resolveClosure optionalDependencies", () => {
     );
     expect(String(error)).not.toContain("s3cret");
     expect(String(error)).not.toContain("bob");
+  });
+
+  test("a packument whose dist-tag is not a version aborts the walk with its name", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithBrokenVersion("dependencies", {
+        name: "broken",
+        "dist-tags": { latest: { version: "1.0.0" } },
+        versions: { "1.0.0": { name: "broken", version: "1.0.0" } },
+      }),
+    });
+
+    await expect(
+      resolver.resolveClosure([{ name: "root-pkg", version: "1.0.0" }]),
+    ).rejects.toThrow(
+      /malformed packument of broken: .*dist-tags.*latest must be a string/,
+    );
+  });
+
+  test("a malformed version fails only the requests that read it", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithBrokenVersion("dependencies", {
+        name: "broken",
+        "dist-tags": { latest: { version: "2.0.0" } },
+        versions: {
+          "1.0.0": {
+            name: "broken",
+            version: "1.0.0",
+            dist: {
+              tarball: "https://r.test/broken.tgz",
+              integrity: "sha512-BBBB",
+            },
+          },
+          "2.0.0": null,
+        },
+      }),
+    });
+
+    const manifest = await resolver.resolveClosure([
+      { name: "broken", version: "1.0.0" },
+    ]);
+
+    expect(manifest.entries.map((entry) => entry.version)).toEqual(["1.0.0"]);
+  });
+
+  test("a packument with a null version aborts the walk with its name", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithBrokenVersion("dependencies", {
+        name: "broken",
+        versions: {
+          "1.0.0": null,
+          "1.0.1": { name: "broken", version: "1.0.1" },
+        },
+      }),
+    });
+
+    await expect(
+      resolver.resolveClosure([{ name: "root-pkg", version: "1.0.0" }]),
+    ).rejects.toThrow(/malformed packument of broken: versions\["1\.0\.0"\]/);
   });
 
   test("missing non-optional dependency still aborts the closure walk", async () => {
@@ -1366,6 +1645,108 @@ describe("AssetRegistrySource", () => {
         .toString();
       expect(entry.source.package.integrity).toBe(expected);
     }
+  });
+
+  test("reads a null dependencies field as no dependencies, as over HTTP", async () => {
+    const fixture = await buildAssetFixture([
+      {
+        name: "legacy",
+        version: "1.0.0",
+        pkgJsonExtras: { dependencies: null },
+      },
+    ]);
+    const src = new AssetRegistrySource({
+      name: "wb",
+      assetId: "asset_x",
+      readBlob: fixture.readBlob,
+      listBlobs: fixture.listBlobs,
+    });
+
+    const manifest = await createClosureResolver({
+      source: src,
+    }).resolveClosure([{ name: "legacy", version: "1.0.0" }]);
+
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["legacy"]);
+  });
+
+  test("reads every null field the walk reads as absent", async () => {
+    const fixture = await buildAssetFixture([
+      {
+        name: "legacy",
+        version: "1.0.0",
+        pkgJsonExtras: {
+          peerDependencies: null,
+          peerDependenciesMeta: null,
+          os: null,
+          cpu: null,
+        },
+      },
+    ]);
+    const src = new AssetRegistrySource({
+      name: "wb",
+      assetId: "asset_x",
+      readBlob: fixture.readBlob,
+      listBlobs: fixture.listBlobs,
+    });
+
+    const manifest = await createClosureResolver({
+      source: src,
+    }).resolveClosure([{ name: "legacy", version: "1.0.0" }]);
+
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["legacy"]);
+  });
+
+  test("reads an os or cpu written as one string as that one platform", async () => {
+    const fixture = await buildAssetFixture([
+      {
+        name: "native",
+        version: "1.0.0",
+        pkgJsonExtras: { os: "linux", cpu: "x64" },
+      },
+    ]);
+    const src = new AssetRegistrySource({
+      name: "wb",
+      assetId: "asset_x",
+      readBlob: fixture.readBlob,
+      listBlobs: fixture.listBlobs,
+    });
+
+    const manifest = await createClosureResolver({
+      source: src,
+    }).resolveClosure([{ name: "native", version: "1.0.0" }]);
+
+    expect(manifest.entries[0]).toMatchObject({
+      name: "native",
+      os: ["linux"],
+      cpu: ["x64"],
+    });
+  });
+
+  test("refuses a picked version whose dependencies are an array, as over HTTP", async () => {
+    const fixture = await buildAssetFixture([
+      {
+        name: "broken",
+        version: "1.0.0",
+        pkgJsonExtras: { dependencies: ["x"] },
+      },
+      { name: "fine", version: "1.0.0" },
+    ]);
+    const src = new AssetRegistrySource({
+      name: "wb",
+      assetId: "asset_x",
+      readBlob: fixture.readBlob,
+      listBlobs: fixture.listBlobs,
+    });
+    const resolver = createClosureResolver({ source: src });
+
+    await expect(
+      resolver.resolveClosure([{ name: "broken", version: "1.0.0" }]),
+    ).rejects.toThrow(/malformed version of broken for 1\.0\.0: dependencies/);
+    // Only a walk that picks the malformed version fails.
+    const manifest = await resolver.resolveClosure([
+      { name: "fine", version: "1.0.0" },
+    ]);
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["fine"]);
   });
 
   test("rejects the closure when a tarball's package.json fails validation", async () => {

@@ -8,6 +8,7 @@ import path from "node:path";
 import semver from "semver";
 
 import { getLogger } from "@intx/log";
+import { lenientDependencyField } from "@intx/types/package-json";
 import type {
   ToolPackageManifest,
   ToolPackageManifestEntry,
@@ -724,7 +725,7 @@ async function readDirectDependencies(
   // collision, which is the npm-shadowing rule documented above.
   // Reversing these two blocks would silently make the optional
   // declaration win and demote a hard dependency to optional.
-  const optionalDeps = record["optionalDependencies"];
+  const optionalDeps = lenientDependencyField(record["optionalDependencies"]);
   if (optionalDeps !== undefined) {
     assertDepMapShape(optionalDeps, "optionalDependencies", entry);
     if (optionalDeps !== null && typeof optionalDeps === "object") {
@@ -743,7 +744,7 @@ async function readDirectDependencies(
       }
     }
   }
-  const deps = record["dependencies"];
+  const deps = lenientDependencyField(record["dependencies"]);
   if (deps !== undefined) {
     assertDepMapShape(deps, "dependencies", entry);
     if (deps !== null && typeof deps === "object") {
@@ -789,7 +790,8 @@ function normalizeDepRange(range: string): string {
 }
 
 /**
- * Reject array-shaped `dependencies` / `optionalDependencies`. The
+ * Reject array-shaped `dependencies` / `optionalDependencies`; an empty
+ * array never reaches here, since it reads as no dependencies. The
  * surrounding code narrows with `typeof X === "object"`, which is true
  * for arrays — and `Object.entries(["foo"])` produces `[["0", "foo"]]`,
  * feeding nonsense package names into the closure resolver. Failure

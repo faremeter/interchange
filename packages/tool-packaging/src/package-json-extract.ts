@@ -65,8 +65,9 @@ export type ExtractPackageJSONOutcome =
  *
  * The raw parsed JSON is surfaced alongside the validated descriptor on
  * success so callers that need fields outside `PackageJSON`'s minimum
- * schema (the resolver's `readDependencyFields` consumes `dependencies`,
- * `optionalDependencies`, etc.) can read them without re-extracting.
+ * schema (the resolver's asset registry passes on `dependencies`,
+ * `optionalDependencies` and the other fields its walk reads) can read them
+ * without re-extracting.
  */
 export async function extractTarballPackageJSON(
   bytes: Uint8Array,

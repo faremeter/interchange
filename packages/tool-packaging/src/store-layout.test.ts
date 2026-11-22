@@ -13,7 +13,11 @@ import {
 } from "./materialization-internal";
 import { readResponseWithLimit } from "./registry-fetch";
 import { registryFetch } from "./registry-http";
-import type { RegistryConfig } from "./resolver";
+import {
+  type RegistryConfig,
+  HttpRegistrySource,
+  createClosureResolver,
+} from "./resolver";
 import {
   type MaterializeClosureArgs,
   materializeClosure,
@@ -1118,6 +1122,59 @@ describe("materialization error categories", () => {
         /package\.json#optionalDependencies.*must be an object map/,
       );
     }
+  });
+
+  test("lays out the closure the resolver froze for a manifest whose dependency fields npm reads as empty", async () => {
+    // The resolver reads these fields as npm does, so the layout must too:
+    // a closure the Hub froze must not fail on the sidecar.
+    const manifestFields = {
+      name: "legacy",
+      version: "1.0.0",
+      dependencies: [],
+      optionalDependencies: null,
+    };
+    const stagingDir = path.join(scratchRoot, "lenient-deps-staging");
+    const pkgDir = path.join(stagingDir, "package");
+    await fs.mkdir(pkgDir, { recursive: true });
+    await fs.writeFile(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify(manifestFields),
+    );
+    const tarballPath = path.join(stagingDir, "legacy.tgz");
+    await tar.create({ cwd: stagingDir, gzip: true, file: tarballPath }, [
+      "package",
+    ]);
+    const bytes = await fs.readFile(tarballPath);
+    const integrity = ssri
+      .fromData(bytes, { algorithms: ["sha512"] })
+      .toString();
+    const source = new HttpRegistrySource({
+      name: "npmjs",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: { "1.0.0": { ...manifestFields, dist: { integrity } } },
+      }),
+    });
+    const manifest = await createClosureResolver({ source }).resolveClosure([
+      { name: "legacy", version: "1.0.0" },
+    ]);
+
+    const materializer = createMaterializer({
+      cache: createTarballCache({ rootDir: cacheDir, maxBytes: 10_000_000 }),
+      registries: new Map([["npmjs", { url: "https://r.test" }]]),
+      host: { os: "linux", cpu: "x64" },
+      fetchTarball: async () => bytes,
+    });
+    const { storeDir } = await materializer.materialize({
+      manifest,
+      instanceScratchDir: instanceDir,
+      assetRoot,
+      assetMounts: new Map(),
+      gitDirs: new Map(),
+    });
+
+    expect(await isLaidOut(storeDir, "legacy", "1.0.0")).toBe(true);
   });
 
   test("tarball.missing when asset-sourced file is absent", async () => {

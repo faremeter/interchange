@@ -31,13 +31,20 @@
 //     walk so validation does not require a second pass over the
 //     network.
 
+import { type } from "arktype";
 import npmPickManifest from "npm-pick-manifest";
 import npmPackageArg from "npm-package-arg";
 import semver from "semver";
 import ssri from "ssri";
 
 import { getLogger } from "@intx/log";
-import { isLegalPackageName, type PackageJSON } from "@intx/types/package-json";
+import { hasCode } from "@intx/types/has-code";
+import {
+  DependencyMap,
+  isLegalPackageName,
+  type PackageJSON,
+  lenientDependencyField,
+} from "@intx/types/package-json";
 
 import { extractTarballPackageJSON } from "./package-json-extract";
 import {
@@ -78,9 +85,9 @@ export interface RegistryConfig {
 }
 
 /**
- * One version manifest as it appears inside a packument. Fields are
- * non-readonly to match the npm-pick-manifest declaration; consumers
- * should treat values as immutable in practice.
+ * One version manifest as it appears inside a packument, as the walk reads
+ * it; `parsePickedVersion` checks one a registry served. Consumers should
+ * treat values as immutable.
  */
 export interface PackumentVersion {
   name: string;
@@ -105,7 +112,13 @@ export interface PackumentVersion {
 export interface Packument {
   name: string;
   "dist-tags"?: Record<string, string>;
-  versions: Record<string, PackumentVersion>;
+  /**
+   * Each version as the registry holds it. The walk checks the one it
+   * picks with `parsePickedVersion`, so every registry's versions meet the
+   * same rules. A malformed version fails only a request that inspects it:
+   * one that picks it, or a range that compares it as a candidate.
+   */
+  versions: Record<string, unknown>;
 }
 
 /**
@@ -382,11 +395,11 @@ export class AssetRegistrySource implements RegistrySource {
       const extracted = await extractPackageJSON(this.name, filename, bytes);
       const validated = extracted.parsed;
       const packument = byName.get(validated.name);
-      const versionEntry: PackumentVersion = {
+      const versionEntry = {
+        ...dependencyFields(extracted.raw),
         name: validated.name,
         version: validated.version,
         dist: { tarball: repoPath, integrity },
-        ...readDependencyFields(extracted.raw),
       };
       if (packument === undefined) {
         byName.set(validated.name, {
@@ -406,16 +419,6 @@ export class AssetRegistrySource implements RegistrySource {
   }
 }
 
-/**
- * Extract the npm dependency-related fields from a raw package.json
- * object so the AssetRegistrySource can hand the walker a packument
- * that carries the transitive-dependency information. The shared
- * `PackageJSON` validator deliberately covers only the minimum set the
- * substrate enforces (name, version, `interchange.tools`); the
- * resolver-side packument needs more, but those fields are part of
- * npm's documented package.json schema rather than the substrate's
- * invariants, so they are validated here at the resolver boundary.
- */
 /** A peer-dependency declaration captured during the closure walk, with
  *  whether the dependent marked it optional via `peerDependenciesMeta`. An
  *  unsatisfied optional peer is not a violation. */
@@ -425,62 +428,96 @@ interface PeerDeclaration {
   optional: boolean;
 }
 
-/** True for a `peerDependenciesMeta` object: a record whose values are
- *  objects carrying an optional boolean `optional` flag. */
-function isPeerMetaRecord(
-  value: unknown,
-): value is Record<string, { optional?: boolean }> {
-  if (!isPlainObject(value)) return false;
-  return Object.values(value).every(
-    (entry) =>
-      isPlainObject(entry) &&
-      (entry["optional"] === undefined ||
-        typeof entry["optional"] === "boolean"),
+// The fields of a version the walk reads besides its name, version and dist.
+const WALKED_FIELDS: ReadonlySet<string> = new Set([
+  "dependencies",
+  "optionalDependencies",
+  "peerDependencies",
+  "peerDependenciesMeta",
+  "os",
+  "cpu",
+]);
+
+// The walked fields of a package's own manifest, as the package holds them:
+// `parsePickedVersion` checks them, as it does an HTTP registry's, once the
+// walk picks the version.
+function dependencyFields(raw: unknown): Record<string, unknown> {
+  if (raw === null || typeof raw !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(([field]) => WALKED_FIELDS.has(field)),
   );
 }
 
-function readDependencyFields(raw: unknown): Partial<PackumentVersion> {
-  if (!isPlainObject(raw)) return {};
-  const out: Partial<PackumentVersion> = {};
-  const deps = raw["dependencies"];
-  if (isStringRecord(deps)) out.dependencies = deps;
-  const optionalDeps = raw["optionalDependencies"];
-  if (isStringRecord(optionalDeps)) out.optionalDependencies = optionalDeps;
-  const peerDeps = raw["peerDependencies"];
-  if (isStringRecord(peerDeps)) out.peerDependencies = peerDeps;
-  const peerMeta = raw["peerDependenciesMeta"];
-  if (isPeerMetaRecord(peerMeta)) out.peerDependenciesMeta = peerMeta;
-  const osField = raw["os"];
-  if (isStringArray(osField)) out.os = osField;
-  const cpuField = raw["cpu"];
-  if (isStringArray(cpuField)) out.cpu = cpuField;
-  return out;
-}
+const DEPENDENCY_MAP_FIELDS: ReadonlySet<string> = new Set([
+  "dependencies",
+  "optionalDependencies",
+  "peerDependencies",
+]);
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-  // Reject arrays explicitly. `typeof [] === "object"` is true and
-  // `Object.values(["foo"])` yields `["foo"]`, so an array of strings
-  // would otherwise satisfy this predicate — and the resolver's
-  // closure walk would then iterate `Object.entries(arr)` and treat
-  // the numeric indices ("0", "1") as package names to fetch
-  // packuments for. The sibling `isPlainObject` already rejects
-  // arrays; mirror that here so the same guarantee holds at every
-  // shape check.
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
+// The walked fields as npm reads them: a null one is absent, as is a null
+// `dist.tarball` or `dist.integrity` and an empty array where a map of
+// dependencies belongs; a `peerDependenciesMeta` that is not an object marks
+// nothing, and an entry marks its peer optional when its `optional` is
+// truthy; and an `os` or `cpu` written as one string names a single platform.
+function normalizeWalkedFields(raw: unknown): unknown {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return raw;
   }
-  for (const v of Object.values(value)) {
-    if (typeof v !== "string") return false;
-  }
-  return true;
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((v) => typeof v === "string");
+  return Object.fromEntries(
+    Object.entries(raw).flatMap(([field, value]): [string, unknown][] => {
+      if (
+        field === "dist" &&
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value)
+      ) {
+        return [
+          [
+            field,
+            Object.fromEntries(
+              Object.entries(value).filter(
+                ([key, entry]) =>
+                  !(
+                    (key === "tarball" || key === "integrity") &&
+                    entry === null
+                  ),
+              ),
+            ),
+          ],
+        ];
+      }
+      if (!WALKED_FIELDS.has(field)) return [[field, value]];
+      if (value === null) return [];
+      if (DEPENDENCY_MAP_FIELDS.has(field)) {
+        const read = lenientDependencyField(value);
+        return read === undefined ? [] : [[field, read]];
+      }
+      if (field === "peerDependenciesMeta") {
+        if (typeof value !== "object" || Array.isArray(value)) return [];
+        return [
+          [
+            field,
+            Object.fromEntries(
+              Object.entries(value).map(([peer, meta]) => [
+                peer,
+                {
+                  optional:
+                    typeof meta === "object" &&
+                    meta !== null &&
+                    "optional" in meta &&
+                    Boolean(meta.optional),
+                },
+              ]),
+            ),
+          ],
+        ];
+      }
+      if ((field === "os" || field === "cpu") && typeof value === "string") {
+        return [[field, [value]]];
+      }
+      return [[field, value]];
+    }),
+  );
 }
 
 export function createClosureResolver(
@@ -680,7 +717,11 @@ export function createClosureResolver(
             );
           }
           packument = await fetchPackumentCached(next.name);
-          picked = npmPickManifest(packument, next.range);
+          picked = parsePickedVersion(
+            pickManifest(packument, next.name, next.range),
+            next.name,
+            next.range,
+          );
         } catch (err) {
           if (next.subtreeId !== null) {
             // Tag the poisoning reason with whether the failure was
@@ -886,8 +927,9 @@ function checkPeerDependencies(
  * structural so the poison-reason log can route accordingly: a
  * `RegistryTransportError` (no usable response, or a body cut short) or a
  * 5xx is transport, and everything else -- a 404 or other non-2xx, a
- * malformed packument, an illegal dependency name, npm-pick-manifest's
- * missing version or unsatisfiable range -- is structural.
+ * malformed packument or version, an illegal dependency name,
+ * npm-pick-manifest's missing version or unsatisfiable range -- is
+ * structural.
  */
 function classifyResolveError(err: unknown): "transport" | "structural" {
   if (err instanceof RegistryTransportError) return "transport";
@@ -915,8 +957,9 @@ class PackumentStatusError extends Error {
   }
 }
 
-// Only the packument's shape is checked here: it can hold thousands of
-// versions and the walk reads one.
+// Only the packument's shape is checked here. It can hold thousands of
+// versions and the walk reads one, so `parsePickedVersion` checks the one
+// it picks.
 function isPackument(value: unknown): value is Packument {
   return (
     typeof value === "object" &&
@@ -928,6 +971,90 @@ function isPackument(value: unknown): value is Packument {
     value.versions !== null &&
     !Array.isArray(value.versions)
   );
+}
+
+// What npm's picker reads without checking: candidate versions and the
+// dist-tags it compares as versions.
+const PickablePackument = type({
+  name: "string",
+  versions: type("Record<string, object>").narrow(
+    (versions, ctx) =>
+      !Array.isArray(versions) || ctx.mustBe("an object of versions"),
+  ),
+  "dist-tags?": type("Record<string, string>").narrow(
+    (tags, ctx) =>
+      !Array.isArray(tags) || ctx.mustBe("an object of tags to versions"),
+  ),
+});
+
+// npm's picker reads only the entries a request needs, so a malformed entry
+// fails only the requests that read it. It throws its own verdicts with a
+// code; a bare error means it tripped on what it read, so the fault is named
+// from the packument's shape.
+function pickManifest(
+  packument: Packument,
+  name: string,
+  range: string,
+): unknown {
+  try {
+    return npmPickManifest(packument, range);
+  } catch (cause) {
+    if (hasCode(cause)) throw cause;
+    const checked = PickablePackument(packument);
+    if (checked instanceof type.errors) {
+      throw new Error(
+        `registry served a malformed packument of ${name}: ${checked.summary}`,
+        { cause },
+      );
+    }
+    throw cause;
+  }
+}
+
+// The fields of a picked version the walk reads.
+const PickedVersion = type({
+  name: "string",
+  version: "string",
+  dist: type({ "tarball?": "string", "integrity?": "string" }).onUndeclaredKey(
+    "ignore",
+  ),
+  "dependencies?": DependencyMap,
+  "optionalDependencies?": DependencyMap,
+  "peerDependencies?": DependencyMap,
+  "peerDependenciesMeta?": type({ "[string]": { optional: "boolean" } }),
+  "os?": "string[]",
+  "cpu?": "string[]",
+}).onUndeclaredKey("ignore");
+
+/**
+ * The version npm-pick-manifest picked for `name@range`, checked: the
+ * registry served it, so a version that lacks a field the walk reads, holds
+ * one of the wrong type, names another package or carries no semver version
+ * is refused here rather than read as if it were whole. The walk records a
+ * version under its own name and version.
+ */
+function parsePickedVersion(
+  raw: unknown,
+  name: string,
+  range: string,
+): PackumentVersion {
+  const validated = PickedVersion(normalizeWalkedFields(raw));
+  if (validated instanceof type.errors) {
+    throw new Error(
+      `registry served a malformed version of ${name} for ${range}: ${validated.summary}`,
+    );
+  }
+  if (validated.name !== name) {
+    throw new Error(
+      `registry served a version of ${name} for ${range} that names itself ${JSON.stringify(validated.name)}`,
+    );
+  }
+  if (semver.valid(validated.version) === null) {
+    throw new Error(
+      `registry served a version of ${name} for ${range} whose version ${JSON.stringify(validated.version)} is not semver`,
+    );
+  }
+  return validated;
 }
 
 // Every error names the registry by `registryName`, as its operator
