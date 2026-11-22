@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import ssri from "ssri";
 import * as tar from "tar";
 import { promises as fs } from "node:fs";
@@ -15,6 +15,7 @@ import {
   createClosureResolver,
   parsePin,
 } from "./index";
+import { RegistryTransportError } from "./registry-http";
 
 function packument(
   name: string,
@@ -77,6 +78,378 @@ function httpSource(
   const { name, ...config } = named;
   return new HttpRegistrySource({ name, config, fetchPackument });
 }
+
+describe("HttpRegistrySource default packument fetch", () => {
+  async function withRegistry(
+    respond: (req: Request) => Response,
+    run: (url: string, seen: (string | null)[]) => Promise<void>,
+  ): Promise<void> {
+    const seen: (string | null)[] = [];
+    const server = Bun.serve({
+      // A loopback bind: a wildcard one lets another process take the port for
+      // 127.0.0.1 and answer this test's requests.
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        seen.push(req.headers.get("authorization"));
+        return respond(req);
+      },
+    });
+    try {
+      await run(`http://127.0.0.1:${String(server.port)}`, seen);
+    } finally {
+      await server.stop(true);
+    }
+  }
+
+  test("fetches a scoped packument with the registry's credentials", async () => {
+    const packument = { name: "@scope/pkg", versions: {} };
+    await withRegistry(
+      (req) =>
+        new URL(req.url).pathname === "/@scope%2fpkg"
+          ? Response.json(packument)
+          : new Response("missing", { status: 404 }),
+      async (url, seen) => {
+        const source = new HttpRegistrySource({
+          name: "r",
+          config: { url, auth: { token: "tok_123" } },
+        });
+
+        expect(await source.fetchPackument("@scope/pkg")).toEqual(packument);
+        expect(seen).toEqual(["Bearer tok_123"]);
+      },
+    );
+  });
+
+  test("rejects a non-2xx packument response with its status", async () => {
+    await withRegistry(
+      () => new Response("missing", { status: 404 }),
+      async (url) => {
+        const source = new HttpRegistrySource({ name: "r", config: { url } });
+
+        await expect(source.fetchPackument("pkg")).rejects.toThrow(
+          `registry "r" (${url}/pkg) answered HTTP 404 for the packument of pkg`,
+        );
+      },
+    );
+  });
+
+  test("rejects a refused packument with its status when the body has already failed", async () => {
+    // A real server cannot hand back a body that failed after its headers.
+    const stub = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"));
+          },
+        }),
+        { status: 404 },
+      ),
+    );
+    try {
+      const source = new HttpRegistrySource({
+        name: "r",
+        config: { url: "https://registry.example" },
+      });
+
+      await expect(source.fetchPackument("pkg")).rejects.toThrow(
+        /answered HTTP 404 for the packument of pkg/,
+      );
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
+  test("reports a packument body the connection cut short as a transport failure", async () => {
+    // A raw socket that promises more body than it sends, then hangs up.
+    const server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket) {
+          socket.write(
+            'HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{"name":"pkg"',
+          );
+          socket.end();
+        },
+      },
+    });
+    try {
+      const source = new HttpRegistrySource({
+        name: "r",
+        config: { url: `http://127.0.0.1:${String(server.port)}` },
+      });
+
+      await expect(source.fetchPackument("pkg")).rejects.toBeInstanceOf(
+        RegistryTransportError,
+      );
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("aborts a stalled packument fetch on its timeout as a transport failure", async () => {
+    const seenMs: number[] = [];
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const stub = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      seenMs.push(ms);
+      return realTimeout(25);
+    });
+    const server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data() {
+          // Hold the socket open without answering until the request times out.
+        },
+      },
+    });
+    try {
+      const source = new HttpRegistrySource({
+        name: "r",
+        config: { url: `http://127.0.0.1:${String(server.port)}` },
+      });
+
+      const failure = await source
+        .fetchPackument("pkg")
+        .catch((cause: unknown) => cause);
+      expect(failure).toBeInstanceOf(RegistryTransportError);
+      expect(String(failure)).toContain(
+        'fetching the packument of pkg from registry "r"',
+      );
+      expect(seenMs).toEqual([5 * 60 * 1000]);
+    } finally {
+      stub.mockRestore();
+      server.stop(true);
+    }
+  });
+
+  test("rejects a packument body that is not JSON as the registry's answer", async () => {
+    await withRegistry(
+      () => new Response("not json {"),
+      async (url) => {
+        const source = new HttpRegistrySource({ name: "r", config: { url } });
+
+        // A structural failure: not a RegistryTransportError. The parser's
+        // message can quote the body, so it is neither shown nor chained.
+        const failure: unknown = await source
+          .fetchPackument("pkg")
+          .catch((cause: unknown) => cause);
+        if (!(failure instanceof Error)) throw new Error("expected an Error");
+        expect(failure.name).toBe("Error");
+        expect(failure.message).toBe(
+          `registry "r" (${url}/pkg) returned a packument for pkg that is not JSON`,
+        );
+        expect(failure.cause).toBeUndefined();
+      },
+    );
+  });
+
+  test("names the registry and the package when a redirected request fails off the registry", async () => {
+    await withRegistry(
+      () =>
+        new Response(null, { status: 302, headers: { location: "file:///x" } }),
+      async (mirror) => {
+        await withRegistry(
+          () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: `${mirror}/mirrored/pkg` },
+            }),
+          async (url) => {
+            const source = new HttpRegistrySource({
+              name: "r",
+              config: { url },
+            });
+
+            const failure: unknown = await source
+              .fetchPackument("pkg")
+              .catch((cause: unknown) => cause);
+
+            // The request's own error names only the mirror by then.
+            expect(failure).toBeInstanceOf(RegistryTransportError);
+            expect(String(failure)).toContain(
+              `fetching the packument of pkg from registry "r": registry request to ${mirror}/… redirected to a URL that is not an http or https URL`,
+            );
+          },
+        );
+      },
+    );
+  });
+
+  test("names the registry and the package when its auth cannot be sent", async () => {
+    const source = new HttpRegistrySource({
+      name: 'team "qa"',
+      config: {
+        url: "https://registry.example",
+        auth: { token: "not a token" },
+      },
+    });
+
+    const failure: unknown = await source
+      .fetchPackument("pkg")
+      .catch((cause: unknown) => cause);
+
+    // Refused before any request, so not a transport failure.
+    if (!(failure instanceof Error)) throw new Error("expected an Error");
+    expect(failure).not.toBeInstanceOf(RegistryTransportError);
+    expect(failure.message).toBe(
+      'fetching the packument of pkg from registry "team \\"qa\\"": registry https://registry.example has a token that is not a valid bearer token',
+    );
+  });
+
+  test("names the URL that answered, after a redirect off the registry", async () => {
+    await withRegistry(
+      () => new Response("gone", { status: 404 }),
+      async (mirror) => {
+        await withRegistry(
+          () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: `${mirror}/mirrored/pkg` },
+            }),
+          async (url) => {
+            const source = new HttpRegistrySource({
+              name: "r",
+              config: { url },
+            });
+
+            await expect(source.fetchPackument("pkg")).rejects.toThrow(
+              `registry "r" (${mirror}/…) answered HTTP 404`,
+            );
+          },
+        );
+      },
+    );
+  });
+
+  test("tells two registries apart by name when both redirect to one mirror", async () => {
+    await withRegistry(
+      () => new Response("denied", { status: 403 }),
+      async (mirror) => {
+        const toMirror = () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: `${mirror}/pkg` },
+          });
+        await withRegistry(toMirror, async (first) => {
+          await withRegistry(toMirror, async (second) => {
+            const failures = await Promise.all(
+              [
+                new HttpRegistrySource({
+                  name: "team-a",
+                  config: { url: first },
+                }),
+                new HttpRegistrySource({
+                  name: "team-b",
+                  config: { url: second },
+                }),
+              ].map((source) =>
+                source.fetchPackument("pkg").catch((cause: unknown) => cause),
+              ),
+            );
+
+            expect(failures.map(String)).toEqual([
+              `PackumentStatusError: registry "team-a" (${mirror}/…) answered HTTP 403 for the packument of pkg`,
+              `PackumentStatusError: registry "team-b" (${mirror}/…) answered HTTP 403 for the packument of pkg`,
+            ]);
+          });
+        });
+      },
+    );
+  });
+
+  test("names a registry whose url path carries a token without the token", async () => {
+    await withRegistry(
+      () => new Response("missing", { status: 404 }),
+      async (url) => {
+        const source = new HttpRegistrySource({
+          name: "r",
+          config: { url: `${url}/s3cret-token/acct/` },
+        });
+
+        const error = await source
+          .fetchPackument("pkg")
+          .catch((err: unknown) => err);
+
+        expect(String(error)).toContain(
+          `registry "r" (${url}/…/pkg) answered HTTP 404`,
+        );
+        expect(String(error)).not.toContain("s3cret");
+      },
+    );
+  });
+
+  test("rejects a packument whose versions are an array", async () => {
+    await withRegistry(
+      () => Response.json({ name: "pkg", versions: [] }),
+      async (url) => {
+        const source = new HttpRegistrySource({ name: "r", config: { url } });
+
+        await expect(source.fetchPackument("pkg")).rejects.toThrow(
+          /no versions object/,
+        );
+      },
+    );
+  });
+
+  test("rejects a packument with no versions object", async () => {
+    await withRegistry(
+      () => Response.json({ name: "pkg" }),
+      async (url) => {
+        const source = new HttpRegistrySource({ name: "r", config: { url } });
+
+        await expect(source.fetchPackument("pkg")).rejects.toThrow(
+          /no versions object/,
+        );
+      },
+    );
+  });
+
+  test("names a packument body that stopped, with credentials, by its codes alone", async () => {
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        () =>
+          Promise.resolve(
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(new Error("stream broke near s3cret"));
+                },
+              }),
+            ),
+          ),
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    try {
+      const source = new HttpRegistrySource({
+        name: "r",
+        config: { url: "https://registry.example", auth: { token: "s3cret" } },
+      });
+
+      const error = await source
+        .fetchPackument("pkg")
+        .catch((err: unknown) => err);
+
+      expect(String(error)).toContain("stopped sending the packument of pkg");
+      expect(String(error)).not.toContain("s3cret");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("rejects a packument with no name", async () => {
+    await withRegistry(
+      () => Response.json({ versions: {} }),
+      async (url) => {
+        const source = new HttpRegistrySource({ name: "r", config: { url } });
+
+        await expect(source.fetchPackument("pkg")).rejects.toThrow(/no name/);
+      },
+    );
+  });
+});
 
 describe("resolveClosure", () => {
   test("resolves a single pin with no transitive deps", async () => {
@@ -515,6 +888,145 @@ describe("resolveClosure optionalDependencies", () => {
     ]);
     expect(manifest.entries).toHaveLength(1);
     expect(manifest.entries[0]?.name).toBe("root-pkg");
+  });
+
+  test("resolves a version served without a tarball URL, leaving the canonical one", async () => {
+    const source = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => ({
+        name,
+        versions: {
+          "1.0.0": {
+            name,
+            version: "1.0.0",
+            dist: { integrity: "sha512-AAAA" },
+          },
+        },
+      }),
+    });
+
+    const manifest = await createClosureResolver({ source }).resolveClosure([
+      { name: "bare", version: "1.0.0" },
+    ]);
+
+    expect(manifest.entries.map((entry) => entry.name)).toEqual(["bare"]);
+    expect(manifest.entries[0]?.tarballUrl).toBeUndefined();
+  });
+
+  test("refuses a dependency name that is not a package name, before any request", async () => {
+    const requested: string[] = [];
+    const source = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => {
+        requested.push(name);
+        return {
+          name,
+          versions: {
+            "1.0.0": {
+              name,
+              version: "1.0.0",
+              dist: { integrity: "sha512-AAAA" },
+              dependencies: { "/10.0.0.5:8443/admin": "*" },
+            },
+          },
+        };
+      },
+    });
+
+    await expect(
+      createClosureResolver({ source }).resolveClosure([
+        { name: "legacy", version: "1.0.0" },
+      ]),
+    ).rejects.toThrow(
+      'dependency name "/10.0.0.5:8443/admin" is not a legal npm package name',
+    );
+    expect(requested).toEqual(["legacy"]);
+  });
+
+  // A tarball URL the sidecar's fetch refuses must not be frozen into a
+  // closure: the probe would fail on it, and the frame would carry it.
+  function sourceWithTarball(
+    edge: "dependencies" | "optionalDependencies",
+    tarball: string,
+  ): HttpRegistrySource {
+    return httpSource(
+      { name: "r", url: "https://r.test" },
+      {
+        "root-pkg": packument("root-pkg", {
+          "1.0.0": { [edge]: { dep: "^1.0.0" } },
+        }),
+        dep: {
+          name: "dep",
+          versions: {
+            "1.0.0": {
+              name: "dep",
+              version: "1.0.0",
+              dist: { tarball, integrity: "sha512-dep" },
+            },
+          },
+        },
+      },
+    );
+  }
+
+  test.each([
+    "https://bob:s3cret@cdn.test/dep-1.0.0.tgz",
+    "ftp://cdn.test/dep-1.0.0.tgz",
+    "blob:https://bob:s3cret@cdn.test/id",
+    "https://[cdn.test/dep-1.0.0.tgz",
+  ])(
+    "an optional dependency served from the unfetchable %s is skipped",
+    async (tarball) => {
+      const resolver = createClosureResolver({
+        source: sourceWithTarball("optionalDependencies", tarball),
+      });
+
+      const manifest = await resolver.resolveClosure([
+        { name: "root-pkg", version: "1.0.0" },
+      ]);
+
+      expect(manifest.entries.map((e) => e.name)).toEqual(["root-pkg"]);
+    },
+  );
+
+  test("a dependency served from a tarball URL with credentials aborts the walk, without naming them", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithTarball(
+        "dependencies",
+        "https://bob:s3cret@cdn.test/dep-1.0.0.tgz",
+      ),
+    });
+
+    const error = await resolver
+      .resolveClosure([{ name: "root-pkg", version: "1.0.0" }])
+      .catch((err: unknown) => err);
+
+    expect(String(error)).toContain(
+      'registry "r" serves dep@1.0.0 from a tarball URL that cannot be fetched',
+    );
+    expect(String(error)).toContain("carries credentials in its URL");
+    expect(String(error)).not.toContain("s3cret");
+  });
+
+  test("a dependency served from a URL that nests credentials under another scheme aborts the walk, without naming them", async () => {
+    const resolver = createClosureResolver({
+      source: sourceWithTarball(
+        "dependencies",
+        "blob:https://bob:s3cret@cdn.test/id",
+      ),
+    });
+
+    const error = await resolver
+      .resolveClosure([{ name: "root-pkg", version: "1.0.0" }])
+      .catch((err: unknown) => err);
+
+    expect(String(error)).toContain(
+      'registry "r" serves dep@1.0.0 from a tarball URL that cannot be fetched',
+    );
+    expect(String(error)).not.toContain("s3cret");
+    expect(String(error)).not.toContain("bob");
   });
 
   test("missing non-optional dependency still aborts the closure walk", async () => {

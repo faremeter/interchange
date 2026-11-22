@@ -3,8 +3,8 @@
 // Hub-side npm closure resolver.
 //
 // Walks a list of pinned root packages, resolves each pin against
-// a configured registry source (HTTP-backed `npm-registry-fetch` or an
-// in-process `package-registry` asset), recurses on transitive
+// a configured registry source (an HTTP registry or an in-process
+// `package-registry` asset), recurses on transitive
 // `dependencies` and `optionalDependencies`, and produces a
 // `ToolPackageManifest` carrying the full pinned closure with per-entry
 // source tags and integrity strings.
@@ -13,14 +13,15 @@
 //
 //   - Spec parsing via npm-package-arg.
 //   - Packument fetching via a `RegistrySource`:
-//       - `HttpRegistrySource` wraps `npm-registry-fetch`.
+//       - `HttpRegistrySource` fetches packuments over `fetch`.
 //       - `AssetRegistrySource` opens tarballs out of a
 //         `package-registry` asset via the asset service's in-process
 //         read API.
 //   - Version picking via npm-pick-manifest.
 //   - Per-entry source materialization: the walker asks the
 //     `RegistrySource` for the entry's `source` and `tarballUrl`. HTTP
-//     sources emit `kind: "registry"` plus the picked tarball URL;
+//     sources emit `kind: "registry"` plus the picked tarball URL when
+//     the version names one;
 //     asset sources emit `kind: "asset"` carrying the asset id and the
 //     in-asset path.
 //   - Peer-dependency validation: peerDependencies declared by any
@@ -31,15 +32,22 @@
 //     network.
 
 import npmPickManifest from "npm-pick-manifest";
-import npmRegistryFetch from "npm-registry-fetch";
 import npmPackageArg from "npm-package-arg";
 import semver from "semver";
 import ssri from "ssri";
 
 import { getLogger } from "@intx/log";
-import type { PackageJSON } from "@intx/types/package-json";
+import { isLegalPackageName, type PackageJSON } from "@intx/types/package-json";
 
 import { extractTarballPackageJSON } from "./package-json-extract";
+import {
+  assertFetchableTarget,
+  failureCodes,
+  discardBody,
+  registryFetch,
+  type RegistryResponse,
+  RegistryTransportError,
+} from "./registry-http";
 
 const logger = getLogger(["hub", "tool-packaging", "resolver"]);
 
@@ -51,9 +59,9 @@ import {
 } from "@intx/types/tool-packages";
 
 /**
- * One HTTP registry. `url` is the actual endpoint; `auth.token` and
- * `auth.basic` mirror the npm-registry-fetch options for bearer /
- * basic auth.
+ * One HTTP registry. `url` is the actual endpoint; `auth.token` is sent
+ * as a bearer token and `auth.basic` as basic auth, `basic` winning when
+ * both are set. Credentials go only to the registry's own origin.
  *
  * The registry's identifier (the string manifest `registry` references
  * point at) is its key in the `ReadonlyMap<string, RegistryConfig>`
@@ -78,7 +86,8 @@ export interface PackumentVersion {
   name: string;
   version: string;
   dist: {
-    tarball: string;
+    // Absent, the tarball is fetched from the registry's canonical URL.
+    tarball?: string;
     integrity?: string;
   };
   dependencies?: Record<string, string>;
@@ -101,7 +110,7 @@ export interface Packument {
 
 /**
  * Test seam for HTTP packument fetches. The default `HttpRegistrySource`
- * wraps `npm-registry-fetch`; tests inject a function that returns a
+ * fetches from the registry; tests inject a function that returns a
  * static packument for a given `(name, registry)` pair.
  */
 export type PackumentFetcher = (
@@ -118,8 +127,10 @@ export type PackumentFetcher = (
  */
 export interface MaterializedRef {
   readonly source: ToolPackageSource;
-  /** Set for HTTP-sourced entries so the sidecar can fetch without
-   * re-resolving against the registry; asset-sourced entries omit it. */
+  /** Set for an HTTP-sourced entry whose version names a `dist.tarball`, so
+   * the sidecar can fetch without re-resolving against the registry; absent,
+   * the sidecar fetches the canonical tarball path. Asset-sourced entries
+   * omit it. */
   readonly tarballUrl?: string;
 }
 
@@ -208,8 +219,8 @@ export class ManifestInvalidError extends Error {
 }
 
 /**
- * HTTP-backed registry source. Wraps `npm-registry-fetch` for packument
- * lookups and emits registry-shaped manifest entries.
+ * HTTP-backed registry source. Fetches packuments from the registry and
+ * emits registry-shaped manifest entries.
  */
 export class HttpRegistrySource implements RegistrySource {
   readonly name: string;
@@ -220,28 +231,45 @@ export class HttpRegistrySource implements RegistrySource {
     /** Registry identifier, recorded on the entries it resolves. */
     readonly name: string;
     readonly config: RegistryConfig;
-    /** Test seam: when omitted, the default `npm-registry-fetch`
-     * wrapper is used. Production callers omit it. */
+    /** Test seam: when omitted, packuments are fetched from the
+     * registry. Production callers omit it. */
     readonly fetchPackument?: PackumentFetcher;
   }) {
     this.name = args.name;
     this.#config = args.config;
-    this.#fetchPackument = args.fetchPackument ?? makeDefaultHttpFetcher();
+    this.#fetchPackument =
+      args.fetchPackument ?? makeDefaultHttpFetcher(args.name);
   }
 
   async fetchPackument(name: string): Promise<Packument> {
     return this.#fetchPackument(name, this.#config);
   }
 
+  /**
+   * @throws when the registry serves a tarball URL no fetch would be made
+   *   for, so the closure never freezes one a sidecar refuses
+   */
   materializeRefForEntry(
-    _name: string,
-    _version: string,
+    name: string,
+    version: string,
     picked: PackumentVersion,
     integrity: string,
   ): MaterializedRef {
+    const tarballUrl = picked.dist.tarball;
+    if (tarballUrl !== undefined) {
+      try {
+        assertFetchableTarget(this.#config, tarballUrl);
+      } catch (cause) {
+        // The URL can carry credentials, so the cause is described by its
+        // message, which names the URL without them, and not chained.
+        throw new Error(
+          `registry "${this.name}" serves ${name}@${version} from a tarball URL that cannot be fetched: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      }
+    }
     return {
       source: { kind: "registry" as const, registry: this.name, integrity },
-      tarballUrl: picked.dist.tarball,
+      ...(tarballUrl !== undefined ? { tarballUrl } : {}),
     };
   }
 }
@@ -646,6 +674,11 @@ export function createClosureResolver(
         let packument: Packument;
         let picked: PackumentVersion;
         try {
+          if (!isLegalPackageName(next.name)) {
+            throw new Error(
+              `dependency name ${JSON.stringify(next.name)} is not a legal npm package name`,
+            );
+          }
           packument = await fetchPackumentCached(next.name);
           picked = npmPickManifest(packument, next.range);
         } catch (err) {
@@ -850,60 +883,110 @@ function checkPeerDependencies(
 
 /**
  * Categorize a closure-walk resolution failure as transport or
- * structural so the poison-reason log can route accordingly. Inputs
- * are the errors that bubble out of `npm-registry-fetch` (which
- * decorates HTTP errors with `statusCode` and DNS/connect errors
- * with `code`) and `npm-pick-manifest` (which throws for missing
- * versions / unsatisfiable ranges with no extra fields).
- *
- * Routing rules:
- *   - `code` in the ECONN/EAI/ENET family or `statusCode >= 500`
- *     → transport.
- *   - `statusCode === 404` or any non-2xx without the 5xx shape →
- *     structural (the registry answered; the answer was a
- *     missing-or-malformed packument).
- *   - Everything else (npm-pick-manifest's range-not-satisfiable,
- *     malformed-packument JSON parse failures) → structural.
+ * structural so the poison-reason log can route accordingly: a
+ * `RegistryTransportError` (no usable response, or a body cut short) or a
+ * 5xx is transport, and everything else -- a 404 or other non-2xx, a
+ * malformed packument, an illegal dependency name, npm-pick-manifest's
+ * missing version or unsatisfiable range -- is structural.
  */
 function classifyResolveError(err: unknown): "transport" | "structural" {
-  if (err === null || typeof err !== "object") return "structural";
-  const code = "code" in err ? (err as { code: unknown }).code : undefined;
-  if (typeof code === "string") {
-    if (
-      code.startsWith("ECONN") ||
-      code.startsWith("EAI") ||
-      code.startsWith("ENET") ||
-      code === "ETIMEDOUT" ||
-      code === "EPIPE" ||
-      code === "EHOSTUNREACH"
-    ) {
-      return "transport";
-    }
+  if (err instanceof RegistryTransportError) return "transport";
+  if (err instanceof PackumentStatusError && err.statusCode >= 500) {
+    return "transport";
   }
-  const status =
-    "statusCode" in err
-      ? (err as { statusCode: unknown }).statusCode
-      : undefined;
-  if (typeof status === "number" && status >= 500) return "transport";
   return "structural";
 }
 
-function makeDefaultHttpFetcher(): PackumentFetcher {
+// A stalled registry must not hang resolution; tarball downloads carry
+// their own deadline.
+const PACKUMENT_FETCH_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** The registry answered a packument request with a non-2xx status. */
+class PackumentStatusError extends Error {
+  constructor(
+    readonly statusCode: number,
+    packageName: string,
+    answeredBy: string,
+  ) {
+    super(
+      `${answeredBy} answered HTTP ${String(statusCode)} for the packument of ${packageName}`,
+    );
+    this.name = "PackumentStatusError";
+  }
+}
+
+// Only the packument's shape is checked here: it can hold thousands of
+// versions and the walk reads one.
+function isPackument(value: unknown): value is Packument {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "versions" in value &&
+    typeof value.versions === "object" &&
+    value.versions !== null &&
+    !Array.isArray(value.versions)
+  );
+}
+
+// Every error names the registry by `registryName`, as its operator
+// configured it: a URL alone can be a mirror several registries redirect to.
+function makeDefaultHttpFetcher(registryName: string): PackumentFetcher {
+  // The name is the operator's, so it is quoted as data.
+  const named = `registry ${JSON.stringify(registryName)}`;
   return async (packageName, registry) => {
-    const fetchOpts: Record<string, unknown> = { registry: registry.url };
-    if (registry.auth?.token !== undefined) {
-      fetchOpts.token = registry.auth.token;
+    // A packument path is joined onto the registry, never read as a URL, so
+    // no name can point the request at another host.
+    let served: RegistryResponse;
+    try {
+      served = await registryFetch(
+        registry,
+        { path: `/${encodeNpmName(packageName)}` },
+        AbortSignal.timeout(PACKUMENT_FETCH_TIMEOUT_MS),
+      );
+    } catch (cause) {
+      // The request's own error names the registry by its URL at most, and
+      // after a redirect only the host that answered, so the registry and
+      // the package are named here. Its message holds nothing the registry
+      // supplied; its class says whether the registry gave an answer the
+      // request could use.
+      const message = `fetching the packument of ${packageName} from ${named}: ${cause instanceof Error ? cause.message : String(cause)}`;
+      throw cause instanceof RegistryTransportError
+        ? new RegistryTransportError(message)
+        : new Error(message);
     }
-    if (registry.auth?.basic !== undefined) {
-      const { user, pass } = registry.auth.basic;
-      // `npm-registry-fetch` builds the `Authorization: Basic` header by
-      // base64-encoding `<username>:<password>` itself. Pre-encoding
-      // `pass` would double-encode the password component (the registry
-      // would see `base64(plaintext)` as the password, not `plaintext`).
-      fetchOpts.forceAuth = { username: user, password: pass };
+    const res = served.response;
+    // The URL that answered follows the name: a redirect can move it off the
+    // registry's own.
+    const answered = `${named} (${served.answered})`;
+    if (!res.ok) {
+      await discardBody(res);
+      throw new PackumentStatusError(res.status, packageName, answered);
     }
-    const url = `/${encodeNpmName(packageName)}`;
-    return await npmRegistryFetch.json<Packument>(url, fetchOpts);
+    let packument: unknown;
+    try {
+      packument = await res.json();
+    } catch (cause) {
+      // A body that is not JSON is the registry's answer; a read the
+      // timeout or a dropped connection cut short is not.
+      // The parser's message can quote the body, which is the registry's
+      // to fill, so it is neither shown nor chained.
+      if (cause instanceof SyntaxError) {
+        throw new Error(
+          `${answered} returned a packument for ${packageName} that is not JSON`,
+        );
+      }
+      throw new RegistryTransportError(
+        `${answered} stopped sending the packument of ${packageName}: ${failureCodes(cause)}`,
+      );
+    }
+    if (!isPackument(packument)) {
+      throw new Error(
+        `${answered} returned a packument for ${packageName} with no name or no versions object`,
+      );
+    }
+    return packument;
   };
 }
 

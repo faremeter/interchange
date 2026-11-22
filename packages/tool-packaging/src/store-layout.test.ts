@@ -1,22 +1,19 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import * as tar from "tar";
 import ssri from "ssri";
-import npmRegistryFetch from "npm-registry-fetch";
 
 import { createTarballCache } from "./cache";
 import {
   type ClosureMaterializationErrorCategory,
   ClosureMaterializationError,
 } from "./materialization-internal";
-import {
-  buildRegistryFetchOpts,
-  readResponseWithLimit,
-} from "./registry-fetch";
+import { readResponseWithLimit } from "./registry-fetch";
+import { registryFetch } from "./registry-http";
+import type { RegistryConfig } from "./resolver";
 import {
   type MaterializeClosureArgs,
   materializeClosure,
@@ -2093,27 +2090,350 @@ export const main = Object.assign(
   });
 });
 
-describe("buildRegistryFetchOpts", () => {
-  test("passes the basic-auth password verbatim to forceAuth", () => {
-    // `npm-registry-fetch` base64-encodes `<user>:<pass>` itself when
-    // it builds the `Authorization: Basic` header, so the password
-    // component handed to `forceAuth` must be plaintext. Pre-encoding
-    // would land `base64(plaintext)` in the on-wire credential, and
-    // the registry would reject the request as authentication failure.
-    const opts = buildRegistryFetchOpts({
-      url: "https://r.test",
-      auth: { basic: { user: "alice", pass: "s3cret" } },
+describe("createTarballFetcher over HTTP", () => {
+  const entry = {
+    name: "pkg",
+    version: "1.0.0",
+    source: { kind: "registry", registry: "npmjs", integrity: "sha512-x" },
+  } as const;
+
+  async function fetchFrom(
+    respond: (req: Request) => Response,
+    auth?: RegistryConfig["auth"],
+  ) {
+    const seen: (string | null)[] = [];
+    const server = Bun.serve({
+      // A loopback bind: a wildcard one lets another process take the port for
+      // 127.0.0.1 and answer this test's requests.
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        seen.push(req.headers.get("authorization"));
+        return respond(req);
+      },
     });
-    expect(opts.forceAuth).toEqual({ username: "alice", password: "s3cret" });
+    try {
+      const registry = {
+        url: `http://127.0.0.1:${String(server.port)}`,
+        ...(auth === undefined ? {} : { auth }),
+      };
+      const outcome = await createTarballFetcher()(entry, {
+        registries: new Map([["npmjs", registry]]),
+        assetRoot: scratchRoot,
+        assetMounts: new Map(),
+      }).catch((err: unknown) => err);
+      return { outcome, seen };
+    } finally {
+      await server.stop(true);
+    }
+  }
+
+  test("downloads the tarball with the registry's credentials", async () => {
+    const { outcome, seen } = await fetchFrom(
+      () => new Response(new Uint8Array([1, 2, 3])),
+      { token: "tok_123" },
+    );
+
+    expect(outcome).toEqual(new Uint8Array([1, 2, 3]));
+    expect(seen).toEqual(["Bearer tok_123"]);
   });
 
-  test("forwards bearer tokens as `token`", () => {
-    const opts = buildRegistryFetchOpts({
-      url: "https://r.test",
-      auth: { token: "tok_123" },
+  test("reports a refusal of a request that carried the registry's auth as an auth failure", async () => {
+    const { outcome } = await fetchFrom(
+      () => new Response("denied", { status: 401 }),
+      { token: "tok_bad" },
+    );
+
+    expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+    if (outcome instanceof ClosureMaterializationError) {
+      expect(outcome.category).toBe("registry.auth.failed");
+      expect(outcome.message).toContain(
+        "though the request carried its configured auth",
+      );
+    }
+  });
+
+  test("says the credentials were withheld when a tarball on another origin refuses them", async () => {
+    const cdn = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("denied", { status: 401 }),
     });
-    expect(opts.token).toBe("tok_123");
-    expect("forceAuth" in opts).toBe(false);
+    try {
+      const outcome = await createTarballFetcher()(
+        {
+          ...entry,
+          tarballUrl: `http://127.0.0.1:${String(cdn.port)}/pkg.tgz`,
+        },
+        {
+          registries: new Map([
+            [
+              "npmjs",
+              { url: "https://registry.invalid", auth: { token: "tok_123" } },
+            ],
+          ]),
+          assetRoot: scratchRoot,
+          assetMounts: new Map(),
+        },
+      ).catch((err: unknown) => err);
+
+      expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+      if (outcome instanceof ClosureMaterializationError) {
+        expect(outcome.category).toBe("registry.auth.failed");
+        expect(outcome.message).toContain(
+          "sends its credentials only to its own origin https://registry.invalid",
+        );
+      }
+    } finally {
+      await cdn.stop(true);
+    }
+  });
+
+  test("names the redirect when the registry sends a tarball to an origin that refuses it", async () => {
+    const cdn = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("expired", { status: 403 }),
+    });
+    try {
+      const cdnOrigin = `http://127.0.0.1:${String(cdn.port)}`;
+      const { outcome } = await fetchFrom(
+        () => Response.redirect(`${cdnOrigin}/signed.tgz`, 302),
+        { token: "tok_123" },
+      );
+
+      expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+      if (outcome instanceof ClosureMaterializationError) {
+        expect(outcome.category).toBe("registry.auth.failed");
+        expect(outcome.message).toContain(
+          `redirected pkg@1.0.0 (HTTP 403) to ${cdnOrigin}`,
+        );
+      }
+    } finally {
+      await cdn.stop(true);
+    }
+  });
+
+  test("names the origin that answered when a redirected tarball is not found", async () => {
+    const cdn = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("gone", { status: 404 }),
+    });
+    try {
+      const cdnOrigin = `http://127.0.0.1:${String(cdn.port)}`;
+      const { outcome } = await fetchFrom(() =>
+        Response.redirect(`${cdnOrigin}/s3cret-path/pkg.tgz`, 302),
+      );
+
+      expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+      if (outcome instanceof ClosureMaterializationError) {
+        expect(outcome.category).toBe("registry.fetch.failed");
+        // The registry did not answer; the path the redirect chose stays out.
+        expect(outcome.message).toContain(
+          `(${cdnOrigin}/…) returned HTTP 404 fetching pkg@1.0.0`,
+        );
+        expect(outcome.message).not.toContain("s3cret");
+      }
+    } finally {
+      await cdn.stop(true);
+    }
+  });
+
+  test("says the request carried no Authorization header when no auth is configured", async () => {
+    const { outcome } = await fetchFrom(
+      () => new Response("denied", { status: 401 }),
+    );
+
+    expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+    if (outcome instanceof ClosureMaterializationError) {
+      expect(outcome.category).toBe("registry.auth.failed");
+      expect(outcome.message).toContain(
+        "the request carried no Authorization header, since no auth is configured for the registry",
+      );
+    }
+  });
+
+  test("reports a refusal whose body has already failed as an auth failure", async () => {
+    // A real server cannot hand back a body that failed after its headers.
+    const stub = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("connection reset"));
+          },
+        }),
+        { status: 401 },
+      ),
+    );
+    try {
+      const outcome = await createTarballFetcher()(entry, {
+        registries: new Map([
+          [
+            "npmjs",
+            { url: "https://registry.example", auth: { token: "tok_bad" } },
+          ],
+        ]),
+        assetRoot: scratchRoot,
+        assetMounts: new Map(),
+      }).catch((err: unknown) => err);
+
+      expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+      if (outcome instanceof ClosureMaterializationError) {
+        expect(outcome.category).toBe("registry.auth.failed");
+      }
+    } finally {
+      stub.mockRestore();
+    }
+  });
+
+  test("says the request carried no Authorization header for an auth that names none", async () => {
+    const { outcome } = await fetchFrom(
+      () => new Response("denied", { status: 401 }),
+      {},
+    );
+
+    expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+    if (outcome instanceof ClosureMaterializationError) {
+      expect(outcome.message).toContain(
+        "the request carried no Authorization header, since no auth is configured for the registry",
+      );
+    }
+  });
+
+  test("fetches the canonical tarball of a registry whose url holds its credentials, and names none in an error", async () => {
+    const seen: { path: string; authorization: string | null }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        seen.push({
+          path: new URL(req.url).pathname,
+          authorization: req.headers.get("authorization"),
+        });
+        return new Response("broken", { status: 500 });
+      },
+    });
+    const ctx = {
+      registries: new Map([
+        [
+          "npmjs",
+          { url: `http://alice:s3cret@127.0.0.1:${String(server.port)}` },
+        ],
+      ]),
+      assetRoot: scratchRoot,
+      assetMounts: new Map(),
+    };
+    const fetchTarball = createTarballFetcher();
+
+    const refused = await fetchTarball(entry, ctx).catch((err: unknown) => err);
+    await server.stop(true);
+    const unreachable = await fetchTarball(entry, ctx).catch(
+      (err: unknown) => err,
+    );
+
+    expect(seen).toEqual([
+      {
+        path: "/pkg/-/pkg-1.0.0.tgz",
+        authorization: `Basic ${Buffer.from("alice:s3cret").toString("base64")}`,
+      },
+    ]);
+    for (const outcome of [refused, unreachable]) {
+      expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+      expect(String(outcome)).not.toContain("s3cret");
+    }
+  });
+
+  test("reports credentials set in both a registry's url and its auth as a fetch failure", async () => {
+    const outcome = await createTarballFetcher()(entry, {
+      registries: new Map([
+        [
+          "npmjs",
+          {
+            url: "https://alice:s3cret@registry.invalid",
+            auth: { token: "tok" },
+          },
+        ],
+      ]),
+      assetRoot: scratchRoot,
+      assetMounts: new Map(),
+    }).catch((err: unknown) => err);
+
+    expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+    if (outcome instanceof ClosureMaterializationError) {
+      expect(outcome.category).toBe("registry.fetch.failed");
+      expect(outcome.message).toContain(
+        "sets credentials in both its url and its auth",
+      );
+      expect(outcome.message).not.toContain("s3cret");
+    }
+  });
+
+  function fetchStubbed(
+    respond: (url: URL) => Response,
+    registry: RegistryConfig,
+  ): Promise<{ outcome: unknown; requested: URL[] }> {
+    const requested: URL[] = [];
+    const answer = (input: string | URL | Request): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      requested.push(url);
+      return Promise.resolve(respond(url));
+    };
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(answer, { preconnect: fetch.preconnect }),
+    );
+    return createTarballFetcher()(entry, {
+      registries: new Map([["npmjs", registry]]),
+      assetRoot: scratchRoot,
+      assetMounts: new Map(),
+    })
+      .catch((err: unknown) => err)
+      .then((outcome) => ({ outcome, requested }))
+      .finally(() => {
+        spy.mockRestore();
+      });
+  }
+
+  test("fetches the default tarball path under the registry URL's own path", async () => {
+    const { outcome, requested } = await fetchStubbed(
+      () => new Response(new Uint8Array([1])),
+      { url: " https://registry.example/npm/ " },
+    );
+
+    expect(outcome).toEqual(new Uint8Array([1]));
+    expect(requested.map((url) => url.href)).toEqual([
+      "https://registry.example/npm/pkg/-/pkg-1.0.0.tgz",
+    ]);
+  });
+
+  test("names a body that stopped on a request with credentials by its codes alone", async () => {
+    const { outcome } = await fetchStubbed(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("stream broke near Bearer s3cret"));
+            },
+          }),
+        ),
+      { url: "https://registry.example", auth: { token: "s3cret" } },
+    );
+
+    expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+    expect(String(outcome)).toContain("stopped sending its body: Error");
+    expect(String(outcome)).not.toContain("s3cret");
+  });
+
+  test("reports any other non-2xx as a fetch failure", async () => {
+    const { outcome } = await fetchFrom(
+      () => new Response("broken", { status: 500 }),
+    );
+
+    expect(outcome).toBeInstanceOf(ClosureMaterializationError);
+    if (outcome instanceof ClosureMaterializationError) {
+      expect(outcome.category).toBe("registry.fetch.failed");
+      expect(outcome.message).toContain("HTTP 500");
+    }
   });
 });
 
@@ -2141,6 +2461,31 @@ describe("readResponseWithLimit", () => {
       expect(caught.message).toMatch(/exceeds the/);
     }
   });
+
+  test.each([
+    ["overshoots the cap", "2048"],
+    ["is not digit-only", "12abc"],
+  ])(
+    "cancels the body of a response whose Content-Length %s",
+    async (_case, declared) => {
+      let cancelled = false;
+      const res = new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { headers: { "content-length": declared } },
+      );
+
+      await expect(
+        readResponseWithLimit(res, 1024, stubCtx),
+      ).rejects.toBeInstanceOf(ClosureMaterializationError);
+
+      // Left open, the body would hold its connection until collected.
+      expect(cancelled).toBe(true);
+    },
+  );
 
   test("rejects a Content-Length whose shape is not digit-only", async () => {
     // `1e9` reads as 1e9 against Number() but only matters as a cap
@@ -2209,14 +2554,12 @@ describe("readResponseWithLimit", () => {
     });
     const res = new Response(stream);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20);
+    queueMicrotask(() => controller.abort());
     let caught: unknown;
     try {
       await readResponseWithLimit(res, 1024, stubCtx, controller.signal);
     } catch (err) {
       caught = err;
-    } finally {
-      clearTimeout(timer);
     }
     expect(caught).toBeInstanceOf(ClosureMaterializationError);
     if (caught instanceof ClosureMaterializationError) {
@@ -2225,100 +2568,78 @@ describe("readResponseWithLimit", () => {
     }
   });
 
-  // The cases above feed a web `ReadableStream` (getReader). The default
-  // fetcher pairs readResponseWithLimit with npm-registry-fetch, whose
-  // `Response.body` is a Minipass/Node stream — async-iterable, Buffer
-  // chunks, no getReader. These cases pin that Node-stream body path:
-  // correct reads, the byte cap, and the abort deadline must all hold on
-  // the shape the real fetch returns.
-  function nodeBodyResponse(
-    body: Readable,
-    headers: Record<string, string> = {},
-  ): Response {
-    // npm-registry-fetch's result is typed `Response` but its `.body` is
-    // a Node stream, not a web ReadableStream. readResponseWithLimit only
-    // reads `.headers.get` and `.body`, so a structural stand-in with a
-    // Node body faithfully models that runtime shape.
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- deliberately modeling npm-registry-fetch's Response-typed, Node-bodied result; the function under test only touches headers.get and body.
-    return { headers: new Headers(headers), body } as unknown as Response;
-  }
+  test("reports the timeout for a fetched body that stalls after its headers", async () => {
+    // A child process, so a rejection nothing handles shows in its exit
+    // status rather than depending on when this process notices it.
+    const script = `
+      import { readResponseWithLimit } from ${JSON.stringify(path.join(import.meta.dir, "registry-fetch.ts"))};
+      import { registryFetch } from ${JSON.stringify(path.join(import.meta.dir, "registry-http.ts"))};
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array(16));
+              },
+            }),
+          ),
+      });
+      const controller = new AbortController();
+      const { response } = await registryFetch(
+        { url: "http://127.0.0.1:" + server.port },
+        "/pkg/-/pkg-1.0.0.tgz",
+        controller.signal,
+      );
+      setTimeout(() => controller.abort(), 50);
+      try {
+        await readResponseWithLimit(
+          response,
+          1024,
+          { registry: "npmjs", name: "pkg", version: "1.0.0" },
+          controller.signal,
+        );
+      } catch (err) {
+        console.log(err.message);
+      }
+      await server.stop(true);
+    `;
+    const child = Bun.spawn(
+      [process.execPath, "--conditions=intx-src", "-e", script],
+      { stdout: "pipe", stderr: "pipe" },
+    );
 
-  test("reads a real npm-registry-fetch (Minipass) response body end to end", async () => {
-    // The regression the seam-fed cases could not catch: the default
-    // fetcher's real npm-registry-fetch body is a Minipass with no
-    // getReader. Drive an actual fetch against a local tarball server so
-    // the exact production body shape flows through readResponseWithLimit.
+    const [exitCode, stdout] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+    ]);
+
+    expect({ exitCode, stdout: stdout.trim() }).toEqual({
+      exitCode: 0,
+      stdout: "tarball read for pkg@1.0.0 exceeded the registry fetch timeout",
+    });
+  });
+
+  test("reads a real fetch response body end to end", async () => {
     const payload = new Uint8Array(2048);
     for (let i = 0; i < payload.length; i += 1) payload[i] = i % 251;
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: () => new Response(payload),
     });
     try {
-      const url = `http://localhost:${server.port}/pkg/-/pkg-1.0.0.tgz`;
-      const res = await npmRegistryFetch(url, {});
+      const url = `http://127.0.0.1:${String(server.port)}`;
+      const { response: res } = await registryFetch(
+        { url },
+        "/pkg/-/pkg-1.0.0.tgz",
+      );
       const buf = await readResponseWithLimit(res, 10 * 1024 * 1024, stubCtx);
       expect(buf.byteLength).toBe(payload.byteLength);
       expect(Buffer.from(buf).equals(Buffer.from(payload))).toBeTruthy();
     } finally {
       await server.stop(true);
-    }
-  });
-
-  test("concatenates a multi-chunk Node-stream body under the cap", async () => {
-    const parts = [
-      Buffer.from([1, 2, 3]),
-      Buffer.from([4, 5]),
-      Buffer.from([6, 7, 8, 9]),
-    ];
-    const res = nodeBodyResponse(Readable.from(parts));
-    const buf = await readResponseWithLimit(res, 1024, stubCtx);
-    expect(Array.from(buf)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  });
-
-  test("enforces the byte cap on a Node-stream body with no Content-Length", async () => {
-    const cap = 1024;
-    // Four 512-byte chunks, no Content-Length, so the streaming tally is
-    // the guard that must fire on the Node body path.
-    const chunks = Array.from({ length: 4 }, () => Buffer.alloc(512));
-    const res = nodeBodyResponse(Readable.from(chunks));
-    let caught: unknown;
-    try {
-      await readResponseWithLimit(res, cap, stubCtx);
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBeInstanceOf(ClosureMaterializationError);
-    if (caught instanceof ClosureMaterializationError) {
-      expect(caught.category).toBe("registry.fetch.failed");
-      expect(caught.message).toMatch(/streamed past/);
-    }
-  });
-
-  test("honors the fetch deadline on a stalled Node-stream body", async () => {
-    // A Node stream that never pushes and never ends: the for-await parks
-    // until the deadline signal destroys it. Without the destroy-driven
-    // abort this would block forever under the byte cap.
-    const body = new Readable({
-      read() {
-        // never push, never end — a stalled body the deadline must break
-      },
-    });
-    const res = nodeBodyResponse(body);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20);
-    let caught: unknown;
-    try {
-      await readResponseWithLimit(res, 1024, stubCtx, controller.signal);
-    } catch (err) {
-      caught = err;
-    } finally {
-      clearTimeout(timer);
-    }
-    expect(caught).toBeInstanceOf(ClosureMaterializationError);
-    if (caught instanceof ClosureMaterializationError) {
-      expect(caught.category).toBe("registry.fetch.failed");
-      expect(caught.message).toMatch(/exceeded the registry fetch timeout/);
     }
   });
 });

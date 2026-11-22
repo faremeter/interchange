@@ -58,8 +58,8 @@ export type ResolveWorkflowClosureRegistryArgs = {
   /** URL and credentials for the registry named by `source.registry`. */
   readonly registryConfig: RegistryConfig;
   /**
-   * Test seam for packument fetches. Omitted in production, where the
-   * default `npm-registry-fetch` wrapper reaches the configured URL.
+   * Test seam for packument fetches. Omitted in production, where
+   * packuments are fetched from the configured URL.
    */
   readonly fetchPackument?: PackumentFetcher;
 };
@@ -108,8 +108,8 @@ export type ResolveWorkflowClosureAssetSourceArgs = {
   /** URL and credentials for the npm registry external deps resolve against. */
   readonly registryConfig: RegistryConfig;
   /**
-   * Test seam for packument fetches. Omitted in production, where the
-   * default `npm-registry-fetch` wrapper reaches the configured URL.
+   * Test seam for packument fetches. Omitted in production, where
+   * packuments are fetched from the configured URL.
    */
   readonly fetchPackument?: PackumentFetcher;
 };

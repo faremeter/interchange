@@ -37,7 +37,10 @@ export const DEFAULT_REGISTRY_FETCH_TIMEOUT_MS = 120 * 1000;
  *   request for a tarball.
  * - `registry.unknown`: the manifest entry references a registry name not
  *   present in the sidecar's registry config.
- * - `registry.auth.failed`: the registry rejected the sidecar's credentials.
+ * - `registry.auth.failed`: a tarball request was refused with 401/403. The
+ *   message says what the request carried: the registry's configured auth,
+ *   no Authorization header because none is configured, or none because it
+ *   is withheld from another origin.
  * - `tarball.extract.failed`: reading, re-verifying, or unpacking the cached
  *   tarball failed.
  * - `git.materialization.failed`: a git-sourced entry could not be materialized

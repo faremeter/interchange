@@ -8,7 +8,7 @@ declare module "npm-pick-manifest" {
     name: string;
     version: string;
     dist: {
-      tarball: string;
+      tarball?: string;
       integrity?: string;
       shasum?: string;
     };
@@ -39,21 +39,4 @@ declare module "npm-pick-manifest" {
   ): PackumentVersion;
 
   export = pickManifest;
-}
-
-declare module "npm-registry-fetch" {
-  interface FetchOptions {
-    registry?: string;
-    headers?: Record<string, string>;
-    forceAuth?: Record<string, string>;
-    token?: string;
-    [key: string]: unknown;
-  }
-
-  function fetch(url: string, opts?: FetchOptions): Promise<Response>;
-  namespace fetch {
-    function json<T = unknown>(url: string, opts?: FetchOptions): Promise<T>;
-  }
-
-  export = fetch;
 }
