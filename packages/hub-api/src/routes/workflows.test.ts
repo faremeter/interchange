@@ -1852,16 +1852,21 @@ describe("POST /workflows/deployments", () => {
       expect(deploy.prepareCalled()).toBe(false);
     });
 
-    test("rejects a step state key longer than any step's state could be stored under", async () => {
-      const deploy = deployWithStepStateKey("k".repeat(256));
+    // A step's state directory is named for the URL-encoded key, so a key of
+    // fewer characters than the limit can still encode past it.
+    test.each([
+      ["longer than the limit", "k".repeat(256), "a longer key"],
+      ["that encodes past the limit", "[".repeat(86), "a longer key"],
+      ["with no URL-encoded form", "\ud800", "a key with no URL-encoded form"],
+    ])("rejects a step state key %s", async (_, key, actual) => {
+      const deploy = deployWithStepStateKey(key);
       const res = await deploy.response;
 
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({
         error: {
           code: "invalid_request",
-          message:
-            "stepState must be keyed by step ids of at most 255 characters (was a longer key)",
+          message: `stepState must be keyed by step place keys whose URL-encoded form is at most 255 bytes (was ${actual})`,
         },
       });
       expect(deploy.prepareCalled()).toBe(false);

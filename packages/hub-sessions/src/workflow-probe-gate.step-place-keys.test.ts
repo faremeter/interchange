@@ -177,6 +177,27 @@ describe("gateAndFreezeProbeResult step place key length", () => {
 
     expect((await gate(projection("wf", steps))).ok).toBe(true);
   });
+  // A lone surrogate has no URL-encoded form, so measuring its key must not
+  // throw a URIError out of the gate.
+  test("refuses a step id with a lone surrogate as too long", async () => {
+    const loneSurrogate = "\ud800";
+    const result = await gate(
+      projection("wf", { [loneSurrogate]: agentStep() }),
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok || result.reason !== "step_place_keys_too_long") {
+      throw new Error("expected a step place key refusal");
+    }
+    expect(result.overlongStepPlaceKeys).toEqual([
+      {
+        reachedThrough: [loneSurrogate],
+        key: loneSurrogate,
+        segmentBytes: Infinity,
+      },
+    ]);
+    expect(result.message).toContain("Infinity bytes encoded");
+  });
 });
 
 describe("gateAndFreezeProbeResult step place key length in a body", () => {

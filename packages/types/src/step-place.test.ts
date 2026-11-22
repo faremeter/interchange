@@ -7,6 +7,7 @@ import {
   MAX_STEP_PLACE_SEGMENT_BYTES,
   measureStepPlaceKey,
   stepPlaceKey,
+  stepPlaceKeySegmentBytes,
 } from "./step-place";
 
 describe("stepPlaceKey", () => {
@@ -59,6 +60,22 @@ describe("stepPlaceKey", () => {
 
   test("an empty path throws", () => {
     expect(() => stepPlaceKey({ stepPath: [] })).toThrow(/at least one step/);
+  });
+});
+
+describe("a key that holds a lone surrogate", () => {
+  // A lone surrogate has no URL-encoded form, so no directory can hold the
+  // state of a step whose key holds one.
+  const loneSurrogate = "\ud800";
+
+  test("measures as Infinity bytes", () => {
+    expect(stepPlaceKeySegmentBytes(loneSurrogate)).toBe(Infinity);
+  });
+
+  test("throws the length-limit error from stepPlaceKey", () => {
+    expect(() => stepPlaceKey({ stepPath: [loneSurrogate] })).toThrow(
+      /encodes to Infinity bytes; a step's state directory name is limited to 255 bytes/,
+    );
   });
 });
 
