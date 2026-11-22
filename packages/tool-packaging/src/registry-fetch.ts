@@ -1,74 +1,20 @@
-// Registry HTTP fetch helpers for closure materialization: building the
-// npm-registry-fetch options for a configured registry, deriving a default
-// tarball URL, and reading a response body under a byte cap.
+// Registry HTTP helpers for closure materialization: deriving a default
+// tarball path and reading a response body under a byte cap.
 
 import { ClosureMaterializationError } from "./materialization-internal";
-import type { RegistryConfig } from "./resolver";
+import { discardBody } from "./registry-http";
 
-export function buildRegistryFetchOpts(
-  registry: RegistryConfig,
-): Record<string, unknown> {
-  const opts: Record<string, unknown> = { registry: registry.url };
-  if (registry.auth?.token !== undefined) {
-    opts.token = registry.auth.token;
-  }
-  if (registry.auth?.basic !== undefined) {
-    const { user, pass } = registry.auth.basic;
-    // `npm-registry-fetch` builds the `Authorization: Basic` header by
-    // base64-encoding `<username>:<password>` itself. Pre-encoding
-    // `pass` would double-encode the password component (the registry
-    // would see `base64(plaintext)` as the password, not `plaintext`).
-    opts.forceAuth = { username: user, password: pass };
-  }
-  return opts;
-}
-
-export function defaultTarballUrl(
-  registryUrl: string,
-  name: string,
-  version: string,
-): string {
-  const base = registryUrl.endsWith("/") ? registryUrl : `${registryUrl}/`;
-  // Match npm's canonical tarball URL: {registry}/{name}/-/{basename}-{version}.tgz
+/**
+ * The path of npm's canonical tarball under a registry,
+ * `{name}/-/{basename}-{version}.tgz`, which a registry request joins onto
+ * the registry URL.
+ */
+export function defaultTarballPath(name: string, version: string): string {
   const basename = name.startsWith("@") ? name.split("/")[1] : name;
   if (basename === undefined) {
     throw new Error(`internal: cannot derive tarball basename for ${name}`);
   }
-  return `${base}${name}/-/${basename}-${version}.tgz`;
-}
-
-/**
- * True when `body` is a web `ReadableStream`-shaped value the reader loop
- * can pull through `getReader()`. Test seams that build a real `Response`
- * hit this path; the production `npm-registry-fetch` body does not.
- */
-function hasWebReadableBody(
-  body: unknown,
-): body is { getReader: () => ReadableStreamDefaultReader<Uint8Array> } {
-  return (
-    typeof body === "object" &&
-    body !== null &&
-    "getReader" in body &&
-    typeof body.getReader === "function"
-  );
-}
-
-/**
- * True when `body` is a Node-style byte stream: async-iterable, with an
- * optional `destroy` the abort path uses to tear down a stalled read.
- * This is the shape `npm-registry-fetch`'s Minipass response body has —
- * chunks are validated as `Uint8Array` per-iteration, so the element type
- * is left `unknown` here rather than asserted.
- */
-function isByteStreamAsyncIterable(
-  body: unknown,
-): body is AsyncIterable<unknown> & { destroy?: (err?: Error) => void } {
-  return (
-    typeof body === "object" &&
-    body !== null &&
-    Symbol.asyncIterator in body &&
-    typeof body[Symbol.asyncIterator] === "function"
-  );
+  return `/${name}/-/${basename}-${version}.tgz`;
 }
 
 /**
@@ -84,22 +30,17 @@ function isByteStreamAsyncIterable(
  *      the read when the running total crosses the cap. This catches
  *      the missing-or-lying header case.
  *
- * The body is read whether it is a web `ReadableStream` (the `getReader`
- * shape a real `Response` exposes, exercised by the test seams) or a
- * Node/Minipass async-iterable of `Buffer` chunks (what
- * `npm-registry-fetch` actually returns in production). Both branches
- * enforce the same running `maxBytes` cap while streaming, so the byte
- * guard is never bypassed by buffering the whole body up front
- * (`arrayBuffer()`).
+ * The body is read chunk by chunk rather than buffered up front
+ * (`arrayBuffer()`), so the byte guard holds while it streams.
  *
  * An optional `signal` adds a time guard: when it aborts (the caller's
- * fetch deadline), the in-flight read is cancelled — the web reader via
- * `cancel()`, the Node stream via `destroy()` — and the call rejects, so
- * a registry that streams the body slowly or stalls mid-stream cannot
+ * fetch deadline), the in-flight read is cancelled and the call rejects,
+ * so a registry that streams the body slowly or stalls mid-stream cannot
  * outlast the deadline while staying under the byte cap.
  *
- * All rejections surface as `registry.fetch.failed` so the apply layer
- * routes them the same as any other registry-side fetch defect.
+ * A cap or a timeout rejects as `registry.fetch.failed`, so the apply layer
+ * routes it the same as any other registry-side fetch defect; any other
+ * failed read is rethrown as it is, for the caller to classify.
  *
  * Exported for direct unit testing.
  */
@@ -116,6 +57,7 @@ export async function readResponseWithLimit(
   const declaredLengthRaw = res.headers.get("content-length");
   if (declaredLengthRaw !== null) {
     if (!/^\d+$/.test(declaredLengthRaw)) {
+      await discardBody(res);
       throw new ClosureMaterializationError({
         category: "registry.fetch.failed",
         message: `registry "${ctx.registry}" returned non-digit Content-Length ${JSON.stringify(declaredLengthRaw)} for ${ctx.name}@${ctx.version}`,
@@ -123,6 +65,7 @@ export async function readResponseWithLimit(
     }
     const declaredLength = Number(declaredLengthRaw);
     if (!Number.isFinite(declaredLength) || declaredLength > maxBytes) {
+      await discardBody(res);
       throw new ClosureMaterializationError({
         category: "registry.fetch.failed",
         message: `tarball for ${ctx.name}@${ctx.version} declares Content-Length ${declaredLengthRaw} which exceeds the ${String(maxBytes)}-byte cap`,
@@ -141,13 +84,8 @@ export async function readResponseWithLimit(
       message: `tarball for ${ctx.name}@${ctx.version} streamed past the ${String(maxBytes)}-byte cap`,
     });
 
-  // `res.body`'s declared web-`ReadableStream` type is a lie on the
-  // production path: `npm-registry-fetch` returns a Minipass (Node)
-  // stream that has no `getReader`, only async iteration. Treat the body
-  // as an unvalidated boundary value and dispatch on its actual runtime
-  // shape rather than trusting the declared type.
-  const body: unknown = res.body;
-  if (body === null || body === undefined) {
+  const body = res.body;
+  if (body === null) {
     // No body and the upstream returned 2xx: treat as a zero-byte
     // tarball. The cache and tar-extract layers will reject the
     // resulting bytes as non-tar content, but the fetch itself didn't
@@ -158,82 +96,48 @@ export async function readResponseWithLimit(
   const chunks: Uint8Array[] = [];
   let total = 0;
 
-  if (hasWebReadableBody(body)) {
-    const reader = body.getReader();
-    // Cancelling the reader settles any pending read() as done, so the
-    // post-read check below surfaces the timeout even when the underlying
-    // body stream does not itself observe the abort signal.
-    let timedOut = false;
-    const onAbort = () => {
-      timedOut = true;
-      void reader.cancel();
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (signal?.aborted === true) onAbort();
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
+  const reader = body.getReader();
+  // Cancelling the reader settles any pending read() as done, so the
+  // post-read check below surfaces the timeout even when the underlying
+  // body stream does not itself observe the abort signal. The cancel can
+  // itself reject, as Bun's does for a body that stalled after its
+  // headers; the timeout is what the caller reports.
+  let timedOut = false;
+  const onAbort = () => {
+    timedOut = true;
+    reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted === true) onAbort();
+  try {
+    for (;;) {
+      let read: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        read = await reader.read();
+      } catch (cause) {
+        // A read the deadline's cancel cut short can reject rather than
+        // end; the deadline is still why it stopped.
         if (timedOut) throw timeoutError();
-        if (done) break;
-        if (value === undefined) continue;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          // Stop reading; we already have enough evidence the upstream
-          // is over the cap. The reader.cancel() call requests
-          // cancellation upstream; the runtime decides whether to drop
-          // the in-flight TCP frames or just unsubscribe our reader.
-          await reader.cancel();
-          throw capOverflowError();
-        }
-        chunks.push(value);
+        throw cause;
       }
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
-      reader.releaseLock();
-    }
-  } else if (isByteStreamAsyncIterable(body)) {
-    // A `for await` parked awaiting the next chunk cannot observe the
-    // abort flag until a chunk (or the stream's end) arrives, so unlike
-    // the web reader's cancel() the flag alone cannot unblock a stalled
-    // read. destroy() forces the iteration to settle — it rejects with a
-    // stream-teardown error, which the catch below rewrites to the
-    // deadline error when the teardown was ours.
-    let timedOut = false;
-    const onAbort = () => {
-      timedOut = true;
-      if (typeof body.destroy === "function") body.destroy();
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (signal?.aborted === true) onAbort();
-    try {
-      for await (const chunk of body) {
-        if (timedOut) throw timeoutError();
-        if (!(chunk instanceof Uint8Array)) {
-          throw new ClosureMaterializationError({
-            category: "registry.fetch.failed",
-            message: `registry "${ctx.registry}" streamed a non-binary chunk fetching ${ctx.name}@${ctx.version}`,
-          });
-        }
-        total += chunk.byteLength;
-        if (total > maxBytes) throw capOverflowError();
-        chunks.push(chunk);
-      }
-      // An abort that lands after the final chunk destroys the stream
-      // without rejecting the iteration; surface the timeout here so that
-      // race does not slip through as a successful read.
+      const { value, done } = read;
       if (timedOut) throw timeoutError();
-    } catch (err) {
-      if (timedOut && !(err instanceof ClosureMaterializationError))
-        throw timeoutError();
-      throw err;
-    } finally {
-      signal?.removeEventListener("abort", onAbort);
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        // Stop reading; we already have enough evidence the upstream
+        // is over the cap. The reader.cancel() call requests
+        // cancellation upstream; the runtime decides whether to drop
+        // the in-flight TCP frames or just unsubscribe our reader.
+        await reader.cancel().catch(() => undefined);
+        throw capOverflowError();
+      }
+      chunks.push(value);
     }
-  } else {
-    throw new ClosureMaterializationError({
-      category: "registry.fetch.failed",
-      message: `registry "${ctx.registry}" returned a response body of an unreadable shape for ${ctx.name}@${ctx.version}`,
-    });
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    reader.releaseLock();
   }
 
   const out = new Uint8Array(total);

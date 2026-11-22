@@ -1,12 +1,9 @@
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference -- npm-team packages ship no types; declarations.d.ts must be visible to downstream typecheckers that import from this package's source.
-/// <reference path="./declarations.d.ts" />
 // The production tarball fetcher for closure materialization. Failures
 // surface as `ClosureMaterializationError` with a `category` matching one of
 // the `ClosureMaterializationErrorCategory` values.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import npmRegistryFetch from "npm-registry-fetch";
 
 import type { ToolPackageManifestEntry } from "@intx/types/tool-packages";
 
@@ -16,11 +13,14 @@ import {
   ClosureMaterializationError,
   describeError,
 } from "./materialization-internal";
+import { defaultTarballPath, readResponseWithLimit } from "./registry-fetch";
 import {
-  buildRegistryFetchOpts,
-  defaultTarballUrl,
-  readResponseWithLimit,
-} from "./registry-fetch";
+  failureCodes,
+  discardBody,
+  hasRegistryCredentials,
+  RegistryTransportError,
+  registryFetch,
+} from "./registry-http";
 import type { RegistryConfig } from "./resolver";
 
 export interface TarballFetcherConfig {
@@ -61,9 +61,34 @@ export type TarballFetcher = (
   },
 ) => Promise<Uint8Array>;
 
+// Why a registry refused a tarball, from what the request carried.
+function authRefusal(args: {
+  readonly registryName: string;
+  readonly registry: RegistryConfig;
+  readonly refused: string;
+  readonly requested: URL;
+  readonly servedFrom: URL;
+  readonly sentCredentials: boolean;
+}): string {
+  const { registryName, registry, refused, servedFrom } = args;
+  if (args.sentCredentials) {
+    return `registry "${registryName}" refused ${refused}, though the request carried its configured auth`;
+  }
+  // A registry can also take a credential from its URL's path, which this
+  // cannot see, so it says only what the request carried.
+  if (!hasRegistryCredentials(registry)) {
+    return `registry "${registryName}" refused ${refused}; the request carried no Authorization header, since no auth is configured for the registry`;
+  }
+  const registryOrigin = new URL(registry.url).origin;
+  if (args.requested.origin === registryOrigin) {
+    return `registry "${registryName}" redirected ${refused} to ${servedFrom.origin}, which refused it without credentials: they go only to the registry's own origin ${registryOrigin}`;
+  }
+  return `${servedFrom.origin} refused ${refused} without credentials: registry "${registryName}" sends its credentials only to its own origin ${registryOrigin}, so the tarball URL must be on it`;
+}
+
 /**
  * Build the production tarball fetcher: asset entries read from their mount
- * under `assetRoot`, registry entries over HTTP through `npm-registry-fetch`.
+ * under `assetRoot`, registry entries over HTTP from their registry.
  */
 export function createTarballFetcher(
   config: TarballFetcherConfig = {},
@@ -147,52 +172,72 @@ export function createTarballFetcher(
         });
       }
     }
-    const registry = ctx.registries.get(entry.source.registry);
-    if (registry === undefined) {
+    const configured = ctx.registries.get(entry.source.registry);
+    if (configured === undefined) {
       throw new ClosureMaterializationError({
         category: "registry.unknown",
         message: `manifest entry ${entry.name}@${entry.version} references registry "${entry.source.registry}" which is not in the sidecar config`,
       });
     }
-    const tarballUrl =
-      entry.tarballUrl ??
-      defaultTarballUrl(registry.url, entry.name, entry.version);
     // Bound the whole fetch -- request and streamed body read -- so a
-    // stalled registry cannot block the awaiting deploy forever.
-    // npm-registry-fetch honors the signal for the request phase;
-    // readResponseWithLimit honors it for the manual body read. The
+    // stalled registry cannot block the awaiting deploy forever. The
     // timer spans both phases and is cleared only once the read settles.
     const controller = new AbortController();
     const timer = setTimeout(() => {
       controller.abort();
     }, registryFetchTimeoutMs);
     try {
-      const res = await npmRegistryFetch(tarballUrl, {
-        ...buildRegistryFetchOpts(registry),
-        signal: controller.signal,
-      });
+      const target = entry.tarballUrl ?? {
+        path: defaultTarballPath(entry.name, entry.version),
+      };
+      const served = await registryFetch(configured, target, controller.signal);
+      const {
+        response: res,
+        requested,
+        url: servedFrom,
+        sentCredentials,
+      } = served;
+      if (!res.ok) await discardBody(res);
       if (res.status === 401 || res.status === 403) {
         throw new ClosureMaterializationError({
           category: "registry.auth.failed",
-          message: `registry "${entry.source.registry}" rejected credentials for ${entry.name}@${entry.version} (HTTP ${String(res.status)})`,
+          message: authRefusal({
+            registryName: entry.source.registry,
+            registry: configured,
+            refused: `${entry.name}@${entry.version} (HTTP ${String(res.status)})`,
+            requested,
+            servedFrom,
+            sentCredentials,
+          }),
         });
       }
       if (!res.ok) {
         throw new ClosureMaterializationError({
           category: "registry.fetch.failed",
-          message: `registry "${entry.source.registry}" returned HTTP ${String(res.status)} fetching ${entry.name}@${entry.version}`,
+          message: `registry "${entry.source.registry}" (${served.answered}) returned HTTP ${String(res.status)} fetching ${entry.name}@${entry.version}`,
         });
       }
-      return await readResponseWithLimit(
-        res,
-        maxRegistryTarballBytes,
-        {
-          registry: entry.source.registry,
-          name: entry.name,
-          version: entry.version,
-        },
-        controller.signal,
-      );
+      try {
+        return await readResponseWithLimit(
+          res,
+          maxRegistryTarballBytes,
+          {
+            registry: entry.source.registry,
+            name: entry.name,
+            version: entry.version,
+          },
+          controller.signal,
+        );
+      } catch (cause) {
+        if (
+          cause instanceof ClosureMaterializationError ||
+          controller.signal.aborted
+        )
+          throw cause;
+        throw new RegistryTransportError(
+          `registry request to ${served.answered} stopped sending its body: ${failureCodes(cause)}`,
+        );
+      }
     } catch (err) {
       if (err instanceof ClosureMaterializationError) throw err;
       if (controller.signal.aborted) {
