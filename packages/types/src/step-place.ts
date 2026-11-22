@@ -29,6 +29,21 @@ export const MAX_STEP_PLACE_SEGMENT_BYTES = 255;
 export const MAX_MAP_ITEM_INDEX = 2 ** 32 - 2;
 
 /**
+ * The size in bytes of the URL-encoded form of a step place's key, which
+ * names the key's state directory on disk. A key that holds a lone surrogate
+ * has no URL-encoded form, so no directory can hold its state, and its size
+ * is `Infinity`.
+ */
+export function stepPlaceKeySegmentBytes(key: string): number {
+  try {
+    return encodeURIComponent(key).length;
+  } catch (cause) {
+    if (cause instanceof URIError) return Infinity;
+    throw cause;
+  }
+}
+
+/**
  * A step place's key and the size of its URL-encoded form, without the
  * length check `stepPlaceKey` applies. A deploy-time check uses it to report
  * every key that is too long, and `stepPlaceKey` uses it at run time, so both
@@ -46,7 +61,7 @@ export function measureStepPlaceKey(place: StepPlace): {
   const path = place.stepPath.join(".");
   const key =
     place.mapIndex === undefined ? path : `${path}[${String(place.mapIndex)}]`;
-  return { key, segmentBytes: encodeURIComponent(key).length };
+  return { key, segmentBytes: stepPlaceKeySegmentBytes(key) };
 }
 
 /**

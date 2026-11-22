@@ -5,6 +5,10 @@ import {
   ConversationTurn,
   TokenUsage,
 } from "./runtime-core";
+import {
+  MAX_STEP_PLACE_SEGMENT_BYTES,
+  stepPlaceKeySegmentBytes,
+} from "./step-place";
 
 // An agent step's state as exported from a workflow run, and as a later
 // deployment imports it. It is plain client-owned data: nothing links the
@@ -26,22 +30,17 @@ export const StepStateSnapshot = type({
 });
 export type StepStateSnapshot = typeof StepStateSnapshot.infer;
 
-// Deploy-time step state: a snapshot per agent step, keyed by the id of the
-// step it seeds. Imported state is committed to the run's history as JSON,
-// which has no encoding for a non-finite number: `JSON.parse` reads an
-// out-of-range literal such as `1e999` as `Infinity`, and serializing it
-// writes `null`. Such a number is rejected here rather than silently
-// changing in the seed. Serializing the seed also recurses once per level
-// of nesting, so client JSON nested deep enough (a tool call's arguments)
-// would overflow the call stack; no real conversation nests near the cap.
+// Deploy-time step state: a snapshot per agent step, keyed by the key of the
+// place of the step it seeds (`stepPlaceKey`): a top-level step's id, or
+// `<section>.<step>` for an agent step in an onTrigger section's body.
+// Imported state is committed to the run's history as JSON, which has no
+// encoding for a non-finite number: `JSON.parse` reads an out-of-range
+// literal such as `1e999` as `Infinity`, and serializing it writes `null`.
+// Such a number is rejected here rather than silently changing in the seed.
+// Serializing the seed also recurses once per level of nesting, so client
+// JSON nested deep enough (a tool call's arguments) would overflow the call
+// stack; no real conversation nests near the cap.
 const MAX_STEP_STATE_DEPTH = 64;
-
-// A step's state is stored under a directory named for its id, and common
-// filesystems cap a directory name at 255 bytes, so no longer key names a
-// step whose state could be stored. It is checked before the snapshots are:
-// every issue beneath a key repeats it in its path, so an unbounded key makes
-// validating them grow with the key times the issues.
-const MAX_STEP_STATE_KEY_LENGTH = 255;
 
 // Mailbox UIDs are 32-bit, and nothing renumbers a mailbox that runs out of
 // them. An import numbers the new mailbox from the largest `mailboxUidNext`
@@ -104,11 +103,21 @@ export function findUnstorableStepState(
   value: unknown,
 ): { expected: string; actual: string } | null {
   if (typeof value === "object" && value !== null) {
-    for (const stepId of Object.keys(value)) {
-      if (stepId.length > MAX_STEP_STATE_KEY_LENGTH) {
+    // A step's state is stored under a directory named for the URL-encoded
+    // key of its place, so a key whose encoded form is longer than
+    // `MAX_STEP_PLACE_SEGMENT_BYTES`, or that has no encoded form, names no
+    // step whose state could be stored. It is checked before the snapshots
+    // are: every issue beneath a key repeats it in its path, so an unbounded
+    // key makes validating them grow with the key times the issues.
+    for (const key of Object.keys(value)) {
+      const bytes = stepPlaceKeySegmentBytes(key);
+      if (bytes > MAX_STEP_PLACE_SEGMENT_BYTES) {
         return {
-          expected: `keyed by step ids of at most ${String(MAX_STEP_STATE_KEY_LENGTH)} characters`,
-          actual: "a longer key",
+          expected: `keyed by step place keys whose URL-encoded form is at most ${String(MAX_STEP_PLACE_SEGMENT_BYTES)} bytes`,
+          actual:
+            bytes === Infinity
+              ? "a key with no URL-encoded form"
+              : "a longer key",
         };
       }
     }
