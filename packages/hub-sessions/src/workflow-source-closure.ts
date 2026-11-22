@@ -15,12 +15,19 @@
 // transitive dep whose `name@version` equals a member's) is detected and
 // fails loud rather than silently picking an origin.
 
+import { type } from "arktype";
 import {
   type PackumentFetcher,
   type RegistryConfig,
   HttpRegistrySource,
   createClosureResolver,
 } from "@intx/tool-packaging/resolve";
+import {
+  DependencyField,
+  WorkflowPackageJSON,
+  declaredDependencyMap,
+  findInvalidWorkflowEntryPathReason,
+} from "@intx/types/package-json";
 import type {
   ToolPackageManifest,
   ToolPackageManifestEntry,
@@ -61,7 +68,8 @@ interface WorkspaceMember {
   readonly version: string;
   /** Repo-relative POSIX path; "." for a single-package repo root. */
   readonly packageDir: string;
-  readonly dependencies: Record<string, string>;
+  /** The package.json as parsed. */
+  readonly manifest: Record<string, unknown>;
 }
 
 /**
@@ -84,6 +92,7 @@ export async function resolveSourceWorkflowClosure(
 
   const { members, rootName, catalog } = await enumerateMembers(reads);
   const selected = selectMember(members, packageName);
+  requireWorkflowManifest(selected);
 
   // BFS over the reachable workspace members. A dependency classifies by NAME,
   // never by parsing its range: a name that is a member recurses (a
@@ -134,7 +143,9 @@ export async function resolveSourceWorkflowClosure(
         },
       },
     });
-    for (const [depName, depSpec] of Object.entries(member.dependencies)) {
+    for (const [depName, depSpec] of Object.entries(
+      memberDependencies(member),
+    )) {
       if (members.has(depName)) {
         queue.push(depName);
         continue;
@@ -257,18 +268,57 @@ function requireMember(
   packageDir: string,
 ): WorkspaceMember {
   if (parsed.name === undefined || parsed.version === undefined) {
-    const blobPath =
-      packageDir === "." ? "package.json" : `${packageDir}/package.json`;
     throw new Error(
-      `resolveSourceWorkflowClosure: ${blobPath} must declare string "name" and "version"`,
+      `resolveSourceWorkflowClosure: ${packageJSONPath(packageDir)} must declare string "name" and "version"`,
     );
   }
   return {
     name: parsed.name,
     version: parsed.version,
     packageDir,
-    dependencies: parsed.dependencies,
+    manifest: parsed.manifest,
   };
+}
+
+const MemberDependencies = type({
+  "dependencies?": DependencyField,
+  "optionalDependencies?": DependencyField,
+});
+
+// The sidecar's store layout reads both fields of every member the closure
+// carries and refuses one it cannot read as a map, so the deploy refuses it
+// here rather than resolve a closure that fails every probe.
+function memberDependencies(member: WorkspaceMember): Record<string, string> {
+  const checked = MemberDependencies(member.manifest);
+  if (checked instanceof type.errors) {
+    throw new Error(
+      `resolveSourceWorkflowClosure: workspace member ${packageJSONPath(member.packageDir)} failed validation: ${checked.summary}`,
+    );
+  }
+  return declaredDependencyMap(checked.dependencies) ?? {};
+}
+
+// The definition loader refuses a workflow package whose manifest
+// `WorkflowPackageJSON` refuses, so the deploy refuses it here rather than
+// resolve a closure that fails every probe and boot. Other members are checked
+// only for the dependency fields the store layout reads.
+function requireWorkflowManifest(member: WorkspaceMember): void {
+  const checked = WorkflowPackageJSON(member.manifest);
+  if (checked instanceof type.errors) {
+    throw new Error(
+      `resolveSourceWorkflowClosure: workflow package ${packageJSONPath(member.packageDir)} failed validation: ${checked.summary}`,
+    );
+  }
+  const invalidEntryReason = findInvalidWorkflowEntryPathReason(checked);
+  if (invalidEntryReason !== null) {
+    throw new Error(
+      `resolveSourceWorkflowClosure: workflow package ${packageJSONPath(member.packageDir)} failed validation: ${invalidEntryReason}`,
+    );
+  }
+}
+
+function packageJSONPath(packageDir: string): string {
+  return packageDir === "." ? "package.json" : `${packageDir}/package.json`;
 }
 
 /**
@@ -349,18 +399,17 @@ interface ParsedPackageJSON {
   readonly name: string | undefined;
   /** Absent when the package.json declares no string `version`. */
   readonly version: string | undefined;
-  readonly dependencies: Record<string, string>;
   readonly workspaces: readonly string[] | undefined;
   /** The `catalog` object (`Record<name, range>`), when present. */
   readonly catalog: Record<string, string> | undefined;
+  readonly manifest: Record<string, unknown>;
 }
 
 async function readPackageJSON(
   reads: SourceTreeReads,
   packageDir: string,
 ): Promise<ParsedPackageJSON> {
-  const blobPath =
-    packageDir === "." ? "package.json" : `${packageDir}/package.json`;
+  const blobPath = packageJSONPath(packageDir);
   let bytes: Uint8Array;
   try {
     bytes = await reads.readBlob(blobPath);
@@ -389,13 +438,6 @@ async function readPackageJSON(
   const versionRaw = raw["version"];
   const name = typeof nameRaw === "string" ? nameRaw : undefined;
   const version = typeof versionRaw === "string" ? versionRaw : undefined;
-  const depsRaw = raw["dependencies"];
-  const dependencies: Record<string, string> = {};
-  if (isRecord(depsRaw)) {
-    for (const [k, v] of Object.entries(depsRaw)) {
-      if (typeof v === "string") dependencies[k] = v;
-    }
-  }
   const workspacesRaw = raw["workspaces"];
   let workspaces: readonly string[] | undefined;
   if (workspacesRaw === undefined) {
@@ -418,7 +460,7 @@ async function readPackageJSON(
       if (typeof v === "string") catalog[k] = v;
     }
   }
-  return { name, version, dependencies, workspaces, catalog };
+  return { name, version, workspaces, catalog, manifest: raw };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

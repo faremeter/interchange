@@ -14,6 +14,7 @@ export {
   type ClosureEntry,
   type ClosurePackage,
   type WorkflowClosure,
+  type WorkflowRootManifest,
 } from "./workflow-closure";
 export {
   createWorkflowRunRepoStore,

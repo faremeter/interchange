@@ -145,6 +145,32 @@ describe("resolveSourceWorkflowClosure", () => {
     });
   });
 
+  test("refuses a single-package workflow whose dependencies the definition loader refuses", async () => {
+    const reads = treeReads({
+      packages: {
+        ".": {
+          json: { name: "@wf/app", version: "1.0.0", dependencies: ["dep"] },
+          treeOid: "root-tree-oid",
+        },
+      },
+    });
+
+    await expect(
+      resolveSourceWorkflowClosure({
+        source: {
+          kind: "asset",
+          assetId: "asset_wf",
+          package: { format: "source", commitSha: "commit-abc" },
+        },
+        reads,
+        registryName: "npmjs",
+        registryConfig: { url: "https://registry.test" },
+      }),
+    ).rejects.toThrow(
+      /workflow package package\.json failed validation: dependencies/,
+    );
+  });
+
   test("fails loud on a catalog: specifier with no matching root catalog entry", async () => {
     const reads = treeReads({
       packages: {
@@ -481,6 +507,91 @@ describe("resolveSourceWorkflowClosure monorepo", () => {
     );
   });
 
+  test("refuses a workflow member whose dependencies the definition loader refuses", async () => {
+    const reads = monorepoReads({
+      ".": {
+        json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+      },
+      "packages/app": {
+        json: { name: "@wf/app", version: "1.0.0", dependencies: "@wf/lib" },
+      },
+    });
+
+    await expect(resolveMonorepo(reads, "@wf/app")).rejects.toThrow(
+      /workflow package packages\/app\/package\.json failed validation: dependencies/,
+    );
+  });
+
+  test("resolves a workflow member whose dependency fields are null", async () => {
+    const reads = monorepoReads({
+      ".": {
+        json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+      },
+      "packages/app": {
+        json: {
+          name: "@wf/app",
+          version: "1.0.0",
+          dependencies: null,
+          optionalDependencies: null,
+        },
+      },
+    });
+
+    const manifest = await resolveMonorepo(reads, "@wf/app");
+
+    expect(manifest.entries.map((e) => e.name)).toEqual(["@wf/app"]);
+  });
+
+  test("reads a workspace dependency's manifest leniently", async () => {
+    const reads = monorepoReads({
+      ".": {
+        json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+      },
+      "packages/app": {
+        json: {
+          name: "@wf/app",
+          version: "1.0.0",
+          dependencies: { "@wf/lib": "workspace:*" },
+        },
+      },
+      "packages/lib": {
+        json: { name: "@wf/lib", version: "2.0.0", dependencies: [] },
+      },
+    });
+
+    const manifest = await resolveMonorepo(reads, "@wf/app");
+
+    const names = new Set(manifest.entries.map((e) => e.name));
+    expect(names).toEqual(new Set(["@wf/app", "@wf/lib"]));
+  });
+
+  test("refuses a workspace dependency whose dependency fields the store layout refuses", async () => {
+    for (const lib of [
+      { dependencies: ["dep"] },
+      { optionalDependencies: { dep: 1 } },
+    ]) {
+      const reads = monorepoReads({
+        ".": {
+          json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+        },
+        "packages/app": {
+          json: {
+            name: "@wf/app",
+            version: "1.0.0",
+            dependencies: { "@wf/lib": "workspace:*" },
+          },
+        },
+        "packages/lib": { json: { name: "@wf/lib", version: "2.0.0", ...lib } },
+        "packages/unused": {
+          json: { name: "@wf/unused", version: "1.0.0", dependencies: ["x"] },
+        },
+      });
+      await expect(resolveMonorepo(reads, "@wf/app")).rejects.toThrow(
+        /workspace member packages\/lib\/package\.json failed validation/,
+      );
+    }
+  });
+
   test("skips a non-package directory a workspaces glob matches", async () => {
     // `packages/docs` matches `packages/*` but has no package.json; bun/yarn
     // skip it. Enumeration must not fault on it while still resolving the real
@@ -589,6 +700,25 @@ describe("resolveSourceWorkflowClosure monorepo", () => {
 
     await expect(resolveMonorepo(reads, "@wf/app")).rejects.toThrow(
       /@ext\/x uses "workspace:\*" but is not a workspace member/,
+    );
+  });
+
+  test("fails loud when a monorepo workflow member declares an escaping interchange entry path", async () => {
+    const reads = monorepoReads({
+      ".": {
+        json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+      },
+      "packages/app": {
+        json: {
+          name: "@wf/app",
+          version: "1.0.0",
+          interchange: { workflow: "../escape.js" },
+        },
+      },
+    });
+
+    await expect(resolveMonorepo(reads, "@wf/app")).rejects.toThrow(
+      /"interchange\.workflow" entry "\.\.\/escape\.js" must be a package-relative path/,
     );
   });
 });

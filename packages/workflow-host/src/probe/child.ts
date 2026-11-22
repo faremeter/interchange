@@ -9,6 +9,7 @@ import {
 import { encodeEnvelope, type FrameEnvelope } from "../ipc/envelope";
 import { signHmac } from "../ipc/crypto";
 import {
+  DIRECTOR_SOURCE,
   loadWorkflowDefinitionFromClosure,
   loadWorkflowDirectorRegistryFromClosure,
   loadWorkflowPluginToolDefinitionsFromClosure,
@@ -112,7 +113,10 @@ async function computeProbePayload(
   // the live-authored approval gate (`createApprovalSetGate`).
   const [unresolved] = walk.unresolvedDirectors;
   if (unresolved !== undefined) {
-    return { ok: false, error: `unresolvable director: ${unresolved}` };
+    return {
+      ok: false,
+      error: `unresolvable director: ${unresolved}; ${DIRECTOR_SOURCE}`,
+    };
   }
   return {
     ok: true,

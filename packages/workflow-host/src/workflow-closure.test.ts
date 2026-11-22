@@ -6,7 +6,11 @@ import {
   definePlugin,
   UnknownDirectorIdError,
 } from "@intx/agent";
-import type { PackageJSON } from "@intx/types/package-json";
+import { type } from "arktype";
+import {
+  PackageJSON,
+  type WorkflowPackageJSON,
+} from "@intx/types/package-json";
 import { defineWorkflow, step } from "@intx/workflow/definition";
 
 import {
@@ -27,7 +31,7 @@ import {
 // objects keyed by the canonical entry path that names them. Nothing here
 // touches a filesystem, so these tests show the loader needs none.
 type MemoryPackage = {
-  readonly manifest: PackageJSON;
+  readonly manifest: WorkflowPackageJSON;
   readonly modules?: Readonly<Record<string, object>>;
 };
 
@@ -72,6 +76,13 @@ function memoryClosure(
       return Promise.resolve(memoryPackage(dep));
     },
   };
+}
+
+// A manifest the lenient schema accepts, as a host closure may hand it over.
+function lenientManifest(raw: Record<string, unknown>): PackageJSON {
+  const manifest = PackageJSON(raw);
+  if (manifest instanceof type.errors) throw new Error(manifest.summary);
+  return manifest;
 }
 
 function agentStep(id: string, extra: Record<string, unknown> = {}) {
@@ -169,12 +180,43 @@ describe("loader on an in-memory closure", () => {
     },
   );
 
+  test("refuses a malformed root manifest before it reads the workflow entry", async () => {
+    const asked: string[] = [];
+    const held = memoryClosure({
+      manifest: lenientManifest({
+        name: "memory-wf",
+        version: "1.0.0",
+        optionalDependencies: ["dep"],
+        interchange: { workflow: "./workflow.js" },
+      }),
+      modules: { "workflow.js": { default: SLEEP_WORKFLOW } },
+    });
+    const closure: WorkflowClosure = {
+      ...held,
+      root: {
+        ...held.root,
+        resolveEntry: (entryRel, fieldLabel) => {
+          asked.push(entryRel);
+          return held.root.resolveEntry(entryRel, fieldLabel);
+        },
+      },
+    };
+
+    await expect(
+      loadWorkflowDefinitionFromClosure({ closure }),
+    ).rejects.toThrow(
+      /failed validation: optionalDependencies must be an object/,
+    );
+    expect(asked).toEqual([]);
+  });
+
   test("composes directors from the workflow package and a dependency", async () => {
     const closure = memoryClosure(
       {
         manifest: {
           name: "memory-wf",
           version: "1.0.0",
+          dependencies: { "dep-pkg": "1.0.0" },
           interchange: { directors: "./directors.js" },
         },
         modules: {
@@ -221,7 +263,13 @@ describe("loader on an in-memory closure", () => {
 
   test("leaves a director unregistered when its package names itself differently or is unreadable", async () => {
     const closure = memoryClosure(
-      { manifest: { name: "memory-wf", version: "1.0.0" } },
+      {
+        manifest: {
+          name: "memory-wf",
+          version: "1.0.0",
+          dependencies: { impostor: "1.0.0", locked: "1.0.0" },
+        },
+      },
       {
         impostor: {
           manifest: {
@@ -268,6 +316,7 @@ describe("loader on an in-memory closure", () => {
         manifest: {
           name: "memory-wf",
           version: "1.0.0",
+          optionalDependencies: { "@memory/lsp": "1.0.0" },
           interchange: { workflow: "./workflow.js" },
         },
       },
@@ -318,7 +367,13 @@ describe("loader on an in-memory closure", () => {
 
   test("names an unreadable plugin package", async () => {
     const closure = memoryClosure(
-      { manifest: { name: "memory-wf", version: "1.0.0" } },
+      {
+        manifest: {
+          name: "memory-wf",
+          version: "1.0.0",
+          dependencies: { "@memory/locked": "1.0.0" },
+        },
+      },
       { "@memory/locked": "unreadable" },
     );
 
@@ -330,6 +385,151 @@ describe("loader on an in-memory closure", () => {
     ).rejects.toThrow(
       'plugin package "@memory/locked" could not be read from the workflow closure',
     );
+  });
+
+  test("reaches only the dependencies the workflow package declares", async () => {
+    const undeclared = {
+      manifest: {
+        name: "held-pkg",
+        version: "1.0.0",
+        interchange: { directors: "directors.js", tools: "tools.js" },
+      },
+      modules: {
+        "directors.js": { d: directorFactory("held-pkg/d") },
+        "tools.js": {},
+      },
+    };
+    const closure = memoryClosure(
+      { manifest: { name: "memory-wf", version: "1.0.0" } },
+      { "held-pkg": undeclared },
+    );
+    const definition = defineWorkflow({
+      id: "memory-undeclared",
+      steps: {
+        a: agentStep("agent-a", { director: { id: "held-pkg/d", config: {} } }),
+      },
+    });
+
+    const registry = await loadWorkflowDirectorRegistryFromClosure({
+      closure,
+      definition,
+    });
+
+    expect(() => registry.resolve({ id: "held-pkg/d", config: {} })).toThrow(
+      UnknownDirectorIdError,
+    );
+    await expect(
+      loadWorkflowPluginFactoriesFromClosure({
+        closure,
+        plugins: ["held-pkg"],
+      }),
+    ).rejects.toThrow(
+      'plugin package "held-pkg" is not a direct dependency of the workflow package',
+    );
+    expect(closure.looked).toEqual([]);
+  });
+
+  test("reads null dependency fields as declaring no packages", async () => {
+    const closure = memoryClosure(
+      {
+        manifest: lenientManifest({
+          name: "memory-wf",
+          version: "1.0.0",
+          dependencies: null,
+          optionalDependencies: null,
+          interchange: { workflow: "./workflow.js" },
+        }),
+        modules: { "workflow.js": { default: SLEEP_WORKFLOW } },
+      },
+      {
+        "held-pkg": {
+          manifest: {
+            name: "held-pkg",
+            version: "1.0.0",
+            interchange: { directors: "directors.js" },
+          },
+          modules: { "directors.js": { d: directorFactory("held-pkg/d") } },
+        },
+      },
+    );
+    const definition = defineWorkflow({
+      id: "memory-null-deps",
+      steps: {
+        a: agentStep("agent-a", { director: { id: "held-pkg/d", config: {} } }),
+      },
+    });
+
+    expect((await loadWorkflowDefinitionFromClosure({ closure })).id).toBe(
+      "memory-workflow",
+    );
+    const registry = await loadWorkflowDirectorRegistryFromClosure({
+      closure,
+      definition,
+    });
+    expect(() => registry.resolve({ id: "held-pkg/d", config: {} })).toThrow(
+      UnknownDirectorIdError,
+    );
+    await expect(
+      loadWorkflowPluginFactoriesFromClosure({
+        closure,
+        plugins: ["held-pkg"],
+      }),
+    ).rejects.toThrow(
+      'plugin package "held-pkg" is not a direct dependency of the workflow package',
+    );
+    expect(closure.looked).toEqual([]);
+  });
+
+  test.each(["length", ["length"]])(
+    "refuses dependencies of %p before reaching any dependency",
+    async (dependencies) => {
+      const closure = memoryClosure({
+        manifest: lenientManifest({
+          name: "memory-wf",
+          version: "1.0.0",
+          dependencies,
+        }),
+      });
+      const definition = defineWorkflow({
+        id: "memory-malformed-deps",
+        steps: {
+          a: agentStep("agent-a", {
+            director: { id: "length/d", config: {} },
+          }),
+        },
+      });
+
+      await expect(
+        loadWorkflowPluginFactoriesFromClosure({
+          closure,
+          plugins: ["length"],
+        }),
+      ).rejects.toThrow(/failed validation: dependencies must be an object/);
+      await expect(
+        loadWorkflowDirectorRegistryFromClosure({ closure, definition }),
+      ).rejects.toThrow(/failed validation: dependencies must be an object/);
+      expect(closure.looked).toEqual([]);
+    },
+  );
+
+  test("names a declared plugin the closure holds no package for", async () => {
+    const closure = memoryClosure({
+      manifest: {
+        name: "memory-wf",
+        version: "1.0.0",
+        dependencies: { "@memory/absent": "1.0.0" },
+      },
+    });
+
+    await expect(
+      loadWorkflowPluginFactoriesFromClosure({
+        closure,
+        plugins: ["@memory/absent"],
+      }),
+    ).rejects.toThrow(
+      'plugin package "@memory/absent" is a dependency of the workflow package, but the workflow closure at memory:memory-wf holds no package under that name',
+    );
+    expect(closure.looked).toEqual(["@memory/absent"]);
   });
 
   test("resolves loop fns and action handlers by export name", async () => {

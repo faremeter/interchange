@@ -18,6 +18,7 @@ import {
 
 import { loadVerifiedWorkflowDefinitionFromClosure } from "./child/verified-definition-loader";
 import {
+  eagerlyResolveDirectors,
   loadWorkflowActionHandlersFromClosure,
   loadWorkflowDefinitionFromClosure,
   loadWorkflowDirectorRegistryFromClosure,
@@ -126,10 +127,12 @@ interface ClosureFixtureSpec {
   readonly actionsEntry?: string;
   /** Source of the actions module, written to `actionsEntry`'s path. */
   readonly actionsSource?: string;
-  /** A plugin package laid out as a direct dependency of the workflow. */
+  /** A plugin package declared and laid out as a direct dependency. */
   readonly plugin?: { readonly name: string; readonly toolsSource: string };
   /** Dependency packages declared on and laid out under this package. */
   readonly dependencies?: readonly DependencyFixtureSpec[];
+  /** Dependency names declared with nothing laid out for them. */
+  readonly declares?: readonly string[];
 }
 
 // The `dependencies` map written to the declaring package's package.json:
@@ -215,6 +218,18 @@ async function linkDep(
   await fs.symlink(depDir, linkPath, "dir");
 }
 
+// A dependency slot linked in from outside the workflow package, as the
+// materializer lays one out: the path returned is where its content goes.
+async function storeSlot(packageDir: string, name: string): Promise<string> {
+  const store = await fs.mkdtemp(path.join(os.tmpdir(), "wf-slot-"));
+  createdDirs.push(store);
+  const target = path.join(store, "package");
+  const link = path.join(packageDir, "node_modules", name);
+  await fs.mkdir(path.dirname(link), { recursive: true });
+  await fs.symlink(target, link);
+  return target;
+}
+
 async function createClosureFixture(spec: ClosureFixtureSpec): Promise<string> {
   const packageDir = await fs.mkdtemp(path.join(os.tmpdir(), "wf-closure-"));
   createdDirs.push(packageDir);
@@ -253,8 +268,13 @@ async function createClosureFixture(spec: ClosureFixtureSpec): Promise<string> {
   if (Object.keys(interchange).length > 0) {
     pkgJson.interchange = interchange;
   }
-  if (spec.dependencies !== undefined && spec.dependencies.length > 0) {
-    pkgJson.dependencies = depMap(spec.dependencies);
+  const dependencies: Record<string, string> = {
+    ...depMap(spec.dependencies ?? []),
+    ...Object.fromEntries((spec.declares ?? []).map((name) => [name, "*"])),
+    ...(spec.plugin === undefined ? {} : { [spec.plugin.name]: "*" }),
+  };
+  if (Object.keys(dependencies).length > 0) {
+    pkgJson.dependencies = dependencies;
   }
   await fs.writeFile(
     path.join(packageDir, "package.json"),
@@ -290,8 +310,15 @@ async function createClosureFixture(spec: ClosureFixtureSpec): Promise<string> {
     await fs.writeFile(abs, spec.actionsSource);
   }
   if (spec.plugin !== undefined) {
-    const pluginDir = path.join(packageDir, "node_modules", spec.plugin.name);
-    await fs.mkdir(pluginDir, { recursive: true });
+    const pluginDir = await storeSlot(packageDir, spec.plugin.name);
+    // Its tools module resolves `@intx/agent` from its own real path.
+    const pluginScopeDir = path.join(pluginDir, "node_modules", "@intx");
+    await fs.mkdir(pluginScopeDir, { recursive: true });
+    await fs.symlink(
+      AGENT_PACKAGE_DIR,
+      path.join(pluginScopeDir, "agent"),
+      "dir",
+    );
     await fs.writeFile(
       path.join(pluginDir, "package.json"),
       JSON.stringify({
@@ -510,6 +537,38 @@ export const director = defineDirector({
 }).factory;
 `;
 }
+
+describe("eagerlyResolveDirectors", () => {
+  test("passes when the closure provides every director a step names", async () => {
+    const packageDir = await createClosureFixture({
+      workflowEntry: "./workflow.js",
+      entrySource: DEFAULT_EXPORT_ENTRY,
+      directorsEntry: "./directors.js",
+      directorsSource: CUSTOM_DIRECTOR_ENTRY,
+    });
+    const definition = definitionNamingDirectors(
+      "@fixture/workflow-package/custom-director",
+    );
+    const registry = await loadDirectorsAt({ packageDir, definition });
+
+    expect(() => {
+      eagerlyResolveDirectors(definition, registry);
+    }).not.toThrow();
+  });
+
+  test("names a director the closure does not provide", async () => {
+    const packageDir = await createClosureFixture({
+      workflowEntry: "./workflow.js",
+      entrySource: DEFAULT_EXPORT_ENTRY,
+    });
+    const definition = definitionNamingDirectors("@fixture/ghost-pkg/coding");
+    const registry = await loadDirectorsAt({ packageDir, definition });
+
+    expect(() => {
+      eagerlyResolveDirectors(definition, registry);
+    }).toThrow('the workflow names director "@fixture/ghost-pkg/coding"');
+  });
+});
 
 describe("loadWorkflowDirectorRegistryFromClosure", () => {
   test("composes the built-in default when the definition names no director", async () => {
@@ -751,8 +810,9 @@ export const b = make("@fixture/director-pkg/b");
     const packageDir = await createClosureFixture({
       workflowEntry: "./workflow.js",
       entrySource: DEFAULT_EXPORT_ENTRY,
+      declares: ["ghost-pkg"],
     });
-    await fs.writeFile(path.join(packageDir, "node_modules", "ghost-pkg"), "");
+    await fs.writeFile(await storeSlot(packageDir, "ghost-pkg"), "");
 
     const registry = await loadDirectorsAt({
       packageDir,
@@ -835,9 +895,10 @@ export const b = make("@fixture/director-pkg/b");
     const packageDir = await createClosureFixture({
       workflowEntry: "./workflow.js",
       entrySource: DEFAULT_EXPORT_ENTRY,
+      declares: ["ghost-pkg"],
     });
     await fs.mkdir(
-      path.join(packageDir, "node_modules", "ghost-pkg", "package.json"),
+      path.join(await storeSlot(packageDir, "ghost-pkg"), "package.json"),
       { recursive: true },
     );
 
@@ -855,8 +916,9 @@ export const b = make("@fixture/director-pkg/b");
     const packageDir = await createClosureFixture({
       workflowEntry: "./workflow.js",
       entrySource: DEFAULT_EXPORT_ENTRY,
+      declares: ["broken-pkg"],
     });
-    const slotDir = path.join(packageDir, "node_modules", "broken-pkg");
+    const slotDir = await storeSlot(packageDir, "broken-pkg");
     await fs.mkdir(slotDir, { recursive: true });
     await fs.writeFile(path.join(slotDir, "package.json"), "{ not json");
 
@@ -901,27 +963,28 @@ export const b = make("@fixture/director-pkg/b");
     ).toThrow(UnknownDirectorIdError);
   });
 
-  test("a self-referential symlink dependency slot stays unresolved instead of throwing ELOOP", async () => {
+  test("a self-referential symlink dependency slot is refused as a bundled link instead of throwing ELOOP", async () => {
     const packageDir = await createClosureFixture({
       workflowEntry: "./workflow.js",
       entrySource: DEFAULT_EXPORT_ENTRY,
+      declares: ["ghost-pkg"],
     });
-    // A slot symlinked to itself: realpath of `node_modules/<name>/package.json`
-    // recurses forever and fails with ELOOP.
+    // A slot symlinked to itself, which no materializer writes: its realpath
+    // would recurse forever and fail with ELOOP.
     await fs.symlink(
       "ghost-pkg",
       path.join(packageDir, "node_modules", "ghost-pkg"),
       "dir",
     );
 
-    const registry = await loadDirectorsAt({
-      packageDir,
-      definition: definitionNamingDirectors("ghost-pkg/coding"),
-    });
-
-    expect(() =>
-      registry.resolve({ id: "ghost-pkg/coding", config: {} }),
-    ).toThrow(UnknownDirectorIdError);
+    await expect(
+      loadDirectorsAt({
+        packageDir,
+        definition: definitionNamingDirectors("ghost-pkg/coding"),
+      }),
+    ).rejects.toThrow(
+      "so it is a copy the package bundled rather than a pinned package",
+    );
   });
 
   test("a package prefix over npm's 214-character limit stays unresolved instead of throwing ENAMETOOLONG", async () => {
@@ -1145,8 +1208,9 @@ export const b = make("@fixture/director-pkg/b");
     const packageDir = await createClosureFixture({
       workflowEntry: "./workflow.js",
       entrySource: DEFAULT_EXPORT_ENTRY,
+      declares: ["@fixture/spoof"],
     });
-    const spoofDir = path.join(packageDir, "node_modules", "@fixture", "spoof");
+    const spoofDir = await storeSlot(packageDir, "@fixture/spoof");
     await fs.mkdir(spoofDir, { recursive: true });
     await fs.writeFile(
       path.join(spoofDir, "package.json"),
@@ -1416,6 +1480,22 @@ describe("plugin package resolution", () => {
     const tools = await pluginToolsAt(packageDir, ["hello~world"]);
 
     expect([...tools.keys()]).toEqual(["hello~world"]);
+  });
+
+  test("refuses a plugin the workflow package does not declare", async () => {
+    const packageDir = await createPluginClosure([{ name: "lsp" }]);
+    await fs.writeFile(
+      path.join(packageDir, "package.json"),
+      JSON.stringify({
+        name: "@fixture/workflow-package",
+        version: "1.0.0",
+        interchange: { workflow: "./workflow.js" },
+      }),
+    );
+
+    await expect(pluginToolsAt(packageDir)).rejects.toThrow(
+      `plugin package "${PLUGIN_NAME}" is not a direct dependency of the workflow package`,
+    );
   });
 
   test("names the plugin when its manifest cannot be read", async () => {
