@@ -67,7 +67,6 @@ import {
 import { createSSHSignature } from "@intx/crypto";
 import {
   createAgentRepoStore,
-  isSameStepStateInvocation,
   type Principal,
   type ReconstructedStepState,
   type RepoId,
@@ -122,6 +121,7 @@ import {
   createDurableConversationRegistry,
   createDurableConversationStore,
   isLocalStateCurrent,
+  isOwnStepState,
   readStepState,
   type DurableConversationRegistry,
   type DurableConversationStore,
@@ -596,10 +596,12 @@ function coldInvocation(args: ColdStepStateArgs): StepStateInvocation {
 
 /**
  * The committed state of a cold step invocation's key, or `null` when the
- * key holds none or holds state another invocation wrote.
+ * key holds none or holds state another invocation wrote. A read for the
+ * approval park `correlationId` also takes state with no stamp that is parked
+ * on that gate as the invocation's own (`isOwnStepState`).
  */
 async function readColdOwnState(
-  args: ColdStepStateArgs,
+  args: ColdStepStateArgs & { correlationId?: string },
 ): Promise<ReconstructedStepState | null> {
   // Each write of a step's state refuses a key too long to name its state
   // directory (`stepPlaceKey`), so no state can exist at such a key.
@@ -614,8 +616,8 @@ async function readColdOwnState(
     stepId: key,
   });
   if (
-    committed?.invocation === undefined ||
-    !isSameStepStateInvocation(committed.invocation, coldInvocation(args))
+    committed === null ||
+    !isOwnStepState(committed, coldInvocation(args), args.correlationId)
   ) {
     return null;
   }
@@ -631,11 +633,12 @@ async function readColdOwnState(
  * local store answers while it is current (`isLocalStateCurrent`), which on
  * the host that ran the attempt is whenever it holds anything. Otherwise --
  * on a replacement host -- the committed state stamped with the invocation
- * answers. Returns an empty list when neither holds state for that
- * invocation.
+ * answers. A read for the approval park `correlationId` takes committed state
+ * with no stamp that is parked on that gate too (see `readColdOwnState`).
+ * Returns an empty list when neither holds state for that invocation.
  */
 export async function readColdParkedPendingOperations(
-  args: ColdStepStateArgs,
+  args: ColdStepStateArgs & { correlationId?: string },
 ): Promise<PersistedPendingOperation[]> {
   const own = await readColdOwnState(args);
   const local = await readLocalColdState(args);
@@ -679,6 +682,9 @@ export async function persistColdRecoveredPark(
       `${label}: neither the committed step state nor a current local store holds its pending operation`,
     );
   }
+  // No `resumes`: the recovered park's correlation is the new gate, and
+  // nothing here records the gate the crashed turn resumed. So an unstamped
+  // park commits a guessed turn start.
   const store = await createDurableConversationStore({
     localStoreDir: stepStorageRoot(args),
     signer: args.signer,
@@ -1111,10 +1117,12 @@ export function createSidecarStepBuildEnv(
     // whichever run the step runs in. The warm single-step agent keeps one
     // store for its deployment's life. A cold step opens a store per
     // invocation over the per-attempt local store, and stamps the state with
-    // the invocation; its conversation's `settle` commits it once the turn
-    // settles, so the next invocation of the step's place, or a resume of the
-    // same invocation, continues the conversation that turn left. The workdir
-    // and tools stay local in both cases.
+    // the invocation. An approval resume names the gate it resumes, so it
+    // also continues a park on that gate in state with no stamp.
+    // Its conversation's `settle` commits it once the turn settles, so the
+    // next invocation of the step's place, or a resume of the same
+    // invocation, continues the conversation that turn left. The workdir and
+    // tools stay local in both cases.
     let storage: ContextStore & AuditStore;
     let coldStore: DurableConversationStore | undefined;
     if (deps.durableConversation !== undefined) {
@@ -1133,6 +1141,9 @@ export function createSidecarStepBuildEnv(
         lifetime: {
           kind: "invocation",
           invocation: { runId, stepId, attempt },
+          ...(req.resume?.kind === "approval"
+            ? { resumes: req.resume.correlationId }
+            : {}),
         },
         mailboxAddress: deps.mailboxAddress,
       });
