@@ -306,6 +306,7 @@ function makeDeps(
 ): Parameters<typeof createSidecarRunChild>[0] {
   return {
     substrate,
+    cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: REF,
     principal: PRINCIPAL,

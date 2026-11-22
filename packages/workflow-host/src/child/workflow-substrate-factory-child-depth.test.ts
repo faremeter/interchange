@@ -256,6 +256,7 @@ describe("createSidecarRunChild spawn-depth ceiling", () => {
 
     const runChild = createSidecarRunChild({
       substrate,
+      cleanupRunStorage: async () => undefined,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       workflowRunRef: REF,
       principal: PRINCIPAL,
@@ -343,6 +344,7 @@ describe("createSidecarRunChild root grants at depth", () => {
   ) {
     return createSidecarRunChild({
       substrate,
+      cleanupRunStorage: async () => undefined,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       workflowRunRef: REF,
       principal: PRINCIPAL,
@@ -476,6 +478,7 @@ describe("createSidecarRunChild per-rung cap", () => {
     // an allow whose resource is undeclared.
     const runChild = createSidecarRunChild({
       substrate,
+      cleanupRunStorage: async () => undefined,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       workflowRunRef: REF,
       principal: PRINCIPAL,

@@ -626,6 +626,7 @@ function buildBindings(
 ): RunWorkflowChildBindings {
   return {
     substrate: createStubRepoStore(baseDir),
+    cleanupRunStorage: async () => undefined,
     workflowRunRepoId: { kind: "workflow-run", id: "deployment-x" },
     workflowRunRef: REF,
     principal: { kind: "supervisor" } as Principal,
