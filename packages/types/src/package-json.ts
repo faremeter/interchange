@@ -79,6 +79,26 @@ export const PackageJSON = type({
 }).onUndeclaredKey("ignore");
 export type PackageJSON = typeof PackageJSON.infer;
 
+// arktype's `Record` admits an array, whose indices and `length` would then
+// read as declared package names.
+const DependencyMap = type("Record<string, string>").narrow(
+  (map, ctx) =>
+    !Array.isArray(map) || ctx.mustBe("an object of package names to ranges"),
+);
+
+/**
+ * A workflow package's own `package.json`: a `PackageJSON` whose
+ * `dependencies` and `optionalDependencies` are validated too, because the
+ * definition loader reaches only the packages they declare. Every other
+ * manifest stays a `PackageJSON`, so a third-party package whose dependency
+ * fields npm tolerates but this schema would not still resolves and loads.
+ */
+export const WorkflowPackageJSON = PackageJSON.and({
+  "dependencies?": DependencyMap,
+  "optionalDependencies?": DependencyMap,
+});
+export type WorkflowPackageJSON = typeof WorkflowPackageJSON.infer;
+
 /**
  * True when `entry`, a path relative to a package or repository root, stays
  * inside it: an absolute path or a `..` traversal returns false. The check

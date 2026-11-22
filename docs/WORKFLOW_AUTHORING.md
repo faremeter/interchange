@@ -79,16 +79,30 @@ id that does not resolve fails the deploy probe, not a later establish.
 A director id is `<package-name>/<local-name>`. A prefix matching the
 workflow package's own name loads the workflow package's own
 `interchange.directors` module; any other legal prefix loads the module of
-the package laid out under `node_modules/<package-name>`. A direct dep
-(workspace member or pinned registry dep -- both lay out under
-`node_modules/` identically) lands there, and a published tarball that
-bundles its own `node_modules` also places packages there. A director id
-whose slot cannot be resolved, or that carries no package prefix, is
-unresolvable. The id prefix is an npm package name, not a path: `.` / `..`
-segments and extra slashes beyond a scope cannot look up a package outside
-the workflow's own `node_modules`. A package's exported director ids must
-sit under its own name, so the approved `director:<id>` grant names the
-package whose code runs.
+the package laid out under `node_modules/<package-name>`, and only when the
+workflow package lists that package in its `dependencies` or
+`optionalDependencies`. A package that a published tarball's bundled
+`node_modules` brings along without such an entry does not load. On the
+sidecar, a declared package loads only from the link the materializer made
+to its pinned copy: a slot that is a copy the tarball bundled, a link that
+points back inside the workflow package, or a slot under a scope directory
+the tarball made a link fails the load with an error naming the package,
+so the probe and every boot fail rather than reading it as absent. A plugin
+follows the same rule, and the package found under its name must give that
+same name in its own `package.json`, since its tools are approved under it.
+A workflow deployed from a source tree carries only the external packages
+its workspace members list in `dependencies`, so a package it lists only in
+`optionalDependencies` is not fetched for it: it loads only when another
+package in the closure brings in a version that satisfies its range. A
+`catalog:` or `workspace:` specifier there is read as the semver wildcard
+`*`: any semver version in the closure satisfies it, and a version that is
+not semver, such as `dev`, loads only for a specifier that names it exactly.
+A director id whose package is not declared, whose slot cannot be resolved,
+or that carries no package prefix, is unresolvable. The id prefix is an npm
+package name, not a path: `.` / `..` segments and extra slashes beyond a
+scope cannot look up a package outside the workflow's own `node_modules`. A
+package's exported director ids must sit under its own name, so the approved
+`director:<id>` grant names the package whose code runs.
 
 Where it lives today: the same two loaders, plus
 `loadWorkflowDirectorRegistryFromClosure`,

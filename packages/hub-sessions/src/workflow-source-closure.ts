@@ -15,12 +15,14 @@
 // transitive dep whose `name@version` equals a member's) is detected and
 // fails loud rather than silently picking an origin.
 
+import { type } from "arktype";
 import {
   type PackumentFetcher,
   type RegistryConfig,
   HttpRegistrySource,
   createClosureResolver,
 } from "@intx/tool-packaging/resolve";
+import { WorkflowPackageJSON } from "@intx/types/package-json";
 import type {
   ToolPackageManifest,
   ToolPackageManifestEntry,
@@ -62,6 +64,8 @@ interface WorkspaceMember {
   /** Repo-relative POSIX path; "." for a single-package repo root. */
   readonly packageDir: string;
   readonly dependencies: Record<string, string>;
+  /** The package.json as parsed, for the checks only the workflow package gets. */
+  readonly manifest: Record<string, unknown>;
 }
 
 /**
@@ -84,6 +88,7 @@ export async function resolveSourceWorkflowClosure(
 
   const { members, rootName, catalog } = await enumerateMembers(reads);
   const selected = selectMember(members, packageName);
+  requireWorkflowManifest(selected);
 
   // BFS over the reachable workspace members. A dependency classifies by NAME,
   // never by parsing its range: a name that is a member recurses (a
@@ -257,10 +262,8 @@ function requireMember(
   packageDir: string,
 ): WorkspaceMember {
   if (parsed.name === undefined || parsed.version === undefined) {
-    const blobPath =
-      packageDir === "." ? "package.json" : `${packageDir}/package.json`;
     throw new Error(
-      `resolveSourceWorkflowClosure: ${blobPath} must declare string "name" and "version"`,
+      `resolveSourceWorkflowClosure: ${packageJSONPath(packageDir)} must declare string "name" and "version"`,
     );
   }
   return {
@@ -268,7 +271,25 @@ function requireMember(
     version: parsed.version,
     packageDir,
     dependencies: parsed.dependencies,
+    manifest: parsed.manifest,
   };
+}
+
+// The definition loader refuses a workflow package whose manifest
+// `WorkflowPackageJSON` refuses, so the deploy refuses it here rather than
+// resolve a closure that fails every probe and boot. Other members keep the
+// lenient reading.
+function requireWorkflowManifest(member: WorkspaceMember): void {
+  const checked = WorkflowPackageJSON(member.manifest);
+  if (checked instanceof type.errors) {
+    throw new Error(
+      `resolveSourceWorkflowClosure: workflow package ${packageJSONPath(member.packageDir)} failed validation: ${checked.summary}`,
+    );
+  }
+}
+
+function packageJSONPath(packageDir: string): string {
+  return packageDir === "." ? "package.json" : `${packageDir}/package.json`;
 }
 
 /**
@@ -353,14 +374,14 @@ interface ParsedPackageJSON {
   readonly workspaces: readonly string[] | undefined;
   /** The `catalog` object (`Record<name, range>`), when present. */
   readonly catalog: Record<string, string> | undefined;
+  readonly manifest: Record<string, unknown>;
 }
 
 async function readPackageJSON(
   reads: SourceTreeReads,
   packageDir: string,
 ): Promise<ParsedPackageJSON> {
-  const blobPath =
-    packageDir === "." ? "package.json" : `${packageDir}/package.json`;
+  const blobPath = packageJSONPath(packageDir);
   let bytes: Uint8Array;
   try {
     bytes = await reads.readBlob(blobPath);
@@ -418,7 +439,7 @@ async function readPackageJSON(
       if (typeof v === "string") catalog[k] = v;
     }
   }
-  return { name, version, dependencies, workspaces, catalog };
+  return { name, version, dependencies, workspaces, catalog, manifest: raw };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

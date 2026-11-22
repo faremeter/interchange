@@ -25,7 +25,10 @@
 import { type } from "arktype";
 import { getLogger } from "@intx/log";
 import { workflowDefinitionEnvelopeSchema } from "@intx/types/workflow-definition";
-import { PackageJSON, canonicalEntryPath } from "@intx/types/package-json";
+import {
+  WorkflowPackageJSON,
+  canonicalEntryPath,
+} from "@intx/types/package-json";
 import {
   authorizeUserPrincipal,
   type AuthorizeFn,
@@ -171,13 +174,14 @@ async function validateWorkflowCodebasePush(
     return rejectPush(repoId, ref, pkgOutcome.reason);
   }
 
-  // `PackageJSON` does not declare `workspaces`, so it is read off the raw
-  // parsed value. A monorepo is a distinct codebase shape: the workflow lives
-  // in one member, selected at resolve time by `packageName`, so this gate does
-  // NOT descend into members or require a root `interchange.workflow`. It
-  // validates ROOT well-formedness only -- `workspaces` is an array of glob
-  // strings -- and defers per-member validation to the resolver, which re-reads
-  // every member and fails loud there (one enumeration owner, not two).
+  // `WorkflowPackageJSON` does not declare `workspaces`, so it is read off
+  // the raw parsed value. A monorepo is a distinct codebase shape: the
+  // workflow lives in one member, selected at resolve time by `packageName`,
+  // so this gate does NOT descend into members or require a root
+  // `interchange.workflow`. It validates ROOT well-formedness only --
+  // `workspaces` is an array of glob strings -- and defers per-member
+  // validation to the resolver, which re-reads every member and fails loud
+  // there (one enumeration owner, not two).
   if (isJSONObject(pkgOutcome.value) && "workspaces" in pkgOutcome.value) {
     const workspaces = pkgOutcome.value["workspaces"];
     if (
@@ -206,7 +210,7 @@ async function validateWorkflowCodebasePush(
     );
   }
 
-  const pkg = PackageJSON(pkgOutcome.value);
+  const pkg = WorkflowPackageJSON(pkgOutcome.value);
   if (pkg instanceof type.errors) {
     return rejectPush(
       repoId,

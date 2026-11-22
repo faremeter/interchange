@@ -145,6 +145,32 @@ describe("resolveSourceWorkflowClosure", () => {
     });
   });
 
+  test("refuses a single-package workflow whose dependencies the definition loader refuses", async () => {
+    const reads = treeReads({
+      packages: {
+        ".": {
+          json: { name: "@wf/app", version: "1.0.0", dependencies: [] },
+          treeOid: "root-tree-oid",
+        },
+      },
+    });
+
+    await expect(
+      resolveSourceWorkflowClosure({
+        source: {
+          kind: "asset",
+          assetId: "asset_wf",
+          package: { format: "source", commitSha: "commit-abc" },
+        },
+        reads,
+        registryName: "npmjs",
+        registryConfig: { url: "https://registry.test" },
+      }),
+    ).rejects.toThrow(
+      /workflow package package\.json failed validation: dependencies/,
+    );
+  });
+
   test("fails loud on a catalog: specifier with no matching root catalog entry", async () => {
     const reads = treeReads({
       packages: {
@@ -479,6 +505,44 @@ describe("resolveSourceWorkflowClosure monorepo", () => {
     await expect(resolveMonorepo(reads, "@wf/app")).rejects.toThrow(
       /must declare string "name" and "version"/,
     );
+  });
+
+  test("refuses a workflow member whose dependencies the definition loader refuses", async () => {
+    const reads = monorepoReads({
+      ".": {
+        json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+      },
+      "packages/app": {
+        json: { name: "@wf/app", version: "1.0.0", dependencies: null },
+      },
+    });
+
+    await expect(resolveMonorepo(reads, "@wf/app")).rejects.toThrow(
+      /workflow package packages\/app\/package\.json failed validation: dependencies/,
+    );
+  });
+
+  test("reads a workspace dependency's manifest leniently", async () => {
+    const reads = monorepoReads({
+      ".": {
+        json: { name: "@wf/root", private: true, workspaces: ["packages/*"] },
+      },
+      "packages/app": {
+        json: {
+          name: "@wf/app",
+          version: "1.0.0",
+          dependencies: { "@wf/lib": "workspace:*" },
+        },
+      },
+      "packages/lib": {
+        json: { name: "@wf/lib", version: "2.0.0", dependencies: [] },
+      },
+    });
+
+    const manifest = await resolveMonorepo(reads, "@wf/app");
+
+    const names = new Set(manifest.entries.map((e) => e.name));
+    expect(names).toEqual(new Set(["@wf/app", "@wf/lib"]));
   });
 
   test("skips a non-package directory a workspaces glob matches", async () => {

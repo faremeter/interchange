@@ -80,7 +80,8 @@ pull in the shapes they need:
   tool-package manifest (`ToolPackageManifestEntry`, `ToolPackageManifest`).
 - `@intx/types/package-json` — the `PackageJSON` validator for the
   subset of `package.json` fields the asset substrate and closure tooling
-  read, including the `interchange.tools` extension, plus
+  read, including the `interchange.tools` extension; `WorkflowPackageJSON`,
+  which also validates a workflow package's own dependency fields; plus
   `canonicalEntryPath` for module entry paths, `isContainedEntryPath`
   for other package-relative paths, and `isLegalPackageName` for a
   dependency name, which is a package name and never a path.

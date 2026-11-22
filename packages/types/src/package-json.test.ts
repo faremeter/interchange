@@ -4,6 +4,7 @@ import { type } from "arktype";
 import {
   PackageJSON,
   ToolCredentialDeclarationArray,
+  WorkflowPackageJSON,
   canonicalEntryPath,
   isLegalPackageName,
   isContainedEntryPath,
@@ -232,4 +233,28 @@ describe("isLegalPackageName", () => {
   ])("refuses %p", (name) => {
     expect(isLegalPackageName(name)).toBe(false);
   });
+});
+
+describe("WorkflowPackageJSON", () => {
+  test("accepts dependency maps of package names to ranges", () => {
+    const result = WorkflowPackageJSON({
+      name: "wf",
+      version: "1.0.0",
+      dependencies: { dep: "^1.0.0" },
+      optionalDependencies: { "@scope/opt": "1.0.0" },
+    });
+    expect(result instanceof type.errors).toBe(false);
+  });
+
+  test.each([null, ["dep"], { dep: 1 }])(
+    "refuses %p as a dependency map",
+    (dependencies) => {
+      const result = WorkflowPackageJSON({
+        name: "wf",
+        version: "1.0.0",
+        dependencies,
+      });
+      expect(result instanceof type.errors).toBe(true);
+    },
+  );
 });

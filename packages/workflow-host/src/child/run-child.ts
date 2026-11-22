@@ -165,6 +165,7 @@ import {
 
 import type { SpawnTimeEnv } from "./env-bootstrap";
 import {
+  eagerlyResolveDirectors,
   loadWorkflowActionHandlersFromClosure,
   loadWorkflowDirectorRegistryFromClosure,
   loadWorkflowLoopFnsFromClosure,
@@ -762,6 +763,7 @@ export async function runWorkflowChild(
     closure: opts.closure,
     definition: opts.definition,
   });
+  eagerlyResolveDirectors(opts.definition, directors);
 
   // Loop `while`/`carry` functions resolve from the pinned closure's
   // `interchange.loops` module, loaded alongside the directors and OUTSIDE the
