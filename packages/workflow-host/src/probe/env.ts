@@ -5,8 +5,8 @@ import { hexDecode, hexEncode } from "@intx/types/hex";
 const IPC_HMAC_KEY_BYTES = 32;
 
 // Env keys the host sets on the child's fresh spawn env. The child reads
-// exactly these plus PATH/HOME/TMPDIR (for exec + tmp); nothing else
-// crosses the airlock.
+// exactly these; the spawner adds only what its process needs to run, and
+// nothing else crosses the airlock.
 const PROBE_CHANNEL_ID_ENV = "PROBE_IPC_CHANNEL_ID";
 const PROBE_HMAC_KEY_ENV = "PROBE_IPC_HMAC_KEY";
 const PROBE_CLOSURE_REF_ENV = "PROBE_CLOSURE_REF";
@@ -17,21 +17,13 @@ export function buildProbeChildEnv(args: {
   hmacKey: Uint8Array;
 }): Record<string, string> {
   // A fresh, minimal env: exactly the IPC anchors and the closure
-  // reference, plus the OS handles the shebang needs to exec `bun` and
-  // land temp files on the host's temp root. No `process.env` spread, so
-  // no sidecar secret or ambient input crosses the airlock.
-  const env: Record<string, string> = {
+  // reference. No ambient env is spread in, so no sidecar secret or ambient
+  // input crosses the airlock.
+  return {
     [PROBE_CHANNEL_ID_ENV]: args.channelId,
     [PROBE_HMAC_KEY_ENV]: hexEncode(args.hmacKey),
     [PROBE_CLOSURE_REF_ENV]: args.closureRef,
   };
-  const path = process.env["PATH"];
-  if (path !== undefined) env["PATH"] = path;
-  const home = process.env["HOME"];
-  if (home !== undefined) env["HOME"] = home;
-  const tmpdir = process.env["TMPDIR"];
-  if (tmpdir !== undefined) env["TMPDIR"] = tmpdir;
-  return env;
 }
 
 interface ProbeChildEnv {

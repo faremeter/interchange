@@ -35,6 +35,18 @@ test("the workflow definition loader makes no unreviewed Node use", () => {
   ).toEqual([]);
 });
 
+test("the probe child core makes no unreviewed Node use", () => {
+  expect(
+    unreviewedNodeUses("packages/workflow-host/src/probe/child-core.ts"),
+  ).toEqual([]);
+});
+
+test("the probe executor makes no unreviewed Node use", () => {
+  expect(
+    unreviewedNodeUses("packages/workflow-host/src/probe/index.ts"),
+  ).toEqual([]);
+});
+
 test("the walk sees a workspace module's node:fs import", () => {
   expect(
     unreviewedNodeUses("packages/workflow-host/src/node-workflow-closure.ts"),
