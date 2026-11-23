@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { hexDecode, hexEncode } from "@intx/types";
 import type { WorkflowProbeRequestFrame } from "@intx/types/sidecar";
+import { walkCapabilities } from "@intx/workflow-deploy/capabilities";
 import {
   encodeEnvelope,
   signHmac,
@@ -18,6 +19,9 @@ import {
   type ProbeChildHandle,
   type ProbeChildSpawner,
 } from "./index";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import { runWorkflowProbeChild } from "./child-core";
+import { buildProbeChildEnv } from "./env";
 import { enrichProbeError } from "./errors";
 
 describe("enrichProbeError", () => {
@@ -59,9 +63,17 @@ function localProbeChildSpawner(args: {
   binaryPath: string;
   env: Record<string, string>;
 }): ProbeChildHandle {
+  // The executor's env holds only the IPC anchors and the closure
+  // reference; the spawn adds the OS handles the binary's shebang needs, as
+  // the sidecar's spawner does.
+  const osEnv: Record<string, string> = {};
+  for (const key of ["PATH", "HOME", "TMPDIR"]) {
+    const value = process.env[key];
+    if (value !== undefined) osEnv[key] = value;
+  }
   const proc = Bun.spawn([args.binaryPath], {
     stdio: ["ignore", "pipe", "inherit"],
-    env: args.env,
+    env: { ...osEnv, ...args.env },
   });
   return {
     pid: proc.pid,
@@ -444,5 +456,86 @@ describe("createWorkflowProbeExecutor", () => {
       expect(cleanups).toBe(1);
     },
     SPAWN_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("runWorkflowProbeChild", () => {
+  test("opens the closure through the host's opener and writes one result line", async () => {
+    const hostClosure = await openNodeWorkflowClosure(
+      await layoutClosureFixture(MAIL_TRIGGER_ENTRY),
+    );
+    const opened: string[] = [];
+    const lines: string[] = [];
+
+    await runWorkflowProbeChild(walkCapabilities, {
+      rawEnv: buildProbeChildEnv({
+        closureRef: "host-closure-ref",
+        channelId: "probe-core",
+        hmacKey: crypto.getRandomValues(new Uint8Array(32)),
+      }),
+      writeLine: (line) => {
+        lines.push(line);
+        return Promise.resolve();
+      },
+      openClosure: (closureRef) => {
+        opened.push(closureRef);
+        return Promise.resolve(hostClosure);
+      },
+    });
+
+    expect(opened).toEqual(["host-closure-ref"]);
+    expect(lines).toHaveLength(1);
+    const [line = ""] = lines;
+    const result: unknown = JSON.parse(line);
+    expect(result).toMatchObject({ envelope: { payload: { ok: true } } });
+  });
+
+  test.each(["directors", "loops", "actions"])(
+    "fails a closure whose interchange.%s entry no child could open",
+    async (field) => {
+      const packageDir = await layoutClosureFixture(MAIL_TRIGGER_ENTRY);
+      await fs.writeFile(
+        path.join(packageDir, "package.json"),
+        JSON.stringify({
+          name: "@fixture/probe-workflow-package",
+          version: "1.0.0",
+          interchange: { workflow: "./workflow.js", [field]: `./${field}` },
+        }),
+      );
+      await fs.mkdir(path.join(packageDir, field));
+      await fs.writeFile(
+        path.join(packageDir, field, "index.js"),
+        "export const echo = (input) => input;\n",
+      );
+      const hostClosure = await openNodeWorkflowClosure(packageDir);
+      const lines: string[] = [];
+
+      await runWorkflowProbeChild(walkCapabilities, {
+        rawEnv: buildProbeChildEnv({
+          closureRef: "host-closure-ref",
+          channelId: "probe-core",
+          hmacKey: crypto.getRandomValues(new Uint8Array(32)),
+        }),
+        writeLine: (line) => {
+          lines.push(line);
+          return Promise.resolve();
+        },
+        openClosure: () => Promise.resolve(hostClosure),
+      });
+
+      const [line = ""] = lines;
+      const result: unknown = JSON.parse(line);
+      expect(result).toMatchObject({
+        envelope: {
+          payload: {
+            ok: false,
+            error: expect.stringContaining(
+              `interchange.${field} entry path "${field}"`,
+            ),
+          },
+        },
+      });
+      expect(line).toContain("names a directory, not a module file");
+    },
   );
 });

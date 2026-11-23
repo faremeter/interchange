@@ -110,6 +110,9 @@ export interface ProbeChildHandle {
  * Spawner the handler invokes to launch the one-shot probe child.
  * The sidecar process passes a `Bun.spawn` spawner. Tests pass a spawner
  * that records the spawned pid so they can assert the child was reaped.
+ * `env` holds only the IPC anchors and the closure reference; the spawner
+ * adds what its own launch needs, such as the OS handles a process spawn
+ * uses to exec `bun` and place temp files, and nothing else.
  */
 export type ProbeChildSpawner = (args: {
   binaryPath: string;

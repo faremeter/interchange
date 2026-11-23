@@ -10,6 +10,7 @@ import type {
   ProbeChildHandle,
   ProbeChildSpawner,
 } from "@intx/workflow-host/probe";
+import { childOsEnv } from "./child-os-env";
 
 /**
  * Path of this package's `bin/workflow-probe-child`. Resolved at load so
@@ -20,10 +21,10 @@ export const SIDECAR_WORKFLOW_PROBE_CHILD_BINARY: string = fileURLToPath(
 );
 
 /**
- * Real `Bun.spawn`-backed probe-child spawner. The caller assembles a
- * fresh env (no `process.env` spread). Stdout is piped for the result
- * line, stdin is ignored, and stderr is inherited so child diagnostics
- * land on the sidecar's stderr.
+ * Real `Bun.spawn`-backed probe-child spawner. It adds the OS handles of
+ * `childOsEnv` to the executor's fresh env (no `process.env` spread).
+ * Stdout is piped for the result line, stdin is ignored, and stderr is
+ * inherited so child diagnostics land on the sidecar's stderr.
  */
 export const defaultProbeChildSpawner: ProbeChildSpawner = ({
   binaryPath,
@@ -31,7 +32,7 @@ export const defaultProbeChildSpawner: ProbeChildSpawner = ({
 }): ProbeChildHandle => {
   const proc = Bun.spawn([binaryPath], {
     stdio: ["ignore", "pipe", "inherit"],
-    env,
+    env: { ...childOsEnv(), ...env },
   });
   return {
     pid: proc.pid,

@@ -62,6 +62,15 @@ export interface WorkflowClosure {
   dependency(name: string): Promise<ClosurePackage | undefined>;
 }
 
+/**
+ * Open the closure a host's materializer produced. `closureRef` is opaque to
+ * everything between the two: the materializer mints it and the opener reads
+ * it. `openNodeWorkflowClosure` takes a package directory.
+ */
+export type WorkflowClosureOpener = (
+  closureRef: string,
+) => Promise<WorkflowClosure>;
+
 /** A dependency slot exists but cannot be read as a package. */
 export class UnreadableClosureDependencyError extends Error {
   constructor(

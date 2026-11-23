@@ -6,7 +6,10 @@ Production-host implementations for the abstract
 The one-shot probe has separate entry points: the sidecar host imports
 `createWorkflowProbeExecutor` from `@intx/workflow-host/probe`, while its
 child imports `runWorkflowProbeChildFromProcessEnv` from
-`@intx/workflow-host/probe/child`. The child takes `walkCapabilities` from
+`@intx/workflow-host/probe/child`. A host that does not run the probe child
+as a Node process takes `runWorkflowProbeChild` from
+`@intx/workflow-host/probe/child/core` instead and passes its own env record,
+result sink and closure opener. The child takes `walkCapabilities` from
 `@intx/workflow-deploy/capabilities`. These child entry points load the
 workflow definition and projection helpers without importing the supervisor,
 repository storage, or execution-frame schemas. Workflow packages can use
@@ -100,10 +103,11 @@ Nothing this entry imports is a Node or Bun module, so it bundles for a
 browser; `tests/workflow/local-runtime-browser-bundle.test.ts` checks that.
 Some code it reaches uses the `Buffer` global at run time (MIME header
 encoding in `@intx/mime`), so a browser caller installs one, as
-`@intx/storage-isogit/browser` does. The
-package root and the other subpaths are Node-only by design: the
-supervisor spawns processes, and the run child, the substrate adapters and
-the deploy program read and write the filesystem.
+`@intx/storage-isogit/browser` does. `/probe/child/core` loads no Node
+module either: it takes the host's pieces injected. The package root and
+the other subpaths are Node-only by design: the supervisor spawns
+processes, and the run child, the substrate adapters and the deploy program
+read and write the filesystem.
 
 ## Supervisor
 

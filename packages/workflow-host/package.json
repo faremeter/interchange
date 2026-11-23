@@ -44,6 +44,11 @@
       "intx-src": "./src/probe/child.ts",
       "types": "./dist/probe/child.d.ts",
       "default": "./dist/probe/child.js"
+    },
+    "./probe/child/core": {
+      "intx-src": "./src/probe/child-core.ts",
+      "types": "./dist/probe/child-core.d.ts",
+      "default": "./dist/probe/child-core.js"
     }
   },
   "dependencies": {
