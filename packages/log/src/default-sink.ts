@@ -7,6 +7,8 @@ import {
   type TextFormatter,
 } from "@logtape/logtape";
 
+import { isProductionNodeEnv } from "./node-env";
+
 /**
  * Installs a default console sink when no LogTape configuration is present.
  *
@@ -16,10 +18,12 @@ import {
  * in Node and Bun and on the devtools console in browsers, until `setup()`
  * replaces the configuration.
  *
- * Formatter selection follows the same dev/prod heuristic as `setup()`. A
- * runtime without Node's `process` global uses development formatting; the
- * caller-facing `dev`/`prod` options on `setup()` cannot influence this
- * default because no options are passed at module load.
+ * Formatter selection follows the same dev/prod heuristic as `setup()`:
+ * production formatting when NODE_ENV is `production`, whether the runtime
+ * reads it from `process` or a bundler defined it, and development
+ * formatting otherwise. The caller-facing `dev`/`prod` options on `setup()`
+ * cannot influence this default because no options are passed at module
+ * load.
  *
  * This is normally invoked once at module load (see the bottom of this
  * file). It is also exported so tests can reinstall the default sink after
@@ -33,8 +37,7 @@ import {
 export function installDefaultConsoleSink(): void {
   if (getConfig() !== null) return;
 
-  const isDev =
-    typeof process === "undefined" || process.env["NODE_ENV"] !== "production";
+  const isDev = !isProductionNodeEnv();
   const formatter: TextFormatter = isDev
     ? ansiColorFormatter
     : getJsonLinesFormatter();
