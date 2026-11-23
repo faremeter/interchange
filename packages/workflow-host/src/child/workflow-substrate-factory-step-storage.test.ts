@@ -304,10 +304,14 @@ describe("createSidecarStepBuildEnv per-step scratch keying", () => {
     expect(await fs.readdir(retry.workdir)).toEqual([]);
   });
 
-  test("an input resume of the same attempt keeps the attempt's files", async () => {
+  test("an approval resume of the same attempt keeps the attempt's files", async () => {
     const dataDir = await makeTempDir();
+    const substrate = await createSubstrate(dataDir);
+    await seedColdStore(substrate, "run-1", [
+      approvalOp("corr-1", { suspendedCall: SUSPENDED_CALL }),
+    ]);
     const buildEnv = createSidecarStepBuildEnv(
-      buildDeps({ dataDir, substrate: await createSubstrate(dataDir) }),
+      buildDeps({ dataDir, substrate }),
     );
     const stepSources = stepSourcesFor();
 
@@ -315,14 +319,7 @@ describe("createSidecarStepBuildEnv per-step scratch keying", () => {
     await fs.writeFile(path.join(first.workdir, "turn-1.txt"), "kept");
 
     const { env: resumed } = await buildEnv(
-      {
-        ...requestForRun("run-1"),
-        resume: {
-          kind: "input",
-          correlationId: "input-1",
-          decision: "next",
-        },
-      },
+      approvalResumeRequest("run-1", "corr-1"),
       stepSources,
     );
     expect(resumed.workdir).toBe(first.workdir);
@@ -483,7 +480,6 @@ function approvalResumeRequest(
     resume: {
       correlationId,
       decision: { outcome: "approved" },
-      kind: "approval",
     },
     signal: new AbortController().signal,
   };
@@ -1984,12 +1980,11 @@ describe("two steps that reply by mail to the same mail", () => {
   });
 });
 
-// A deployment whose step answered mail with a trigger budget is rewritten
-// with the step in the body of an onTrigger section and redeployed. The
-// client exports the step's conversation from the old run and imports it at
-// the body step's key. This goes through the Hub's export read and its
-// deploy-time import gate, and then through the sidecar's restore of the body
-// step.
+// A deployment whose top-level step answered mail is rewritten with the step
+// in the body of an onTrigger section and redeployed. The client exports the
+// step's conversation from the old run and imports it at the body step's key.
+// This goes through the Hub's export read and its deploy-time import gate, and
+// then through the sidecar's restore of the body step.
 describe("a conversation moved from a top-level step to an onTrigger body step", () => {
   const REPLY = "reply";
   const userTurn = (text: string): ConversationTurn => ({

@@ -619,7 +619,8 @@ const AUTHORITY_SNAPSHOT = {
 // can verify them.
 const CHILD_KEY_PAIR = await generateKeyPair();
 
-// `topLevelRunId` is the one run the child may discover in flight.
+// `topLevelRunId` is the one run the child may discover in flight or start from
+// a trigger.
 function buildBindings(
   baseDir: string,
   topLevelRunId = "run-live",
@@ -745,7 +746,7 @@ describe("source-ref run child", () => {
       packageDir: env.closurePackageDir,
       approvedHash: env.definitionHash,
     });
-    const bindings = buildBindings(baseDir);
+    const bindings = buildBindings(baseDir, runId);
 
     const supervisorSender = createControlChannelSender({
       privateKeySeed: supervisorKeyPair.privateKey,
@@ -1082,7 +1083,7 @@ describe("source-ref run child", () => {
       approvedHash: env.definitionHash,
     });
     const bindings: RunWorkflowChildBindings = {
-      ...buildBindings(baseDir),
+      ...buildBindings(baseDir, runId),
       actionCredentials: (wiring) =>
         createSidecarActionCredentialsFactory({
           materialCell: wiring.materialRef,
@@ -1199,7 +1200,7 @@ describe("source-ref run child", () => {
       controlReader: supervisorToChild.reader,
       controlWriter: childToSupervisor.writer,
       eventWriter: eventStream.writer,
-      bindings: buildBindings(baseDir),
+      bindings: buildBindings(baseDir, runId),
       mailComposeBridge,
     });
     const recvIter = receiveControlChannel({
