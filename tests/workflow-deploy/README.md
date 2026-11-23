@@ -39,8 +39,11 @@ written), interrupt the process.
   over one persistent store. Both paths discard the first message, which
   pays one-time process costs. Read the `unified`/`baseline` percentiles,
   `trend.unified.slopeMsPerMessage` (ms added per earlier turn in the
-  conversation), and `conversationLength` (the first against the last
-  10% of turns).
+  conversation), `conversationLength` (the first against the last
+  10% of turns), and `turns`. `turns.unified` and `turns.baseline` give
+  one `{ turn, sample, median }` row for each of the measured turns 1,
+  50 and 200 that the run reaches; `median` covers the turn and up to
+  2 samples on each side of it, clipped at the ends of the run.
 - **`latency-d2-attribution.bench.ts`** -- splits the unified path's
   per-message substrate cost across the individual git-commit legs
   (dequeue, run-event, step-state WAL, ...); writes `d2-results.json`.
