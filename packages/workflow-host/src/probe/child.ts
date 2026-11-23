@@ -36,8 +36,8 @@ export interface RunProbeChildOpts {
 }
 
 /**
- * The airlocked child's whole job: read the materialized package dir and
- * IPC anchors from its fresh env, load+evaluate the workflow entry, run
+ * The airlocked child's whole job: read the closure reference and IPC
+ * anchors from its fresh env, load+evaluate the workflow entry, run
  * the capability walk plus the live->inert projector, and ship the inert
  * projection + advisory grant set + wire hash back inside one
  * HMAC-signed result frame.
@@ -54,12 +54,12 @@ export async function runWorkflowProbeChildFromProcessEnv(
 ): Promise<void> {
   const rawEnv = opts.rawEnv ?? process.env;
   const writeLine = opts.writeLine ?? defaultStdoutWriteLine;
-  const { channelId, hmacKey, packageDir } = parseProbeChildEnv(rawEnv);
+  const { channelId, hmacKey, closureRef } = parseProbeChildEnv(rawEnv);
 
   let payload: ProbeResultPayload;
   try {
     payload = await computeProbePayload(
-      await openNodeWorkflowClosure(packageDir),
+      await openNodeWorkflowClosure(closureRef),
       walkCapabilities,
     );
   } catch (err) {

@@ -624,7 +624,7 @@ directly with mock streams and an in-memory substrate.
 #### Lifecycle
 
 1. **Load the definition.** `runWorkflowChildFromProcessEnv`
-   evaluates the closure at `CLOSURE_PACKAGE_DIR` once, verifies it
+   evaluates the closure at `CLOSURE_REF` once, verifies it
    against `DEFINITION_HASH`, and sends the supervisor a `definition`
    frame with the inert projection it verified, or with the reason
    the closure did not load or verify, before it exits. The frame is

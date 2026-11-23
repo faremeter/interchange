@@ -660,7 +660,7 @@ function makeSourceRefEnv(opts: {
   hmacKeyHex: string;
   hostPubKeyHex: string;
   definitionHash: string;
-  closurePackageDir: string;
+  closureRef: string;
 }): Record<string, string> {
   return {
     IPC_CHANNEL_ID: opts.channelId,
@@ -669,26 +669,26 @@ function makeSourceRefEnv(opts: {
     DEPLOYMENT_ID: "deployment-x",
     DEFINITION_HASH: opts.definitionHash,
     MAILBOX_ADDRESS: "deployment-x@example.com",
-    CLOSURE_PACKAGE_DIR: opts.closurePackageDir,
+    CLOSURE_REF: opts.closureRef,
   };
 }
 
 describe("source-ref run child", () => {
-  test("parses a source-ref spawn env into the closurePackageDir", () => {
+  test("parses a source-ref spawn env into the closureRef", () => {
     const env = parseSpawnTimeEnv(
       makeSourceRefEnv({
         channelId: generateChannelId(),
         hmacKeyHex: hexEncode(generateHmacKey()),
         hostPubKeyHex: hexEncode(new Uint8Array(32)),
         definitionHash: "abc",
-        closurePackageDir: "/tmp/closure",
+        closureRef: "/tmp/closure",
       }),
     );
-    expect(env.closurePackageDir).toBe("/tmp/closure");
+    expect(env.closureRef).toBe("/tmp/closure");
   });
 
-  test("an env with no closure dir fails closed at parse", () => {
-    // Source-ref is the only lineage, so CLOSURE_PACKAGE_DIR is required: an env
+  test("an env with no closure ref fails closed at parse", () => {
+    // Source-ref is the only lineage, so CLOSURE_REF is required: an env
     // that omits it has nothing to evaluate and must fail closed rather than
     // fall back to a definition load path that no longer exists.
     expect(() =>
@@ -700,7 +700,7 @@ describe("source-ref run child", () => {
         DEFINITION_HASH: "abc",
         MAILBOX_ADDRESS: "deployment-x@example.com",
       }),
-    ).toThrow(/CLOSURE_PACKAGE_DIR/);
+    ).toThrow(/CLOSURE_REF/);
   });
 
   test("evaluates the closure to a live definition, re-verifies a matching hash, and runs a fresh trigger to terminal", async () => {
@@ -746,11 +746,11 @@ describe("source-ref run child", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash: approvedHash,
-        closurePackageDir: packageDir,
+        closureRef: packageDir,
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      closure: await openNodeWorkflowClosure(env.closurePackageDir),
+      closure: await openNodeWorkflowClosure(env.closureRef),
       approvedHash: env.definitionHash,
     });
     const bindings = buildBindings(baseDir, runId);
@@ -851,7 +851,7 @@ describe("source-ref run child", () => {
             hmacKeyHex: hexEncode(generateHmacKey()),
             hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
             definitionHash: approvedFixture.approvedHash,
-            closurePackageDir: divergentFixture.packageDir,
+            closureRef: divergentFixture.packageDir,
           }),
           controlReader: supervisorToChild.reader,
           controlWriter: childToSupervisor.writer,
@@ -921,7 +921,7 @@ describe("source-ref run child", () => {
               hmacKeyHex: hexEncode(generateHmacKey()),
               hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
               definitionHash: "unused: the closure fails before the hash",
-              closurePackageDir: packageDir,
+              closureRef: packageDir,
             }),
             controlReader: supervisorToChild.reader,
             controlWriter: childToSupervisor.writer,
@@ -972,11 +972,11 @@ describe("source-ref run child", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash: approvedHash,
-        closurePackageDir: packageDir,
+        closureRef: packageDir,
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      closure: await openNodeWorkflowClosure(env.closurePackageDir),
+      closure: await openNodeWorkflowClosure(env.closureRef),
       approvedHash: env.definitionHash,
     });
     const bindings = buildBindings(baseDir);
@@ -1021,11 +1021,11 @@ describe("source-ref run child", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash: approvedHash,
-        closurePackageDir: packageDir,
+        closureRef: packageDir,
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      closure: await openNodeWorkflowClosure(env.closurePackageDir),
+      closure: await openNodeWorkflowClosure(env.closureRef),
       approvedHash: env.definitionHash,
     });
     const bindings = buildBindings(baseDir);
@@ -1082,11 +1082,11 @@ describe("source-ref run child", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash: approvedHash,
-        closurePackageDir: packageDir,
+        closureRef: packageDir,
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      closure: await openNodeWorkflowClosure(env.closurePackageDir),
+      closure: await openNodeWorkflowClosure(env.closureRef),
       approvedHash: env.definitionHash,
     });
     const bindings: RunWorkflowChildBindings = {
@@ -1172,11 +1172,11 @@ describe("source-ref run child", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash: approvedHash,
-        closurePackageDir: packageDir,
+        closureRef: packageDir,
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      closure: await openNodeWorkflowClosure(env.closurePackageDir),
+      closure: await openNodeWorkflowClosure(env.closureRef),
       approvedHash: env.definitionHash,
     });
     const composed: string[] = [];
@@ -1269,11 +1269,11 @@ describe("source-ref run child", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash: approvedHash,
-        closurePackageDir: packageDir,
+        closureRef: packageDir,
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      closure: await openNodeWorkflowClosure(env.closurePackageDir),
+      closure: await openNodeWorkflowClosure(env.closureRef),
       approvedHash: env.definitionHash,
     });
     const bindings: RunWorkflowChildBindings = {

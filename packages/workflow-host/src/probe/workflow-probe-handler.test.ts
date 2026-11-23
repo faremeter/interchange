@@ -191,7 +191,7 @@ function fixtureMaterializer(entrySource: string): MaterializeWorkflowClosure {
   return async (): Promise<MaterializedWorkflowClosure> => {
     const packageDir = await layoutClosureFixture(entrySource);
     return {
-      packageDir,
+      closureRef: packageDir,
       async cleanup() {
         await fs.rm(packageDir, { recursive: true, force: true });
       },
@@ -338,7 +338,7 @@ describe("createWorkflowProbeExecutor", () => {
 
     const materialize: MaterializeWorkflowClosure = () =>
       Promise.resolve({
-        packageDir: "/unused-by-the-race-spawner",
+        closureRef: "/unused-by-the-race-spawner",
         cleanup: () => Promise.resolve(),
       });
 
@@ -426,7 +426,7 @@ describe("createWorkflowProbeExecutor", () => {
       const materialize: MaterializeWorkflowClosure = async () => {
         const packageDir = await layoutClosureFixture(MAIL_TRIGGER_ENTRY);
         return {
-          packageDir,
+          closureRef: packageDir,
           async cleanup() {
             cleanups += 1;
             await fs.rm(packageDir, { recursive: true, force: true });
