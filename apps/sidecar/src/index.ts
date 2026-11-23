@@ -85,6 +85,7 @@ import {
   defaultProbeChildSpawner,
   SIDECAR_WORKFLOW_PROBE_CHILD_BINARY,
 } from "./workflow-probe-spawner";
+import { childOsEnv } from "./child-os-env";
 
 await setup();
 
@@ -467,24 +468,15 @@ const sidecarBootSubstrateEnv: SidecarBootSubstrateEnv = {
   // operator-controlled via Bun.spawn.
   SIDECAR_ADAPTER_MANIFEST: JSON.stringify(adapterManifest),
 };
-// `PATH`, `HOME`, and `TMPDIR` are propagated from the boot edge's own
-// environment so the child's `#!/usr/bin/env bun` shebang can resolve
-// `bun`, agent code can find a writable home, and tmp-file APIs land
-// on the same temp root the host uses. The substrate-config validator
-// ignores undeclared keys, so these are visible to the OS for binary
-// lookup but invisible to the typed `SubstrateConfig` shape.
+// The OS handles of `childOsEnv` are propagated from the boot edge's own
+// environment, with `PATH` required since the child cannot start without it.
+// The substrate-config validator ignores undeclared keys, so these are
+// visible to the OS for binary lookup but invisible to the typed
+// `SubstrateConfig` shape.
 const multistepSubstrateEnv: Record<string, string> = {
+  ...childOsEnv(process.env),
   ...sidecarBootSubstrateEnv,
-  PATH: requireEnv("PATH"),
 };
-const hostHome = process.env["HOME"];
-if (hostHome !== undefined) {
-  multistepSubstrateEnv["HOME"] = hostHome;
-}
-const hostTmpdir = process.env["TMPDIR"];
-if (hostTmpdir !== undefined) {
-  multistepSubstrateEnv["TMPDIR"] = hostTmpdir;
-}
 
 // The deploy router's source-admission gate reuses this exact
 // `canBuildSource` predicate, against the one adapter registry, rather
