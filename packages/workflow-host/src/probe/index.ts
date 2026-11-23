@@ -21,7 +21,7 @@
 // The frozen dependency closure is materialized sidecar-side (host,
 // no eval) through the injected `MaterializeWorkflowClosure` seam; only
 // the load+evaluate+walk+project step runs in the child. The child
-// receives the materialized package directory in its fresh, minimal env
+// receives the materialized closure's reference in its fresh, minimal env
 // -- no ambient inputs, no sidecar keys.
 
 import { type } from "arktype";
@@ -65,21 +65,22 @@ export const DEFAULT_PROBE_CHILD_KILL_TIMEOUT_MS = DEFAULT_KILL_TIMEOUT_MS;
 // ---------------------------------------------------------------------------
 
 /**
- * A materialized workflow package closure: the directory holding the
- * workflow package's `package.json` (with its `node_modules/` laid out
- * so the entry's bare-specifier imports resolve), plus a `cleanup` the
- * handler always calls once the child has been reaped.
+ * A materialized workflow package closure: the reference the probe child
+ * opens its closure from, plus a `cleanup` the handler always calls once the
+ * child has been reaped. On Node the reference is the directory holding the
+ * workflow package's `package.json`, with its `node_modules/` laid out so
+ * the entry's bare-specifier imports resolve.
  */
 export interface MaterializedWorkflowClosure {
-  readonly packageDir: string;
+  readonly closureRef: string;
   cleanup(): Promise<void>;
 }
 
 /**
  * Host-side materializer for a probe frame's frozen closure. Fetches,
  * verifies, extracts, and lays out the workflow package (and its
- * dependency closure) into a resolvable tree, returning the package
- * directory the child loads from. This runs on the sidecar host -- it is
+ * dependency closure) into a resolvable tree, returning the reference the
+ * child opens the closure from. This runs on the sidecar host -- it is
  * I/O, not author-code evaluation -- so the airlocked child only performs
  * the load+evaluate step. The production materializer is host-supplied so
  * `@intx/workflow-host` stays free of a `@intx/tool-packaging` dependency.
@@ -160,7 +161,7 @@ export function createWorkflowProbeExecutor(opts: WorkflowProbeExecutorOpts): {
     const materialized = await opts.materialize(frame);
     try {
       return await runOneShotProbeChild({
-        packageDir: materialized.packageDir,
+        closureRef: materialized.closureRef,
         spawnProbeChild,
         binaryPath,
         childTimeoutMs,
@@ -175,7 +176,7 @@ export function createWorkflowProbeExecutor(opts: WorkflowProbeExecutorOpts): {
 }
 
 interface RunOneShotProbeChildArgs {
-  readonly packageDir: string;
+  readonly closureRef: string;
   readonly spawnProbeChild: ProbeChildSpawner;
   readonly binaryPath: string;
   readonly childTimeoutMs: number;
@@ -195,7 +196,7 @@ async function runOneShotProbeChild(
   const channelId = generateChannelId();
   const hmacKey = generateHmacKey();
   const env = buildProbeChildEnv({
-    packageDir: args.packageDir,
+    closureRef: args.closureRef,
     channelId,
     hmacKey,
   });

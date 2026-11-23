@@ -4268,7 +4268,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     // the child evaluates the pinned code rather than reading a definition off
     // disk. Source-ref is the only lineage now, so the env always carries it.
     const spawnEnv = spawner.envFor(0);
-    expect(spawnEnv?.CLOSURE_PACKAGE_DIR).toBe(fakePackageDir);
+    expect(spawnEnv?.CLOSURE_REF).toBe(fakePackageDir);
   });
 
   test("restore is a no-op for a deployment already live in this process", async () => {

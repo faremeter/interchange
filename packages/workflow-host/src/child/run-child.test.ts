@@ -340,7 +340,7 @@ function agentStep(id: string): Record<string, unknown> {
  * (project-then-hash via `computeLiveDefinitionHash`). Source-ref is the only
  * deploy lineage, so the child loads its definition by evaluating this closure
  * and re-verifying the recompute against `DEFINITION_HASH`; the caller threads
- * the returned dir into `CLOSURE_PACKAGE_DIR` and the hash into
+ * the returned dir into `CLOSURE_REF` and the hash into
  * `DEFINITION_HASH`.
  */
 async function materializeClosure(
@@ -544,7 +544,7 @@ function makeSpawnEnv(opts: {
   hmacKeyHex: string;
   hostPubKeyHex: string;
   definitionHash?: string;
-  closurePackageDir?: string;
+  closureRef?: string;
 }): Record<string, string> {
   return {
     IPC_CHANNEL_ID: opts.channelId,
@@ -556,7 +556,7 @@ function makeSpawnEnv(opts: {
     // Source-ref is the only deploy lineage: the child evaluates the pinned
     // closure at this dir. The parse-only contract tests pass a placeholder
     // (they never load it); the run tests pass a materialized closure dir.
-    CLOSURE_PACKAGE_DIR: opts.closurePackageDir ?? "/fake/closure/package",
+    CLOSURE_REF: opts.closureRef ?? "/fake/closure/package",
   };
 }
 
@@ -640,7 +640,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -669,7 +669,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
 
@@ -745,7 +745,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure(
@@ -802,7 +802,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const { promise: invoked, resolve: onInvoke } =
@@ -863,7 +863,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -875,7 +875,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const supervisorSender = createControlChannelSender({
@@ -948,7 +948,7 @@ describe("runWorkflowChild", () => {
       const channelId = generateChannelId();
       const hmacKey = generateHmacKey();
       const {
-        packageDir: closurePackageDir,
+        packageDir: closureRef,
         approvedHash: definitionHash,
         definition,
       } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -970,7 +970,7 @@ describe("runWorkflowChild", () => {
           hmacKeyHex: hexEncode(hmacKey),
           hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
           definitionHash,
-          closurePackageDir,
+          closureRef,
         }),
       );
       const supervisorSender = createControlChannelSender({
@@ -1032,7 +1032,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1055,7 +1055,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const wakeAt = "2026-10-02T00:00:00.000Z";
@@ -1143,7 +1143,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1156,7 +1156,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     let schedulerStops = 0;
@@ -1199,7 +1199,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1212,7 +1212,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const order: string[] = [];
@@ -1262,7 +1262,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1274,7 +1274,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     let schedulerStops = 0;
@@ -1310,7 +1310,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-quiet-step-def-", {
@@ -1337,7 +1337,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const stepStarted = Promise.withResolvers<undefined>();
@@ -1401,7 +1401,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1413,7 +1413,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const base = buildBindings({ baseDir, childKeyPair });
@@ -1499,7 +1499,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1511,7 +1511,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const supervisorSender = createControlChannelSender({
@@ -1600,7 +1600,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1612,7 +1612,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const base = buildBindings({ baseDir, childKeyPair });
@@ -1672,7 +1672,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-input-taken-def-", {
@@ -1700,7 +1700,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     // The step holds the run in flight until the test lets it finish.
@@ -1790,7 +1790,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1805,7 +1805,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const bindings = buildBindings({ baseDir, childKeyPair });
@@ -1882,7 +1882,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -1897,7 +1897,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     // Every prefix the child asked the substrate to commit, recorded at the
@@ -2006,7 +2006,7 @@ describe("runWorkflowChild", () => {
       const channelId = generateChannelId();
       const hmacKey = generateHmacKey();
       const {
-        packageDir: closurePackageDir,
+        packageDir: closureRef,
         approvedHash: definitionHash,
         definition,
       } = await materializeClosure(
@@ -2061,7 +2061,7 @@ describe("runWorkflowChild", () => {
           hmacKeyHex: hexEncode(hmacKey),
           hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
           definitionHash,
-          closurePackageDir,
+          closureRef,
         }),
       );
       const iterationRunId = loopBodyRunId("run-1", "rework", 0);
@@ -2138,7 +2138,7 @@ describe("runWorkflowChild", () => {
       const channelId = generateChannelId();
       const hmacKey = generateHmacKey();
       const {
-        packageDir: closurePackageDir,
+        packageDir: closureRef,
         approvedHash: definitionHash,
         definition,
       } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -2151,7 +2151,7 @@ describe("runWorkflowChild", () => {
           hmacKeyHex: hexEncode(hmacKey),
           hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
           definitionHash,
-          closurePackageDir,
+          closureRef,
         }),
       );
       // The run reaches terminal on its own, and the child then emits its
@@ -2219,7 +2219,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -2271,7 +2271,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
 
@@ -2316,7 +2316,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -2344,7 +2344,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const supervisorSender = createControlChannelSender({
@@ -2380,7 +2380,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -2393,7 +2393,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const supervisorSender = createControlChannelSender({
@@ -2466,7 +2466,7 @@ describe("runWorkflowChild", () => {
     // (crash-mid-invocation) rather than resolving to a coordination
     // primitive the resume could re-arm.
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-single-driver-def-", {
@@ -2540,7 +2540,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
 
@@ -2671,7 +2671,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -2686,7 +2686,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
 
@@ -2759,7 +2759,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -2772,7 +2772,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const supervisorSender = createControlChannelSender({
@@ -3024,7 +3024,7 @@ describe("runWorkflowChild", () => {
     const baseDir = await makeTempDir("child-definition-report-");
     const supervisorKeyPair = await generateKeyPair();
     const channelId = generateChannelId();
-    const { packageDir: closurePackageDir, approvedHash: definitionHash } =
+    const { packageDir: closureRef, approvedHash: definitionHash } =
       await materializeClosure("child-def-", emptyWorkflowDefinition());
 
     const supervisorToChild = createMemoryNdjsonStream();
@@ -3047,7 +3047,7 @@ describe("runWorkflowChild", () => {
           hmacKeyHex: hexEncode(generateHmacKey()),
           hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
           definitionHash,
-          closurePackageDir,
+          closureRef,
         }),
         controlReader: supervisorToChild.reader,
         controlWriter: childToSupervisor.writer,
@@ -3095,7 +3095,7 @@ describe("runWorkflowChild", () => {
     const channelId = generateChannelId();
     const hmacKey = generateHmacKey();
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-def-", emptyWorkflowDefinition());
@@ -3110,7 +3110,7 @@ describe("runWorkflowChild", () => {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
 
@@ -3217,7 +3217,7 @@ describe("a signal for a park a resumed run holds", () => {
       },
     ]);
     const {
-      packageDir: closurePackageDir,
+      packageDir: closureRef,
       approvedHash: definitionHash,
       definition,
     } = await materializeClosure("child-resume-hold-def-", {
@@ -3287,7 +3287,7 @@ describe("a signal for a park a resumed run holds", () => {
           hmacKeyHex: hexEncode(hmacKey),
           hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
           definitionHash,
-          closurePackageDir,
+          closureRef,
         }),
       ),
       definition,
@@ -3914,7 +3914,7 @@ async function setUpOneStepDeployment(opts: {
   }
 
   const {
-    packageDir: closurePackageDir,
+    packageDir: closureRef,
     approvedHash: definitionHash,
     definition,
   } = await materializeClosure(
@@ -4020,7 +4020,7 @@ async function setUpOneStepDeployment(opts: {
         hmacKeyHex: hexEncode(hmacKey),
         hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
         definitionHash,
-        closurePackageDir,
+        closureRef,
       }),
     );
     const supervisorSender = createControlChannelSender({

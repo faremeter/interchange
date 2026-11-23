@@ -273,7 +273,7 @@ const ONE_STEP_WORKFLOW_DEFINITION = {
  * Materialize the source-ref workflow-definition closure on disk and return
  * the hub-approved wire hash the closure evaluates to (project-then-hash via
  * `computeLiveDefinitionHash`). The child evaluates this closure at
- * `CLOSURE_PACKAGE_DIR` and re-verifies the recompute against `DEFINITION_HASH`.
+ * `CLOSURE_REF` and re-verifies the recompute against `DEFINITION_HASH`.
  * The closure dir is stable across the respawn (it models the sidecar's
  * persistent materialization), so both the initial spawn and the respawn read
  * the same bytes.
@@ -473,9 +473,9 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     // closure and re-verifies it against DEFINITION_HASH at the load boundary.
     // The closure dir is stable across the respawn (it models the sidecar's
     // persistent materialization); the workflow-asset repo is not read here.
-    const closurePackageDir = path.join(baseDir, "workflow-closure");
+    const closureRef = path.join(baseDir, "workflow-closure");
     const { approvedHash: definitionHash, definition } =
-      await materializeClosure(closurePackageDir);
+      await materializeClosure(closureRef);
 
     const runRepoDir = substrate.getRepoDir(workflowRunRepoId);
     await seedProcessingEntry(runRepoDir, {
@@ -625,7 +625,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         MAILBOX_ADDRESS: MAILBOX,
         // Source-ref: both the initial spawn and the respawn evaluate the same
         // stable closure dir; the respawn wipes only the child's local store.
-        CLOSURE_PACKAGE_DIR: closurePackageDir,
+        CLOSURE_REF: closureRef,
       });
 
       const supervisorSender = createControlChannelSender({
@@ -649,7 +649,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         runWorkflowChild({
           env,
           definition,
-          closure: await openNodeWorkflowClosure(env.closurePackageDir),
+          closure: await openNodeWorkflowClosure(env.closureRef),
           controlReader: supervisorToChild.reader,
           controlWriter: childToSupervisor.writer,
           eventWriter: eventStream.writer,

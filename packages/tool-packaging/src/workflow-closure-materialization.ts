@@ -47,7 +47,8 @@ const logger = getLogger(["sidecar", "workflow-closure-materialization"]);
  * does not import the handler.
  */
 interface MaterializedProbeClosure {
-  readonly packageDir: string;
+  /** The laid-out workflow package's directory. */
+  readonly closureRef: string;
   cleanup(): Promise<void>;
 }
 
@@ -100,8 +101,8 @@ export interface WorkflowClosureMaterializerConfig {
 /**
  * Build the materializer the workflow-probe executor injects. The returned
  * function lays out a probe frame's frozen closure under a fresh scratch
- * dir and returns the workflow package directory plus a `cleanup` that
- * removes the scratch dir.
+ * dir and returns the workflow package directory, as the probe child's
+ * closure reference, plus a `cleanup` that removes the scratch dir.
  *
  * @throws (from the returned materializer) if the closure does not pin
  *   exactly one top-level package, the source registry is not configured,
@@ -223,7 +224,7 @@ export function createWorkflowClosureMaterializer(
       await assertFrameEntryMatchesPackage(packageDir, frame.entry);
 
       logger.debug`materialized workflow-probe closure for ${workflowPin.name}@${workflowPin.version} at ${packageDir}`;
-      return { packageDir, cleanup };
+      return { closureRef: packageDir, cleanup };
     } catch (err) {
       // On any failure before a closure handle is handed back, the executor
       // never sees a `cleanup` to call, so the scratch dir is this function's

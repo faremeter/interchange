@@ -52,20 +52,20 @@ const SpawnTimeEnvShape = type({
   DEPLOYMENT_ID: "string > 0",
   DEFINITION_HASH: "string > 0",
   MAILBOX_ADDRESS: "string > 0",
-  // Sidecar-local directory of the materialized workflow-definition closure the
+  // The host's reference to the materialized workflow-definition closure the
   // deployment evaluates. Source-ref is the only deploy lineage, so the child
   // always evaluates a pinned code closure to a LIVE definition and re-verifies
-  // it by project-then-hash; there is nothing to evaluate without this dir, so
-  // it is required. The sidecar computes it when it applies the frozen closure
-  // and threads it here; it never travels on the hub deploy frame.
-  CLOSURE_PACKAGE_DIR: "string > 0",
+  // it by project-then-hash; there is nothing to evaluate without it, so it is
+  // required. The sidecar mints it when it applies the frozen closure and
+  // threads it here; it never travels on the hub deploy frame.
+  CLOSURE_REF: "string > 0",
 }).onUndeclaredKey("ignore");
 
 /**
  * The parsed spawn-time env. The hex-encoded trust anchors decode to their raw
  * byte representations so the IPC channel constructors can consume them without
  * re-validating the hex shape. Source-ref is the only deploy lineage, so every
- * child evaluates the pinned code closure at `closurePackageDir`; the field is
+ * child evaluates the pinned code closure `closureRef` names; the field is
  * always present.
  */
 export interface SpawnTimeEnv {
@@ -88,11 +88,13 @@ export interface SpawnTimeEnv {
   /** Mail address the deployment registered on the bus. */
   mailboxAddress: string;
   /**
-   * Sidecar-local dir of the materialized workflow-definition closure the child
-   * evaluates to a live definition and re-verifies by project-then-hash.
-   * Source-ref is the only deploy lineage, so it is always present.
+   * The host's reference to the materialized workflow-definition closure the
+   * child evaluates to a live definition and re-verifies by project-then-hash.
+   * Only the host's materializer and closure opener read it; on Node it is the
+   * closure's package directory. Source-ref is the only deploy lineage, so it
+   * is always present.
    */
-  closurePackageDir: string;
+  closureRef: string;
 }
 
 /**
@@ -146,6 +148,6 @@ export function parseSpawnTimeEnv(
     anchorRunId: validated.DEPLOYMENT_ID,
     definitionHash: validated.DEFINITION_HASH,
     mailboxAddress: validated.MAILBOX_ADDRESS,
-    closurePackageDir: validated.CLOSURE_PACKAGE_DIR,
+    closureRef: validated.CLOSURE_REF,
   };
 }
