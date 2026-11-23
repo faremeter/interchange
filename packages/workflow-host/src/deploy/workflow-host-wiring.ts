@@ -1574,14 +1574,15 @@ export function createSidecarDeployRouter<
     /** Correlates the child's inference events to the deploy's session. */
     sessionId: string | undefined;
     /**
-     * Sidecar-local directory of the materialized workflow-definition closure,
-     * set after the frozen closure is applied. The spawn core threads it into
-     * the child's spawn env so the run child evaluates the pinned code to a live
-     * definition. Sidecar-local: it never travels on the hub deploy frame and is
-     * not persisted to the deployment record. Always present -- source-ref is
-     * the only deploy lineage.
+     * The child's reference to the materialized workflow-definition closure,
+     * set after the frozen closure is applied: its package directory, which
+     * the Node child opens. The spawn core threads it into the child's spawn
+     * env so the run child evaluates the pinned code to a live definition.
+     * Sidecar-local: it never travels on the hub deploy frame and is not
+     * persisted to the deployment record. Always present -- source-ref is the
+     * only deploy lineage.
      */
-    closurePackageDir: string;
+    closureRef: string;
     /**
      * The source-ref pin, carried so `buildWorkflowRunRecord` can persist it and
      * a boot-time restore can re-run `applyFrozenWorkflowClosure` to
@@ -1820,13 +1821,13 @@ export function createSidecarDeployRouter<
         ...multistepSubstrateEnv,
         WORKFLOW_RUN_REPO_ID: runId,
         WORKFLOW_RUN_REF: "refs/heads/main",
-        // Thread the materialized closure's sidecar-local package dir so the
-        // run child EVALUATES the pinned code to a live definition and
-        // re-verifies by project-then-hash against `DEFINITION_HASH`. Source-ref
-        // is the only deploy lineage, so this is always present. Sidecar-local;
-        // carried on the frozen substrate env because the value is fixed for the
+        // Thread the materialized closure's reference so the run child
+        // EVALUATES the pinned code to a live definition and re-verifies by
+        // project-then-hash against `DEFINITION_HASH`. Source-ref is the only
+        // deploy lineage, so this is always present. Sidecar-local; carried on
+        // the frozen substrate env because the value is fixed for the
         // deployment's lifetime.
-        CLOSURE_PACKAGE_DIR: spec.closurePackageDir,
+        CLOSURE_REF: spec.closureRef,
         [WORKFLOW_BODY_SOURCES_ENV_KEY]: bodySourcesEnv,
         // The per-step inference sources are fixed at deploy for every step.
         // A change of sources is a redeploy.
@@ -2329,9 +2330,10 @@ export function createSidecarDeployRouter<
         credentials: projection.credentials,
         approvedWireHash: projection.approvedWireHash,
         sessionId: frame.config.sessionId,
-        // The sidecar-local dir of the just-materialized closure the spawn core
-        // threads into the child's env so it evaluates the pinned code.
-        closurePackageDir: applied.packageDir,
+        // The just-materialized closure's reference, its package directory,
+        // which the spawn core threads into the child's env so it evaluates the
+        // pinned code.
+        closureRef: applied.packageDir,
         // The source-ref pin the record persists so a restore can
         // re-materialize the closure.
         sourceRef: projection.sourceRef,
@@ -2964,10 +2966,10 @@ export function createSidecarDeployRouter<
               // it.
               approvedWireHash: record.approvedWireHash,
               sessionId: record.sessionId,
-              // The sidecar-local dir of the just-materialized closure the
-              // spawn core threads into the child's env so it re-evaluates the
-              // pinned code.
-              closurePackageDir: applied.packageDir,
+              // The just-materialized closure's reference, its package
+              // directory, which the spawn core threads into the child's env so
+              // it re-evaluates the pinned code.
+              closureRef: applied.packageDir,
               // Carry the source-ref pin, as a deploy's spec does.
               sourceRef: record.sourceRef,
               ...(record.standby !== undefined

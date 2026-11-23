@@ -417,7 +417,7 @@ async function buildBindings(opts: {
     binaryPath: "/fake/bin/workflow-child",
     substrateEnv: {
       DATA_DIR: opts.baseDir,
-      CLOSURE_PACKAGE_DIR: "/fake/closure/package",
+      CLOSURE_REF: "/fake/closure/package",
     },
     workflowRunRepoId: { kind: "workflow-run", id: "run_deployment-x" },
     workflowRunRef: "refs/heads/main",

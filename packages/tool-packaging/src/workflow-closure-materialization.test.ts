@@ -251,7 +251,7 @@ describe("createWorkflowClosureMaterializer", () => {
     // store directory.
     const pkgJson = JSON.parse(
       await fs.readFile(
-        path.join(materialized.packageDir, "package.json"),
+        path.join(materialized.closureRef, "package.json"),
         "utf8",
       ),
     );
@@ -262,7 +262,7 @@ describe("createWorkflowClosureMaterializer", () => {
     const depPkgJson = JSON.parse(
       await fs.readFile(
         path.join(
-          materialized.packageDir,
+          materialized.closureRef,
           "node_modules",
           "@fixture",
           "dep",
@@ -291,7 +291,7 @@ describe("createWorkflowClosureMaterializer", () => {
 
     // Cleanup removes the ephemeral scratch tree.
     await materialized.cleanup();
-    await expect(fs.stat(materialized.packageDir)).rejects.toThrow();
+    await expect(fs.stat(materialized.closureRef)).rejects.toThrow();
   });
 
   test("fails loud when the closure pins no top-level package", async () => {
@@ -382,7 +382,7 @@ describe("createWorkflowClosureMaterializer", () => {
       // function returned, SRI-verified against the frozen closure entry.
       const pkgJson = JSON.parse(
         await fs.readFile(
-          path.join(materialized.packageDir, "package.json"),
+          path.join(materialized.closureRef, "package.json"),
           "utf8",
         ),
       );

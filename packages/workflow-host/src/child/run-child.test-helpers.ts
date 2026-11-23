@@ -14,6 +14,6 @@ export async function runChildAt(
 ): ReturnType<typeof runWorkflowChild> {
   return runWorkflowChild({
     ...opts,
-    closure: await openNodeWorkflowClosure(opts.env.closurePackageDir),
+    closure: await openNodeWorkflowClosure(opts.env.closureRef),
   });
 }

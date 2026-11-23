@@ -95,7 +95,7 @@ export interface SubstrateFactoryEnv {
    * verified against `spawn.definitionHash`.
    */
   readonly definition: WorkflowDefinition;
-  /** The workflow's code closure, opened from `spawn.closurePackageDir`. */
+  /** The workflow's code closure, opened from `spawn.closureRef`. */
   readonly closure: WorkflowClosure;
   /**
    * Substrate-config keys the host placed in
@@ -277,7 +277,7 @@ export async function runWorkflowChildFromProcessEnv(
   let closure: WorkflowClosure;
   let verified: VerifiedWorkflowDefinition;
   try {
-    closure = await openNodeWorkflowClosure(spawn.closurePackageDir);
+    closure = await openNodeWorkflowClosure(spawn.closureRef);
     verified = await loadVerifiedWorkflowDefinitionFromClosure({
       closure,
       approvedHash: spawn.definitionHash,

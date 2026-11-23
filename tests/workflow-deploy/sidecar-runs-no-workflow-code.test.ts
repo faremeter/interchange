@@ -67,7 +67,7 @@ import { defineWorkflow, action } from "@intx/workflow/definition";
 appendFileSync(${JSON.stringify(params.marker)}, String(process.pid) + "\\n");
 ${
   params.throwInWorkflowChild === true
-    ? `if (process.env.CLOSURE_PACKAGE_DIR !== undefined) {
+    ? `if (process.env.CLOSURE_REF !== undefined) {
   throw new Error("fixture: this workflow refuses to load in its child");
 }`
     : ""
