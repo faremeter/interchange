@@ -495,7 +495,7 @@ const AUTHORITY_SNAPSHOT = {
 function buildBindings(opts: {
   baseDir: string;
   childKeyPair?: { privateKey: Uint8Array; publicKey: Uint8Array };
-  /** The one run the child may discover in flight. */
+  /** The one run the child may discover in flight or start from a trigger. */
   topLevelRunId?: string;
 }): RunWorkflowChildBindings {
   const substrate = createStubRepoStore(opts.baseDir);
@@ -797,7 +797,7 @@ describe("runWorkflowChild", () => {
     const { promise: invoked, resolve: onInvoke } =
       Promise.withResolvers<StepInvokeRequest>();
     const bindings: RunWorkflowChildBindings = {
-      ...buildBindings({ baseDir, childKeyPair }),
+      ...buildBindings({ baseDir, childKeyPair, topLevelRunId: "run-loop" }),
       invokeStep: async (req) => {
         onInvoke(req);
         return { output: null };
@@ -2115,82 +2115,88 @@ describe("runWorkflowChild", () => {
   );
 
   test("RunStarted records the trigger's mail identity in exactly one field", async () => {
-    const baseDir = await makeTempDir("child-mail-identity-");
-    const supervisorKeyPair = await generateKeyPair();
-    const childKeyPair = await generateKeyPair();
-    const channelId = generateChannelId();
-    const hmacKey = generateHmacKey();
-    const {
-      packageDir: closurePackageDir,
-      approvedHash: definitionHash,
-      definition,
-    } = await materializeClosure("child-def-", emptyWorkflowDefinition());
-    const supervisorToChild = createMemoryNdjsonStream();
-    const childToSupervisor = createMemoryNdjsonStream();
-    const eventStream = createMemoryFrameStream();
-    const env = parseSpawnTimeEnv(
-      makeSpawnEnv({
+    // Runs one trigger in its own child, whose deployment's top-level run is
+    // `runId`, and returns that run's RunStarted.
+    const runStartedFor = async (
+      runId: string,
+      mailIdentity: { deliveryKey: string } | { messageId: string },
+    ) => {
+      const baseDir = await makeTempDir("child-mail-identity-");
+      const supervisorKeyPair = await generateKeyPair();
+      const childKeyPair = await generateKeyPair();
+      const channelId = generateChannelId();
+      const hmacKey = generateHmacKey();
+      const {
+        packageDir: closurePackageDir,
+        approvedHash: definitionHash,
+        definition,
+      } = await materializeClosure("child-def-", emptyWorkflowDefinition());
+      const supervisorToChild = createMemoryNdjsonStream();
+      const childToSupervisor = createMemoryNdjsonStream();
+      const eventStream = createMemoryFrameStream();
+      const env = parseSpawnTimeEnv(
+        makeSpawnEnv({
+          channelId,
+          hmacKeyHex: hexEncode(hmacKey),
+          hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+          definitionHash,
+          closurePackageDir,
+        }),
+      );
+      // The run reaches terminal on its own, and the child then emits its
+      // terminal.event, so that frame is the signal that the run's log is
+      // complete.
+      const bindings = buildBindings({
+        baseDir,
+        childKeyPair,
+        topLevelRunId: runId,
+      });
+      const supervisorSender = createControlChannelSender({
+        privateKeySeed: supervisorKeyPair.privateKey,
         channelId,
-        hmacKeyHex: hexEncode(hmacKey),
-        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
-        definitionHash,
-        closurePackageDir,
-      }),
-    );
-    // Each run reaches terminal on its own, and the child then emits its
-    // terminal.event, so that frame is the signal that the run's log is
-    // complete.
-    const bindings = buildBindings({ baseDir, childKeyPair });
-    const supervisorSender = createControlChannelSender({
-      privateKeySeed: supervisorKeyPair.privateKey,
-      channelId,
-      writer: supervisorToChild.writer,
-    });
-    await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
-      env,
-      definition,
-      controlReader: supervisorToChild.reader,
-      controlWriter: childToSupervisor.writer,
-      eventWriter: eventStream.writer,
-      bindings,
-    });
-    await waitForUpstreamPayload(childToSupervisor, "ready");
+        writer: supervisorToChild.writer,
+      });
+      await sendAuthoritySet(supervisorSender, {
+        snapshot: AUTHORITY_SNAPSHOT,
+      });
+      const runPromise = runWorkflowChild({
+        env,
+        definition,
+        controlReader: supervisorToChild.reader,
+        controlWriter: childToSupervisor.writer,
+        eventWriter: eventStream.writer,
+        bindings,
+      });
+      await waitForUpstreamPayload(childToSupervisor, "ready");
+      await supervisorSender.send({
+        type: "trigger.fire",
+        data: {
+          runId,
+          mailIdentity,
+          receivedAt: 1,
+          payload: textMail(runId),
+        },
+      });
+      await waitForUpstreamPayloads(childToSupervisor, "terminal.event", 1);
+      await supervisorSender.send({
+        type: "shutdown",
+        data: { reason: "test done" },
+      });
+      supervisorToChild.close();
+      await runPromise;
+      return readRunStarted(baseDir, runId);
+    };
 
     const deliveryKey = `mail-${"ab".repeat(32)}`;
     // A sender-scoped claim-check entry names its delivery key.
-    await supervisorSender.send({
-      type: "trigger.fire",
-      data: {
-        runId: "run-scoped",
-        mailIdentity: { deliveryKey },
-        receivedAt: 1,
-        payload: textMail("scoped"),
-      },
-    });
-    // A legacy claim-check entry, written before the delivery key existed,
-    // names its bare Message-ID.
-    await supervisorSender.send({
-      type: "trigger.fire",
-      data: {
-        runId: "run-legacy",
-        mailIdentity: { messageId: "<legacy@example.com>" },
-        receivedAt: 2,
-        payload: textMail("legacy"),
-      },
-    });
-    await waitForUpstreamPayloads(childToSupervisor, "terminal.event", 2);
-    await supervisorSender.send({
-      type: "shutdown",
-      data: { reason: "test done" },
-    });
-    supervisorToChild.close();
-    await runPromise;
-
-    const scoped = await readRunStarted(baseDir, "run-scoped");
+    const scoped = await runStartedFor("run-scoped", { deliveryKey });
     expect(scoped.consumedDeliveryKey).toBe(deliveryKey);
     expect(scoped.consumedMessageId).toBeUndefined();
-    const legacy = await readRunStarted(baseDir, "run-legacy");
+    // A legacy claim-check entry, written before the delivery key existed,
+    // names its bare Message-ID.
+    const legacy = await runStartedFor("run-legacy", {
+      messageId: "<legacy@example.com>",
+    });
     expect(legacy.consumedMessageId).toBe("<legacy@example.com>");
     expect(legacy.consumedDeliveryKey).toBeUndefined();
   });
@@ -2354,6 +2360,79 @@ describe("runWorkflowChild", () => {
       "discovered in-flight top-level run run-other, but the deployment's top-level run is run-top",
     );
     supervisorToChild.close();
+  });
+
+  test("a trigger.fire for a run that is not the deployment's top-level run is refused", async () => {
+    const baseDir = await makeTempDir("child-trigger-other-");
+    const supervisorKeyPair = await generateKeyPair();
+    const childKeyPair = await generateKeyPair();
+    const channelId = generateChannelId();
+    const hmacKey = generateHmacKey();
+    const {
+      packageDir: closurePackageDir,
+      approvedHash: definitionHash,
+      definition,
+    } = await materializeClosure("child-def-", emptyWorkflowDefinition());
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    const eventStream = createMemoryFrameStream();
+    const env = parseSpawnTimeEnv(
+      makeSpawnEnv({
+        channelId,
+        hmacKeyHex: hexEncode(hmacKey),
+        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+        definitionHash,
+        closurePackageDir,
+      }),
+    );
+    const supervisorSender = createControlChannelSender({
+      privateKeySeed: supervisorKeyPair.privateKey,
+      channelId,
+      writer: supervisorToChild.writer,
+    });
+    await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
+    const runPromise = runWorkflowChild({
+      env,
+      definition,
+      controlReader: supervisorToChild.reader,
+      controlWriter: childToSupervisor.writer,
+      eventWriter: eventStream.writer,
+      bindings: buildBindings({
+        baseDir,
+        childKeyPair,
+        topLevelRunId: "run-top",
+      }),
+    });
+    await waitForUpstreamPayload(childToSupervisor, "ready");
+
+    await supervisorSender.send({
+      type: "trigger.fire",
+      data: {
+        runId: "run-other",
+        mailIdentity: { messageId: "msg-other" },
+        receivedAt: 1,
+        payload: textMail("for another run"),
+      },
+    });
+
+    await expect(runPromise).rejects.toThrow(
+      "trigger.fire names top-level run run-other, but the deployment's top-level run is run-top",
+    );
+    supervisorToChild.close();
+    expect(
+      await fs
+        .access(
+          path.join(
+            baseDir,
+            "workflow-run",
+            "deployment-x",
+            "runs",
+            "run-other",
+          ),
+        )
+        .then(() => true)
+        .catch(() => false),
+    ).toBe(false);
   });
 
   test("a re-fired trigger for a self-discovered run does not spawn a second driver", async () => {
@@ -3771,25 +3850,24 @@ async function seedProcessingEntryInDir(
 }
 
 /**
- * A one-step deployment's child over a real workflow-run substrate, whose
- * step invoker builds each turn the way the sidecar does: it opens the
- * step's durable store for the invocation, restores the committed
- * conversation, reads the step's sources from the live table, and hands
- * the turn's conversation to the invoker, which commits it once the turn
- * settles.
+ * A one-step deployment over a real workflow-run substrate. `startChild`
+ * starts a child whose step invoker builds each turn the way the sidecar
+ * does: it opens the step's durable store for the invocation, restores the
+ * committed conversation, reads the step's sources from the live table, and
+ * hands the turn's conversation to the invoker, which commits it once the
+ * turn settles.
  */
-async function startOneStepChild(opts: {
+async function setUpOneStepDeployment(opts: {
   prefix: string;
   stepId: string;
   mails: string[];
 }) {
   const baseDir = await makeTempDir(opts.prefix);
-  const supervisorKeyPair = await generateKeyPair();
-  const childKeyPair = await generateKeyPair();
-  const channelId = generateChannelId();
-  const hmacKey = generateHmacKey();
   const anchorRunId = "deployment-x";
-  const topLevelRunId = "run-1";
+  // A deployment files every step's state under its one top-level run. Each
+  // child here runs one turn as its own top-level run, so every turn files
+  // the step's state under this one run instead.
+  const stateRunId = "run-1";
   const workflowRunRepoId: RepoId = { kind: "workflow-run", id: anchorRunId };
 
   // Real substrate so the runtime body's event commits and the step's
@@ -3852,7 +3930,7 @@ async function startOneStepChild(opts: {
       workflowRunRepoId,
       workflowRunRef: "refs/heads/main",
       principal,
-      runId: topLevelRunId,
+      runId: stateRunId,
       stepId: stepPlaceKey(req.place),
       lifetime: {
         kind: "invocation",
@@ -3892,100 +3970,113 @@ async function startOneStepChild(opts: {
     })(req);
   };
 
-  const bindings: RunWorkflowChildBindings = {
-    substrate,
-    cleanupRunStorage: async () => undefined,
-    workflowRunRepoId,
-    workflowRunRef: "refs/heads/main",
-    principal,
-    topLevelRunId,
-    invokeStep,
-    actionCredentials: () => unavailableActionCredentials,
-    spawnChild: async () => createTerminalChildHandle("completed"),
-    scheduler: { scheduleIn: () => () => undefined },
-    earliestQueuedTimer: () => undefined,
-    stopScheduler: async () => undefined,
-    evaluateGrants: async () => ({
-      effect: "allow" as const,
-      matchingGrants: [],
-      resolvedBy: null,
-    }),
-    stepSources: { [opts.stepId]: [STUB_SOURCE] },
-    ipcChildKeyPairFactory: () => Promise.resolve(childKeyPair),
-  };
+  // Starts a child whose deployment's top-level run is `topLevelRunId`.
+  const startChild = async (topLevelRunId: string) => {
+    const supervisorKeyPair = await generateKeyPair();
+    const childKeyPair = await generateKeyPair();
+    const channelId = generateChannelId();
+    const hmacKey = generateHmacKey();
+    const bindings: RunWorkflowChildBindings = {
+      substrate,
+      cleanupRunStorage: async () => undefined,
+      workflowRunRepoId,
+      workflowRunRef: "refs/heads/main",
+      principal,
+      topLevelRunId,
+      invokeStep,
+      actionCredentials: () => unavailableActionCredentials,
+      spawnChild: async () => createTerminalChildHandle("completed"),
+      scheduler: { scheduleIn: () => () => undefined },
+      earliestQueuedTimer: () => undefined,
+      stopScheduler: async () => undefined,
+      evaluateGrants: async () => ({
+        effect: "allow" as const,
+        matchingGrants: [],
+        resolvedBy: null,
+      }),
+      stepSources: { [opts.stepId]: [STUB_SOURCE] },
+      ipcChildKeyPairFactory: () => Promise.resolve(childKeyPair),
+    };
 
-  const supervisorToChild = createMemoryNdjsonStream();
-  const childToSupervisor = createMemoryNdjsonStream();
-  const eventStream = createMemoryFrameStream();
-  const env = parseSpawnTimeEnv(
-    makeSpawnEnv({
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    const eventStream = createMemoryFrameStream();
+    const env = parseSpawnTimeEnv(
+      makeSpawnEnv({
+        channelId,
+        hmacKeyHex: hexEncode(hmacKey),
+        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+        definitionHash,
+        closurePackageDir,
+      }),
+    );
+    const supervisorSender = createControlChannelSender({
+      privateKeySeed: supervisorKeyPair.privateKey,
       channelId,
-      hmacKeyHex: hexEncode(hmacKey),
-      hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
-      definitionHash,
-      closurePackageDir,
-    }),
-  );
-  const supervisorSender = createControlChannelSender({
-    privateKeySeed: supervisorKeyPair.privateKey,
-    channelId,
-    writer: supervisorToChild.writer,
-  });
-  await sendAuthoritySet(supervisorSender, {
-    snapshot: {
-      steps: [{ stepId: opts.stepId, grants: [], contentHash: "deadbeef" }],
-    },
-  });
-  const runPromise = runWorkflowChild({
-    env,
-    definition,
-    controlReader: supervisorToChild.reader,
-    controlWriter: childToSupervisor.writer,
-    eventWriter: eventStream.writer,
-    bindings,
-  });
-  await waitForUpstreamPayload(childToSupervisor, "ready");
-
-  const fireMail = (index: number, text: string) =>
-    supervisorSender.send({
-      type: "trigger.fire",
-      data: {
-        runId: `run-${String(index)}`,
-        mailIdentity: { messageId: `msg-${String(index)}` },
-        receivedAt: index,
-        payload: textMail(text),
+      writer: supervisorToChild.writer,
+    });
+    await sendAuthoritySet(supervisorSender, {
+      snapshot: {
+        steps: [{ stepId: opts.stepId, grants: [], contentHash: "deadbeef" }],
       },
     });
-  const shutdown = async () => {
-    await supervisorSender.send({
-      type: "shutdown",
-      data: { reason: "undeploy" },
+    const runPromise = runWorkflowChild({
+      env,
+      definition,
+      controlReader: supervisorToChild.reader,
+      controlWriter: childToSupervisor.writer,
+      eventWriter: eventStream.writer,
+      bindings,
     });
-    supervisorToChild.close();
-    return runPromise;
+    await waitForUpstreamPayload(childToSupervisor, "ready");
+
+    const fireMail = (index: number, text: string) =>
+      supervisorSender.send({
+        type: "trigger.fire",
+        data: {
+          runId: topLevelRunId,
+          mailIdentity: { messageId: `msg-${String(index)}` },
+          receivedAt: index,
+          payload: textMail(text),
+        },
+      });
+    const shutdown = async () => {
+      await supervisorSender.send({
+        type: "shutdown",
+        data: { reason: "undeploy" },
+      });
+      supervisorToChild.close();
+      return runPromise;
+    };
+    return { childToSupervisor, fireMail, shutdown };
   };
-  return { spy, childToSupervisor, fireMail, shutdown };
+  return { spy, startChild };
 }
 
 describe("a one-step deployment's turns", () => {
   test("two sequential mails continue one conversation, with a new agent and LSP for each turn", async () => {
-    const child = await startOneStepChild({
+    const deployment = await setUpOneStepDeployment({
       prefix: "one-step-turns-",
       stepId: "step-1",
       mails: ["alpha body", "bravo body"],
     });
-    const { spy } = child;
+    const { spy } = deployment;
 
-    await child.fireMail(1, "alpha body");
-    await waitForUpstreamPayload(child.childToSupervisor, "terminal.event");
+    // A deployment's one top-level run takes one mail, so each mail runs in
+    // its own child as that child's top-level run.
+    const first = await deployment.startChild("run-1");
+    await first.fireMail(1, "alpha body");
+    await waitForUpstreamPayload(first.childToSupervisor, "terminal.event");
 
     // The turn built its agent and closed it, LSP included.
     expect(spy.builds).toBe(1);
     expect(spy.closeCount).toBe(1);
     expect(spy.liveLsps).toBe(0);
+    expect((await first.shutdown()).triggeredRunIds).toEqual(["run-1"]);
 
-    await child.fireMail(2, "bravo body");
-    await waitForUpstreamPayloads(child.childToSupervisor, "terminal.event", 2);
+    const second = await deployment.startChild("run-2");
+    await second.fireMail(2, "bravo body");
+    await waitForUpstreamPayload(second.childToSupervisor, "terminal.event");
 
     // One build and one LSP for each turn; no agent stays live between
     // turns.
@@ -4000,8 +4091,7 @@ describe("a one-step deployment's turns", () => {
     expect(spy.replies[1]).toContain("alpha body");
     expect(spy.replies[1]).toContain("bravo body");
 
-    const result = await child.shutdown();
-    expect(result.triggeredRunIds).toEqual(["run-1", "run-2"]);
+    expect((await second.shutdown()).triggeredRunIds).toEqual(["run-2"]);
     expect(spy.closeCount).toBe(2);
   });
 });

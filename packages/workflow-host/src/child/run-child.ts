@@ -927,15 +927,12 @@ export async function runWorkflowChild(
     repoId: opts.bindings.workflowRunRepoId,
     runtimeRepoStore,
   });
-  // Every step's durable state is filed under the deployment's top-level run
-  // at the key of the step's place, so a second top-level run would share
-  // the state of every step it runs.
   for (const run of discovered) {
-    if (run.runId !== opts.bindings.topLevelRunId) {
-      throw new Error(
-        `workflow-child: discovered in-flight top-level run ${run.runId}, but the deployment's top-level run is ${opts.bindings.topLevelRunId}; step state is filed under the one top-level run, so the child cannot resume another`,
-      );
-    }
+    assertDeploymentTopLevelRun(
+      run.runId,
+      opts.bindings.topLevelRunId,
+      "discovered in-flight",
+    );
   }
   const resumedRunIds: string[] = [];
   // One-driver-per-run claim. A runId present here is already being
@@ -1319,6 +1316,11 @@ async function handleControlPayload(
 ): Promise<boolean> {
   switch (payload.type) {
     case "trigger.fire": {
+      assertDeploymentTopLevelRun(
+        payload.data.runId,
+        ctx.bindings.topLevelRunId,
+        "trigger.fire names",
+      );
       // One driver per runId. If this child is already driving this
       // runId -- self-discovery resumed it, or an earlier trigger opened
       // it -- a duplicate/stale trigger frame (which carries the local part
@@ -2322,6 +2324,23 @@ export function emitTerminalEvent(
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.error`terminal.event upstream send failed for runId=${result.runId}: ${message}`;
     });
+}
+
+/**
+ * Refuse a top-level run other than the deployment's one top-level run.
+ * Every step's durable state is filed under that run at the key of the
+ * step's place, so a second top-level run would share the state of every
+ * step it runs. `origin` names where the run id came from, for the error.
+ */
+function assertDeploymentTopLevelRun(
+  runId: string,
+  topLevelRunId: string,
+  origin: string,
+): void {
+  if (runId === topLevelRunId) return;
+  throw new Error(
+    `workflow-child: ${origin} top-level run ${runId}, but the deployment's top-level run is ${topLevelRunId}; step state is filed under the one top-level run, so the child cannot run another`,
+  );
 }
 
 function defaultClock(): Date {

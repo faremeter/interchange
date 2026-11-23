@@ -1,7 +1,13 @@
 // Single-step conversation-durability integration test (Phase 4.5).
 //
-// A one-step deployment's multi-turn conversation survives a child
-// respawn. No agent stays live between turns: each turn builds the step's
+// The durable conversation store of an agent step continues across the step's
+// invocations and across a child respawn. The test fires three triggers
+// straight at children, each a new invocation of the same step. A child takes
+// one trigger, on its deployment's one top-level run, so each trigger has its
+// own child: the first two share one local store directory, and the third is a
+// respawn on a fresh one. A deployed one-step workflow answers only its first
+// mail, so this is not a deployed mail conversation; an onTrigger section on
+// mail is. No agent stays live between turns: each turn builds the step's
 // agent, restores the step's committed conversation from the workflow-run
 // substrate (its state directory `runs/<runId>/steps/<stepId>/state/`, a
 // bucket-sharded WAL plus a periodic checkpoint, beside the run's event log),
@@ -502,9 +508,14 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     // GONE and the only surviving conversation state is in the shared
     // workflow-run substrate. That makes the substrate restore the SOLE
     // possible source of continuity.
+    //
+    // `topLevelRunId` is the run that the child's one trigger starts. Every
+    // turn files the step's state under DEPLOYMENT_ID, so the turns of the
+    // different children continue one conversation.
     const startChild = (
       childKeyPair: KeyPair,
       localDataDir: string,
+      topLevelRunId: string,
     ): ChildHandles => {
       const channelId = generateChannelId();
       const hmacKey = generateHmacKey();
@@ -584,7 +595,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         workflowRunRepoId,
         workflowRunRef: WORKFLOW_RUN_REF,
         principal,
-        topLevelRunId: DEPLOYMENT_ID,
+        topLevelRunId,
         invokeStep,
         stepSources: {},
         actionCredentials: () => unavailableActionCredentials,
@@ -659,8 +670,18 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         (payload) => payload.data.runId === runId,
       );
 
-    // --- Child #1: two-turn conversation (local store under baseDir) ---
-    const child1 = startChild(await generateKeyPair(), baseDir);
+    const stopChild = async (child: ChildHandles, reason: string) => {
+      await child.supervisorSender.send({
+        type: "shutdown",
+        data: { reason },
+      });
+      child.supervisorToChild.close();
+      await child.runPromise;
+    };
+
+    // --- Children #1 and #2: two-turn conversation (local store under
+    // baseDir) ---
+    const child1 = startChild(await generateKeyPair(), baseDir, "run-1");
     await waitUntil(() => child1.childToSupervisor.flushed().length > 0);
 
     await child1.supervisorSender.send({
@@ -673,8 +694,14 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
       },
     });
     await runEnded(child1, "run-1");
+    // One build for the turn: no agent stays live after it.
+    expect(child1.builds()).toBe(1);
+    await stopChild(child1, "next mail");
 
-    await child1.supervisorSender.send({
+    const child2 = startChild(await generateKeyPair(), baseDir, "run-2");
+    await waitUntil(() => child2.childToSupervisor.flushed().length > 0);
+
+    await child2.supervisorSender.send({
       type: "trigger.fire",
       data: {
         runId: "run-2",
@@ -683,10 +710,8 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         payload: textMail("bravo"),
       },
     });
-    await runEnded(child1, "run-2");
-
-    // One build for each turn: no agent stays live between turns.
-    expect(child1.builds()).toBe(2);
+    await runEnded(child2, "run-2");
+    expect(child2.builds()).toBe(1);
 
     // The conversation was COMMITTED to the substrate in the step's state
     // directory (checkpoint + WAL), beside the run-event log. Reconstruct it
@@ -695,14 +720,9 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     const afterChild1 = await readSnapshotUserTexts(committedState);
     expect(afterChild1).toEqual(["alpha", "bravo"]);
 
-    // Tear down child #1 (the respawn). Both runs reached a terminal
+    // Tear down child #2 (the respawn). Both runs reached a terminal
     // event, so the substrate carries no in-flight run.
-    await child1.supervisorSender.send({
-      type: "shutdown",
-      data: { reason: "respawn" },
-    });
-    child1.supervisorToChild.close();
-    await child1.runPromise;
+    await stopChild(child2, "respawn");
 
     // Consistency of restore ordering vs discoverInFlightRuns: after a
     // clean teardown every run is terminal, so discovery finds none --
@@ -721,7 +741,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     });
     expect(discovered.map((d) => d.runId).sort()).toEqual([]);
 
-    // --- Child #2: FRESH-CONTAINER respawn ---
+    // --- Child #3: FRESH-CONTAINER respawn ---
     //
     // The respawn points its LOCAL conversation store at a brand-new dir,
     // modelling a recycle onto a different host (or a containerized child
@@ -733,10 +753,14 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
       path.join(os.tmpdir(), "conversation-durability-respawn-"),
     );
 
-    const child2 = startChild(await generateKeyPair(), freshLocalDataDir);
-    await waitUntil(() => child2.childToSupervisor.flushed().length > 0);
+    const child3 = startChild(
+      await generateKeyPair(),
+      freshLocalDataDir,
+      "run-3",
+    );
+    await waitUntil(() => child3.childToSupervisor.flushed().length > 0);
 
-    await child2.supervisorSender.send({
+    await child3.supervisorSender.send({
       type: "trigger.fire",
       data: {
         runId: "run-3",
@@ -745,10 +769,10 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         payload: textMail("charlie"),
       },
     });
-    await runEnded(child2, "run-3");
+    await runEnded(child3, "run-3");
 
     // The respawned child built the step's agent once, for its one turn.
-    expect(child2.builds()).toBe(1);
+    expect(child3.builds()).toBe(1);
 
     // THE durability dividend, now proven LOAD-BEARING: the post-respawn
     // transcript in the substrate reflects the PRE-respawn conversation
@@ -766,14 +790,9 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     // The turn's store restored the prior conversation into the fresh local
     // store, so the step's agent loaded it there: its reply names every
     // earlier body.
-    expect(child2.replies()).toEqual(["reply:alpha|bravo|charlie"]);
+    expect(child3.replies()).toEqual(["reply:alpha|bravo|charlie"]);
 
-    await child2.supervisorSender.send({
-      type: "shutdown",
-      data: { reason: "done" },
-    });
-    child2.supervisorToChild.close();
-    await child2.runPromise;
+    await stopChild(child3, "done");
 
     await fs.rm(baseDir, { recursive: true, force: true });
     await fs.rm(freshLocalDataDir, { recursive: true, force: true });
