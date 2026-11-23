@@ -6,6 +6,8 @@ import {
   type LogLevel,
 } from "@logtape/logtape";
 
+import { isProductionNodeEnv } from "./node-env";
+
 export type SetupOptions = {
   /**
    * Override the default log level for specific categories.
@@ -46,8 +48,7 @@ type LoggerConfigEntry = {
  * callers that need to detect double-configuration must guard externally.
  */
 export async function setup(options: SetupOptions = {}): Promise<void> {
-  const isDev =
-    options.dev ?? (!options.prod && process.env["NODE_ENV"] !== "production");
+  const isDev = options.dev ?? (!options.prod && !isProductionNodeEnv());
   const defaultLevel: LogLevel = isDev ? "debug" : "info";
 
   const loggers: LoggerConfigEntry[] = [

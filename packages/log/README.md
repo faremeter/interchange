@@ -31,8 +31,10 @@ logger.info`Sidecar ${sidecarId} registered`;
   `configureSync`, `getConfig`, and `resetSync` for tests that need
   to drive LogTape configuration directly. Importing the package
   also installs the default console sink as a side effect so early
-  diagnostics work before `setup()` is called. Runtimes without a
-  Node `process` global use the development formatter by default.
+  diagnostics work before `setup()` is called. The default formatter
+  is the production one when NODE_ENV is `production`, read from
+  `process` or defined by a bundler, and the development one otherwise,
+  including on a host without `process`.
 - `@intx/log/hono` — Hono middleware re-exported from
   `@logtape/hono` for HTTP request logging. Hono is an optional
   peer dependency; only import this entry point from packages that
