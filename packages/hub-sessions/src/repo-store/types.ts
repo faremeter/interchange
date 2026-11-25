@@ -762,6 +762,20 @@ export class NoBlobAtPathError extends Error {
 }
 
 /**
+ * A receive of a commit the ref held when its pack was staged found that
+ * the ref moved to another line before the receive finished, so the ref
+ * does not move. The message starts with `path_violation`.
+ */
+export class HeldCommitMovedOffError extends Error {
+  constructor(commitSha: string, ref: string, liveTip: string | null) {
+    super(
+      `path_violation: commit ${commitSha} is no longer on ${ref}, which moved to ${String(liveTip)} while the receive was checked; a workflow-run history only grows`,
+    );
+    this.name = "HeldCommitMovedOffError";
+  }
+}
+
+/**
  * A prepared receive found that its repository was removed after the
  * pack was staged. The pack is not at fault, and the error lets a caller
  * tell this case apart from a fault in the pack.

@@ -54,6 +54,7 @@ import type {
   WriteTreePreservingPrefixArgs,
 } from "./types";
 import {
+  HeldCommitMovedOffError,
   isPlainPathSegment,
   NoBlobAtPathError,
   RepoRemovedDuringReceiveError,
@@ -220,7 +221,9 @@ export type LocalRepoStore = RepoStore & {
    * ref not checked whole; when the live tip is a commit
    * of this pack, it returns only the findings of the later commits. Any
    * other live tip gets the pack tip, because the sender is authoritative
-   * for the shape of its history.
+   * for the shape of its history, except under a pack staged only to
+   * restore a commit the ref held at prepare: that `commit()` fails, so a
+   * retry validates against the new tip.
    *
    * `discard()` takes the repo lock and removes the staged pack. It does
    * nothing when called again or once `commit()` is called. `commit()`
@@ -2919,6 +2922,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       ) {
         return answerHeld();
       }
+      // A commit the ref held at prepare was staged only to restore its
+      // objects.
+      if (s.held) throw new HeldCommitMovedOffError(commitSha, ref, liveTip);
       // A live tip inside this pack's chain already applied the commits
       // up to it, so only the later commits' findings are new. Any other
       // live tip takes the whole chain: the sender is authoritative for the
@@ -3069,6 +3075,16 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       await withRepoLock(repoId, async () => {
         await discardStaged(s);
         if (!repoStillHolds(s)) throw new RepoRemovedDuringReceiveError(repoId);
+        // The ref can move while the trees are walked, as before a commit.
+        const liveTip = await resolveRefSha(s.dir, ref);
+        if (
+          liveTip !== s.priorTip &&
+          !(await withReceiveCache(s.dir, (cache) =>
+            refHoldsCommit(s.dir, cache, liveTip, commitSha, new Set()),
+          ))
+        ) {
+          throw new HeldCommitMovedOffError(commitSha, ref, liveTip);
+        }
         // A repair that failed after it put an object in place leaves its
         // directory unsynced, and the walk above may have read the object.
         await syncObjectsAndRefs(s.dir);

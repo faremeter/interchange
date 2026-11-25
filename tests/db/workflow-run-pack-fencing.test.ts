@@ -25,6 +25,7 @@ import {
   createWorkflowHistoryReceiveTracker,
   createAgentRepoStore,
   createHubSessionLookups,
+  HeldCommitMovedOffError,
   RepoRemovedDuringReceiveError,
   type AgentRepoStore,
   type NewlyTerminalRun,
@@ -901,6 +902,24 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const agentRepoStore = await createRepoStore(() =>
         preparedWith(async () => {
           throw new RepoRemovedDuringReceiveError(WORKFLOW_RUN_REPO);
+        }),
+      );
+      expect(await receivePack(createLookups(agentRepoStore))).toEqual({
+        accepted: false,
+        reason: "path_violation",
+      });
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    // The commit checks this before the ref moves, so Git is unchanged.
+    test("a commit that finds the ref moved off the commit it held clears its pending projection", async () => {
+      const agentRepoStore = await createRepoStore(() =>
+        preparedWith(async () => {
+          throw new HeldCommitMovedOffError(
+            "a".repeat(40),
+            "refs/heads/main",
+            "b".repeat(40),
+          );
         }),
       );
       expect(await receivePack(createLookups(agentRepoStore))).toEqual({
