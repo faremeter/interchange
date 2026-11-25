@@ -61,6 +61,10 @@ import {
   SAFE_REPO_ID,
   WriteNotDurableError,
 } from "./types";
+import {
+  NO_DISPATCH_EVIDENCE,
+  type WorkflowDispatchEvidence,
+} from "../workflow-dispatch-evidence";
 
 const DEFAULT_SUBSCRIBE_BUFFER_LIMIT = 1024;
 const DEFINITION_REF_NAMESPACE = `${HUB_REF_NAMESPACE}/workflow-definitions`;
@@ -2835,6 +2839,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         return {
           newlyTerminalRuns: result.newlyTerminalRuns ?? [],
           approvalWaitChanges: result.approvalWaitChanges ?? [],
+          dispatchEvidence: result.dispatchEvidence ?? NO_DISPATCH_EVIDENCE,
         };
       };
       // A pack that brings no commit gets its tip's tree walked whole when
@@ -3042,6 +3047,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
     let validated: ValidatedPack = { findings: [], checked: new Set() };
     let heldWhole = false;
+    let dispatchEvidence: WorkflowDispatchEvidence = NO_DISPATCH_EVIDENCE;
     try {
       // The store synced the whole git dir before it first vouched for a
       // checked ref, and syncs what it writes, or syncs it below, so an
@@ -3054,6 +3060,12 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       if (!heldWhole) {
         validated = await validateStaged(s);
         heldWhole = await holdsWhole();
+      }
+      const ofPack = s.handler.dispatchEvidenceOfPack;
+      if (ofPack !== undefined) {
+        dispatchEvidence = ofPack(
+          validated.findings.map((found) => found.dispatchEvidence),
+        );
       }
     } catch (err) {
       // A repo removed during validation can fail its reads. That is not
@@ -3098,6 +3110,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     let state: "open" | "committed" | "discarded" = "open";
     return {
       kind: "prepared",
+      dispatchEvidence,
       commit: async () => {
         if (state !== "open") {
           throw new Error(

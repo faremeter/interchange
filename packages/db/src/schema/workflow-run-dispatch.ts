@@ -96,6 +96,14 @@ export const workflowRunDispatch = pgTable(
       .where(
         sql`${t.status} in ('pending', 'acknowledged') or (${t.status} = 'abandoned' and ${t.nextAttemptAt} is not null)`,
       ),
+    // A receive finds the mail its commits consumed by Message-ID, under the
+    // allocation lock, so the lookup must not read the deployment's backlog.
+    // Not partial: the lookup is a prepared statement, and its generic plan
+    // cannot prove a predicate on a parameter, so it would skip the index.
+    index("workflow_run_dispatch_anchor_message_id_idx").on(
+      t.anchorRunId,
+      t.messageId,
+    ),
     check(
       "workflow_run_dispatch_status_check",
       sql`${t.status} in ('pending', 'acknowledged', 'abandoned', 'settled', 'failed')`,
