@@ -27,8 +27,11 @@ import {
   createInMemorySignalChannel,
   createNoopDrainController,
   defineWorkflow,
+  resolveDrainBehavior,
   runtimeRun,
   sectionBodyRunId,
+  type DrainBehavior,
+  type DrainController,
   type Primitive,
   type RepoStore,
   type SignalChannel,
@@ -40,6 +43,7 @@ import {
 } from "@intx/workflow";
 import { waitForEvent } from "@intx/workflow/testing";
 import { createTerminalChildHandle } from "./suspendable-child-handle";
+import { batchRecordingStore } from "./on-trigger.test-helpers";
 import { noParkReleases } from "./suspendable-child-handle.test-helpers";
 
 const noopInvokeStep: StepInvoker = () => {
@@ -51,6 +55,7 @@ function buildEnv(args: {
   repoStore: RepoStore;
   signalChannel: SignalChannel;
   spawnSuspendableChild: SpawnSuspendableChild;
+  drain?: DrainController;
 }): WorkflowRuntimeEnv {
   const clock = (): Date => new Date();
   return {
@@ -69,50 +74,52 @@ function buildEnv(args: {
     spawnSuspendableChild: args.spawnSuspendableChild,
     clock,
     newId: (prefix) => `${prefix}-${Math.random().toString(36).slice(2, 8)}`,
-    drain: createNoopDrainController(args.def),
+    drain: args.drain ?? createNoopDrainController(args.def),
     hasUpstreamSignalResolver: true,
   };
 }
 
-function toleratingSection(): WorkflowDefinition {
+function toleratingSection(
+  drainBehavior: DrainBehavior = "wait",
+): WorkflowDefinition {
   const section: Primitive = {
     kind: "onTrigger",
     id: "",
     on: { type: "mail", to: "run_sec@t.example" },
     body: { ref: "body-ref" },
-    drainBehavior: "wait",
+    drainBehavior,
     onBodyFailure: "tolerate",
   };
   return defineWorkflow({ id: "on-trigger-tolerate", steps: { section } });
 }
+
+// The body's next() blocks until the section's abort fires, then settles
+// `failed` -- exactly what `createSuspendableChildHandle` does on a
+// parent-abort local teardown.
+const bodyFailingOnAbort: SpawnSuspendableChild = async ({ signal }) => {
+  let done = false;
+  return {
+    next: async () => {
+      if (done) throw new Error("next after terminal");
+      done = true;
+      if (!signal.aborted) {
+        await new Promise<void>((r) =>
+          signal.addEventListener("abort", () => r(), { once: true }),
+        );
+      }
+      return { kind: "terminal", terminalStatus: "failed" };
+    },
+    resume: async () => undefined,
+    deliverSignal: async () => undefined,
+    ...noParkReleases,
+  };
+};
 
 describe("tolerate section on a parent-abort local teardown", () => {
   test("a body that settles failed on abort ends the section, it does not re-arm", async () => {
     const runId = "sec-tol-abort";
     const repoStore = createInMemoryRepoStore();
     const channel = createInMemorySignalChannel();
-
-    // The body's next() blocks until the section's abort fires, then settles
-    // `failed` -- exactly what `createSuspendableChildHandle` now does on a
-    // parent-abort local teardown.
-    const spawnSuspendableChild: SpawnSuspendableChild = async ({ signal }) => {
-      let done = false;
-      return {
-        next: async () => {
-          if (done) throw new Error("next after terminal");
-          done = true;
-          if (!signal.aborted) {
-            await new Promise<void>((r) =>
-              signal.addEventListener("abort", () => r(), { once: true }),
-            );
-          }
-          return { kind: "terminal", terminalStatus: "failed" };
-        },
-        resume: async () => undefined,
-        deliverSignal: async () => undefined,
-        ...noParkReleases,
-      };
-    };
 
     const def = toleratingSection();
     const run = runtimeRun(
@@ -121,7 +128,7 @@ describe("tolerate section on a parent-abort local teardown", () => {
         def,
         repoStore,
         signalChannel: channel,
-        spawnSuspendableChild,
+        spawnSuspendableChild: bodyFailingOnAbort,
       }),
       { runId, triggerPayload: { text: "event-0" } },
     );
@@ -149,6 +156,52 @@ describe("tolerate section on a parent-abort local teardown", () => {
     expect(
       log.some((e) => e.kind === "SignalAwaited" && e.parkKind === "input"),
     ).toBe(false);
+    // The teardown is durable on the record a crash resume reads.
+    expect(log.filter((e) => e.kind === "ChildCompleted")).toMatchObject([
+      { terminalStatus: "failed", abortedTeardown: true },
+    ]);
+  });
+
+  test("an abort teardown's ChildCompleted is durable before the section's StepFailed", async () => {
+    // A crash before the section settles must find the teardown on the log: a
+    // resume records a lost ChildCompleted from the body's log, without the
+    // `abortedTeardown` that ends a `tolerate` section.
+    const runId = "sec-tol-abort-flush";
+    const { repoStore, batches } = batchRecordingStore(runId);
+    const def = toleratingSection("cancel");
+    const drainController = new AbortController();
+    const run = runtimeRun(
+      def,
+      buildEnv({
+        def,
+        repoStore,
+        signalChannel: createInMemorySignalChannel(),
+        spawnSuspendableChild: bodyFailingOnAbort,
+        drain: {
+          signal: drainController.signal,
+          behaviorFor: (stepId) => resolveDrainBehavior(def, stepId),
+        },
+      }),
+      { runId, triggerPayload: { text: "event-0" } },
+    );
+
+    // A drain tears down the `cancel`-behavior section; it settles StepFailed.
+    await waitForEvent(repoStore, runId, (e) => e.kind === "ChildSpawned");
+    drainController.abort();
+    await run.complete;
+
+    const completedAt = batches.findIndex((kinds) =>
+      kinds.includes("ChildCompleted"),
+    );
+    const settledAt = batches.findIndex((kinds) =>
+      kinds.includes("StepFailed"),
+    );
+    expect(completedAt).toBeGreaterThanOrEqual(0);
+    expect(settledAt).toBeGreaterThan(completedAt);
+    const log = await repoStore.read(runId);
+    expect(log.filter((e) => e.kind === "ChildCompleted")).toMatchObject([
+      { terminalStatus: "failed", abortedTeardown: true },
+    ]);
   });
 
   test("crash-resume of an abort-teardown tolerate section stays ended, does not resurrect", async () => {
