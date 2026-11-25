@@ -6,9 +6,14 @@ import { type } from "arktype";
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/runtime";
 import { createRepoStore } from "./store";
-import { subscribeKind } from "./subscribe-kind";
+import {
+  collectAddedEventBlobs,
+  subscribeKind,
+  type EventCandidate,
+} from "./subscribe-kind";
 import type {
   AuthorizeFn,
+  CommittedReads,
   KindHandler,
   Principal,
   RepoId,
@@ -321,5 +326,251 @@ describe("subscribeKind added-blob handling", () => {
     });
     await expect(iter.next()).rejects.toThrow("subscribe_kind_missing_type");
     ac.abort();
+  });
+});
+
+// The full walk the object-id diff must match: list every run's events on
+// both sides and keep the names the old commit does not hold.
+async function addedByFullWalk(
+  newReads: CommittedReads,
+  oldReads: CommittedReads | null,
+): Promise<string[]> {
+  async function names(reads: CommittedReads): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const run of await reads.listDir("runs")) {
+      if (run.type !== "tree") continue;
+      for (const blob of await reads.listDir(`runs/${run.name}/events`)) {
+        if (blob.type === "blob") out.add(`${run.name}/${blob.name}`);
+      }
+    }
+    return out;
+  }
+  const newNames = await names(newReads);
+  const oldNames =
+    oldReads === null ? new Set<string>() : await names(oldReads);
+  return [...newNames].filter((n) => !oldNames.has(n)).sort();
+}
+
+function candidateKeys(candidates: EventCandidate[]): string[] {
+  return candidates.map((c) => `${c.runId}/${String(c.seq)}.json`).sort();
+}
+
+// Counts the tree reads: each `listDir` and each `treeOid`.
+function countTreeReads(reads: CommittedReads): {
+  reads: CommittedReads;
+  count: () => number;
+} {
+  let calls = 0;
+  return {
+    reads: {
+      listDir: async (relPath) => {
+        calls += 1;
+        return reads.listDir(relPath);
+      },
+      readBlobByOid: async (oid) => reads.readBlobByOid(oid),
+      treeOid: async (relPath) => {
+        calls += 1;
+        return reads.treeOid(relPath);
+      },
+    },
+    count: () => calls,
+  };
+}
+
+function event(timerId: string): string {
+  return JSON.stringify({ type: "TimerFired", data: { timerId } });
+}
+
+type Files = Record<string, string>;
+
+async function readsAfter(
+  prefix: string,
+  commits: Files[],
+): Promise<{ newReads: CommittedReads; oldReads: CommittedReads | null }> {
+  const store = createRepoStore({
+    dataDir: await makeTempDir(prefix),
+    signingKey,
+    handlers: { skill: createPermissiveHandler() },
+    authorize: allowAll,
+  });
+  const shas: string[] = [];
+  for (const files of commits) {
+    const result = await store.writeTree(principal, repoId, REF, {
+      files,
+      message: "commit",
+    });
+    shas.push(result.commitSha);
+  }
+  async function at(sha: string | undefined): Promise<CommittedReads | null> {
+    if (sha === undefined) return null;
+    return store.openCommittedReadsAtCommit(principal, repoId, sha);
+  }
+  const newReads = await at(shas.at(-1));
+  if (newReads === null) throw new Error("no committed reads at the tip");
+  return { newReads, oldReads: await at(shas.at(-2)) };
+}
+
+describe("collectAddedEventBlobs", () => {
+  const base: Files = {
+    "runs/r1/events/0.json": event("a0"),
+    "runs/r1/steps/s1/state.json": "{}",
+    "runs/r2/events/0.json": event("b0"),
+    "runs/r2/events/1.json": event("b1"),
+    "meta.json": "{}",
+  };
+
+  const cases: { name: string; commits: Files[]; expected: string[] }[] = [
+    {
+      name: "a new run",
+      commits: [base, { ...base, "runs/r3/events/0.json": event("c0") }],
+      expected: ["r3/0.json"],
+    },
+    {
+      name: "an appended event",
+      commits: [base, { ...base, "runs/r1/events/1.json": event("a1") }],
+      expected: ["r1/1.json"],
+    },
+    {
+      name: "a commit that changes only step state and other files",
+      commits: [
+        base,
+        {
+          ...base,
+          "runs/r1/steps/s1/state.json": '{"turn":1}',
+          "meta.json": '{"v":2}',
+        },
+      ],
+      expected: [],
+    },
+    {
+      name: "a commit that changes many runs",
+      commits: [
+        base,
+        {
+          ...base,
+          "runs/r1/events/1.json": event("a1"),
+          "runs/r1/events/2.json": event("a2"),
+          "runs/r2/events/2.json": event("b2"),
+          "runs/r4/events/0.json": event("d0"),
+          "runs/r5/steps/s1/state.json": "{}",
+        },
+      ],
+      expected: ["r1/1.json", "r1/2.json", "r2/2.json", "r4/0.json"],
+    },
+    {
+      name: "a deleted run",
+      commits: [
+        base,
+        {
+          "runs/r1/events/0.json": event("a0"),
+          "runs/r1/steps/s1/state.json": "{}",
+          "meta.json": "{}",
+        },
+      ],
+      expected: [],
+    },
+    {
+      name: "a run sealed into one log blob",
+      commits: [
+        base,
+        {
+          ...Object.fromEntries(
+            Object.entries(base).filter(([k]) => !k.startsWith("runs/r2/")),
+          ),
+          "runs/r2/events.jsonl": `${event("b0")}\n${event("b1")}\n`,
+        },
+      ],
+      expected: [],
+    },
+    {
+      name: "a run that gains its first events",
+      commits: [
+        { ...base, "runs/r3/steps/s1/state.json": "{}" },
+        {
+          ...base,
+          "runs/r3/steps/s1/state.json": "{}",
+          "runs/r3/events/0.json": event("c0"),
+        },
+      ],
+      expected: ["r3/0.json"],
+    },
+    {
+      name: "a sealed run that gets an events tree again",
+      commits: [
+        {
+          ...Object.fromEntries(
+            Object.entries(base).filter(([k]) => !k.startsWith("runs/r2/")),
+          ),
+          "runs/r2/events.jsonl": `${event("b0")}\n${event("b1")}\n`,
+        },
+        base,
+      ],
+      expected: ["r2/0.json", "r2/1.json"],
+    },
+    {
+      name: "a first commit with no parent",
+      commits: [base],
+      expected: ["r1/0.json", "r2/0.json", "r2/1.json"],
+    },
+  ];
+
+  for (const c of cases) {
+    test(`returns the same added blobs as the full walk for ${c.name}`, async () => {
+      const { newReads, oldReads } = await readsAfter(
+        "added-blobs-",
+        c.commits,
+      );
+      const added = candidateKeys(
+        await collectAddedEventBlobs(newReads, oldReads),
+      );
+      expect(added).toEqual(await addedByFullWalk(newReads, oldReads));
+      expect(added).toEqual(c.expected);
+    });
+  }
+
+  // Changes run r0's events and `others` more runs, in the way `change`
+  // gives, and returns the number of tree reads the diff makes.
+  async function treeReadsFor(
+    others: number,
+    change: (i: number) => Files,
+  ): Promise<number> {
+    const before: Files = { "runs/r0/events/0.json": event("x0") };
+    for (let i = 1; i <= others; i += 1) {
+      before[`runs/r${String(i)}/events/0.json`] = event(`y${String(i)}`);
+    }
+    let after: Files = { ...before, "runs/r0/events/1.json": event("x1") };
+    for (let i = 1; i <= others; i += 1) after = { ...after, ...change(i) };
+    const { newReads, oldReads } = await readsAfter("added-blobs-count-", [
+      before,
+      after,
+    ]);
+    if (oldReads === null) throw new Error("expected a parent commit");
+    const counted = {
+      newReads: countTreeReads(newReads),
+      oldReads: countTreeReads(oldReads),
+    };
+    const added = await collectAddedEventBlobs(
+      counted.newReads.reads,
+      counted.oldReads.reads,
+    );
+    expect(candidateKeys(added)).toEqual(["r0/1.json"]);
+    return counted.newReads.count() + counted.oldReads.count();
+  }
+
+  test("reads a fixed number of trees however many runs are unchanged", async () => {
+    const unchanged = () => ({});
+    expect(await treeReadsFor(40, unchanged)).toBe(
+      await treeReadsFor(2, unchanged),
+    );
+  });
+
+  test("reads only the events tree ids of runs that change only their step state", async () => {
+    const stepStateOnly = (i: number) => ({
+      [`runs/r${String(i)}/steps/s1/state.json`]: "{}",
+    });
+    const few = await treeReadsFor(2, stepStateOnly);
+    const many = await treeReadsFor(40, stepStateOnly);
+    // Each changed run costs its two `events/` tree id reads and no listing.
+    expect(many - few).toBe((40 - 2) * 2);
   });
 });

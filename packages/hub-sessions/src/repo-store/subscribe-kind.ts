@@ -19,7 +19,7 @@ const SubstrateEvent = type({
   newSha: "string",
 });
 
-type EventCandidate = {
+export type EventCandidate = {
   /** Workflow-event seq parsed from the filename. */
   seq: number;
   /** runId from the parent path segment. */
@@ -165,57 +165,77 @@ export async function* subscribeKind<V extends Type>(
  * not the old. `oldReads` is `null` for the ref's first commit (no prior
  * tip) or when the prior commit is no longer in the object store, in
  * which case every event in the new commit is treated as added.
- * Filenames that fail the `<seq>.json` shape are surfaced as errors
- * rather than silently skipped — the workflow-run kind handler's
+ * An added filename that fails the `<seq>.json` shape is surfaced as an
+ * error rather than silently skipped — the workflow-run kind handler's
  * validatePush is the authority for what may land under this prefix, so
- * an unexpected shape here is a substrate-side invariant violation.
+ * an unexpected shape here is a substrate-side invariant violation. A
+ * name the old commit already held is not checked again.
+ *
+ * The diff compares git object ids, so its cost follows the runs the
+ * commit changed and not every run the repo holds. An object id names
+ * the content of its tree: a run tree, or a run's `events/` tree, with
+ * the same id on both sides holds the same event names, so it cannot add
+ * an event blob and the diff does not read into it.
  */
-async function collectAddedEventBlobs(
+export async function collectAddedEventBlobs(
   newReads: CommittedReads,
   oldReads: CommittedReads | null,
 ): Promise<EventCandidate[]> {
-  const newSet = await enumerateEventBlobs(newReads);
-  if (oldReads === null) {
-    return [...newSet.values()].sort(byRunThenSeq);
+  const oldRunOids = new Map<string, string>();
+  if (oldReads !== null) {
+    for (const entry of await oldReads.listDir(WORKFLOW_RUN_RUNS_PREFIX)) {
+      if (entry.type === "tree") oldRunOids.set(entry.name, entry.oid);
+    }
   }
-  const oldSet = await enumerateEventBlobs(oldReads);
   const out: EventCandidate[] = [];
-  for (const [key, candidate] of newSet) {
-    if (oldSet.has(key)) continue;
-    out.push(candidate);
-  }
-  out.sort(byRunThenSeq);
-  return out;
-}
-
-function byRunThenSeq(a: EventCandidate, b: EventCandidate): number {
-  if (a.runId < b.runId) return -1;
-  if (a.runId > b.runId) return 1;
-  return a.seq - b.seq;
-}
-
-async function enumerateEventBlobs(
-  reads: CommittedReads,
-): Promise<Map<string, EventCandidate>> {
-  const out = new Map<string, EventCandidate>();
-  const runs = await reads.listDir(WORKFLOW_RUN_RUNS_PREFIX);
-  for (const runEntry of runs) {
+  for (const runEntry of await newReads.listDir(WORKFLOW_RUN_RUNS_PREFIX)) {
     if (runEntry.type !== "tree") continue;
     const runId = runEntry.name;
-    const events = await reads.listDir(
-      `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}`,
-    );
-    for (const blob of events) {
-      if (blob.type !== "blob") continue;
-      const blobPath = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${blob.name}`;
-      const seq = requireEventSeq(blob.name, blobPath);
-      out.set(`${runId}/${blob.name}`, {
-        seq,
+    const oldRunOid = oldRunOids.get(runId);
+    if (oldRunOid === runEntry.oid) continue;
+    // A sealed run keeps its log in one blob, so it has no `events/` tree.
+    const newEventsOid = await newReads.treeOid(eventsPath(runId));
+    if (newEventsOid === null) continue;
+    let oldNames = new Set<string>();
+    if (oldReads !== null && oldRunOid !== undefined) {
+      const oldEventsOid = await oldReads.treeOid(eventsPath(runId));
+      if (oldEventsOid !== null) {
+        if (oldEventsOid === newEventsOid) continue;
+        oldNames = await eventBlobNames(oldReads, runId);
+      }
+    }
+    for (const blob of await newReads.listDir(eventsPath(runId))) {
+      if (blob.type !== "blob" || oldNames.has(blob.name)) continue;
+      const blobPath = `${eventsPath(runId)}/${blob.name}`;
+      out.push({
+        seq: requireEventSeq(blob.name, blobPath),
         runId,
         blobPath,
         oid: blob.oid,
       });
     }
   }
+  out.sort(byRunThenSeq);
   return out;
+}
+
+function eventsPath(runId: string): string {
+  return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}`;
+}
+
+async function eventBlobNames(
+  reads: CommittedReads,
+  runId: string,
+): Promise<Set<string>> {
+  const names = new Set<string>();
+  for (const blob of await reads.listDir(eventsPath(runId))) {
+    if (blob.type === "blob") names.add(blob.name);
+  }
+  return names;
+}
+
+function byRunThenSeq(a: EventCandidate, b: EventCandidate): number {
+  if (a.runId < b.runId) return -1;
+  if (a.runId > b.runId) return 1;
+  return a.seq - b.seq;
 }
