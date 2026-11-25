@@ -41,14 +41,19 @@ type IsogitRuntime = {
 
 The storage layer derives its other filesystem operations from `FsClient`,
 including recursive directory creation and removal, existence checks, and
-UTF-8 text reads. `rename` remains explicit because completed packs require an
-atomic publish primitive. Persistent backends can implement `flush` to make
-completed mutations durable before the API call resolves. A backend whose
-writes reach the disk only once a file or directory is synced, such as a POSIX
+UTF-8 text reads. `rename` remains explicit because packs and loose objects are
+published by an atomic rename. Persistent backends can implement `flush` to make
+completed mutations durable before the API call resolves. A backend whose writes
+reach the disk only once a file or directory is synced, such as a POSIX
 filesystem, must implement `sync` to make one path's contents or entries
-durable. The Node runtime from `/node` implements it with `FileHandle.sync()`,
-which Node makes an `F_FULLFSYNC` on macOS but Bun makes a plain `fsync` there,
-one that does not flush the drive's cache; on Linux both reach the disk.
+durable. A pack publish syncs each file before it renames it into place and each
+directory after an entry lands in it. It also syncs an object it keeps because
+the repository holds it already, its loose file or the pack and index that hold
+it, since a writer that did not sync can have left it. A runtime without `sync`
+skips those steps. The Node runtime from `/node` implements it with
+`FileHandle.sync()`, which Node makes an `F_FULLFSYNC` on macOS but Bun makes a
+plain `fsync` there, one that does not flush the drive's cache; on Linux both
+reach the disk.
 
 Audit and error record paths are append-only. Repeating a byte-identical
 record is an idempotent retry, including after an uncertain persistence
@@ -94,8 +99,21 @@ one, every commit is signed. Nothing verifies those signatures at runtime.
 
 `stagePack` writes and indexes a received pack outside `objects/pack/` and
 returns a handle. The handle's `fs` reads the staged objects, so a receiver
-validates the pack before it publishes it; a rejected pack is discarded and
-never enters `objects/pack/`. A crash can leave a staged pack behind, which
-no reader scans; it stays until a caller runs `removeStagedPacks`. The hub's
-repo store does this before the first receive for a repository in each
-process.
+validates the pack before it publishes it; a rejected pack is discarded.
+Publishing writes each object as a loose object rather than adding a pack,
+so a read does not slow down as a repository takes more pushes. An object the
+repository holds loose is not written again. Nor is one of its packs' objects
+when the incoming pack has 100 objects or more, such as a full resend; a
+smaller pack writes such an object loose again, which costs less than reading
+every pack index. A pack that brings 100 or more objects the repository does
+not hold is moved into `objects/pack/` instead while the repository holds
+fewer than 8 packs, since a synced file per object costs more than one more
+pack. Nothing repacks, so in a repository this store started the cap bounds
+what a read searches; one an older store wrote keeps the packs it has. A crash
+can leave a staged pack behind, which no reader scans; it stays until a caller
+runs `removeStagedPacks`. `repairDamagedPacks` moves each pack whose index is
+damaged out of `objects/pack/` and removes the index, since isomorphic-git
+throws at such an index on every read that reaches it, and receives again each
+pack whose own checksum matches; a pack torn too stays in
+`.git/damaged-packs/`. The hub's repo store runs both before the first receive
+for a repository in each process.

@@ -1,5 +1,6 @@
 import type { FsClient } from "isomorphic-git";
 import { hasCode } from "@intx/types/has-code";
+import { forEachConcurrently } from "./concurrently";
 
 const textDecoder = new TextDecoder();
 
@@ -314,6 +315,26 @@ export async function syncPath(
   path: string,
 ): Promise<void> {
   await runtime.sync?.(path);
+}
+
+// How many paths `syncPaths` syncs at once, so a large set does not run
+// out of file descriptors.
+const SYNC_CONCURRENCY = 16;
+
+/**
+ * Sync each of `paths`, a bounded number at once. After a failure it
+ * starts no more, and it throws the first failure only once the syncs
+ * already running have settled, so a caller that cleans up on failure
+ * does not race them.
+ */
+export async function syncPaths(
+  runtime: StorageRuntime,
+  paths: readonly string[],
+): Promise<void> {
+  if (runtime.sync === undefined) return;
+  await forEachConcurrently(paths, SYNC_CONCURRENCY, (p) =>
+    syncPath(runtime, p),
+  );
 }
 
 export async function pathExists(

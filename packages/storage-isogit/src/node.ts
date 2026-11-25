@@ -49,6 +49,7 @@ export const {
   logHistory,
   removeOrphanPackIndexes,
   removeStagedPacks,
+  repairDamagedPacks,
   stagePack,
   switchBranch,
   writeTreeToDisk,
