@@ -4,12 +4,14 @@
 // them are on the path from a mail to its reply, which the latency gate
 // bench measures. This test pins the set of commits a steady-state mail
 // makes on both of the repo's refs, so a change that adds or removes a
-// commit shows here as a change to the set. It does not pin their order:
-// some writes are detached, so their order can change from run to run. The
-// deployment is the latency gate's: an `onTrigger({ on: mail })` section
-// whose body is one agent step that sets `replyByMail: true`, so each mail
-// gets a reply. The reply adds no commit of its own: its record on the
-// thread commits with the turn's conversation WAL boundary.
+// commit shows here as a change to the set. It pins one order only: the fold
+// of an ended body run lands after the section's re-arm. It does not pin the
+// order of the other commits: some writes are detached, so their order can
+// change from run to run. The deployment is the latency gate's: an
+// `onTrigger({ on: mail })` section whose body is one agent step that sets
+// `replyByMail: true`, so each mail gets a reply. The reply adds no commit
+// of its own: its record on the thread commits with the turn's conversation
+// WAL boundary.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -264,6 +266,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
           "compact run <body> events",
           `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,
         ].sort(),
+      );
+      // The body run's fold waits for the dispatch to end, so it lands after
+      // the section's re-arm and not on the path to it.
+      const mainOrder = steady["refs/heads/main"].map(normalize);
+      expect(mainOrder.indexOf("compact run <body> events")).toBeGreaterThan(
+        mainOrder.indexOf(
+          `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,
+        ),
       );
       // The second dequeue is the dispatch loop's poll of the then empty
       // inbox.

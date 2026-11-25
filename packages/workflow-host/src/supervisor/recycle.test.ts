@@ -4854,6 +4854,233 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
+  // A mail's dispatch that waits on its run until the child stops, and a run
+  // the child spawned whose terminal event `endRun` writes. The store counts
+  // the run's folds, and its tip moves once the run is folded.
+  async function setupRunEndingInDispatch() {
+    const bodyRunId = "run_body-1";
+    const ended = JSON.stringify({ seq: 1, type: "RunCompleted" });
+    const foldedTip = "tip-after-fold";
+    let baseDir: string | undefined;
+    let folds = 0;
+    const records: { tip: string | null; folds: number }[] = [];
+    const harness = await setup({
+      recordStandby: async (standby) => {
+        records.push({ tip: standby.tip, folds });
+      },
+      repoStore: (dir) => {
+        baseDir = dir;
+        const base = createStubRepoStore(dir, { writeTree: true });
+        return new Proxy(base, {
+          get(target, prop, receiver) {
+            if (prop === "resolveRef") {
+              return async () => (folds > 0 ? foldedTip : HISTORY_TIP);
+            }
+            if (prop === "writeTreePreservingPrefix") {
+              // The child's write puts the run's terminal event.
+              return async (
+                ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
+              ) => {
+                const written = await target.writeTreePreservingPrefix(...args);
+                if (args[3].message !== "child write end-body") return written;
+                return {
+                  ...written,
+                  newlyTerminalRuns: [
+                    {
+                      runId: bodyRunId,
+                      status: "completed" as const,
+                      terminalEventJson: ended,
+                    },
+                  ],
+                };
+              };
+            }
+            if (prop === "writeTreeDelta") {
+              return async (
+                ...args: Parameters<RepoStore["writeTreeDelta"]>
+              ) => {
+                const written = await target.writeTreeDelta(...args);
+                if (args[3].message === `compact run ${bodyRunId} events`) {
+                  folds += 1;
+                }
+                return written;
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+      },
+    });
+    if (baseDir === undefined) throw new Error("the store has no directory");
+    const { first, firstSender, mailBus } = harness;
+
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("hello")),
+    );
+    await takeTrigger(first, firstSender);
+    // Dispatch starts after the boot scan, so the boot sweep does not fold
+    // this run.
+    const eventsDir = path.join(
+      baseDir,
+      "workflow-run",
+      RUN,
+      "runs",
+      bodyRunId,
+      "events",
+    );
+    await fs.mkdir(eventsDir, { recursive: true });
+    await fs.writeFile(path.join(eventsDir, "1.json"), ended);
+
+    return {
+      ...harness,
+      foldedTip,
+      records,
+      folds: () => folds,
+      endRun: async () => {
+        await sendChildWrite(firstSender, "end-body");
+        await waitForUpstreamPayload(
+          first.supervisorToChild,
+          "substrate.write.response",
+          (response) => response.data.requestId === "end-body",
+        );
+      },
+    };
+  }
+
+  // The fake child answers every quiet check quiet for `quietForMs` and every
+  // correlation query with no parks, until the supervisor shuts it down or
+  // `until` settles. `beforeFinalCheck` runs before the child answers each
+  // check that does not wait.
+  async function actAsQuietChild(
+    child: FakeChild,
+    childSender: ReturnType<typeof createControlChannelSender>,
+    opts: {
+      quietForMs: number;
+      until?: Promise<unknown>;
+      beforeFinalCheck?: (count: number) => Promise<void>;
+    },
+  ): Promise<void> {
+    const settled = opts.until?.then(
+      () => undefined,
+      () => undefined,
+    );
+    let handled = parseControlFrames(child.supervisorToChild.flushed()).length;
+    let finalChecks = 0;
+    for (;;) {
+      const arrived = child.supervisorToChild.nextWrite();
+      const frames = parseControlFrames(child.supervisorToChild.flushed());
+      for (const frame of frames.slice(handled)) {
+        if (frame.type === "quiet.request") {
+          if (!frame.data.wait) {
+            await opts.beforeFinalCheck?.((finalChecks += 1));
+          }
+          await childSender.send({
+            type: "quiet.response",
+            data: {
+              requestId: frame.data.requestId,
+              quiet: true,
+              quietForMs: opts.quietForMs,
+            },
+          });
+        } else if (frame.type === "parked-correlations.request") {
+          await childSender.send({
+            type: "parked-correlations.response",
+            data: { requestId: frame.data.requestId, parked: [] },
+          });
+        } else if (frame.type === "shutdown") {
+          child.eventChildToSupervisor.close();
+          child.childToSupervisor.close();
+          child.resolveExit?.(0);
+          return;
+        }
+      }
+      handled = frames.length;
+      const next = await Promise.race([
+        arrived.then(() => "write" as const),
+        ...(settled === undefined
+          ? []
+          : [settled.then(() => "settled" as const)]),
+      ]);
+      if (next === "settled") return;
+    }
+  }
+
+  test("a run that ends during a mail's dispatch is folded before the standby is recorded", async () => {
+    const {
+      supervisor,
+      first,
+      firstSender,
+      foldedTip,
+      records,
+      folds,
+      endRun,
+    } = await setupRunEndingInDispatch();
+
+    // Before the child answers the first final check, the run ends while the
+    // dispatch still waits, so the run's fold is queued.
+    const inStandby = supervisor.enterStandby();
+    await actAsQuietChild(first, firstSender, {
+      quietForMs: 0,
+      beforeFinalCheck: async (count) => {
+        if (count === 1) await endRun();
+      },
+    });
+    expect(await inStandby).toEqual({});
+
+    // The record's tip holds the fold, and the attempt recorded once.
+    expect(records).toEqual([{ tip: foldedTip, folds: 1 }]);
+    expect(folds()).toBe(1);
+
+    await supervisor.shutdown();
+  });
+
+  test("a deployment with a queued fold is not idle until the fold lands", async () => {
+    const {
+      supervisor,
+      first,
+      firstSender,
+      foldedTip,
+      records,
+      folds,
+      endRun,
+    } = await setupRunEndingInDispatch();
+
+    // With the dispatch waiting on its run and nothing queued, the deployment
+    // is idle.
+    const idle = supervisor.checkIdle(1_000);
+    await answerQuiet(first, firstSender, 1, {
+      quiet: true,
+      quietForMs: 60_000,
+    });
+    await idle;
+
+    await endRun();
+    expect(folds()).toBe(0);
+    await expect(supervisor.checkIdle(1_000)).rejects.toBeInstanceOf(
+      StandbyNotIdleError,
+    );
+    // The child has been quiet long enough, but the conditional attempt
+    // refuses before it asks.
+    const conditional = supervisor.enterStandby({ minQuietMs: 1_000 });
+    await actAsQuietChild(first, firstSender, {
+      quietForMs: 60_000,
+      until: conditional,
+    });
+    await expect(conditional).rejects.toBeInstanceOf(StandbyNotIdleError);
+    expect(records).toEqual([]);
+    expect(folds()).toBe(0);
+
+    // An explicit standby folds the run before it records the standby.
+    const inStandby = supervisor.enterStandby();
+    await actAsQuietChild(first, firstSender, { quietForMs: 60_000 });
+    expect(await inStandby).toEqual({});
+    expect(records).toEqual([{ tip: foldedTip, folds: 1 }]);
+    expect(folds()).toBe(1);
+
+    await supervisor.shutdown();
+  });
+
   test("a standby attempt waits for a mail the child has not taken yet", async () => {
     const waits = Promise.withResolvers<undefined>();
     const { supervisor, firstSender, first, mailBus } = await setup({
