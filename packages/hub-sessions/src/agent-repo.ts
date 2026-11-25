@@ -19,6 +19,8 @@ import {
   type WorkflowRunSupervisorPrincipal,
 } from "./workflow-run-kind";
 
+export { makeDurableRoot } from "@intx/storage-isogit/node";
+
 export type AgentRepoStore = {
   /**
    * Stage and validate a workflow-run pack from a sidecar, and return the
@@ -62,6 +64,11 @@ export type AgentRepoStore = {
   readonly repoStore: LocalRepoStore;
 };
 
+/**
+ * `dataDir` is the `durableRoot` of every repository the store creates, so
+ * a boot calls `makeDurableRoot(dataDir)` before any other write can make
+ * it.
+ */
 export function createAgentRepoStore(config: {
   dataDir: string;
   signingKey: { privateKey: Uint8Array; publicKey: Uint8Array };
