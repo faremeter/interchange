@@ -35,7 +35,9 @@
 //     visible in one process) via the `onDispatchTiming` observability
 //     hook, gated by `SIDECAR_LATENCY_BENCH_FILE`. The supervisor appends
 //     `<messageId> dispatch-start|reply-produced <perf.now ms>` lines that
-//     this harness reads after the run.
+//     this harness reads after the run. The bench leaves the D2 per-leg
+//     observer off: its counter sample walks `.git` inside the measured
+//     window, and that cost grows with the repo.
 //
 // Boundary equivalence (documented; kept equivalent across paths):
 //   - BASELINE measured interval: from just before `createAgent` to the
@@ -537,12 +539,6 @@ function parseTimingFile(file: string): Map<string, TimingPair> {
     const trimmed = line.trim();
     if (trimmed === "") continue;
     const parts = trimmed.split(" ");
-    // The supervisor's D2 attribution emits per-leg lines on this same
-    // channel, shaped `<messageId> leg <leg> <phase> <atMs> [counters...]`.
-    // The 4.7 round-trip gate only consumes the `<messageId> <marker> <atMs>`
-    // round-trip lines, so any line whose second field is the `leg`
-    // discriminator is skipped here rather than treated as malformed.
-    if (parts[1] === "leg") continue;
     if (parts.length !== 3) {
       throw new Error(`malformed timing line: ${JSON.stringify(line)}`);
     }

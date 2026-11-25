@@ -79,7 +79,8 @@ import {
   type WorkflowSupervisor,
 } from "../supervisor/supervisor";
 import type {
-  DispatchTimingMark,
+  DispatchLegMark,
+  DispatchRoundtripMark,
   RecordedStandby,
   SubprocessSpawner,
   SuspensionRegistration,
@@ -419,7 +420,13 @@ export type CreateSidecarWorkflowSupervisorOpts = {
    * Phase 4.7 latency gate, which needs the supervisor to emit the
    * per-message infra round-trip from inside the sidecar subprocess.
    */
-  onDispatchTiming?: (mark: DispatchTimingMark) => void;
+  onDispatchTiming?: (mark: DispatchRoundtripMark) => void;
+  /**
+   * Optional D2 per-leg attribution observer, forwarded verbatim to the
+   * supervisor's `onDispatchLegTiming` binding. Absent in production; the
+   * deploy router wires it only for a benchmark run that asks for legs.
+   */
+  onDispatchLegTiming?: (mark: DispatchLegMark) => void;
   /**
    * D2 §10c forced-repack A/B toggle, forwarded verbatim to the
    * supervisor's `repackEveryMessages` binding. Absent in production;
@@ -991,7 +998,13 @@ export function createSidecarDeployRouter<
    * one process and can emit a parseable timing line the benchmark
    * harness reads off the subprocess's output stream.
    */
-  onDispatchTiming?: (mark: DispatchTimingMark) => void;
+  onDispatchTiming?: (mark: DispatchRoundtripMark) => void;
+  /**
+   * Optional D2 per-leg attribution observer the multi-step branch
+   * forwards to each supervisor it constructs. Resolved at the sidecar
+   * boot edge from the benchmark env gate; absent in ordinary production.
+   */
+  onDispatchLegTiming?: (mark: DispatchLegMark) => void;
   /**
    * D2 §10c forced-repack A/B toggle the multi-step branch forwards to
    * each supervisor it constructs. Resolved at the sidecar boot edge from
@@ -1915,6 +1928,9 @@ export function createSidecarDeployRouter<
         binaryPath: deps.multistepBinaryPath,
         ...(deps.onDispatchTiming !== undefined
           ? { onDispatchTiming: deps.onDispatchTiming }
+          : {}),
+        ...(deps.onDispatchLegTiming !== undefined
+          ? { onDispatchLegTiming: deps.onDispatchLegTiming }
           : {}),
         ...(deps.repackEveryMessages !== undefined
           ? { repackEveryMessages: deps.repackEveryMessages }
@@ -3154,6 +3170,9 @@ export function createSidecarWorkflowSupervisor(
       : {}),
     ...(opts.onDispatchTiming !== undefined
       ? { onDispatchTiming: opts.onDispatchTiming }
+      : {}),
+    ...(opts.onDispatchLegTiming !== undefined
+      ? { onDispatchLegTiming: opts.onDispatchLegTiming }
       : {}),
     ...(opts.repackEveryMessages !== undefined
       ? { repackEveryMessages: opts.repackEveryMessages }

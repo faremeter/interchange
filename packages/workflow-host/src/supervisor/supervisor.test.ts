@@ -53,6 +53,8 @@ import { resumeFromLog } from "@intx/workflow/state-machine";
 
 import {
   createWorkflowSupervisor,
+  type DispatchLegMark,
+  type DispatchRoundtripMark,
   type DrainTimeoutAccumulator,
   type DrainTimeoutAccumulatorFactory,
   type DrainTimeoutOpts,
@@ -577,6 +579,8 @@ async function enqueuedOutcome(args: {
  */
 function createStubRepoStore(opts: {
   baseDir: string;
+  /** Called on every `getRepoDir`, so a test can count directory reads. */
+  onGetRepoDir?: (repoId: RepoId) => void;
   onWrite?: (args: {
     principal: { kind: string };
     repoId: RepoId;
@@ -650,6 +654,7 @@ function createStubRepoStore(opts: {
   }
   const stub: Partial<RepoStore> = {
     getRepoDir(repoId: RepoId): string {
+      opts.onGetRepoDir?.(repoId);
       return path.join(opts.baseDir, repoId.kind, repoId.id);
     },
     async writeTreePreservingPrefix(principal, repoId, ref, args) {
@@ -1083,9 +1088,13 @@ async function buildBindings(opts: {
   // Committed files of the deployment's workflow-run repo.
   committedRunFiles?: Record<string, string>;
   inboxPrimitives?: InboxPrimitives;
+  onGetRepoDir?: (repoId: RepoId) => void;
 }): Promise<WorkflowSupervisorBindings> {
   const repoStore = createStubRepoStore({
     baseDir: opts.baseDir,
+    ...(opts.onGetRepoDir !== undefined
+      ? { onGetRepoDir: opts.onGetRepoDir }
+      : {}),
     ...(opts.onWrite !== undefined ? { onWrite: opts.onWrite } : {}),
     ...(opts.beforeWrite !== undefined
       ? { beforeWrite: opts.beforeWrite }
@@ -1329,6 +1338,9 @@ describe("createWorkflowSupervisor", () => {
     statefulWrites?: boolean;
     committedRunFiles?: Record<string, string>;
     failControlWrite?: () => boolean;
+    onDispatchTiming?: WorkflowSupervisorBindings["onDispatchTiming"];
+    onDispatchLegTiming?: WorkflowSupervisorBindings["onDispatchLegTiming"];
+    onGetRepoDir?: (repoId: RepoId) => void;
   }) {
     const supervisorIpcKeyPair = await generateKeyPair();
     const childIpcKeyPair = await generateKeyPair();
@@ -1387,6 +1399,9 @@ describe("createWorkflowSupervisor", () => {
       ...(opts.committedRunFiles !== undefined
         ? { committedRunFiles: opts.committedRunFiles }
         : {}),
+      ...(opts.onGetRepoDir !== undefined
+        ? { onGetRepoDir: opts.onGetRepoDir }
+        : {}),
     });
     const bindings: WorkflowSupervisorBindings = {
       ...baseBindings,
@@ -1399,6 +1414,12 @@ describe("createWorkflowSupervisor", () => {
         ? {
             drainTimeoutAccumulatorFactory: opts.drainTimeoutAccumulatorFactory,
           }
+        : {}),
+      ...(opts.onDispatchTiming !== undefined
+        ? { onDispatchTiming: opts.onDispatchTiming }
+        : {}),
+      ...(opts.onDispatchLegTiming !== undefined
+        ? { onDispatchLegTiming: opts.onDispatchLegTiming }
         : {}),
     };
     const supervisor = supervisors.track(createWorkflowSupervisor(bindings));
@@ -1679,6 +1700,127 @@ describe("createWorkflowSupervisor", () => {
     expect(flags).toContain("$Processed");
 
     await wired.supervisor.shutdown();
+  });
+
+  // Drives one mail through dispatch to its terminal frame. Both timing
+  // observers key their marks on the mail's Message-ID.
+  async function dispatchOneMail(
+    wired: Awaited<ReturnType<typeof spawnWithRunStart>>,
+    messageId: string,
+  ): Promise<void> {
+    const raw = buildInboundMail({
+      from: "sender@example.com",
+      to: MAILBOX_ADDRESS,
+      subject: "timed",
+      messageId,
+      body: "turn body",
+    });
+    wired.mailBus.deliver(MAILBOX_ADDRESS, inboundDelivery(raw));
+    await waitForUpstreamPayloads(wired.supervisorToChild, "trigger.fire", 1);
+    const runId = parseTriggerFireRunIds(wired.supervisorToChild.flushed())[0];
+    if (runId === undefined) throw new Error("runId missing");
+    await wired.childSender.send({
+      type: "terminal.event",
+      data: { runId, seq: 0, kind: "RunCompleted", at: "test" },
+    });
+  }
+
+  test("the round-trip observer gets the dispatch-start and reply-produced marks", async () => {
+    const baseDir = await makeTempDir("supervisor-roundtrip-timing-");
+    const marks: DispatchRoundtripMark[] = [];
+    const markChanges = createChangeNotifier();
+    const wired = await spawnWithRunStart({
+      baseDir,
+      onDispatchTiming: (mark) => {
+        marks.push(mark);
+        markChanges.notify();
+      },
+    });
+
+    await dispatchOneMail(wired, "<roundtrip-1@example.com>");
+    await markChanges.until(() =>
+      marks.some((mark) => mark.marker === "reply-produced"),
+    );
+
+    expect(marks.map((mark) => mark.marker)).toEqual([
+      "dispatch-start",
+      "reply-produced",
+    ]);
+    const [start, stop] = marks;
+    if (start === undefined || stop === undefined) {
+      throw new Error("round-trip marks missing");
+    }
+    expect(start.messageId).toBe(stop.messageId);
+    expect(stop.atMs).toBeGreaterThanOrEqual(start.atMs);
+
+    await wired.supervisor.shutdown();
+  });
+
+  test("the leg observer alone gets the paired leg marks with counters on each end", async () => {
+    const baseDir = await makeTempDir("supervisor-leg-timing-");
+    const marks: DispatchLegMark[] = [];
+    const markChanges = createChangeNotifier();
+    const wired = await spawnWithRunStart({
+      baseDir,
+      onDispatchLegTiming: (mark) => {
+        marks.push(mark);
+        markChanges.notify();
+      },
+    });
+
+    await dispatchOneMail(wired, "<leg-1@example.com>");
+    await markChanges.until(() =>
+      marks.some((mark) => mark.leg === "markconsumed" && mark.phase === "end"),
+    );
+
+    for (const leg of ["enqueue", "dequeue", "markconsumed"] as const) {
+      const phases = marks
+        .filter((mark) => mark.leg === leg)
+        .map((mark) => mark.phase);
+      expect(phases).toEqual(["start", "end"]);
+    }
+    for (const mark of marks) {
+      expect(mark.counters !== undefined).toBe(mark.phase === "end");
+    }
+
+    await wired.supervisor.shutdown();
+  });
+
+  test("the round-trip observer alone samples no repo counters", async () => {
+    // The leg end mark's counter sample walks the workflow-run repo, and it
+    // reaches the repo through `getRepoDir`. One dispatch under each wiring
+    // counts those reads: the round-trip observer must add none, and the
+    // leg observer must add some, which shows the probe sees the sample.
+    async function workflowRunDirReads(
+      prefix: string,
+      observers: Pick<
+        WorkflowSupervisorBindings,
+        "onDispatchTiming" | "onDispatchLegTiming"
+      >,
+    ): Promise<number> {
+      let reads = 0;
+      const wired = await spawnWithRunStart({
+        baseDir: await makeTempDir(prefix),
+        ...observers,
+        onGetRepoDir: (repoId) => {
+          if (repoId.kind === "workflow-run") reads += 1;
+        },
+      });
+      await dispatchOneMail(wired, `<${prefix}@example.com>`);
+      await awaitConsumed(wired.inboxPrimitives, MAILBOX_ADDRESS, 1);
+      await wired.supervisor.shutdown();
+      return reads;
+    }
+
+    const unwired = await workflowRunDirReads("supervisor-reads-none-", {});
+    const roundtrip = await workflowRunDirReads("supervisor-reads-roundtrip-", {
+      onDispatchTiming: () => undefined,
+    });
+    const legs = await workflowRunDirReads("supervisor-reads-legs-", {
+      onDispatchLegTiming: () => undefined,
+    });
+    expect(roundtrip).toBe(unwired);
+    expect(legs).toBeGreaterThan(unwired);
   });
 
   test("a child mailbox mutation flags and expunges the owned INBOX", async () => {

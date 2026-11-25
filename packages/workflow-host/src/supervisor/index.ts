@@ -59,7 +59,8 @@ export {
 export type {
   DispatchStructuralCounters,
   DispatchSubstrateLeg,
-  DispatchTimingMark,
+  DispatchLegMark,
+  DispatchRoundtripMark,
   InboxPrimitives,
   MailBusBindings,
   PrincipalSigner,

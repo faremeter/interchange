@@ -47,7 +47,10 @@ import { createDefaultHarnessBuilder } from "./default-harness";
 // orchestrator hands to the link's `agent.deploy` handler; every
 // inbound frame stages through the workflow-run substrate, spawning a
 // supervised workflow-process child for a workflow deploy.
-import type { DispatchTimingMark } from "@intx/workflow-host";
+import type {
+  DispatchLegMark,
+  DispatchRoundtripMark,
+} from "@intx/workflow-host";
 import {
   createDeploymentAddressRegistry,
   createMultistepCredentialsRouter,
@@ -144,9 +147,12 @@ const adapters = await loadAdapterRegistry(adapterManifest);
 // formatted or level-gated. A failed append surfaces (it is not
 // swallowed) so a broken benchmark channel does not silently yield an
 // empty result set.
-// Two line shapes share the channel, discriminated by `mark.kind`. Both
-// lead with the per-message id (the mail's Message-ID), the key the
-// per-message fits group on:
+// `SIDECAR_LATENCY_BENCH_LEGS=1` also wires the D2 per-leg observer
+// into the same file. It is a separate switch because each leg's end
+// mark samples the structural counters, a `.git` walk whose cost grows
+// with the repo and lands inside the round-trip window. Two line shapes
+// share the channel. Both lead with the per-message id (the mail's
+// Message-ID), the key the per-message fits group on:
 //   roundtrip:  `<messageId> <marker> <atMs>`       (4.7 latency gate)
 //   leg:        `<messageId> leg <leg> <phase> <atMs> [runsFanOut consumedFanOut looseObjects gitBytes]`
 //               (D2 per-leg attribution; the trailing four counters are
@@ -154,20 +160,41 @@ const adapters = await loadAdapterRegistry(adapterManifest);
 //               strict superset prefixed with the literal `leg` token, so
 //               a reader can split on whitespace and branch on field 2.
 const latencyBenchFile = process.env["SIDECAR_LATENCY_BENCH_FILE"];
-const onDispatchTiming: ((mark: DispatchTimingMark) => void) | undefined =
-  latencyBenchFile !== undefined && latencyBenchFile.trim() !== ""
+const latencyBenchEnabled =
+  latencyBenchFile !== undefined && latencyBenchFile.trim() !== "";
+const latencyBenchLegsRaw = process.env["SIDECAR_LATENCY_BENCH_LEGS"];
+const latencyBenchLegs =
+  latencyBenchLegsRaw !== undefined && latencyBenchLegsRaw.trim() !== "";
+if (latencyBenchLegs && latencyBenchLegsRaw !== "1") {
+  throw new Error(
+    `SIDECAR_LATENCY_BENCH_LEGS must be 1 when set, got ${latencyBenchLegsRaw}`,
+  );
+}
+if (latencyBenchLegs && !latencyBenchEnabled) {
+  throw new Error(
+    "SIDECAR_LATENCY_BENCH_LEGS needs SIDECAR_LATENCY_BENCH_FILE, the file the leg lines go to",
+  );
+}
+const onDispatchTiming: ((mark: DispatchRoundtripMark) => void) | undefined =
+  latencyBenchEnabled
     ? (mark) => {
-        let line: string;
-        if (mark.kind === "roundtrip") {
-          line = `${mark.messageId} ${mark.marker} ${mark.atMs.toFixed(3)}\n`;
-        } else {
-          const counters =
-            mark.counters !== undefined
-              ? ` ${String(mark.counters.runsFanOut)} ${String(mark.counters.consumedFanOut)} ${String(mark.counters.looseObjects)} ${String(mark.counters.gitBytes)}`
-              : "";
-          line = `${mark.messageId} leg ${mark.leg} ${mark.phase} ${mark.atMs.toFixed(3)}${counters}\n`;
-        }
-        appendFileSync(latencyBenchFile, line);
+        appendFileSync(
+          latencyBenchFile,
+          `${mark.messageId} ${mark.marker} ${mark.atMs.toFixed(3)}\n`,
+        );
+      }
+    : undefined;
+const onDispatchLegTiming: ((mark: DispatchLegMark) => void) | undefined =
+  latencyBenchEnabled && latencyBenchLegs
+    ? (mark) => {
+        const counters =
+          mark.counters !== undefined
+            ? ` ${String(mark.counters.runsFanOut)} ${String(mark.counters.consumedFanOut)} ${String(mark.counters.looseObjects)} ${String(mark.counters.gitBytes)}`
+            : "";
+        appendFileSync(
+          latencyBenchFile,
+          `${mark.messageId} leg ${mark.leg} ${mark.phase} ${mark.atMs.toFixed(3)}${counters}\n`,
+        );
       }
     : undefined;
 
@@ -652,6 +679,7 @@ const orchestrator = createSidecarOrchestrator({
       publishWorkflowSuspension,
       publishWorkflowSuspensionRelease,
       ...(onDispatchTiming !== undefined ? { onDispatchTiming } : {}),
+      ...(onDispatchLegTiming !== undefined ? { onDispatchLegTiming } : {}),
       ...(repackEveryMessages !== undefined ? { repackEveryMessages } : {}),
       ...(consumedRetentionMs !== undefined ? { consumedRetentionMs } : {}),
       ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
