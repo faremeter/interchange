@@ -57,6 +57,7 @@ import {
   createWorkflowHistoryReceiveTracker,
   recoverSenderDeploy,
   DEFAULT_SIDECAR_ALLOCATION_CONCURRENCY,
+  makeDurableRoot,
   pushCredentialReconcile,
   type SidecarLookups,
   type SidecarProvisioner,
@@ -268,6 +269,7 @@ export async function createHubServer({
     );
   }
 
+  await makeDurableRoot(hubDataDir);
   const agentRepoStore = createAgentRepoStore({
     dataDir: hubDataDir,
     signingKey: hubSigningKey,

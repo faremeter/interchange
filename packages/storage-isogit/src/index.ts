@@ -6,7 +6,7 @@ import {
   logHistory,
   switchBranch,
 } from "./history";
-import { initAgentRepo, initRepo } from "./init";
+import { initAgentRepo, initRepo, makeDurableRoot } from "./init";
 import {
   removeOrphanPackIndexes,
   removeStagedPacks,
@@ -72,6 +72,7 @@ export function createIsogitStorage(runtime: IsogitRuntime) {
       return new IsogitStore(storageRuntime, resolvedDir, signer);
     },
     initRepo: bindRepoDir(storageRuntime, initRepo),
+    makeDurableRoot: bindRepoDir(storageRuntime, makeDurableRoot),
     initAgentRepo: bindRepoDir(storageRuntime, initAgentRepo),
     switchBranch: bindRepoDir(storageRuntime, switchBranch),
     createAndSwitchBranch: bindRepoDir(storageRuntime, createAndSwitchBranch),

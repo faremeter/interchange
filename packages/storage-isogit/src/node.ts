@@ -49,6 +49,7 @@ export const {
   initRepo,
   listBranches,
   logHistory,
+  makeDurableRoot,
   removeOrphanPackIndexes,
   removeStagedPacks,
   repairDamagedPacks,

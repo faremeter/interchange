@@ -41,25 +41,30 @@ type IsogitRuntime = {
 
 The storage layer derives its other filesystem operations from `FsClient`,
 including recursive directory creation and removal, existence checks, and
-UTF-8 text reads. `rename` remains explicit because packs, loose objects and
-refs are published by an atomic rename. Persistent backends can implement
-`flush` to make completed mutations durable before the API call resolves. A
-backend whose writes reach the disk only once a file or directory is synced,
-such as a POSIX filesystem, must implement `sync` to make one path's contents or
-entries durable. A pack publish and `writeRefDurably` sync each file before they
-rename it into place and each directory after an entry lands in it. A pack
-publish also syncs an object it keeps because the repository holds it already,
-its loose file or the pack and index that hold it, since a writer that did not
-sync can have left it. A runtime without `sync` skips those steps. The Node
-runtime from `/node` implements it with `FileHandle.sync()`, which Node makes an
-`F_FULLFSYNC` on macOS but Bun makes a plain `fsync` there, one that does not
-flush the drive's cache; on Linux both reach the disk. `syncObjectsAndRefs`
-syncs what a repository already holds, skipping what this process has synced
-since; a caller runs it before it answers from a ref that an earlier process or
-a failed write may have left unsynced. The record of what this process has
-synced covers the 65536 repositories used most recently; a repository past that
-is synced again whole at its next write. A warning reports the drops while they
-go on, at most once a minute.
+UTF-8 text reads. `rename` remains explicit because packs, loose objects, refs
+and new repositories are published by an atomic rename. Persistent backends can
+implement `flush` to make completed mutations durable before the API call
+resolves. A backend whose writes reach the disk only once a file or directory is
+synced, such as a POSIX filesystem, must implement `sync` to make one path's
+contents or entries durable. A pack publish, `writeRefDurably` and `initRepo`
+sync each file before they rename it into place and each directory after an
+entry lands in it. `initRepo` syncs the directories up to and including its
+`durableRoot`, and the one that holds `durableRoot`, which need not be readable,
+only when it makes `durableRoot`. A caller whose other writes can make
+`durableRoot` first calls `makeDurableRoot` before them, which makes a
+`durableRoot` that does not exist yet and syncs it with the directory that holds
+it. A pack publish also syncs an object it keeps because the
+repository holds it already, its loose file or the pack and index that hold it,
+since a writer that did not sync can have left it. A runtime without `sync`
+skips those steps. The Node runtime from `/node` implements it with
+`FileHandle.sync()`, which Node makes an `F_FULLFSYNC` on macOS but Bun makes a
+plain `fsync` there, one that does not flush the drive's cache; on Linux both
+reach the disk. `syncObjectsAndRefs` syncs what a repository already holds,
+skipping what this process has synced since; a caller runs it before it answers
+from a ref that an earlier process or a failed write may have left unsynced. The
+record of what this process has synced covers the 65536 repositories used most
+recently; a repository past that is synced again whole at its next write. A
+warning reports the drops while they go on, at most once a minute.
 
 Audit and error record paths are append-only. Repeating a byte-identical
 record is an idempotent retry, including after an uncertain persistence

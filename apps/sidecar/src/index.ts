@@ -21,7 +21,10 @@ import {
   type HubLink,
 } from "@intx/hub-agent";
 import { hexDecode, hexEncode } from "@intx/types/hex";
-import { createAgentRepoStore } from "@intx/hub-sessions/substrate";
+import {
+  createAgentRepoStore,
+  makeDurableRoot,
+} from "@intx/hub-sessions/substrate";
 import {
   applyFrozenWorkflowClosure,
   createTarballCache,
@@ -94,6 +97,7 @@ function requireEnv(name: string): string {
 }
 
 const dataDir = requireEnv("SIDECAR_DATA_DIR");
+await makeDurableRoot(dataDir);
 
 // The sidecar seals its at-rest credential material (run-record apiKeys, and
 // the tool credential store) under this operator key. Constructed at the boot
