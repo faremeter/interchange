@@ -41,8 +41,8 @@
 
 import {
   applyEvent,
+  emptyState,
   isTerminalRunPhase,
-  resumeFromLog,
   type RunState,
   type WorkflowEvent,
 } from "../state-machine/index";
@@ -104,6 +104,59 @@ export function bufferedEvents(runId: string): readonly WorkflowEvent[] {
   return buf.slice();
 }
 
+// Each run's state folded from its durable log, with the store it was
+// read from. A read asks the store only for the events after the cached
+// seq and folds them on, so a run whose log grows by a few events per
+// turn does not read and fold its whole log for each commit. The durable
+// log is append-only: an event at or below the cached seq never changes.
+// `dropChain` forgets a run, and the least recently read runs beyond
+// MAX_DURABLE_STATES are dropped; a dropped run reads its whole log again.
+// A read still in flight when `dropChain` runs can keep the run again. Its
+// state is still a prefix of the append-only log, and the bound holds.
+// Every reader gets the same cached `RunState` object, so a caller must
+// not change the state it gets; `applyEvent` copies before it changes one.
+const MAX_DURABLE_STATES = 64;
+const durableStates = new Map<
+  string,
+  { repoStore: RepoStore; state: RunState }
+>();
+
+async function readDurableState(
+  env: CommitEnv,
+  runId: string,
+): Promise<RunState> {
+  const cached = durableStates.get(runId);
+  const base =
+    cached !== undefined && cached.repoStore === env.repoStore
+      ? cached.state
+      : null;
+  const durable = await env.repoStore.read(runId, base?.lastSeq);
+  let state = base ?? emptyState(runId);
+  // The seq is a hint the store may ignore, so skip what is folded.
+  for (const event of durable) {
+    if (base === null || event.seq > base.lastSeq) {
+      state = applyEvent(state, event);
+    }
+  }
+  // Keep only a state that holds an event, so a cached seq always names
+  // one. A concurrent read can have folded further while this one waited.
+  const latest = durableStates.get(runId);
+  if (
+    state.lastSeq > 0 &&
+    (latest === undefined ||
+      latest.repoStore !== env.repoStore ||
+      latest.state.lastSeq <= state.lastSeq)
+  ) {
+    durableStates.delete(runId);
+    durableStates.set(runId, { repoStore: env.repoStore, state });
+    for (const key of durableStates.keys()) {
+      if (durableStates.size <= MAX_DURABLE_STATES) break;
+      durableStates.delete(key);
+    }
+  }
+  return state;
+}
+
 /**
  * Reconstruct the run's current state from the durable log folded
  * with any pending (buffered-but-unflushed) events. Used inside the
@@ -115,8 +168,7 @@ async function readStateWithPending(
   env: CommitEnv,
   runId: string,
 ): Promise<RunState> {
-  const durable = await env.repoStore.read(runId);
-  let state = resumeFromLog(runId, durable);
+  let state = await readDurableState(env, runId);
   const buf = pendingBuffers.get(runId);
   if (buf !== undefined) {
     for (const event of buf) {
@@ -477,6 +529,7 @@ export function dropChain(runId: string): void {
   bufferWaiters.delete(runId);
   durableSeqs.delete(runId);
   durableWaiters.delete(runId);
+  durableStates.delete(runId);
 }
 
 /** Make every run's buffered events durable. */

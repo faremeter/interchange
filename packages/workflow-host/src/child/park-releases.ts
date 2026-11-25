@@ -91,7 +91,7 @@ export function createParkReleases(
   return {
     wrap(store) {
       return {
-        read: (runId) => store.read(runId),
+        read: (runId, afterSeq) => store.read(runId, afterSeq),
         async append(runId, event) {
           const settle = release(runId, [event]);
           try {

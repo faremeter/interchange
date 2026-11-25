@@ -36,8 +36,15 @@ import type { DrainController } from "./drain";
  * `waitForTimer` shape).
  */
 export interface RepoStore {
-  /** Return every committed event in seq order. */
-  read(runId: string): Promise<readonly WorkflowEvent[]>;
+  /**
+   * Return every committed event in seq order. `afterSeq` is a hint: the
+   * store may leave out the events whose seq is at or below it, so a
+   * caller that already holds them does not pay to read them again. A
+   * store can ignore the hint and return every event. `afterSeq` must
+   * name an event the log holds; a store that uses the hint rejects one
+   * that does not, because the caller's copy no longer matches the log.
+   */
+  read(runId: string, afterSeq?: number): Promise<readonly WorkflowEvent[]>;
   /** Append one event; rejects if seq is non-monotonic. */
   append(runId: string, event: WorkflowEvent): Promise<void>;
   /**
