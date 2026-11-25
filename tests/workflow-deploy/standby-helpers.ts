@@ -106,6 +106,7 @@ export async function startStandbySweep(
     retentionRouter: router,
     runReader: createWorkflowRunReader(env.hub.agentRepoStore.repoStore),
     historyReceives: createWorkflowHistoryReceiveTracker(),
+    dispatchProjection: { recover: async () => undefined },
     standbyRouter: {
       putAllocationInStandby: (...args) => {
         send("standby");

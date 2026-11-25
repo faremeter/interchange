@@ -265,11 +265,16 @@ See [Release and replacement cleanup](SIDECAR_PLACEMENT.md#release-and-replaceme
 [Active and retained capacity](SIDECAR_PLACEMENT.md#active-and-retained-capacity).
 
 Before a workflow-run pack can advance Git, the Hub records a pending projection
-for its deployment, and removes it once every run in the pack has its status
-recorded or the receive provably left Git unchanged. Any pending projection left
-behind, for a live or finished deployment, is reconciled from Git after a
+for its deployment. It removes it once the receive provably left Git unchanged,
+or once every run in the pack has its status recorded and the pack's approvals
+and dispatches are settled, unless the receive moved the ref onto commits the
+store already held. Any pending projection left behind, for a live or finished
+deployment, is reconciled from Git after a
 30-second grace: the Hub records the accepted terminal outcome of every run,
-including child runs it never recorded, and then clears it. A receive still in
+including child runs it never recorded, settles the deployment's queued mail
+and signals from the same history, and then clears it. A failed settlement does
+not hold back the clear: the periodic pass settles that mail and those signals
+until a visit succeeds. A receive still in
 progress is never reconciled, because it may advance Git after the read. A
 forced stop records `cancelled` only while no pending projection remains; until
 then the worker is still stopped but the outcome waits. Unrecoverable capacity
@@ -283,11 +288,12 @@ release retries the read and answers 503 while accepted history remains
 unreconciled.
 
 The Hub validates a workflow-run pack before it takes the deployment's
-allocation row, and it holds that row only while it decides and writes the
-ref. A pack that is validating therefore does not hold off a release or a stop.
-Under the row, the Hub checks again that the sending worker owns the current
-allocation and that the deployment is live. A pack that loses the race to a
-release or a recorded stop is rejected, and Git does not change.
+allocation row, and it holds that row while it decides and writes the ref and
+settles the approvals and dispatches the pack brings evidence of. A pack that is
+validating therefore does not hold off a release or a stop. Under the row, the
+Hub checks again that the sending worker owns the current allocation and that
+the deployment is live. A pack that loses the race to a release or a recorded
+stop is rejected, and Git does not change.
 
 A missed sidecar connect deadline is a different decision from that capacity-loss
 record. When the committed run log is one the workflow runtime would continue,

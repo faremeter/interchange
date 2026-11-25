@@ -5849,12 +5849,18 @@ describe.skipIf(!harnessDbEnvAvailable())(
         ANCHOR_RUN_ID,
         settledDispatch.deliveryKey,
       );
-      const failed = await dispatches.fail({
-        anchorRunId: ANCHOR_RUN_ID,
-        deliveryKey: failedDispatch.deliveryKey,
-        code: "malformed_mail",
-        message: "Missing MIME bytes",
-      });
+      await dispatches.resolveMany(
+        ANCHOR_RUN_ID,
+        [
+          {
+            deliveryKey: failedDispatch.deliveryKey,
+            failure: { code: "malformed_mail", message: "Missing MIME bytes" },
+          },
+        ],
+        new Date(),
+      );
+      const failed = await dispatches.findById(failedDispatch.id);
+      expect(failed?.status).toBe("failed");
       await h.db.insert(workflowPendingProjection).values({
         id: "pending-release-history",
         anchorRunId: ANCHOR_RUN_ID,

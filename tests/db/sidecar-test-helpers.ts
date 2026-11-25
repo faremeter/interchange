@@ -41,3 +41,6 @@ export const NO_STANDBY_ROUTER = {
   wakeAllocation: () => Promise.reject(new Error("no standby here")),
   getIdleStandbyCandidates: () => [],
 };
+
+// For a lifecycle service whose test has no dispatches to settle.
+export const NO_DISPATCH_RECOVERY = { recover: async () => undefined };
