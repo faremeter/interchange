@@ -4,6 +4,8 @@
 
 - [Bun](https://bun.sh/) (1.2+)
 - PostgreSQL (15+)
+- `lsof` and `ps` on `PATH`: the workflow-deploy tests use them to find
+  listeners and child processes that a test left behind
 - Git hooks configured: `git config core.hooksPath .githooks`
 
 ## Quick Start
