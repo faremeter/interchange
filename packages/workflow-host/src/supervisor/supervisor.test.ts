@@ -27,7 +27,7 @@ import {
 } from "@intx/types/message-id";
 import type { OutboundMessage } from "@intx/types/runtime";
 import { isMail } from "@intx/types/runtime";
-import type { RepoId, RepoStore } from "@intx/hub-sessions";
+import type { NewlyTerminalRun, RepoId, RepoStore } from "@intx/hub-sessions";
 import { claimCheckIdentity, StaleInboxEnqueueError } from "@intx/hub-sessions";
 import type { EnqueueInboxOutcome } from "@intx/hub-sessions";
 import {
@@ -569,6 +569,34 @@ async function enqueuedOutcome(args: {
   };
 }
 
+// The runs whose terminal event a write puts, as the kind handler reports
+// them.
+function endedRuns(
+  puts: Record<string, string | Uint8Array>,
+): NewlyTerminalRun[] {
+  const statuses = new Map<string, "completed" | "failed" | "cancelled">([
+    ["RunCompleted", "completed"],
+    ["RunFailed", "failed"],
+    ["RunCancelled", "cancelled"],
+  ]);
+  const out: NewlyTerminalRun[] = [];
+  for (const [blobPath, content] of Object.entries(puts)) {
+    const runId = /^runs\/([^/]+)\/events\/[0-9]+\.json$/.exec(blobPath)?.[1];
+    if (runId === undefined) continue;
+    const json =
+      typeof content === "string" ? content : new TextDecoder().decode(content);
+    const parsed = type({ type: "string" }).onUndeclaredKey("ignore")(
+      JSON.parse(json),
+    );
+    if (parsed instanceof type.errors) continue;
+    const status = statuses.get(parsed.type);
+    if (status !== undefined) {
+      out.push({ runId, status, terminalEventJson: json });
+    }
+  }
+  return out;
+}
+
 /**
  * Create a stub `RepoStore` that satisfies only the subset of the
  * interface the supervisor reaches into in this commit. The
@@ -581,6 +609,12 @@ function createStubRepoStore(opts: {
   baseDir: string;
   /** Called on every `getRepoDir`, so a test can count directory reads. */
   onGetRepoDir?: (repoId: RepoId) => void;
+  /**
+   * Report a delta write's run as newly ended when it puts a terminal
+   * event, the way the workflow-run kind handler does. Otherwise no write
+   * ends a run.
+   */
+  reportsRunEnds?: true;
   onWrite?: (args: {
     principal: { kind: string };
     repoId: RepoId;
@@ -765,7 +799,11 @@ function createStubRepoStore(opts: {
         repoRefKey(repoId, ref),
         refTipSeq.toString(16).padStart(40, "0"),
       );
-      return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
+      return {
+        commitSha: "deadbeefcafef00d",
+        newlyTerminalRuns:
+          opts.reportsRunEnds === true ? endedRuns(delta.puts) : [],
+      };
     },
     // The eager-mailbox path opens committed reads and resolves the ref tip.
     // Without `statefulWrites` the committed tree is empty, so an open observes
@@ -1089,9 +1127,11 @@ async function buildBindings(opts: {
   committedRunFiles?: Record<string, string>;
   inboxPrimitives?: InboxPrimitives;
   onGetRepoDir?: (repoId: RepoId) => void;
+  reportsRunEnds?: true;
 }): Promise<WorkflowSupervisorBindings> {
   const repoStore = createStubRepoStore({
     baseDir: opts.baseDir,
+    ...(opts.reportsRunEnds === true ? { reportsRunEnds: true } : {}),
     ...(opts.onGetRepoDir !== undefined
       ? { onGetRepoDir: opts.onGetRepoDir }
       : {}),
@@ -1341,6 +1381,7 @@ describe("createWorkflowSupervisor", () => {
     onDispatchTiming?: WorkflowSupervisorBindings["onDispatchTiming"];
     onDispatchLegTiming?: WorkflowSupervisorBindings["onDispatchLegTiming"];
     onGetRepoDir?: (repoId: RepoId) => void;
+    reportsRunEnds?: true;
   }) {
     const supervisorIpcKeyPair = await generateKeyPair();
     const childIpcKeyPair = await generateKeyPair();
@@ -1402,6 +1443,7 @@ describe("createWorkflowSupervisor", () => {
       ...(opts.onGetRepoDir !== undefined
         ? { onGetRepoDir: opts.onGetRepoDir }
         : {}),
+      ...(opts.reportsRunEnds === true ? { reportsRunEnds: true } : {}),
     });
     const bindings: WorkflowSupervisorBindings = {
       ...baseBindings,
@@ -1821,6 +1863,119 @@ describe("createWorkflowSupervisor", () => {
     });
     expect(roundtrip).toBe(unwired);
     expect(legs).toBeGreaterThan(unwired);
+  });
+
+  // The commit order on the real path, where the fold lands after the
+  // section's park, is pinned by the deploy test of a mail's commits.
+  test("a run that ends during a mail's dispatch is folded once the dispatch consumes its mail", async () => {
+    const baseDir = await makeTempDir("supervisor-fold-after-dispatch-");
+    const bodyRunId = "run_body-1";
+    // The fold reads the ended run's events off the working tree first.
+    const eventsDir = path.join(
+      baseDir,
+      "workflow-run",
+      "run_deployment-x",
+      "runs",
+      bodyRunId,
+      "events",
+    );
+    await fs.mkdir(eventsDir, { recursive: true });
+    const ended = JSON.stringify({ seq: 1, type: "RunCompleted" });
+    await fs.writeFile(path.join(eventsDir, "1.json"), ended);
+
+    // The mail's consume is held, so its dispatch stays in flight.
+    let foldStarted = false;
+    let foldStartedBeforeConsume: boolean | undefined;
+    const folded = Promise.withResolvers<undefined>();
+    const consuming = Promise.withResolvers<undefined>();
+    const releaseConsume = Promise.withResolvers<undefined>();
+    const memoryInbox = createMemoryInboxPrimitives();
+    const inboxPrimitives: MemoryInboxPrimitives = {
+      ...memoryInbox,
+      async markConsumed(...args) {
+        foldStartedBeforeConsume = foldStarted;
+        consuming.resolve(undefined);
+        await releaseConsume.promise;
+        return memoryInbox.markConsumed(...args);
+      },
+    };
+    const wired = await spawnWithRunStart({
+      baseDir,
+      reportsRunEnds: true,
+      inboxPrimitives,
+      onWrite: (args) => {
+        if (args.message !== `compact run ${bodyRunId} events`) return;
+        foldStarted = true;
+        folded.resolve(undefined);
+      },
+    });
+
+    wired.mailBus.deliver(
+      MAILBOX_ADDRESS,
+      inboundDelivery(
+        buildInboundMail({
+          from: "sender@example.com",
+          to: MAILBOX_ADDRESS,
+          subject: "fold",
+          messageId: "<fold-1@example.com>",
+          body: "turn body",
+        }),
+      ),
+    );
+    await waitForUpstreamPayloads(wired.supervisorToChild, "trigger.fire", 1);
+    const runId = parseTriggerFireRunIds(wired.supervisorToChild.flushed())[0];
+    if (runId === undefined) throw new Error("runId missing");
+
+    // While the mail's dispatch waits on its run, a run the child spawned
+    // ends.
+    const requestId = "end-body-1";
+    await wired.childSender.send({
+      type: "substrate.write-delta.request",
+      data: {
+        requestId,
+        repoId: { kind: "workflow-run", id: "run_deployment-x" },
+        ref: "refs/heads/main",
+        changedPathPrefixes: [`runs/${bodyRunId}/events/`],
+        message: "end the body run",
+      },
+    });
+    await waitForUpstreamPayload(
+      wired.supervisorToChild,
+      "substrate.delta.request",
+      (m) => m.data.requestId === requestId,
+    );
+    await wired.childSender.send({
+      type: "substrate.delta.response",
+      data: {
+        requestId,
+        result: {
+          ok: true,
+          puts: [
+            {
+              path: `runs/${bodyRunId}/events/1.json`,
+              contentBase64: Buffer.from(ended).toString("base64"),
+            },
+          ],
+          deletes: [],
+        },
+      },
+    });
+    await waitForUpstreamPayload(
+      wired.supervisorToChild,
+      "substrate.write.response",
+      (r) => r.data.requestId === requestId,
+    );
+
+    await wired.childSender.send({
+      type: "terminal.event",
+      data: { runId, seq: 0, kind: "RunCompleted", at: "test" },
+    });
+    await consuming.promise;
+    expect(foldStartedBeforeConsume).toBe(false);
+    releaseConsume.resolve(undefined);
+    await folded.promise;
+
+    await wired.supervisor.shutdown();
   });
 
   test("a child mailbox mutation flags and expunges the owned INBOX", async () => {

@@ -2388,6 +2388,39 @@ export function createWorkflowSupervisor(
     });
   }
 
+  // Folds of runs that ended while a message was in dispatch. A fold is a
+  // commit under the repository lock, so one started then would delay the
+  // dispatch's own writes, such as the park of the run it waits on. They
+  // start once no dispatch is in flight. A standby attempt starts them in
+  // its final check, once the child reports every run quiet, and waits for
+  // them, so its recorded tip holds them. An idle check, and a conditional
+  // attempt before its final check, refuse while one waits. Shutdown starts
+  // those its ending dispatch loops leave and waits for them; a fold queued
+  // after the writes close is left to the boot sweep, which seals any run
+  // whose fold did not land.
+  const queuedFolds: Parameters<typeof compactRunEvents>[0][] = [];
+
+  function foldEndedRun(fold: Parameters<typeof compactRunEvents>[0]): void {
+    queuedFolds.push(fold);
+    if (dispatching === null) startQueuedFolds();
+  }
+
+  function startQueuedFolds(): void {
+    if (detachedWritesClosed) return;
+    for (const fold of queuedFolds.splice(0)) {
+      ownDetachedWrite(
+        compactRunEvents(fold).catch((cause: unknown) => {
+          logger.warn`compaction of run ${fold.runId} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+        }),
+      );
+    }
+  }
+
+  // No message is in dispatch, or the dispatch waits on its run.
+  function dispatchIdle(): boolean {
+    return dispatching === null || dispatchWaiting === dispatching;
+  }
+
   // Every dispatch loop still running. A recycle moves `state` to the
   // replacement cohort while the retired loop finishes its last message.
   const dispatchLoops = new Set<Promise<void>>();
@@ -3439,26 +3472,21 @@ export function createWorkflowSupervisor(
       });
       // Seal each run that reached a terminal event in this commit: fold
       // its per-event files into one combined events.jsonl. Off the hot
-      // path -- the child's write has already been acknowledged above -- so
-      // a failure is logged and does not block dispatch; the run is left in
-      // per-event form, which readers handle. There is no later trigger for
-      // a run whose fold is interrupted here (e.g. by a crash before the
-      // fold commits): the terminal signal fires once. A bounded recovery
-      // sweep is not yet implemented; until then such a run stays
-      // per-event. The fold commit carries no newly-added terminal event,
-      // so it does not re-fire this terminal-write coupling.
+      // path -- the child's write has already been acknowledged above, and
+      // the fold waits for the dispatch to end (`foldEndedRun`) -- so a
+      // failure is logged and does not block dispatch; the run is left in
+      // per-event form, which readers handle. A run whose fold a crash or a
+      // shutdown cut off is sealed by the boot sweep (`recoverAtBoot`). The
+      // fold commit carries no newly-added terminal event, so it does not
+      // re-fire this terminal-write coupling.
       for (const { runId } of newlyTerminalRuns) {
-        ownDetachedWrite(
-          compactRunEvents({
-            substrate: bindings.repoStore,
-            repoId: validatedRepoId,
-            ref: data.ref,
-            anchorRunId: bindings.anchorRunId,
-            runId,
-          }).catch((cause) => {
-            logger.warn`compaction of run ${runId} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
-          }),
-        );
+        foldEndedRun({
+          substrate: bindings.repoStore,
+          repoId: validatedRepoId,
+          ref: data.ref,
+          anchorRunId: bindings.anchorRunId,
+          runId,
+        });
       }
     } catch (cause) {
       // Clean up any round-trip awaiter that the substrate may not have
@@ -5118,6 +5146,9 @@ export function createWorkflowSupervisor(
         dispatched = false;
       } finally {
         if (dispatching === cohortAbort) dispatching = null;
+        // Between messages, so a long run of mail does not hold folds back.
+        // A recycle's other loop can still be dispatching.
+        if (dispatching === null) startQueuedFolds();
         // A stopped child leaves its untaken mail for the wake.
         if (!cohortAbort.signal.aborted) {
           untakenMail = null;
@@ -6058,7 +6089,10 @@ export function createWorkflowSupervisor(
     minQuietMs: number,
   ): Promise<void> {
     currentStandbyCohort(check);
-    if (!isStandbyQuiet()) {
+    // A queued fold is work still to do, even for a conditional attempt that
+    // would start it in its final check: the deployment is not idle until the
+    // fold lands.
+    if (!isStandbyQuiet() || queuedFolds.length > 0) {
       throw new StandbyNotIdleError(0, "the deployment is busy");
     }
     refuseForHeldMail(check);
@@ -6188,6 +6222,9 @@ export function createWorkflowSupervisor(
     for (;;) {
       const progress = attempt.progress.promise;
       currentStandbyCohort(attempt);
+      // The final check comes only once the child reports every run quiet,
+      // so no fold can delay a park, even one a waiting dispatch waits on.
+      if (attempt.frozen !== null) startQueuedFolds();
       if (isStandbyQuiet()) return true;
       bindings.onStandbyWait?.("standby");
       const going = await Promise.race([
@@ -6308,7 +6345,9 @@ export function createWorkflowSupervisor(
   // Nothing the supervisor drives for the child is in flight.
   function isStandbyQuiet(): boolean {
     return (
-      (dispatching === null || dispatchWaiting === dispatching) &&
+      dispatchIdle() &&
+      // A frozen attempt's final check starts the queued folds.
+      (standbyAttempt?.frozen === null || queuedFolds.length === 0) &&
       detachedWrites.size === 0 &&
       pendingCancellations.size === 0 &&
       cancellationCommits.size === 0 &&
