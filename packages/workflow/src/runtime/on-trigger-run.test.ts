@@ -45,6 +45,7 @@ import {
 } from "@intx/workflow";
 import { waitForEvent, waitForNthEvent } from "@intx/workflow/testing";
 import { createTerminalChildHandle } from "./suspendable-child-handle";
+import { batchRecordingStore } from "./on-trigger.test-helpers";
 import {
   bodyLeavingApprovalUnderRelay,
   noParkReleases,
@@ -2917,6 +2918,211 @@ describe("runOnTrigger", () => {
     expect(
       log.flatMap((e) => (e.kind === "ChildSpawned" ? [e.childRunId] : [])),
     ).toEqual([event0, event1]);
+
+    await run.cancel("supervisor-operator", "test done");
+    await run.complete.catch(() => undefined);
+  });
+
+  // A body that ends with `status` on its first spawn and runs until the
+  // section is torn down on each later one.
+  function bodyEndingFirst(
+    status: "completed" | "failed",
+  ): SpawnSuspendableChild {
+    let spawns = 0;
+    return async ({ signal }) => {
+      spawns += 1;
+      const ends = spawns === 1;
+      return {
+        next: () =>
+          ends
+            ? Promise.resolve({ kind: "terminal", terminalStatus: status })
+            : new Promise((resolve) => {
+                signal.addEventListener("abort", () => {
+                  resolve({ kind: "terminal", terminalStatus: "cancelled" });
+                });
+              }),
+        resume: async () => undefined,
+        deliverSignal: async () => undefined,
+        ...noParkReleases,
+      };
+    };
+  }
+
+  for (const policy of ["end", "tolerate"] as const) {
+    test(`a body's ChildCompleted lands with the section's next write (onBodyFailure ${policy})`, async () => {
+      const runId = `sec-child-completed-${policy}`;
+      const { repoStore, batches } = batchRecordingStore(runId);
+      const def = sectionWorkflow({ onBodyFailure: policy });
+      const run = runtimeRun(
+        def,
+        buildEnv({
+          def,
+          repoStore,
+          signalChannel: createInMemorySignalChannel(),
+          spawnSuspendableChild: bodyEndingFirst(
+            policy === "end" ? "completed" : "failed",
+          ),
+        }),
+        { runId, triggerPayload: { text: "event-0" } },
+      );
+
+      await waitForPark(repoStore, runId, "input", 1);
+      expect(
+        batches.filter((kinds) => kinds.includes("ChildCompleted")),
+      ).toEqual([["ChildCompleted", "SignalAwaited"]]);
+
+      await run.cancel("supervisor-operator", "test done");
+      await run.complete.catch(() => undefined);
+    });
+  }
+
+  test("a failed body that ends the section lands its ChildCompleted with the section's failure", async () => {
+    const runId = "sec-child-completed-ends";
+    const { repoStore, batches } = batchRecordingStore(runId);
+    const def = sectionWorkflow();
+    const result = await runtimeRun(
+      def,
+      buildEnv({
+        def,
+        repoStore,
+        signalChannel: createInMemorySignalChannel(),
+        spawnSuspendableChild: bodyEndingFirst("failed"),
+      }),
+      { runId, triggerPayload: { text: "event-0" } },
+    ).complete;
+
+    expect(result.terminalStatus).toBe("failed");
+    expect(batches.filter((kinds) => kinds.includes("ChildCompleted"))).toEqual(
+      [["ChildCompleted", "StepFailed", "RunFailed"]],
+    );
+  });
+
+  test("a cancel while the body ends keeps the body's ChildCompleted", async () => {
+    const runId = "sec-child-completed-cancel";
+    const { repoStore } = batchRecordingStore(runId);
+    const def = sectionWorkflow();
+    const run = runtimeRun(
+      def,
+      buildEnv({
+        def,
+        repoStore,
+        signalChannel: createInMemorySignalChannel(),
+        // The body ends completed only once the cancel tears it down.
+        spawnSuspendableChild: async ({ signal }) => ({
+          next: () =>
+            new Promise((resolve) => {
+              signal.addEventListener("abort", () => {
+                resolve({ kind: "terminal", terminalStatus: "completed" });
+              });
+            }),
+          resume: async () => undefined,
+          deliverSignal: async () => undefined,
+          ...noParkReleases,
+        }),
+      }),
+      { runId, triggerPayload: { text: "event-0" } },
+    );
+
+    await waitForEvent(repoStore, runId, (e) => e.kind === "ChildSpawned");
+    await run.cancel("supervisor-operator", "test done");
+    await run.complete.catch(() => undefined);
+    const log = await repoStore.read(runId);
+    expect(log.filter((e) => e.kind === "ChildCompleted")).toHaveLength(1);
+    expect(log.at(-1)?.kind).toBe("RunCancelled");
+  });
+
+  test("a crash that loses the ChildCompleted and the re-arm settles the ended body from its log and re-arms", async () => {
+    const runId = "sec-lost-rearm";
+    const event0 = sectionEventRunId(runId, 0);
+    const seed: WorkflowEvent[] = [
+      {
+        kind: "RunStarted",
+        seq: 1,
+        at,
+        runId,
+        definitionHash: "x",
+        trigger: { type: "manual", payload: { text: "event-0" } },
+      },
+      {
+        kind: "StepStarted",
+        seq: 2,
+        at,
+        stepId: "section",
+        attempt: 1,
+        input: { ref: "inline:null" },
+      },
+      {
+        kind: "ChildSpawned",
+        seq: 3,
+        at,
+        stepId: "section",
+        childRunId: event0,
+        childDefinitionRef: "body-ref",
+      },
+    ];
+    // The body ended before the crash: its own log is terminal.
+    const bodyLog: WorkflowEvent[] = [
+      {
+        kind: "RunStarted",
+        seq: 1,
+        at,
+        runId: event0,
+        definitionHash: "x",
+        trigger: { type: "manual", payload: { text: "event-0" } },
+      },
+      {
+        kind: "StepStarted",
+        seq: 2,
+        at,
+        stepId: "work",
+        attempt: 1,
+        input: { ref: "inline:null" },
+      },
+      {
+        kind: "StepCompleted",
+        seq: 3,
+        at,
+        stepId: "work",
+        attempt: 1,
+        output: { ref: "inline:null" },
+      },
+      { kind: "RunCompleted", seq: 4, at },
+    ];
+    const repoStore = createInMemoryRepoStore();
+    await repoStore.appendBatch(runId, seed);
+    await repoStore.appendBatch(event0, bodyLog);
+    const body = defineWorkflow({
+      id: "body",
+      steps: { work: action({ handler: "work" }) },
+    });
+    const def = sectionWorkflow();
+    let actionCalls = 0;
+    const env = buildEnv({
+      def,
+      repoStore,
+      signalChannel: createInMemorySignalChannel(),
+      spawnSuspendableChild: async () => {
+        throw new Error("replaced below");
+      },
+    });
+    env.invokeAction = async () => {
+      actionCalls += 1;
+      return { output: null };
+    };
+    env.spawnSuspendableChild = createSpawnLoopIteration(
+      env,
+      new Map([["body-ref", body]]),
+    );
+    const run = runtimeRun(def, env, { runId, resumeFromEvents: seed });
+
+    await waitForPark(repoStore, runId, "input", 1);
+    expect(actionCalls).toBe(0);
+    expect(await repoStore.read(event0)).toEqual(bodyLog);
+    const log = await repoStore.read(runId);
+    expect(log.filter((e) => e.kind === "ChildSpawned")).toHaveLength(1);
+    expect(log.filter((e) => e.kind === "ChildCompleted")).toMatchObject([
+      { childRunId: event0, terminalStatus: "completed" },
+    ]);
 
     await run.cancel("supervisor-operator", "test done");
     await run.complete.catch(() => undefined);

@@ -2550,7 +2550,8 @@ async function runLoop(
     // Drive the iteration body through the suspendable-child seam: this commits
     // ChildSpawned on the loop container step, spawns the body under the
     // inherited-env executor, proxies any body park up on the container, and
-    // commits ChildCompleted. A non-suspending body drives straight to
+    // buffers ChildCompleted, which the `flush` after the drive makes
+    // durable. A non-suspending body drives straight to
     // terminal; a body that parks in-process (e.g. an agent step on an approval
     // gate, or an author `awaitSignal`) is serviced by the park proxy above
     // without the body reaching a terminal. `occurrenceRelays` is non-empty
@@ -2568,6 +2569,7 @@ async function runLoop(
       signalRelayAddressing: "name",
     });
     occurrenceRelays = [];
+    await flush(env, runId);
 
     // Trust the recorded child, not only the drive's return. A child log
     // that is missing is re-executed, and that fresh terminal can disagree
@@ -2669,13 +2671,15 @@ type ChildDriveResult =
 type SignalRelayAddressing = "name" | "correlation";
 
 /**
- * Drive one occurrence's suspendable-child body to terminal, durably: commit
+ * Drive one occurrence's suspendable-child body to terminal: commit
  * `ChildSpawned`, spawn the body, re-link a crash-recovered park, proxy each of
  * the body's parks up on THIS run's own park machinery over `containerStepId`
  * (approval -> `parkOnSignal`/`resume`; author `awaitSignal` -> signal-relay),
- * then commit `ChildCompleted`. Returns only the terminal status; a body's step
- * outputs live in the child log, so a caller that needs them hydrates them from
- * there and this seam stays free of occurrence-divergent concerns.
+ * then buffer `ChildCompleted` for the caller's next durable write (an abort
+ * teardown's `ChildCompleted` is flushed at once). Returns
+ * only the terminal status; a body's step outputs live in the child log, so a
+ * caller that needs them hydrates them from there and this seam stays free of
+ * occurrence-divergent concerns.
  *
  * The drive is agnostic to where an occurrence's input comes from: `input` is
  * supplied by the caller, and everything occurrence-divergent stays there too --
@@ -2887,25 +2891,36 @@ async function driveSuspendableOccurrence(
 
   let after = await reloadState(env, runId);
   if (after.children.get(childRunId)?.terminalStatus === undefined) {
+    // Whether a `failed` terminal is a parent-cascade abort teardown (an
+    // in-process body cannot self-cancel, so it settles `failed` locally when
+    // the container aborts) rather than a genuine body failure.
+    // `planOnTriggerResume` keys the section's end-vs-re-arm decision on the
+    // durable record of this, the resume analog of the live `abort.aborted`
+    // guard below.
+    const abortedTeardown = terminalStatus === "failed" && abort.aborted;
     const completed: WorkflowEvent = {
       kind: "ChildCompleted",
       seq: after.lastSeq + 1,
       at: env.clock().toISOString(),
       childRunId,
       terminalStatus,
-      // Durably record whether a `failed` terminal is a parent-cascade abort
-      // teardown (an in-process body cannot self-cancel, so it settles `failed`
-      // locally when the container aborts) rather than a genuine body failure.
-      // `planOnTriggerResume` keys the section's end-vs-re-arm decision on this,
-      // the resume analog of the live `abort.aborted` guard below.
-      ...(terminalStatus === "failed" && abort.aborted
-        ? { abortedTeardown: true }
-        : {}),
+      ...(abortedTeardown ? { abortedTeardown: true } : {}),
     };
     after = await commit(env, runId, completed);
     void after;
+    // The ChildCompleted stays buffered for the caller's next durable write;
+    // an onTrigger section's re-arm park carries it in the same commit. Lost
+    // to a crash, it is recovered: resume adopts the body again from its
+    // terminal log, without running it a second time, and records the same
+    // terminal. An abort teardown is the exception and is flushed at once.
+    // Its record cannot be recovered that way: the resume's abort is not
+    // aborted, so the new record would lack `abortedTeardown`, and a
+    // `tolerate` section would re-arm rather than end. A drain can hold
+    // back the section's settlement for its full timeout.
+    if (abortedTeardown) {
+      await flush(env, runId);
+    }
   }
-  await flush(env, runId);
 
   return { terminalStatus };
 }
@@ -3078,14 +3093,18 @@ async function runOnTrigger(
     // already-aborted signal never resolves. A `failed` body absent that abort
     // ends the section only under the default `end` policy; under `tolerate` it
     // falls through to the re-arm below, and the ChildCompleted{failed}
-    // committed above still records the occurrence.
+    // buffered above, which lands with the re-arm, still records the
+    // occurrence.
     if (
       terminalStatus === "cancelled" ||
       (terminalStatus === "failed" &&
         (bodyFailurePolicyOf(primitive) !== "tolerate" || abort.aborted))
     ) {
       // Throwing lands the parent terminal via `runPrimitiveSafe`; the run does
-      // not relaunch.
+      // not relaunch. The ChildCompleted of a `failed` or `cancelled` body
+      // lands in the same commit as the section's settlement: its StepFailed,
+      // or on a cancel its CancelPropagated. The drive already flushed an
+      // abort teardown's ChildCompleted.
       throw new Error(
         `onTrigger ${primitive.id} body run ${childRunId} ended ` +
           `${terminalStatus}`,

@@ -263,8 +263,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           "append workflow event StepCompleted for run <body>",
           "append workflow event RunCompleted for run <body>",
           "compact run <body> events",
-          `append workflow event ChildCompleted for run ${DEPLOYMENT_ID}`,
-          `append workflow event SignalAwaited for run ${DEPLOYMENT_ID}`,
+          `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,
         ].sort(),
       );
       // The second dequeue is the dispatch loop's poll of the then empty
