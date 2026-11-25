@@ -336,11 +336,12 @@ export interface RunWorkflowChildBindings {
    */
   runSuspendableChild?: RunSuspendableChild;
   /**
-   * Materialize a loop iteration run's own `runs/<childRunId>/grants.json`,
+   * Stage a loop iteration run's own `runs/<childRunId>/grants.json`,
    * inheriting the parent (container) run's grants capped to the loop body's
-   * declared resources. A loop iteration runs through the workflow-host-local
-   * loop executor (the inherited env), NOT the sidecar's `buildChildRunEnv`, so
-   * it is the one body birth path that does not otherwise write its own grants
+   * declared resources; the file lands in the commit of the iteration's first
+   * events. A loop iteration runs through the workflow-host-local loop
+   * executor (the inherited env), NOT the sidecar's `buildChildRunEnv`, so it
+   * is the one body birth path that does not otherwise stage its own grants
    * file -- and without it the body's `childWorkflow` grandchild spawn is
    * refused as under-authorized. Wired by the sidecar (the grant-cap helpers
    * live there); optional so a test or an in-process host that never spawns a
@@ -348,7 +349,7 @@ export interface RunWorkflowChildBindings {
    * loop body (grandchild still inline) so the cap keeps the grandchild's
    * declared resources.
    */
-  materializeLoopIterationGrants?: (args: {
+  stageLoopIterationGrants?: (args: {
     parentRunId: string;
     childRunId: string;
     definition: WorkflowDefinition;
@@ -2079,13 +2080,13 @@ function buildRuntimeEnv(args: {
   const loopIterationHost = createInMemorySpawnSuspendableChild({
     bodies: args.bodiesMap,
     runSuspendableChild: async (loopInput, _onEvent) => {
-      // Materialize this iteration's own grants file BEFORE the body runs (i.e.
+      // Stage this iteration's own grants file BEFORE the body runs (i.e.
       // before `createLoopIterationHandle` drives the iteration's first event
-      // append), so a `childWorkflow` grandchild spawned from the body reads it
-      // as authority (the sidecar's runChild fails closed on a missing parent
-      // grants file). This ordering is LOAD-BEARING: the grants write is
-      // write-once and its shallow-prefix rebuild is safe only while the
-      // iteration run's subtree is still empty -- see `capAndPersistChildGrants`.
+      // append, which writes the file), so a `childWorkflow` grandchild spawned
+      // from the body reads it as authority (the sidecar's runChild fails
+      // closed on a missing parent grants file). This ordering is
+      // LOAD-BEARING: grants staged after the iteration's first events fail
+      // its appends -- see `capAndStageChildGrants`.
       // The cap must walk the PRE-rewrite loop body (grandchild still inline);
       // the rewritten body in `bodiesMap` would skip the grandchild's resources.
       // Every loop body is registered in `loopBodyPreRewrite` at establish under
@@ -2093,8 +2094,8 @@ function buildRuntimeEnv(args: {
       // rather than silently skip, which would re-open the fail-closed
       // grandchild spawn. The BINDING is a separate sidecar-only seam: `runLocal`
       // keeps no per-run grants file (its grandchild spawn never fails closed),
-      // so it omits the binding, and an absent binding leaves the iteration's
-      // grants unmaterialized -- matching the in-process model with no disk
+      // so it omits the binding, and an absent binding leaves the iteration
+      // with no grants file -- matching the in-process model with no disk
       // authority.
       const preRewriteBody = args.loopBodyPreRewrite.get(
         loopInput.definitionRef,
@@ -2105,7 +2106,7 @@ function buildRuntimeEnv(args: {
             `pre-rewrite body registered for ref ${loopInput.definitionRef}`,
         );
       }
-      await args.bindings.materializeLoopIterationGrants?.({
+      await args.bindings.stageLoopIterationGrants?.({
         parentRunId: loopInput.parentRunId,
         childRunId: loopInput.childRunId,
         definition: preRewriteBody,

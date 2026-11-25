@@ -257,7 +257,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           "persist mailbox INBOX (<n> message(s))",
           `SignalReceived <message> (<correlation>) for run ${DEPLOYMENT_ID}`,
           `append workflow event ChildSpawned for run ${DEPLOYMENT_ID}`,
-          "Write inherited run grants for <body>",
           "append 2 workflow events RunStarted..StepStarted for run <body>",
           `append conversation WAL boundary <n> (2 turn(s)) for ${SECTION_ID}.${STEP_ID}`,
           "append workflow event StepCompleted for run <body>",

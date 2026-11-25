@@ -51,6 +51,7 @@ import {
   type PriorRunEvent,
   type SubstrateDeltaReads,
 } from "./on-disk-event";
+import { runGrantsPath } from "../run-grants";
 
 /**
  * Local handle for the runtime-env subscribe options. The workflow
@@ -612,6 +613,25 @@ function eventFactsOf(bytes: Uint8Array): RunEventFacts {
   };
 }
 
+/** Whether the parent tree holds a file at `filePath` with `contents`. */
+async function committedFileEquals(
+  prior: SubstrateDeltaReads,
+  filePath: string,
+  contents: string,
+): Promise<boolean> {
+  const slash = filePath.lastIndexOf("/");
+  const name = filePath.slice(slash + 1);
+  const entries = await prior.listDirOids(filePath.slice(0, slash));
+  const entry = entries.find((e) => e.name === name);
+  if (entry === undefined) return false;
+  const committed = await prior.readBlobByOid(entry.oid);
+  const expected = new TextEncoder().encode(contents);
+  return (
+    committed.length === expected.length &&
+    committed.every((byte, i) => byte === expected[i])
+  );
+}
+
 /**
  * Append one or more contiguous events to a run's event log in a
  * SINGLE durable commit. The events must carry strictly-monotonic,
@@ -643,6 +663,8 @@ async function appendBatchEvents(
       ? opts.controlPlanePrincipal
       : opts.principal;
   let seqConflict: { expected: number; supplied: number } | null = null;
+  const grants = stagedGrantsOf(opts.substrate, opts.repoId, runId);
+  let grantsCommitted = false;
   try {
     await appendRunEvents({
       substrate: opts.substrate,
@@ -650,11 +672,12 @@ async function appendBatchEvents(
       repoId: opts.repoId,
       ref: opts.ref,
       runId,
+      ...(grants !== undefined ? { alsoChangesRunDir: true } : {}),
       message:
         events.length === 1
           ? `append workflow event ${firstEvent.kind} for run ${runId}`
           : `append ${String(events.length)} workflow events ${firstEvent.kind}..${lastEvent.kind} for run ${runId}`,
-      compute: async (existing) => {
+      compute: async (existing, prior) => {
         // The runtime body emits events at `state.lastSeq + 1` and
         // `emptyState.lastSeq = 0`, so the first append on an empty
         // events tree carries seq=1. The adapter mirrors that
@@ -679,6 +702,19 @@ async function appendBatchEvents(
           );
           expectedSeq += 1;
         }
+        if (grants !== undefined) {
+          const grantsPath = runGrantsPath(runId);
+          if (priorLastSeq === 0) {
+            files[grantsPath] = grants.file;
+          } else if (
+            !(await committedFileEquals(prior, grantsPath, grants.file))
+          ) {
+            throw new Error(
+              `workflow-runtime: grants staged for run ${runId}, whose log already holds events`,
+            );
+          }
+          grantsCommitted = true;
+        }
         return files;
       },
     });
@@ -689,6 +725,9 @@ async function appendBatchEvents(
       throw new Error(reason, { cause });
     }
     throw cause;
+  }
+  if (seqConflict === null && grantsCommitted) {
+    unstageGrants(opts.substrate, opts.repoId, runId);
   }
   if (
     seqConflict === null &&
@@ -703,6 +742,67 @@ async function appendBatchEvents(
       `workflow-runtime: seq conflict on append to ${runId}; single-writer invariant violated (expected seq ${String(conflict.expected)} from prior tree, caller supplied ${String(conflict.supplied)})`,
     );
   }
+}
+
+// A spawned run's grants file, staged to land in the same commit as the
+// run's first events rather than in a commit of its own. Every reader of
+// the file runs after that first append: a run spawns no child before its
+// first events are durable. In this process, an entry whose run never
+// appends stays, and the next spawn of the same run id reuses it, as it
+// would reuse the write-once file; a new process stages again from the
+// parent's current grants. Such an entry is kept for the life of the
+// process and not cleared on a failed spawn: it is one small array for a
+// run that never started, and the spawn path cannot tell a dead run from
+// one that will be spawned again. An append whose commit lands but whose
+// call throws, as when its reply is lost, also leaves the entry staged.
+// The next append finds events in the log and the grants file already
+// committed; when that file holds the staged bytes, the append does not
+// write it again and unstages the entry, so the run can write its later
+// events. A log with events and no such file, or a file with other
+// bytes, still fails the append.
+type StagedGrants = { grants: readonly unknown[]; file: string };
+const stagedGrantsByStore = new WeakMap<object, Map<string, StagedGrants>>();
+
+export function stageRunGrants(
+  substrate: SubstrateRepoStore,
+  repoId: RepoId,
+  runId: string,
+  grants: readonly unknown[],
+): void {
+  let staged = stagedGrantsByStore.get(substrate);
+  if (staged === undefined) {
+    staged = new Map();
+    stagedGrantsByStore.set(substrate, staged);
+  }
+  staged.set(runSummaryKey(repoId, runId), {
+    grants,
+    file: JSON.stringify({ grants }, null, 2),
+  });
+}
+
+/** The grants staged for a run whose first events have not landed yet. */
+export function readStagedRunGrants(
+  substrate: SubstrateRepoStore,
+  repoId: RepoId,
+  runId: string,
+): readonly unknown[] | undefined {
+  return stagedGrantsOf(substrate, repoId, runId)?.grants;
+}
+
+function stagedGrantsOf(
+  substrate: SubstrateRepoStore,
+  repoId: RepoId,
+  runId: string,
+): StagedGrants | undefined {
+  return stagedGrantsByStore.get(substrate)?.get(runSummaryKey(repoId, runId));
+}
+
+function unstageGrants(
+  substrate: SubstrateRepoStore,
+  repoId: RepoId,
+  runId: string,
+): void {
+  stagedGrantsByStore.get(substrate)?.delete(runSummaryKey(repoId, runId));
 }
 
 async function* subscribeRun(

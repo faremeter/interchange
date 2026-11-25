@@ -103,7 +103,11 @@ import {
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
 import { createWorkflowRunBlobSubstrate } from "../adapters/blob-substrate";
-import { createWorkflowRunRepoStore } from "../adapters/repo-store";
+import {
+  createWorkflowRunRepoStore,
+  readStagedRunGrants,
+  stageRunGrants,
+} from "../adapters/repo-store";
 import {
   createInMemorySpawnChild,
   createInMemorySpawnSuspendableChild,
@@ -1392,51 +1396,6 @@ interface SidecarRunChildDeps {
 }
 
 /**
- * Write a spawned child's inherited grants to its own
- * `runs/<childRunId>/grants.json` in the deployment's workflow-run repo.
- *
- * The write goes through the child proxy substrate's
- * `writeTreePreservingPrefix`. It names the shallow `runs/<childRunId>/`
- * prefix, whose merge input is only that level's flat blobs (the prefix
- * read does not recurse), so the write rebuilds the level with just
- * `grants.json`. This is safe ONLY because the sole caller
- * (`capAndPersistChildGrants`) is write-once: it invokes this only when no
- * grants file exists yet, i.e. at the run's birth before the runtime appends
- * any event, so the `runs/<childRunId>/` subtree is empty and nothing is
- * dropped. Invoking it over a populated run would delete that run's committed
- * `events/`/`blobs/` subtrees. A later event append writes only its new
- * files under `runs/<childRunId>/events/`, so `grants.json` one level up is
- * carried forward untouched.
- */
-async function writeChildRunGrants(args: {
-  substrate: RepoStore;
-  workflowRunRepoId: RepoId;
-  principal: Principal;
-  ref: string;
-  childRunId: string;
-  grants: readonly unknown[];
-}): Promise<void> {
-  const prefix = `runs/${args.childRunId}/`;
-  const grantsFile = runGrantsPath(args.childRunId);
-  const serialized = JSON.stringify({ grants: args.grants }, null, 2);
-  await args.substrate.writeTreePreservingPrefix(
-    args.principal,
-    args.workflowRunRepoId,
-    args.ref,
-    {
-      preservePrefix: prefix,
-      merge: async (existing) => {
-        const files: Record<string, string | Uint8Array> = {};
-        for (const [k, v] of existing) files[k] = v;
-        files[grantsFile] = serialized;
-        return files;
-      },
-      message: `Write inherited run grants for ${args.childRunId}`,
-    },
-  );
-}
-
-/**
  * Construct the `RunChildWorkflow` callback the spawn-child adapter
  * delegates to. The returned callback, when invoked with the parent
  * runtime's attribution + the parent-allocated `childRunId` + the
@@ -1676,17 +1635,17 @@ export function createSidecarSpawnSuspendableChild(
 
 /**
  * Read the parent run's grants, cap them to what the child body declares
- * (`capInputs`), and
- * persist the capped set as the child run's own `runs/<childRunId>/grants.json`
- * -- the file the next spawn hop (a childWorkflow grandchild) reads back as its
- * ceiling. Returns the capped grants so a caller building a fresh child env can
+ * (`capInputs`), and stage the capped set as the child run's own
+ * `runs/<childRunId>/grants.json`, which lands in the commit of the child's
+ * first events -- the file the next spawn hop (a childWorkflow grandchild)
+ * reads back as its ceiling. Returns the capped grants so a caller building a fresh child env can
  * also key its credentials snapshot on them.
  *
  * `capInputs` MUST collect from the PRE-rewrite body, its childWorkflow
  * grandchildren still INLINE: both collectors skip a `{ ref }` body, so a rewritten
  * definition would drop the grandchild's declared resources and the factories
  * only its inline body instantiates, and under-authorize it. Every birth path
- * materializes a run's grants file, so a
+ * stages a run's grants file, so a
  * missing parent file is a defect, not a run that legitimately holds none --
  * fail closed. The cap only removes rules (the parent stays the ceiling),
  * matching the top level's "authority bounded by declared capabilities" model.
@@ -1699,18 +1658,13 @@ export function createSidecarSpawnSuspendableChild(
  * leaves a running child on its next tool call or step.
  *
  * The grants file is WRITE-ONCE per run, so this reads back an existing
- * `runs/<childRunId>/grants.json` rather than rewriting it. Re-writing on a
- * resume re-drive is not just redundant, it is CORRUPTING:
- * `writeChildRunGrants` commits at the shallow `runs/<childRunId>/` prefix
- * through a substrate writer separate from the runtime's event-log writer, so a re-write racing the runtime's replay
- * re-appends on the shared repo regresses another run's event seq (a
- * single-writer-invariant violation), and its wholesale subtree-delete drops the
- * run's committed `events/`/`blobs/` (the prefix read is non-recursive, so the
- * merge cannot carry them forward). The read-back returns the same capped set
- * the birth-time write persisted, so a fresh child-env caller keys its
- * credentials snapshot on identical grants either way.
+ * `runs/<childRunId>/grants.json`, or the grants staged for a run whose
+ * first events have not landed, rather than computing them again. A born run
+ * stages its grants on the event adapter, and the file lands in the same
+ * commit as the run's first events (`stageRunGrants`), so a fresh child-env
+ * caller keys its credentials snapshot on the grants the file holds.
  */
-async function capAndPersistChildGrants(args: {
+async function capAndStageChildGrants(args: {
   deps: SidecarRunChildDeps;
   childRunId: string;
   parentRunId: string;
@@ -1718,11 +1672,13 @@ async function capAndPersistChildGrants(args: {
   capInputs: () => Promise<ChildCapInputs>;
 }): Promise<readonly unknown[]> {
   const { deps, childRunId, parentRunId } = args;
-  const existingChildGrants = await readRunGrants({
-    repoStore: deps.substrate,
-    anchorRunId: deps.workflowRunRepoId.id,
-    runId: childRunId,
-  });
+  const existingChildGrants =
+    readStagedRunGrants(deps.substrate, deps.workflowRunRepoId, childRunId) ??
+    (await readRunGrants({
+      repoStore: deps.substrate,
+      anchorRunId: deps.workflowRunRepoId.id,
+      runId: childRunId,
+    }));
   if (existingChildGrants !== undefined) return existingChildGrants;
   const parentGrants = await readRunGrants({
     repoStore: deps.substrate,
@@ -1740,14 +1696,12 @@ async function capAndPersistChildGrants(args: {
     declaredResources,
     credentialConsumers,
   );
-  await writeChildRunGrants({
-    substrate: deps.substrate,
-    workflowRunRepoId: deps.workflowRunRepoId,
-    principal: deps.principal,
-    ref: deps.workflowRunRef,
+  stageRunGrants(
+    deps.substrate,
+    deps.workflowRunRepoId,
     childRunId,
-    grants: childGrants,
-  });
+    childGrants,
+  );
   return childGrants;
 }
 
@@ -1759,7 +1713,7 @@ type ChildCapInputs = {
 
 /**
  * Collect a child body's cap inputs. `definition` MUST be the PRE-rewrite
- * body, for the reason `capAndPersistChildGrants` states.
+ * body, for the reason `capAndStageChildGrants` states.
  */
 async function collectChildCapInputs(
   deps: SidecarRunChildDeps,
@@ -1966,7 +1920,7 @@ async function buildChildRunEnv(args: {
       loopFns,
     );
   }
-  // Read the parent's grants, cap them to what this body declares, and persist
+  // Read the parent's grants, cap them to what this body declares, and stage
   // the capped set as the child's own `runs/<childRunId>/grants.json` (the file
   // a grandchild reads as its ceiling). `definition` here is the childWorkflow-
   // inline form, so the cap keeps a grandchild's declared resources.
@@ -1977,7 +1931,7 @@ async function buildChildRunEnv(args: {
     capInputsOnce ??= collectChildCapInputs(deps, definition);
     return capInputsOnce;
   };
-  const childGrants = await capAndPersistChildGrants({
+  const childGrants = await capAndStageChildGrants({
     deps,
     childRunId,
     parentRunId,
@@ -2206,7 +2160,7 @@ async function buildChildRunEnv(args: {
   //
   // This deliberately REPLICATES the top-level loop host in run-child.ts rather
   // than sharing a helper. The two differ in the grants seam (here
-  // `capAndPersistChildGrants` is in scope and called directly; the top level
+  // `capAndStageChildGrants` is in scope and called directly; the top level
   // injects it as a binding), and the loop-in-body crash-resume path is not
   // yet proven identical to the top level's. Extract a shared helper only once
   // a deployed loop-in-body resume test shows the two paths match.
@@ -2226,9 +2180,9 @@ async function buildChildRunEnv(args: {
           );
         }
         // Cap the iteration's grants against the body's own grants (the
-        // iteration's parent IS the body run) and persist them before the
-        // iteration appends its first event.
-        await capAndPersistChildGrants({
+        // iteration's parent IS the body run) and stage them, so they land
+        // in the commit of the iteration's first events.
+        await capAndStageChildGrants({
           deps,
           childRunId: loopInput.childRunId,
           parentRunId: loopInput.parentRunId,
@@ -2760,16 +2714,16 @@ export function createSidecarSubstrateFactory(
       runChild,
       runSuspendableChild,
       // A loop iteration runs under the inherited env (not `buildChildRunEnv`),
-      // so it is the one body birth path that writes no grants file of its own.
-      // Materialize it here -- capping the container run's grants to the loop
+      // so it is the one body birth path that stages no grants file of its
+      // own. Stage it here -- capping the container run's grants to the loop
       // body's declared resources -- so the body's childWorkflow grandchild
       // spawn is authorized. `definition` is the PRE-rewrite loop body.
-      materializeLoopIterationGrants: async ({
+      stageLoopIterationGrants: async ({
         parentRunId,
         childRunId,
         definition,
       }) => {
-        await capAndPersistChildGrants({
+        await capAndStageChildGrants({
           deps: childRunDeps,
           childRunId,
           parentRunId,

@@ -26,7 +26,13 @@ import {
   workflowEventToOnDisk,
   type PriorRunEvent,
 } from "./on-disk-event";
-import { createWorkflowRunRepoStore, readRunEventSummary } from "./repo-store";
+import {
+  createWorkflowRunRepoStore,
+  readRunEventSummary,
+  readStagedRunGrants,
+  stageRunGrants,
+} from "./repo-store";
+import { readRunGrants, runGrantsPath } from "../run-grants";
 import { compactRunEvents } from "../supervisor/run-event-compaction";
 
 const tempDirs: string[] = [];
@@ -685,6 +691,171 @@ describe("workflow-host RepoStore adapter — permissive handler smoke", () => {
     if (restored.kind !== "RunStarted") throw new Error("unreachable");
     expect(restored.runId).toBe(runId);
     expect(restored.definitionHash).toBe("definition-hash");
+  });
+});
+
+describe("workflow-host RepoStore adapter — staged run grants", () => {
+  async function stagedSubstrate(prefix: string) {
+    const repoId: RepoId = { kind: "workflow-run", id: "deployment-grants" };
+    const store = createRepoStore({
+      dataDir: await makeTempDir(prefix),
+      signingKey,
+      handlers: { "workflow-run": workflowRunKindHandler },
+      authorize: allowAll,
+    });
+    await store.writeTree({ kind: "hub" }, repoId, REF, {
+      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
+      message: "genesis",
+    });
+    const writes: string[] = [];
+    // Set to make the next write commit and then throw, as a write whose
+    // reply is lost does.
+    const replies = { loseNext: false };
+    const substrate: typeof store = {
+      ...store,
+      writeTreeDelta: async (principal, id, ref, args) => {
+        writes.push(args.message);
+        const result = await store.writeTreeDelta(principal, id, ref, args);
+        if (replies.loseNext) {
+          replies.loseNext = false;
+          throw new Error("reply lost");
+        }
+        return result;
+      },
+    };
+    const adapter = createWorkflowRunRepoStore({
+      substrate,
+      repoId,
+      principal: WORKFLOW_PROCESS_PRINCIPAL,
+      ref: REF,
+    });
+    const grantsFile = (runId: string): Promise<string> =>
+      fs.promises.readFile(
+        path.join(store.getRepoDir(repoId), runGrantsPath(runId)),
+        "utf8",
+      );
+    return { substrate, repoId, adapter, writes, replies, grantsFile };
+  }
+
+  test("a run's staged grants land in the commit of its first events", async () => {
+    const { substrate, repoId, adapter, writes } = await stagedSubstrate(
+      "repo-store-adapter-grants-",
+    );
+    const runId = "run-grants";
+    const grants = [{ resource: "thing", action: "read" }];
+    stageRunGrants(substrate, repoId, runId, grants);
+    expect(readStagedRunGrants(substrate, repoId, runId)).toEqual(grants);
+
+    await adapter.appendBatch(runId, [
+      freshRunStarted(runId, 1),
+      freshStepStarted(2),
+    ]);
+    expect(writes).toEqual([
+      `append 2 workflow events RunStarted..StepStarted for run ${runId}`,
+    ]);
+    expect(
+      await readRunGrants({
+        repoStore: substrate,
+        anchorRunId: repoId.id,
+        runId,
+      }),
+    ).toEqual(grants);
+    expect(readStagedRunGrants(substrate, repoId, runId)).toBeUndefined();
+
+    // A later append leaves the grants file as it is.
+    await adapter.append(runId, freshRunCompleted(3));
+    expect(
+      await readRunGrants({
+        repoStore: substrate,
+        anchorRunId: repoId.id,
+        runId,
+      }),
+    ).toEqual(grants);
+  });
+
+  test("a first append that fails keeps the grants staged for the next one", async () => {
+    const { substrate, repoId, adapter } = await stagedSubstrate(
+      "repo-store-adapter-grants-retry-",
+    );
+    const runId = "run-grants-retry";
+    const grants = [{ resource: "thing", action: "read" }];
+    stageRunGrants(substrate, repoId, runId, grants);
+    await expect(
+      adapter.append(runId, freshRunStarted(runId, 2)),
+    ).rejects.toThrow("seq conflict");
+    expect(readStagedRunGrants(substrate, repoId, runId)).toEqual(grants);
+
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    expect(
+      await readRunGrants({
+        repoStore: substrate,
+        anchorRunId: repoId.id,
+        runId,
+      }),
+    ).toEqual(grants);
+    expect(readStagedRunGrants(substrate, repoId, runId)).toBeUndefined();
+  });
+
+  test("grants staged for a run whose log already holds events fail its append", async () => {
+    const { substrate, repoId, adapter } = await stagedSubstrate(
+      "repo-store-adapter-grants-late-",
+    );
+    const runId = "run-grants-late";
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    stageRunGrants(substrate, repoId, runId, []);
+    await expect(adapter.append(runId, freshStepStarted(2))).rejects.toThrow(
+      "whose log already holds events",
+    );
+    expect(await adapter.read(runId)).toHaveLength(1);
+    expect(
+      await readRunGrants({
+        repoStore: substrate,
+        anchorRunId: repoId.id,
+        runId,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("an append after a first append whose reply is lost finds the grants committed and unstages them", async () => {
+    const { substrate, repoId, adapter, replies, grantsFile } =
+      await stagedSubstrate("repo-store-adapter-grants-lost-reply-");
+    const runId = "run-grants-lost-reply";
+    const grants = [{ resource: "thing", action: "read" }];
+    stageRunGrants(substrate, repoId, runId, grants);
+    replies.loseNext = true;
+    await expect(
+      adapter.append(runId, freshRunStarted(runId, 1)),
+    ).rejects.toThrow("reply lost");
+    expect(readStagedRunGrants(substrate, repoId, runId)).toEqual(grants);
+    const committed = await grantsFile(runId);
+
+    await adapter.append(runId, freshStepStarted(2));
+    expect(await adapter.read(runId)).toHaveLength(2);
+    expect(await grantsFile(runId)).toBe(committed);
+    expect(readStagedRunGrants(substrate, repoId, runId)).toBeUndefined();
+
+    await adapter.append(runId, freshRunCompleted(3));
+    expect(await adapter.read(runId)).toHaveLength(3);
+  });
+
+  test("grants staged with other bytes than the committed file fail an append to a log with events", async () => {
+    const { substrate, repoId, adapter, grantsFile } = await stagedSubstrate(
+      "repo-store-adapter-grants-differ-",
+    );
+    const runId = "run-grants-differ";
+    const grants = [{ resource: "thing", action: "read" }];
+    stageRunGrants(substrate, repoId, runId, grants);
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    const committed = await grantsFile(runId);
+
+    const otherGrants = [{ resource: "thing", action: "write" }];
+    stageRunGrants(substrate, repoId, runId, otherGrants);
+    await expect(adapter.append(runId, freshStepStarted(2))).rejects.toThrow(
+      "whose log already holds events",
+    );
+    expect(await adapter.read(runId)).toHaveLength(1);
+    expect(await grantsFile(runId)).toBe(committed);
+    expect(readStagedRunGrants(substrate, repoId, runId)).toEqual(otherGrants);
   });
 });
 
