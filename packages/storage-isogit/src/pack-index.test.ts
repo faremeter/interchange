@@ -6,7 +6,11 @@ import path from "node:path";
 import git from "isomorphic-git";
 
 import { createNodeIsogitRuntime } from "./node-runtime";
-import { isWholePackIndex, packedObjectLookup } from "./pack-index";
+import {
+  createObjectPresence,
+  isWholePackIndex,
+  packedObjectLookup,
+} from "./pack-index";
 import { normalizeRuntime } from "./runtime";
 
 const runtime = normalizeRuntime(createNodeIsogitRuntime());
@@ -139,5 +143,30 @@ describe("packedObjectLookup", () => {
     const found = await lookup(dir);
     for (const oid of oids) expect(found(oid)).toBe("pack-a.idx");
     expect(found("0".repeat(40))).toBeUndefined();
+  });
+});
+
+describe("createObjectPresence", () => {
+  test("tells an object held loose or in a pack from one held nowhere", async () => {
+    const dir = await tempRepo();
+    const [loose] = await writeBlobs(dir, "loose", 1);
+    const [packed] = await packInto(dir, "a", "packed");
+    const [absent] = await writeBlobs(await tempRepo(), "absent", 1);
+    if (loose === undefined || packed === undefined || absent === undefined)
+      throw new Error("expected blobs");
+    const present = createObjectPresence(runtime, dir);
+
+    expect(await present(loose)).toBe(true);
+    expect(await present(packed)).toBe(true);
+    expect(await present(absent)).toBe(false);
+  });
+
+  test("a repository with no pack directory holds only its loose objects", async () => {
+    const dir = await tempRepo();
+    await fs.promises.rm(packDirOf(dir), { recursive: true, force: true });
+    const [absent] = await writeBlobs(await tempRepo(), "absent", 1);
+    if (absent === undefined) throw new Error("expected a blob");
+
+    expect(await createObjectPresence(runtime, dir)(absent)).toBe(false);
   });
 });

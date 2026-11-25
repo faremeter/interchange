@@ -192,6 +192,26 @@ function looseObjectPath(repoDir: string, oid: string): string {
   return path.join(repoDir, ".git", "objects", oid.slice(0, 2), oid.slice(2));
 }
 
+// The file that records what the store vouches for at `ref`'s tip.
+async function refRecordPath(repoDir: string, ref: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(ref),
+  );
+  return path.join(
+    repoDir,
+    ".git",
+    "objects-checked",
+    Buffer.from(digest).toString("hex"),
+  );
+}
+
+async function stagedPacks(repoDir: string): Promise<string[]> {
+  return fs.promises
+    .readdir(path.join(repoDir, ".git", "objects", "pack-staging"))
+    .catch(() => []);
+}
+
 describe("RepoStore", () => {
   describe("retained workflow ref namespace", () => {
     const definitionRepo: RepoId = { kind: "workflow", id: "definition" };
@@ -1960,6 +1980,204 @@ describe("RepoStore", () => {
       /^path_violation: repeated name at deploy\/a\.md is not allowed/,
     );
     expect(await store.resolveRef(principal, repoId, REF)).toBeNull();
+  });
+
+  // A receive onto a ref the store checked walks only what each commit
+  // changed, so the admission gate must still see every changed entry.
+  describe("receivePack onto a checked ref", () => {
+    type Entry = {
+      mode: string;
+      path: string;
+      oid: string;
+      type: "blob" | "tree" | "commit";
+    };
+    const who = {
+      name: "t",
+      email: "t@t.dev",
+      timestamp: 0,
+      timezoneOffset: 0,
+    };
+
+    // A store whose ref is checked at a commit holding `dir/a.md`,
+    // `dir/b.md` and `top.txt`, and `pushDir`, which pushes a commit on it
+    // whose `dir` holds `dirEntries`, sending only the commit, its root,
+    // its `dir` tree and `extra`.
+    async function setUp() {
+      const build = await makeTempDir("checked-admission-build-");
+      await git.init({ fs, dir: build, defaultBranch: "main" });
+      const blob = (text: string) =>
+        git.writeBlob({ fs, dir: build, blob: new TextEncoder().encode(text) });
+      const tree = (entries: Entry[]) =>
+        git.writeTree({ fs, dir: build, tree: entries });
+      const commit = (treeOid: string, parent: string[]) =>
+        git.writeCommit({
+          fs,
+          dir: build,
+          commit: {
+            tree: treeOid,
+            parent,
+            message: "c",
+            author: who,
+            committer: who,
+          },
+        });
+      const pack = async (oids: string[]) => {
+        const { packfile } = await git.packObjects({ fs, dir: build, oids });
+        if (packfile === undefined) throw new Error("no packfile");
+        return packfile;
+      };
+
+      const a = await blob("a\n");
+      const b = await blob("b\n");
+      const top = await blob("top\n");
+      const dir1 = await tree([
+        { mode: "100644", path: "a.md", oid: a, type: "blob" },
+        { mode: "100644", path: "b.md", oid: b, type: "blob" },
+      ]);
+      const root1 = await tree([
+        { mode: "040000", path: "dir", oid: dir1, type: "tree" },
+        { mode: "100644", path: "top.txt", oid: top, type: "blob" },
+      ]);
+      const c1 = await commit(root1, []);
+
+      const store = createRepoStore({
+        dataDir: await makeTempDir("checked-admission-store-"),
+        signingKey,
+        handlers: { skill: createTestHandler() },
+        authorize: allowAll,
+      });
+      await store.receivePack(
+        principal,
+        repoId,
+        REF,
+        await pack([c1, root1, dir1, a, b, top]),
+        c1,
+        null,
+      );
+      expect(
+        await fs.promises.readFile(
+          await refRecordPath(store.getRepoDir(repoId), REF),
+          "utf8",
+        ),
+      ).toBe(`checked ${c1}\n`);
+
+      const pushDir = async (dirEntries: Entry[], extra: string[] = []) => {
+        const dir2 = await tree(dirEntries);
+        const root2 = await tree([
+          { mode: "040000", path: "dir", oid: dir2, type: "tree" },
+          { mode: "100644", path: "top.txt", oid: top, type: "blob" },
+        ]);
+        const c2 = await commit(root2, [c1]);
+        return store.receivePack(
+          principal,
+          repoId,
+          REF,
+          await pack([c2, root2, dir2, ...extra]),
+          c2,
+          c1,
+        );
+      };
+      return { store, blob, tree, commit, pack, a, b, top, dir1, c1, pushDir };
+    }
+
+    test("refuses a blob whose mode alone turns it into a symlink", async () => {
+      const { store, pushDir, a, b, c1 } = await setUp();
+      await expect(
+        pushDir([
+          { mode: "120000", path: "a.md", oid: a, type: "blob" },
+          { mode: "100644", path: "b.md", oid: b, type: "blob" },
+        ]),
+      ).rejects.toThrow(
+        /^path_violation: symlink at dir\/a\.md is not allowed/,
+      );
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(c1);
+    });
+
+    test("refuses a submodule added beside unchanged entries", async () => {
+      const { store, pushDir, a, b, c1 } = await setUp();
+      await expect(
+        pushDir([
+          { mode: "100644", path: "a.md", oid: a, type: "blob" },
+          { mode: "100644", path: "b.md", oid: b, type: "blob" },
+          { mode: "160000", path: "sub", oid: "1".repeat(40), type: "commit" },
+        ]),
+      ).rejects.toThrow(
+        /^path_violation: submodule at dir\/sub is not allowed/,
+      );
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(c1);
+    });
+
+    test("refuses a name repeated after an entry equal to the parent's", async () => {
+      const { store, pushDir, blob, a, b, c1 } = await setUp();
+      const other = await blob("other\n");
+      await expect(
+        pushDir(
+          [
+            { mode: "100644", path: "a.md", oid: a, type: "blob" },
+            { mode: "100644", path: "a.md", oid: other, type: "blob" },
+            { mode: "100644", path: "b.md", oid: b, type: "blob" },
+          ],
+          [other],
+        ),
+      ).rejects.toThrow(/^path_violation: repeated name at dir\/a\.md/);
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(c1);
+    });
+
+    test("refuses a symlink in a new subtree under a changed tree", async () => {
+      const { store, pushDir, tree, blob, a, b, c1 } = await setUp();
+      const target = await blob("../../escape");
+      const deep = await tree([
+        { mode: "120000", path: "link", oid: target, type: "blob" },
+      ]);
+      await expect(
+        pushDir(
+          [
+            { mode: "100644", path: "a.md", oid: a, type: "blob" },
+            { mode: "100644", path: "b.md", oid: b, type: "blob" },
+            { mode: "040000", path: "deep", oid: deep, type: "tree" },
+          ],
+          [deep, target],
+        ),
+      ).rejects.toThrow(
+        /^path_violation: symlink at dir\/deep\/link is not allowed/,
+      );
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(c1);
+    });
+
+    test("refuses a changed blob neither the pack nor the store holds", async () => {
+      const { store, pushDir, blob, b, c1 } = await setUp();
+      const absent = await blob("absent\n");
+      await expect(
+        pushDir([
+          { mode: "100644", path: "a.md", oid: absent, type: "blob" },
+          { mode: "100644", path: "b.md", oid: b, type: "blob" },
+        ]),
+      ).rejects.toThrow(/^missing_objects: .* names blob .* at dir\/a\.md/);
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(c1);
+    });
+
+    test("accepts a move and an exec bit that rely on objects the store holds", async () => {
+      const { store, tree, commit, pack, a, b, top, dir1, c1 } = await setUp();
+      const exec = await tree([
+        { mode: "100755", path: "a.md", oid: a, type: "blob" },
+        { mode: "100644", path: "b.md", oid: b, type: "blob" },
+      ]);
+      const root2 = await tree([
+        { mode: "040000", path: "moved", oid: dir1, type: "tree" },
+        { mode: "040000", path: "exec", oid: exec, type: "tree" },
+        { mode: "100644", path: "top.txt", oid: top, type: "blob" },
+      ]);
+      const c2 = await commit(root2, [c1]);
+      await store.receivePack(
+        principal,
+        repoId,
+        REF,
+        await pack([c2, root2, exec]),
+        c2,
+        c1,
+      );
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(c2);
+    });
   });
 
   test("receivePack admits a legitimate tree with an exec bit and a subtree", async () => {
@@ -3846,8 +4064,8 @@ describe("RepoStore", () => {
 
   // A pack may leave out the objects the receiver already holds from the
   // commit's parent. The receiver accepts it only when every object the
-  // commit names is in the pack or the store, so the ref never names a
-  // commit the receiver cannot read in full.
+  // commit adds or changes is in the pack or the store, so the ref never
+  // names a commit the receiver cannot read in full.
   describe("receivePack of a pack that leaves out objects", () => {
     const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
     const permissiveWorkflowRun = (): TestHandler => ({
@@ -3886,12 +4104,17 @@ describe("RepoStore", () => {
       );
 
       const targetHandler = permissiveWorkflowRun();
-      const targetStore = createRepoStore({
-        dataDir: await makeTempDir("repo-store-omit-target-"),
-        signingKey,
-        handlers: { "workflow-run": targetHandler },
-        authorize: allowAll,
-      });
+      const targetDataDir = await makeTempDir("repo-store-omit-target-");
+      // A store over the receiver's data dir, as the next Hub process opens
+      // it. An older store, which synced nothing, ran only between two.
+      const restartTarget = () =>
+        createRepoStore({
+          dataDir: targetDataDir,
+          signingKey,
+          handlers: { "workflow-run": targetHandler },
+          authorize: allowAll,
+        });
+      const targetStore = restartTarget();
       await targetStore.initRepo(wfRepoId);
       await targetStore.receivePack(
         principal,
@@ -3908,20 +4131,6 @@ describe("RepoStore", () => {
         await collectReachableObjects(sourceDir, secondSha)
       ).filter((oid) => !held.has(oid));
       const targetDir = targetStore.getRepoDir(wfRepoId);
-      // The first push brought every object the first commit reaches.
-      const loseFirstPush = async () => {
-        for (const oid of held) {
-          await fs.promises.rm(
-            path.join(
-              targetDir,
-              ".git",
-              "objects",
-              oid.slice(0, 2),
-              oid.slice(2),
-            ),
-          );
-        }
-      };
       const oidAt = async (filepath: string) =>
         (await git.readBlob({ fs, dir: sourceDir, oid: secondSha, filepath }))
           .oid;
@@ -3944,6 +4153,7 @@ describe("RepoStore", () => {
         sourceStore,
         sourceDir,
         targetStore,
+        restartTarget,
         targetDir,
         refDir: path.join(targetDir, ".git", ...REF.split("/").slice(0, -1)),
         targetHandler,
@@ -3953,7 +4163,6 @@ describe("RepoStore", () => {
         oidAt,
         treeAt,
         packOf,
-        loseFirstPush,
       };
     }
 
@@ -3971,6 +4180,25 @@ describe("RepoStore", () => {
       );
       if (prepared.kind !== "prepared") throw new Error("expected prepared");
       return prepared;
+    }
+
+    // What a store that did not sync can leave: an object it acked is gone,
+    // and no receive has checked the ref whole.
+    async function loseObjectOfOlderStore(targetDir: string, oid: string) {
+      await fs.promises.rm(path.join(targetDir, ".git", "objects-checked"), {
+        recursive: true,
+        force: true,
+      });
+      await fs.promises.rm(looseObjectPath(targetDir, oid));
+    }
+
+    // A write that creates a ref syncs the whole git dir first, so a test
+    // whose later write to the ref fails its ref sync creates it here.
+    async function createOtherRef(store: LocalRepoStore) {
+      await store.writeTree(principal, wfRepoId, "refs/heads/other", {
+        files: { "runs/r2/events/start.json": "start" },
+        message: "start",
+      });
     }
 
     test("accepts a pack of only the objects the parent does not reach", async () => {
@@ -4110,6 +4338,7 @@ describe("RepoStore", () => {
 
     test("a durable ref read after a write whose ref did not sync syncs the ref first, and otherwise syncs nothing", async () => {
       const { targetStore, refDir } = await setUp();
+      await createOtherRef(targetStore);
       const durableTip = () =>
         targetStore.resolveRef(principal, wfRepoId, REF, { durable: true });
       expect((await syncedDuring(durableTip)).synced).toEqual([]);
@@ -4142,6 +4371,88 @@ describe("RepoStore", () => {
       ).toBeNull();
     });
 
+    test("a durable ref read of a repository an older store wrote syncs its whole git dir once", async () => {
+      const { restartTarget, targetDir, firstSha } = await setUp();
+      await fs.promises.rm(path.join(targetDir, ".git", "objects-checked"), {
+        recursive: true,
+        force: true,
+      });
+      const restarted = restartTarget();
+      const durableTip = () =>
+        restarted.resolveRef(principal, wfRepoId, REF, { durable: true });
+
+      const first = await syncedDuring(durableTip);
+      expect(first.result).toBe(firstSha);
+      expect(first.synced).toContain(looseObjectPath(targetDir, firstSha));
+      expect((await syncedDuring(durableTip)).synced).toEqual([]);
+    });
+
+    test("a durable ref read of a repository an older store wrote syncs the directories that hold it", async () => {
+      const store = createRepoStore({
+        dataDir: await makeTempDir("repo-store-older-holders-"),
+        signingKey,
+        handlers: { "workflow-run": permissiveWorkflowRun() },
+        authorize: allowAll,
+      });
+      const dir = store.getRepoDir(wfRepoId);
+      await fs.promises.mkdir(dir, { recursive: true });
+      await git.init({ fs, dir, defaultBranch: "main" });
+      await fs.promises.writeFile(path.join(dir, "a.txt"), "a");
+      await git.add({ fs, dir, filepath: "a.txt" });
+      const sha = await git.commit({
+        fs,
+        dir,
+        message: "older",
+        author: { name: "older", email: "older@example.test" },
+      });
+      await git.writeRef({ fs, dir, ref: REF, value: sha, force: true });
+
+      const { result, synced } = await syncedDuring(() =>
+        store.resolveRef(principal, wfRepoId, REF, { durable: true }),
+      );
+      expect(result).toBe(sha);
+      expect(synced).toContain(path.dirname(dir));
+    });
+
+    test("a write to a repository an older store wrote syncs its whole git dir once", async () => {
+      const { restartTarget, targetDir, firstSha } = await setUp();
+      await fs.promises.rm(path.join(targetDir, ".git", "objects-checked"), {
+        recursive: true,
+        force: true,
+      });
+      const restarted = restartTarget();
+      const write = (name: string) =>
+        restarted.writeTree(principal, wfRepoId, "refs/heads/other", {
+          files: { [`runs/r2/events/${name}.json`]: name },
+          message: name,
+        });
+
+      const first = await syncedDuring(() => write("0"));
+      expect(first.synced).toContain(looseObjectPath(targetDir, firstSha));
+      const second = await syncedDuring(() => write("1"));
+      expect(second.synced).not.toContain(looseObjectPath(targetDir, firstSha));
+    });
+
+    test("writes that create refs sync the whole git dir once per store", async () => {
+      const { restartTarget, targetDir, firstSha } = await setUp();
+      const restarted = restartTarget();
+      const create = (ref: string) =>
+        syncedDuring(() =>
+          restarted.writeTree(principal, wfRepoId, ref, {
+            files: { "runs/r2/events/0.json": ref },
+            message: ref,
+          }),
+        );
+      const inherited = looseObjectPath(targetDir, firstSha);
+
+      expect((await create("refs/heads/first-new")).synced).toContain(
+        inherited,
+      );
+      expect((await create("refs/heads/second-new")).synced).not.toContain(
+        inherited,
+      );
+    });
+
     // A crash leaves these before the next process touches the repository.
     test("the first write of a repository that only takes writes removes what crashed writes left", async () => {
       const store = createRepoStore({
@@ -4170,6 +4481,7 @@ describe("RepoStore", () => {
 
     test("a durable ref read waits for a ref write in flight, and syncs the ref that write could not", async () => {
       const { targetStore, refDir } = await setUp();
+      await createOtherRef(targetStore);
       const other = "refs/heads/other";
       const events: string[] = [];
       const reached = Promise.withResolvers<undefined>();
@@ -4232,6 +4544,7 @@ describe("RepoStore", () => {
     // Recovery records outcomes in SQL from what it reads.
     test("the latest run events are read at a tip whose ref is synced", async () => {
       const { targetStore, refDir } = await setUp();
+      await createOtherRef(targetStore);
       await syncedDuring(
         async () => {
           await expect(
@@ -4273,91 +4586,530 @@ describe("RepoStore", () => {
       expect(targetHandler.onRefUpdatedCalls).toHaveLength(updates);
     });
 
-    test("a retried tip the ref holds is rejected while it lacks a lost object, and the full history restores it without moving the ref", async () => {
-      const {
-        sourceStore,
-        targetStore,
-        targetDir,
-        targetHandler,
-        firstSha,
-        secondSha,
-        newObjects,
-        oidAt,
-        packOf,
-        loseFirstPush,
-      } = await setUp();
-      const lostBlob = await oidAt("runs/r1/events/0.json");
-      sourceStore.commitPackedTip(wfRepoId, REF, firstSha);
-      // The receiver applies the second commit, but the ack never reaches
-      // the sender, which retries the same pack once the first is lost.
-      const retry = await packOf(newObjects);
-      await (await prepareOn(targetStore, retry, secondSha)).commit();
-      await loseFirstPush();
-      const updatesBefore = targetHandler.onRefUpdatedCalls.length;
-
-      await expect(prepareOn(targetStore, retry, secondSha)).rejects.toThrow(
-        /^missing_objects:/,
+    test("a commit whose parent is on an unchecked ref is walked whole, so a lost object it keeps fails", async () => {
+      // Only a workflow-run ref must grow from its own tip, so a skill ref
+      // can take a commit built on another ref.
+      const skillRepo: RepoId = { kind: "skill", id: "cross-ref" };
+      const OTHER = "refs/heads/other";
+      const store = async (prefix: string) => {
+        const created = createRepoStore({
+          dataDir: await makeTempDir(prefix),
+          signingKey,
+          handlers: { skill: createTestHandler() },
+          authorize: allowAll,
+        });
+        await created.initRepo(skillRepo);
+        return created;
+      };
+      const source = await store("repo-store-cross-ref-source-");
+      const target = await store("repo-store-cross-ref-target-");
+      const sourceDir = source.getRepoDir(skillRepo);
+      const targetDir = target.getRepoDir(skillRepo);
+      const push = async (ref: string, commitSha: string, oids: string[]) => {
+        const { packfile } = await git.packObjects({
+          fs,
+          dir: sourceDir,
+          oids,
+          write: false,
+        });
+        if (packfile === undefined) throw new Error("no packfile");
+        return target.receivePack(
+          principal,
+          skillRepo,
+          ref,
+          packfile,
+          commitSha,
+          await target.resolveRef(principal, skillRepo, ref),
+        );
+      };
+      const write = async (ref: string, files: Record<string, string>) =>
+        (
+          await source.writeTree(principal, skillRepo, ref, {
+            files,
+            message: ref,
+          })
+        ).commitSha;
+      const otherSha = await write(OTHER, { "kept/blob": "kept" });
+      await push(
+        OTHER,
+        otherSha,
+        await collectReachableObjects(sourceDir, otherSha),
       );
-
-      sourceStore.forgetPackedTip(wfRepoId, REF);
-      const full = await sourceStore.createPack(principal, wfRepoId, REF);
-      const repair = await prepareOn(targetStore, full.pack, secondSha);
-      expect(await repair.commit()).toEqual({ kind: "already_applied" });
-      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
-        secondSha,
-      );
-      expect(targetHandler.onRefUpdatedCalls).toHaveLength(updatesBefore);
-      const { blob } = await git.readBlob({
-        fs,
-        dir: targetDir,
-        oid: lostBlob,
+      const lost = (
+        await git.readBlob({
+          fs,
+          dir: sourceDir,
+          oid: otherSha,
+          filepath: "kept/blob",
+        })
+      ).oid;
+      await loseObjectOfOlderStore(targetDir, lost);
+      // REF is checked: its first receive walks it whole and records it.
+      const refSha = await write(REF, { "ref/blob": "on ref" });
+      await push(REF, refSha, await collectReachableObjects(sourceDir, refSha));
+      const onOther = await write(OTHER, {
+        "kept/blob": "kept",
+        "added/blob": "new",
       });
-      expect(new TextDecoder().decode(blob)).toBe("zero");
+      const held = new Set(await collectReachableObjects(sourceDir, otherSha));
+
+      await expect(
+        push(
+          REF,
+          onOther,
+          (await collectReachableObjects(sourceDir, onOther)).filter(
+            (oid) => !held.has(oid),
+          ),
+        ),
+      ).rejects.toThrow(/missing_objects/);
+      // A pack that moves REF onto the other ref's own commit brings no
+      // commit, and that commit's tree is walked whole too.
+      await expect(push(REF, otherSha, [otherSha])).rejects.toThrow(
+        /missing_objects/,
+      );
     });
 
-    test("an older tip's history restores a lost object and leaves the ref at the newer tip", async () => {
+    // A skill repo, whose refs may take commits built on another ref, with
+    // REF and OTHER each received once, and a store that opens it as the
+    // next Hub process.
+    async function twoCheckedRefs(id: string) {
+      const skillRepo: RepoId = { kind: "skill", id };
+      const OTHER = "refs/heads/other";
+      const sourceDataDir = await makeTempDir("repo-store-two-refs-source-");
+      const targetDataDir = await makeTempDir("repo-store-two-refs-target-");
+      const open = (dataDir: string) =>
+        createRepoStore({
+          dataDir,
+          signingKey,
+          handlers: { skill: createTestHandler() },
+          authorize: allowAll,
+        });
+      const source = open(sourceDataDir);
+      const target = open(targetDataDir);
+      await source.initRepo(skillRepo);
+      await target.initRepo(skillRepo);
+      const sourceDir = source.getRepoDir(skillRepo);
+      const targetDir = target.getRepoDir(skillRepo);
+      const push = async (
+        receiver: LocalRepoStore,
+        ref: string,
+        commitSha: string,
+        oids: string[],
+      ) => {
+        const { packfile } = await git.packObjects({
+          fs,
+          dir: sourceDir,
+          oids,
+          write: false,
+        });
+        if (packfile === undefined) throw new Error("no packfile");
+        return receiver.receivePack(
+          principal,
+          skillRepo,
+          ref,
+          packfile,
+          commitSha,
+          await receiver.resolveRef(principal, skillRepo, ref),
+        );
+      };
+      const write = async (ref: string, files: Record<string, string>) =>
+        (
+          await source.writeTree(principal, skillRepo, ref, {
+            files,
+            message: ref,
+          })
+        ).commitSha;
+      const otherSha = await write(OTHER, { "other/blob": "other" });
+      await push(
+        target,
+        OTHER,
+        otherSha,
+        await collectReachableObjects(sourceDir, otherSha),
+      );
+      const refSha = await write(REF, { "ref/blob": "on ref" });
+      await push(
+        target,
+        REF,
+        refSha,
+        await collectReachableObjects(sourceDir, refSha),
+      );
+      const otherBlob = (
+        await git.readBlob({
+          fs,
+          dir: sourceDir,
+          oid: otherSha,
+          filepath: "other/blob",
+        })
+      ).oid;
+      return {
+        OTHER,
+        sourceDir,
+        targetDir,
+        otherSha,
+        refSha,
+        otherBlobPath: looseObjectPath(targetDir, otherBlob),
+        restartTarget: () => open(targetDataDir),
+        push,
+        write,
+      };
+    }
+
+    // The walk of the other ref's history proves its objects present, not
+    // on disk: an older store can have written them without syncing.
+    test("a receive that builds a ref on another ref's history syncs the git dir whole once per store, and records the ref checked", async () => {
+      const {
+        OTHER,
+        sourceDir,
+        targetDir,
+        otherSha,
+        otherBlobPath,
+        restartTarget,
+        push,
+        write,
+      } = await twoCheckedRefs("cross-ref-sync");
+      const restarted = restartTarget();
+      const held = new Set(await collectReachableObjects(sourceDir, otherSha));
+      const pushOnOther = async (files: Record<string, string>) => {
+        const sha = await write(OTHER, files);
+        const fresh = (await collectReachableObjects(sourceDir, sha)).filter(
+          (oid) => !held.has(oid),
+        );
+        for (const oid of fresh) held.add(oid);
+        const { synced } = await syncedDuring(() =>
+          push(restarted, REF, sha, fresh),
+        );
+        return { sha, synced };
+      };
+
+      const first = await pushOnOther({ "added/one": "one" });
+      expect(first.synced).toContain(otherBlobPath);
+      expect(
+        await fs.promises.readFile(await refRecordPath(targetDir, REF), "utf8"),
+      ).toBe(`checked ${first.sha}\n`);
+
+      // OTHER now takes a commit built on REF's history, another receive
+      // onto history other than its tip, which needs no second sync.
+      const onRef = await write(OTHER, { "added/two": "two" });
+      const fresh = (await collectReachableObjects(sourceDir, onRef)).filter(
+        (oid) => !held.has(oid),
+      );
+      const second = await syncedDuring(() =>
+        push(restarted, OTHER, onRef, fresh),
+      );
+      expect(second.synced).not.toContain(otherBlobPath);
+      expect(
+        await fs.promises.readFile(
+          await refRecordPath(targetDir, OTHER),
+          "utf8",
+        ),
+      ).toBe(`checked ${onRef}\n`);
+    });
+
+    test("a receive that moves a ref onto a commit another ref holds syncs the git dir whole", async () => {
+      const { otherSha, otherBlobPath, targetDir, restartTarget, push } =
+        await twoCheckedRefs("cross-ref-move");
+      const restarted = restartTarget();
+
+      const { synced } = await syncedDuring(() =>
+        push(restarted, REF, otherSha, [otherSha]),
+      );
+      expect(synced).toContain(otherBlobPath);
+      expect(
+        await fs.promises.readFile(await refRecordPath(targetDir, REF), "utf8"),
+      ).toBe(`checked ${otherSha}\n`);
+    });
+
+    // A git client leaves out what any ref holds, so even a pack that builds
+    // on the ref's own tip can rely on another ref's objects.
+    test("a receive into a repository other than a workflow run syncs the git dir whole once per store, even when it builds on the ref's tip", async () => {
+      const {
+        sourceDir,
+        otherSha,
+        refSha,
+        otherBlobPath,
+        restartTarget,
+        push,
+        write,
+      } = await twoCheckedRefs("other-kind-sync");
+      const restarted = restartTarget();
+      const held = new Set([
+        ...(await collectReachableObjects(sourceDir, otherSha)),
+        ...(await collectReachableObjects(sourceDir, refSha)),
+      ]);
+      const pushOnRef = async (files: Record<string, string>) => {
+        const sha = await write(REF, files);
+        const fresh = (await collectReachableObjects(sourceDir, sha)).filter(
+          (oid) => !held.has(oid),
+        );
+        for (const oid of fresh) held.add(oid);
+        return (await syncedDuring(() => push(restarted, REF, sha, fresh)))
+          .synced;
+      };
+
+      expect(
+        await pushOnRef({ "ref/blob": "on ref", "copied/blob": "other" }),
+      ).toContain(otherBlobPath);
+      expect(
+        await pushOnRef({ "ref/blob": "on ref", "copied/again": "other" }),
+      ).not.toContain(otherBlobPath);
+    });
+
+    // A sidecar that restarts sends its whole history on its next push. The
+    // tip the ref is checked at vouches for all of it but what the new
+    // commits add.
+    test("a full resend onto a checked ref syncs what its new commits rely on, not the history the ref holds", async () => {
       const {
         sourceStore,
-        sourceDir,
-        targetStore,
+        restartTarget,
         targetDir,
+        firstSha,
         secondSha,
-        newObjects,
         oidAt,
-        packOf,
-        loseFirstPush,
       } = await setUp();
-      const lostBlob = await oidAt("runs/r1/events/0.json");
-      const older = await sourceStore.createPack(principal, wfRepoId, REF);
-      await (
-        await prepareOn(targetStore, await packOf(newObjects), secondSha)
-      ).commit();
-      const { commitSha: thirdSha } = await sourceStore.writeTree(
+      // The second commit's new blob, already on disk with no ref naming
+      // it, as an older store could have left it.
+      const orphan = await git.writeBlob({
+        fs,
+        dir: targetDir,
+        blob: new TextEncoder().encode("one"),
+      });
+      expect(orphan).toBe(await oidAt("runs/r1/events/1.json"));
+      const restarted = restartTarget();
+      const { pack } = await sourceStore.createPack(principal, wfRepoId, REF);
+
+      const { synced } = await syncedDuring(async () =>
+        (await prepareOn(restarted, pack, secondSha)).commit(),
+      );
+      expect(synced).toContain(looseObjectPath(targetDir, orphan));
+      expect(synced).not.toContain(looseObjectPath(targetDir, firstSha));
+    });
+
+    test("a write on a ref the store vouches for keeps the tip it builds on without a sync", async () => {
+      const { restartTarget, targetDir, firstSha } = await setUp();
+      const restarted = restartTarget();
+
+      const { synced } = await syncedDuring(() =>
+        restarted.writeTree(principal, wfRepoId, REF, {
+          files: { "runs/r2/events/0.json": "zero" },
+          message: "on the checked tip",
+        }),
+      );
+      expect(synced).not.toContain(looseObjectPath(targetDir, firstSha));
+    });
+
+    // A checked ref at a third commit that no longer names a blob of the
+    // first two, which the store then loses, as an older store could.
+    async function olderCommitMissingABlob() {
+      const set = await setUp();
+      const { sourceStore, sourceDir, targetStore, targetDir, newObjects } =
+        set;
+      const lost = await set.oidAt("runs/r1/blobs/b0");
+      const { commitSha: thirdSha } = await sourceStore.writeTreeDelta(
         principal,
         wfRepoId,
         REF,
-        { files: { "runs/r1/events/2.json": "two" }, message: "v3" },
+        {
+          changedPathPrefixes: new Set(["runs/"]),
+          message: "v3",
+          computeDelta: async () => ({
+            puts: { "runs/r1/events/2.json": "two" },
+            deletes: ["runs/r1/blobs/b0"],
+          }),
+        },
       );
-      const held = new Set(await collectReachableObjects(sourceDir, secondSha));
-      const thirdObjects = (
-        await collectReachableObjects(sourceDir, thirdSha)
-      ).filter((oid) => !held.has(oid));
-      await (
-        await prepareOn(targetStore, await packOf(thirdObjects), thirdSha)
-      ).commit();
-      await loseFirstPush();
+      const later = new Set([...newObjects]);
+      for (const oid of await collectReachableObjects(sourceDir, thirdSha)) {
+        later.add(oid);
+      }
+      expect(
+        await (
+          await prepareOn(targetStore, await set.packOf([...later]), thirdSha)
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+      const lostPath = looseObjectPath(targetDir, lost);
+      const fanout = path.dirname(lostPath);
+      await fs.promises.rm(lostPath);
+      const resend = async (sha: string) =>
+        targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await set.packOf(await collectReachableObjects(sourceDir, sha)),
+          sha,
+        );
+      return { ...set, lost, thirdSha, fanout, lostPath, resend };
+    }
 
-      const repair = await prepareOn(targetStore, older.pack, secondSha);
+    test("an older commit a checked ref holds is walked whole, so its resend restores what an older store lost", async () => {
+      const { targetStore, targetDir, firstSha, thirdSha, lost, resend } =
+        await olderCommitMissingABlob();
+
+      const repair = await resend(firstSha);
+      if (repair.kind !== "prepared") throw new Error("expected prepared");
       expect(await repair.commit()).toEqual({ kind: "already_applied" });
+      expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
+        lost,
+      );
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
         thirdSha,
       );
-      const { blob } = await git.readBlob({
+    });
+
+    test("a resend answered at prepare after a failed repair syncs the directory that repair left", async () => {
+      const { firstSha, fanout, lostPath, resend } =
+        await olderCommitMissingABlob();
+      const repair = await resend(firstSha);
+      if (repair.kind !== "prepared") throw new Error("expected prepared");
+      await syncedDuring(
+        async () => {
+          await expect(repair.commit()).rejects.toThrow("sync failed");
+        },
+        { failing: fanout },
+      );
+      // The repair put the blob in place before its sync failed.
+      expect(fs.existsSync(lostPath)).toBe(true);
+
+      const retry = await syncedDuring(() => resend(firstSha));
+      expect(retry.result).toEqual({ kind: "already_applied" });
+      expect(retry.synced).toContain(fanout);
+    });
+
+    test("a resend whose repair another receive makes during its validation is answered at prepare", async () => {
+      const { sourceDir, firstSha, lost, lostPath, resend } =
+        await olderCommitMissingABlob();
+      const lstat = fs.promises.lstat.bind(fs.promises);
+      let repaired = false;
+      // The first walk finds the blob missing, and another receive's repair
+      // puts it back before the next look. Declared with lstat's overloads,
+      // which a single signature cannot satisfy.
+      function repairing(
+        file: fs.PathLike,
+        opts?: fs.StatOptions & { bigint?: false | undefined },
+      ): Promise<fs.Stats>;
+      function repairing(
+        file: fs.PathLike,
+        opts: fs.StatOptions & { bigint: true },
+      ): Promise<fs.BigIntStats>;
+      function repairing(
+        file: fs.PathLike,
+        opts?: fs.StatOptions,
+      ): Promise<fs.Stats | fs.BigIntStats>;
+      async function repairing(file: fs.PathLike, opts?: fs.StatOptions) {
+        try {
+          return await lstat(file, opts);
+        } catch (err) {
+          if (!repaired && path.resolve(String(file)) === lostPath) {
+            repaired = true;
+            await fs.promises.copyFile(
+              looseObjectPath(sourceDir, lost),
+              lostPath,
+            );
+          }
+          throw err;
+        }
+      }
+      const spy = spyOn(fs.promises, "lstat").mockImplementation(repairing);
+      try {
+        expect(await resend(firstSha)).toEqual({ kind: "already_applied" });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(repaired).toBe(true);
+    });
+
+    test("a push onto a tip whose tree the store lost fails as missing_objects", async () => {
+      const {
+        targetStore,
+        targetDir,
+        sourceDir,
+        firstSha,
+        secondSha,
+        newObjects,
+        packOf,
+      } = await setUp();
+      const { commit } = await git.readCommit({
         fs,
-        dir: targetDir,
-        oid: lostBlob,
+        dir: sourceDir,
+        oid: firstSha,
       });
-      expect(new TextDecoder().decode(blob)).toBe("zero");
+      await fs.promises.rm(looseObjectPath(targetDir, commit.tree));
+
+      await expect(
+        targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await packOf(newObjects),
+          secondSha,
+        ),
+      ).rejects.toThrow(/missing_objects/);
+    });
+
+    test("a held tip on an unchecked ref is not recorded as checked when its ref cannot sync", async () => {
+      const { targetStore, targetDir, refDir, sourceDir, firstSha, packOf } =
+        await setUp();
+      await createOtherRef(targetStore);
+      // Synced but not checked, so the receive walks the tip whole, skips
+      // the sync of the whole git dir and reaches the ref sync.
+      const record = await refRecordPath(targetDir, REF);
+      await fs.promises.writeFile(record, `synced ${firstSha}\n`);
+      const prepared = await prepareOn(
+        targetStore,
+        await packOf(await collectReachableObjects(sourceDir, firstSha)),
+        firstSha,
+      );
+      await syncedDuring(
+        async () => {
+          // A write whose ref cannot sync, between the prepare and the
+          // commit, leaves every ref to the commit's sync.
+          await expect(
+            targetStore.writeTree(principal, wfRepoId, "refs/heads/other", {
+              files: { "runs/r2/events/0.json": "other" },
+              message: "other",
+            }),
+          ).rejects.toThrow("not durable");
+          await expect(prepared.commit()).rejects.toThrow("sync failed");
+        },
+        { failing: refDir },
+      );
+
+      expect(await fs.promises.readFile(record, "utf8")).toBe(
+        `synced ${firstSha}\n`,
+      );
+    });
+
+    test("a ref an older store wrote is walked whole until a resend restores a lost object", async () => {
+      const {
+        targetStore,
+        targetDir,
+        sourceDir,
+        secondSha,
+        newObjects,
+        oidAt,
+        packOf,
+      } = await setUp();
+      const lost = await oidAt("runs/r1/blobs/b0");
+      await loseObjectOfOlderStore(targetDir, lost);
+
+      await expect(
+        targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await packOf(newObjects),
+          secondSha,
+        ),
+      ).rejects.toThrow(/missing_objects/);
+
+      const full = await packOf(
+        await collectReachableObjects(sourceDir, secondSha),
+      );
+      expect(
+        await (await prepareOn(targetStore, full, secondSha)).commit(),
+      ).toMatchObject({ kind: "applied" });
+      expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
+        lost,
+      );
     });
 
     // An older store renamed each pack's index unsynced, so a crash could
@@ -4477,11 +5229,419 @@ describe("RepoStore", () => {
         (await git.readBlob({ fs, dir: targetDir, oid: spilled })).oid,
       ).toBe(spilled);
     });
+
+    // An older store's repository has every commit walked whole, and the
+    // walk tells a blob the store holds by its path or a pack index.
+    test("a ref walked whole reads no blob the store holds", async () => {
+      const { targetStore, targetDir, secondSha, newObjects, oidAt, packOf } =
+        await setUp();
+      await fs.promises.rm(path.join(targetDir, ".git", "objects-checked"), {
+        recursive: true,
+        force: true,
+      });
+      const heldBlobs = [
+        await oidAt("runs/r1/events/0.json"),
+        await oidAt("runs/r1/blobs/b0"),
+      ].map((oid) => path.join("objects", oid.slice(0, 2), oid.slice(2)));
+      const pack = await packOf(newObjects);
+
+      const spy = spyOn(fs.promises, "readFile");
+      try {
+        expect(
+          await (await prepareOn(targetStore, pack, secondSha)).commit(),
+        ).toMatchObject({ kind: "applied" });
+        const read = spy.mock.calls.map(([target]) => String(target));
+        expect(
+          heldBlobs.filter((blob) => read.some((p) => p.endsWith(blob))),
+        ).toEqual([]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("a resent tip that a ref an older store wrote holds restores a lost object", async () => {
+      const {
+        targetStore,
+        targetDir,
+        sourceDir,
+        secondSha,
+        newObjects,
+        oidAt,
+        packOf,
+      } = await setUp();
+      await (
+        await prepareOn(targetStore, await packOf(newObjects), secondSha)
+      ).commit();
+      const lost = await oidAt("runs/r1/blobs/b0");
+      await loseObjectOfOlderStore(targetDir, lost);
+
+      const full = await packOf(
+        await collectReachableObjects(sourceDir, secondSha),
+      );
+      expect(
+        await (await prepareOn(targetStore, full, secondSha)).commit(),
+      ).toEqual({ kind: "already_applied" });
+      expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
+        lost,
+      );
+      expect(
+        await targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          full,
+          secondSha,
+        ),
+      ).toEqual({ kind: "already_applied" });
+    });
+
+    test("a receive at a tip the store does not vouch for syncs what an older store wrote, and one at a tip it vouches for as synced does not", async () => {
+      const { restartTarget, targetDir, secondSha, newObjects, oidAt, packOf } =
+        await setUp();
+      await fs.promises.rm(path.join(targetDir, ".git", "objects-checked"), {
+        recursive: true,
+        force: true,
+      });
+      const inheritedPath = looseObjectPath(
+        targetDir,
+        await oidAt("runs/r1/blobs/b0"),
+      );
+      const thin = await packOf(newObjects);
+      const receiveThin = async (store: LocalRepoStore) =>
+        (
+          await syncedDuring(async () =>
+            (await prepareOn(store, thin, secondSha)).commit(),
+          )
+        ).synced;
+
+      expect(await receiveThin(restartTarget())).toContain(inheritedPath);
+
+      // A resend of the tip, which the store vouches for only as synced,
+      // is walked whole without another sync of the whole git dir. A
+      // restarted store has synced nothing whole yet, so only the record
+      // spares it that sync.
+      const record = await refRecordPath(targetDir, REF);
+      await fs.promises.writeFile(record, `synced ${secondSha}\n`);
+      expect(await receiveThin(restartTarget())).not.toContain(inheritedPath);
+      expect(await fs.promises.readFile(record, "utf8")).toBe(
+        `checked ${secondSha}\n`,
+      );
+    });
+
+    test("a tip another writer moved the ref to is walked whole again, so an object it lost fails", async () => {
+      const {
+        sourceStore,
+        sourceDir,
+        restartTarget,
+        targetDir,
+        secondSha,
+        newObjects,
+        oidAt,
+        packOf,
+      } = await setUp();
+      // An older store moves the ref to the second commit, which the record
+      // for the first does not cover, and loses an object it wrote.
+      for (const oid of newObjects) {
+        const target = looseObjectPath(targetDir, oid);
+        await fs.promises.mkdir(path.dirname(target), { recursive: true });
+        await fs.promises.copyFile(looseObjectPath(sourceDir, oid), target);
+      }
+      await git.writeRef({
+        fs,
+        dir: targetDir,
+        ref: REF,
+        value: secondSha,
+        force: true,
+      });
+      await fs.promises.rm(
+        looseObjectPath(targetDir, await oidAt("runs/r1/events/1.json")),
+      );
+      const targetStore = restartTarget();
+      const { commitSha: thirdSha } = await sourceStore.writeTree(
+        principal,
+        wfRepoId,
+        REF,
+        { files: { "runs/r1/events/2.json": "two" }, message: "v3" },
+      );
+      const held = new Set(await collectReachableObjects(sourceDir, secondSha));
+      const third = (await collectReachableObjects(sourceDir, thirdSha)).filter(
+        (oid) => !held.has(oid),
+      );
+
+      const { synced } = await syncedDuring(async () => {
+        await expect(
+          targetStore.prepareReceivePack(
+            principal,
+            wfRepoId,
+            REF,
+            await packOf(third),
+            thirdSha,
+          ),
+        ).rejects.toThrow(/missing_objects/);
+      });
+      expect(synced).toContain(
+        looseObjectPath(targetDir, await oidAt("runs/r1/blobs/b0")),
+      );
+    });
+
+    test("a write carries the record of its parent to its commit", async () => {
+      const { targetStore, targetDir, firstSha } = await setUp();
+      const record = await refRecordPath(targetDir, REF);
+      expect(await fs.promises.readFile(record, "utf8")).toBe(
+        `checked ${firstSha}\n`,
+      );
+
+      const { commitSha } = await targetStore.writeTree(
+        principal,
+        wfRepoId,
+        REF,
+        { files: { "runs/r1/events/9.json": "nine" }, message: "hub" },
+      );
+
+      expect(await fs.promises.readFile(record, "utf8")).toBe(
+        `checked ${commitSha}\n`,
+      );
+    });
+
+    test("a receive answers nothing when what an older store wrote cannot be synced", async () => {
+      const {
+        restartTarget,
+        targetDir,
+        sourceDir,
+        firstSha,
+        secondSha,
+        newObjects,
+        oidAt,
+        packOf,
+      } = await setUp();
+      const records = path.join(targetDir, ".git", "objects-checked");
+      await fs.promises.rm(records, { recursive: true, force: true });
+      const targetStore = restartTarget();
+      const failing = looseObjectPath(
+        targetDir,
+        await oidAt("runs/r1/blobs/b0"),
+      );
+
+      await syncedDuring(
+        async () => {
+          await expect(
+            prepareOn(targetStore, await packOf(newObjects), secondSha),
+          ).rejects.toThrow("sync failed");
+        },
+        { failing },
+      );
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        firstSha,
+      );
+
+      await syncedDuring(
+        async () => {
+          await expect(
+            prepareOn(
+              targetStore,
+              await packOf(await collectReachableObjects(sourceDir, firstSha)),
+              firstSha,
+            ),
+          ).rejects.toThrow("sync failed");
+        },
+        { failing },
+      );
+      expect(fs.existsSync(records)).toBe(false);
+    });
+
+    test("an unchecked ref walks each commit of a pack whole, so a lost object a later commit drops still fails", async () => {
+      const {
+        sourceStore,
+        sourceDir,
+        targetStore,
+        targetDir,
+        secondSha,
+        oidAt,
+        packOf,
+      } = await setUp();
+      // The pack's second commit keeps the spilled blob, and its tip drops it.
+      const lost = await oidAt("runs/r1/blobs/b0");
+      const { commitSha: thirdSha } = await sourceStore.writeTreeDelta(
+        principal,
+        wfRepoId,
+        REF,
+        {
+          changedPathPrefixes: new Set(["runs/"]),
+          message: "v3",
+          computeDelta: async () => ({
+            puts: { "runs/r1/events/2.json": "two" },
+            deletes: ["runs/r1/blobs/b0"],
+          }),
+        },
+      );
+      const pack = [
+        ...new Set([
+          ...(await collectReachableObjects(sourceDir, secondSha)),
+          ...(await collectReachableObjects(sourceDir, thirdSha)),
+        ]),
+      ].filter((oid) => oid !== lost);
+      await loseObjectOfOlderStore(targetDir, lost);
+
+      await expect(
+        targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await packOf(pack),
+          thirdSha,
+        ),
+      ).rejects.toThrow(/missing_objects/);
+    });
+
+    test("a resent ancestor checks only itself, so the live tip past it stays unchecked", async () => {
+      const {
+        targetStore,
+        targetDir,
+        sourceDir,
+        firstSha,
+        secondSha,
+        newObjects,
+        oidAt,
+        packOf,
+      } = await setUp();
+      await (
+        await prepareOn(targetStore, await packOf(newObjects), secondSha)
+      ).commit();
+      const lost = await oidAt("runs/r1/events/1.json");
+      await loseObjectOfOlderStore(targetDir, lost);
+
+      const ancestor = await packOf(
+        await collectReachableObjects(sourceDir, firstSha),
+      );
+      expect(
+        await (await prepareOn(targetStore, ancestor, firstSha)).commit(),
+      ).toEqual({ kind: "already_applied" });
+
+      await expect(
+        targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await packOf(newObjects.filter((oid) => oid !== lost)),
+          secondSha,
+        ),
+      ).rejects.toThrow(/missing_objects/);
+    });
+
+    test("a receive whose ref cannot be recorded as checked still moves the ref and runs its hooks", async () => {
+      const {
+        targetStore,
+        targetDir,
+        targetHandler,
+        secondSha,
+        newObjects,
+        packOf,
+      } = await setUp();
+      const checked = path.join(targetDir, ".git", "objects-checked");
+      await fs.promises.rm(checked, { recursive: true, force: true });
+      await fs.promises.writeFile(checked, "not a directory");
+
+      expect(
+        await (
+          await prepareOn(targetStore, await packOf(newObjects), secondSha)
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        secondSha,
+      );
+      expect(targetHandler.onRefUpdatedCalls.at(-1)).toMatchObject({
+        newSha: secondSha,
+      });
+    });
+
+    test("a ref whose name is longer than a file name is recorded as checked", async () => {
+      const { targetStore, targetDir, sourceDir, secondSha, packOf } =
+        await setUp();
+      const longRef = `refs/heads/${"a".repeat(200)}/${"b".repeat(200)}`;
+      const records = path.join(targetDir, ".git", "objects-checked");
+      const recorded = (await fs.promises.readdir(records)).length;
+
+      await targetStore.receivePack(
+        principal,
+        wfRepoId,
+        longRef,
+        await packOf(await collectReachableObjects(sourceDir, secondSha)),
+        secondSha,
+        null,
+      );
+
+      expect(await targetStore.resolveRef(principal, wfRepoId, longRef)).toBe(
+        secondSha,
+      );
+      expect(await fs.promises.readdir(records)).toHaveLength(recorded + 1);
+    });
+
+    test("a retried tip the ref holds is already applied and stages nothing", async () => {
+      const {
+        targetStore,
+        targetDir,
+        targetHandler,
+        secondSha,
+        newObjects,
+        packOf,
+      } = await setUp();
+      const retry = await packOf(newObjects);
+      await (await prepareOn(targetStore, retry, secondSha)).commit();
+      const updatesBefore = targetHandler.onRefUpdatedCalls.length;
+
+      expect(
+        await targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          retry,
+          secondSha,
+        ),
+      ).toEqual({ kind: "already_applied" });
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        secondSha,
+      );
+      expect(targetHandler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+      expect(await stagedPacks(targetDir)).toEqual([]);
+    });
+
+    // A held tip needs nothing of the pack, so its bytes are never read:
+    // the answer for one that is not a pack is the same.
+    test("a pack whose tip is a checked ref's tip is already applied without reading the pack", async () => {
+      const { targetStore, targetDir, targetHandler, firstSha } = await setUp();
+      const updatesBefore = targetHandler.onRefUpdatedCalls.length;
+      const notAPack = new TextEncoder().encode("not a pack at all");
+
+      expect(
+        await targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          notAPack,
+          firstSha,
+        ),
+      ).toEqual({ kind: "already_applied" });
+      expect(
+        await targetStore.receivePack(
+          principal,
+          wfRepoId,
+          REF,
+          notAPack,
+          firstSha,
+          firstSha,
+        ),
+      ).toEqual([]);
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        firstSha,
+      );
+      expect(targetHandler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+      expect(await stagedPacks(targetDir)).toEqual([]);
+    });
   });
 
-  // A receiver that acked a push and then lost the objects it stored must
-  // not accept a later commit that still names one of them, even one the
-  // commit did not change: the sender would never send it again.
+  // The store keeps what it accepts durably, so a receive checks only what
+  // a commit changed. A receiver that loses accepted objects anyway does
+  // not find out at the next push; a read of a lost object fails instead.
   describe("receivePack after the receiver lost a push", () => {
     const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
     const permissiveWorkflowRun = (): TestHandler => ({
@@ -4592,9 +5752,8 @@ describe("RepoStore", () => {
       };
     }
 
-    test("rejects a commit that names a blob of the lost push, and the full history restores it", async () => {
+    test("accepts a commit that keeps an unchanged entry without reading it", async () => {
       const {
-        source,
         target,
         targetDir,
         secondSha,
@@ -4605,26 +5764,17 @@ describe("RepoStore", () => {
       } = await setUp();
       await loseFirstPush();
 
-      await expect(ship(target, secondSha)).rejects.toThrow(
-        `missing_objects: commit ${thirdSha} names blob ${lostBlob} at runs/r1/events/0.json, which is neither in the receiver's store nor in the pack`,
-      );
-      expect(await target.resolveRef(principal, wfRepoId, REF)).toBe(secondSha);
-
-      source.forgetPackedTip(wfRepoId, REF);
       await ship(target, secondSha);
+
       expect(await target.resolveRef(principal, wfRepoId, REF)).toBe(thirdSha);
-      const { blob } = await git.readBlob({
-        fs,
-        dir: targetDir,
-        oid: lostBlob,
-      });
-      expect(new TextDecoder().decode(blob)).toBe("zero");
+      await expect(
+        git.readBlob({ fs, dir: targetDir, oid: lostBlob }),
+      ).rejects.toThrow(/Could not find/);
     });
 
     // A repository an older store wrote holds packs.
-    test("a restarted receiver removes an index whose pack is gone, and the full history restores the pack's objects", async () => {
+    test("a restarted receiver removes an index whose pack is gone, and its objects read as missing", async () => {
       const {
-        source,
         openTarget,
         targetDir,
         secondSha,
@@ -4647,16 +5797,15 @@ describe("RepoStore", () => {
       await loseFirstPush();
       const restarted = openTarget();
 
-      await expect(ship(restarted, secondSha)).rejects.toThrow(
-        `missing_objects: commit ${thirdSha} names blob ${lostBlob} at runs/r1/events/0.json, which is neither in the receiver's store nor in the pack`,
-      );
-      expect(fs.existsSync(orphanIndex)).toBe(false);
-
-      source.forgetPackedTip(wfRepoId, REF);
       await ship(restarted, secondSha);
+
+      expect(fs.existsSync(orphanIndex)).toBe(false);
       expect(await restarted.resolveRef(principal, wfRepoId, REF)).toBe(
         thirdSha,
       );
+      await expect(
+        git.readBlob({ fs, dir: targetDir, oid: lostBlob }),
+      ).rejects.toThrow(/Could not find/);
     });
   });
 
@@ -6248,12 +7397,6 @@ describe("RepoStore prepared pack receive", () => {
     );
   }
 
-  async function stagedPacks(repoDir: string): Promise<string[]> {
-    return fs.promises
-      .readdir(path.join(repoDir, ".git", "objects", "pack-staging"))
-      .catch(() => []);
-  }
-
   test("prepare then commit moves the ref and returns each commit's runs", async () => {
     const line = await sourceLine(["v1", "v2"]);
     const [, tip] = line.commits;
@@ -6267,6 +7410,7 @@ describe("RepoStore prepared pack receive", () => {
 
     expect(await prepared.commit()).toEqual({
       kind: "applied",
+      findingsPartial: false,
       newlyTerminalRuns: [runOf("v1"), runOf("v2")],
       approvalWaitChanges: [waitOf("v1"), waitOf("v2")],
     });
@@ -6385,6 +7529,7 @@ describe("RepoStore prepared pack receive", () => {
     if (prepared.kind !== "prepared") throw new Error("expected prepared");
     expect(await prepared.commit()).toEqual({
       kind: "applied",
+      findingsPartial: false,
       newlyTerminalRuns: [runOf("v2")],
       approvalWaitChanges: [waitOf("v2")],
     });
@@ -6411,6 +7556,7 @@ describe("RepoStore prepared pack receive", () => {
 
     expect(await prepared.commit()).toEqual({
       kind: "applied",
+      findingsPartial: false,
       newlyTerminalRuns: [runOf("v3")],
       approvalWaitChanges: [waitOf("v3")],
     });
@@ -6474,6 +7620,7 @@ describe("RepoStore prepared pack receive", () => {
 
     expect(await prepared.commit()).toEqual({
       kind: "applied",
+      findingsPartial: false,
       newlyTerminalRuns: [runOf("v1"), runOf("v2")],
       approvalWaitChanges: [waitOf("v1"), waitOf("v2")],
     });
@@ -6509,6 +7656,7 @@ describe("RepoStore prepared pack receive", () => {
 
     expect(await committing).toEqual({
       kind: "applied",
+      findingsPartial: false,
       newlyTerminalRuns: [runOf("v1")],
       approvalWaitChanges: [waitOf("v1")],
     });
@@ -6550,6 +7698,22 @@ describe("RepoStore prepared pack receive", () => {
     );
   });
 
+  test("a ref that moves onto a commit the store holds from another ref reports partial findings", async () => {
+    const line = await sourceLine(["v1"]);
+    const [tip] = line.commits;
+    if (tip === undefined) throw new Error("line");
+    const { store } = await targetStore(runsHandler());
+    const pack = await line.packAt(tip);
+    const other = "refs/heads/other";
+    expect(
+      await (await prepare(store, repoId, pack, tip, other)).commit(),
+    ).toMatchObject({ kind: "applied", findingsPartial: false });
+
+    expect(
+      await (await prepare(store, repoId, pack, tip)).commit(),
+    ).toMatchObject({ kind: "applied", findingsPartial: true });
+  });
+
   test("two prepares of one pack commit once and then answer already_applied", async () => {
     const line = await sourceLine(["v1", "v2"]);
     const [, tip] = line.commits;
@@ -6563,6 +7727,7 @@ describe("RepoStore prepared pack receive", () => {
 
     expect(await a.commit()).toEqual({
       kind: "applied",
+      findingsPartial: false,
       newlyTerminalRuns: [runOf("v1"), runOf("v2")],
       approvalWaitChanges: [waitOf("v1"), waitOf("v2")],
     });

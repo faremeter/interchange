@@ -66,7 +66,7 @@ async function writeAndFlush(databaseName: string): Promise<WriteResult> {
     pack,
     "browser-smoke-transfer",
   );
-  await staged.publish();
+  await staged.publish(() => false);
   // This package does not depend on isomorphic-git, so it writes the loose ref.
   await storage.storageRuntime.fs.writeFile(
     "/target/.git/refs/heads/deploy",

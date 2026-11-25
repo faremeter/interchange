@@ -41,7 +41,7 @@ test("a durable write syncs each object before it moves it into place, and its d
   // This process synced the repository's object directories already.
   await syncObjectsAndRefs(runtime, dir);
   steps.length = 0;
-  const durable = createDurableObjectWrites(runtime, dir);
+  const durable = createDurableObjectWrites(runtime, dir, () => false);
 
   const blob = await git.writeBlob({
     fs: durable.fs,
@@ -92,7 +92,7 @@ test("a durable write keeps an object already in place and syncs its file and di
   const { runtime, steps } = recordingRuntime(dir);
   await syncObjectsAndRefs(runtime, dir);
   steps.length = 0;
-  const durable = createDurableObjectWrites(runtime, dir);
+  const durable = createDurableObjectWrites(runtime, dir, () => false);
 
   expect(await git.writeBlob({ fs: durable.fs, dir, blob: bytes })).toBe(oid);
   await durable.finish();
@@ -122,7 +122,7 @@ test("a kept object whose sync fails is written again rather than synced in plac
   const { runtime, steps, failing } = recordingRuntime(dir);
   await syncObjectsAndRefs(runtime, dir);
   const keepAndFinish = async () => {
-    const durable = createDurableObjectWrites(runtime, dir);
+    const durable = createDurableObjectWrites(runtime, dir, () => false);
     expect(await git.writeBlob({ fs: durable.fs, dir, blob: bytes })).toBe(oid);
     await durable.finish();
   };
@@ -162,13 +162,34 @@ test("a kept object whose sync fails and whose bytes do not hash to its id is no
   const { runtime, steps, failing } = recordingRuntime(dir);
   await syncObjectsAndRefs(runtime, dir);
   steps.length = 0;
-  const durable = createDurableObjectWrites(runtime, dir);
+  const durable = createDurableObjectWrites(runtime, dir, () => false);
   await git.writeBlob({ fs: durable.fs, dir, blob: bytes });
 
   failing.sync = (p) => p === loose;
   await expect(durable.finish()).rejects.toThrow("SHA check failed");
 
   expect(steps.filter((step) => step.endsWith(` -> ${relative}`))).toEqual([]);
+});
+
+// The tip a write builds on is one the caller vouches for.
+test("a durable write keeps an object the caller knows is on disk without a sync", async () => {
+  const dir = await tempDir();
+  await initAgentRepo(dir);
+  const bytes = new TextEncoder().encode("event");
+  const oid = await git.writeBlob({ fs, dir, blob: bytes });
+  const { runtime, steps } = recordingRuntime(dir);
+  await syncObjectsAndRefs(runtime, dir);
+  steps.length = 0;
+  const durable = createDurableObjectWrites(
+    runtime,
+    dir,
+    (kept) => kept === oid,
+  );
+
+  expect(await git.writeBlob({ fs: durable.fs, dir, blob: bytes })).toBe(oid);
+  await durable.finish();
+
+  expect(steps).toEqual([]);
 });
 
 test("the first write into a repository in a process syncs every object directory, and one after a failed write does too", async () => {
@@ -182,7 +203,7 @@ test("the first write into a repository in a process syncs every object director
   const { runtime, steps, failing } = recordingRuntime(dir);
   const objects = path.join(".git", "objects");
   const writeBlob = async (text: string) => {
-    const durable = createDurableObjectWrites(runtime, dir);
+    const durable = createDurableObjectWrites(runtime, dir, () => false);
     await git.writeBlob({
       fs: durable.fs,
       dir,
@@ -215,7 +236,7 @@ test("a write dropped before finish leaves its directories to the next sync of t
   await syncObjectsAndRefs(runtime, dir);
   const objects = path.join(".git", "objects");
   const writeBlob = async (text: string, finish: boolean) => {
-    const durable = createDurableObjectWrites(runtime, dir);
+    const durable = createDurableObjectWrites(runtime, dir, () => false);
     const oid = await git.writeBlob({
       fs: durable.fs,
       dir,
@@ -247,7 +268,7 @@ test("a write that fails removes its temporary file", async () => {
   const dir = await tempDir();
   await initAgentRepo(dir);
   const { runtime, failing } = recordingRuntime(dir);
-  const durable = createDurableObjectWrites(runtime, dir);
+  const durable = createDurableObjectWrites(runtime, dir, () => false);
 
   failing.sync = () => true;
   await expect(
@@ -323,7 +344,7 @@ test("git fsck accepts the objects of a durable write", async () => {
   const dir = await tempDir();
   await initRepo(dir);
   const runtime = normalizeRuntime(createNodeIsogitRuntime());
-  const durable = createDurableObjectWrites(runtime, dir);
+  const durable = createDurableObjectWrites(runtime, dir, () => false);
   const blob = await git.writeBlob({
     fs: durable.fs,
     dir,

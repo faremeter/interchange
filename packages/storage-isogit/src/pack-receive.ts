@@ -72,62 +72,47 @@ async function looseObjectBytes(
  *
  * `discard` is safe at any time. Once `publish` has started, `discard`
  * does nothing, so a caller can discard on every path without a check.
- * `publish` runs once, and only on a pack that is not discarded.
+ * `publish` runs once, and only on a pack that is not discarded. `durable`
+ * names the objects already in place that the caller knows are on disk,
+ * which `publish` keeps without syncing them; without it, `publish` syncs
+ * every one it keeps.
  */
 export type StagedPack = {
   readonly oids: readonly string[];
   readonly fs: FsClient;
-  publish(cache?: object): Promise<void>;
+  publish(durable?: (oid: string) => boolean, cache?: object): Promise<void>;
   discard(): Promise<void>;
 };
 
 /**
  * Stage a packfile for one receive and return its handle.
  *
- * The pack is written to `objects/pack-staging/<transferId>/` and indexed
- * there. isomorphic-git scans only `objects/pack/`, and only that one
- * level, so no reader of the repo sees the staged objects, and none can
- * observe the `.idx` that `git.indexPack` writes in place. The
- * per-transfer directory keeps concurrent receives apart. The caller
- * gives each receive of a repository a `transferId` no earlier receive
- * used, since a large pack is published under it.
+ * The pack is written and indexed in `objects/pack-staging/<transferId>/`,
+ * which no reader scans. Each receive of a repository needs a `transferId`
+ * no earlier receive used, since a large pack is published under it.
  *
- * Unless the pack is large (below), `publish` writes each object of the
- * pack as a loose object instead of moving the pack into `objects/pack/`.
- * isomorphic-git finds a loose object by its path, so a read costs the
- * same however many pushes a repo has taken; with a pack per push, each
- * read lists, sorts and searches every pack. Each object is written to the
- * staging directory, synced, and renamed to `objects/<xx>/<rest>`, so a
- * reader never sees a partial object. After the renames, `objects/` and
- * each fan-out directory of the pack's objects are synced, so every object
- * is durable when `publish` returns on a runtime that syncs. An object the
- * repo already holds as a loose object is kept, as
- * `LooseObjectWriter.keep` describes. A pack of `UNPACK_LIMIT` objects or
- * more, such as a full resend, also leaves an object one of the
- * repository's packs holds where it is, so a resent history is not written
- * again, and syncs the pack and index that hold it; a smaller pack writes
- * such an object loose again, which costs less than reading every pack
- * index. A damaged index fails the publish, as it fails isomorphic-git's
- * reads, so the caller moves such packs away first with
- * `repairDamagedPacks`.
+ * `publish` writes each object loose by default, so a read costs the same
+ * however many pushes a repository has taken. Each is written to the
+ * staging directory, synced, and renamed into `objects/<xx>/`, then the
+ * directories it touched are synced. An object already loose is kept and
+ * its file synced unless `durable` names it.
  *
- * A pack that brings `UNPACK_LIMIT` objects or more that the repo does
- * not hold, in a repository with fewer than `PACK_COUNT_LIMIT` packs, is
- * moved instead: the pack and its index are synced, the pack is renamed
- * into `objects/pack/` and that directory synced, and only then the
- * index, since a reader finds a pack by its index. Then `objects/pack/`
- * and `objects/` are synced. An object the repository already holds is
- * kept and synced as above, since a read can find it there rather
- * than in the moved pack.
+ * A pack of `UNPACK_LIMIT` objects or more also keeps an object one of the
+ * repository's packs holds, syncing that pack unless `durable` names the
+ * object; a smaller one writes it loose again, which costs less than
+ * reading every index. A damaged index fails the publish, as it fails
+ * isomorphic-git's reads, so the caller moves such packs away first with
+ * `repairDamagedPacks`. When `UNPACK_LIMIT` or more of its objects are new
+ * and the repository holds fewer than `PACK_COUNT_LIMIT` packs, the pack is
+ * moved into `objects/pack/` instead, synced, with its index last, since a
+ * reader finds a pack by its index.
  *
  * A throw before a moved pack's index lands takes the pack back out; a
- * throw after it leaves the pair in place. Every publish ends with
- * `syncObjectsAndRefs`. A throw or a crash can leave objects in place in
- * unsynced directories, and a crash can leave a pack without its index,
- * which no read uses. No ref names them yet, and a retried receive keeps
- * such an object and syncs its directory. The staging directory is removed
- * on a throw, on `discard`, and after `publish`; one left by a crash stays
- * until a caller runs `removeStagedPacks` on the repository.
+ * throw after it leaves the pair in place. A throw or a crash can leave
+ * objects no ref names in unsynced directories, which a retried receive
+ * keeps and syncs, and a crash a pack without its index, which no read
+ * uses. The staging directory goes on a throw, on `discard` and after
+ * `publish`; one a crash left stays until `removeStagedPacks`.
  *
  * The caller serializes receives on `dir` (e.g. `withRepoLock` in
  * `packages/hub-sessions/src/repo-store/store.ts`).
@@ -253,10 +238,12 @@ export async function stagePack(
 
   // The pack's objects the repository holds loose, the ones it holds
   // neither loose nor in a pack `packHolding` names, and the indexes of the
-  // packs that hold the rest. The caller serializes receives on `dir`, so
-  // no object or pack lands while the publish runs.
+  // packs that hold the rest and an object `durable` does not name. The
+  // caller serializes receives on `dir`, so no object or pack lands while
+  // the publish runs.
   async function placeObjects(
     packHolding: (oid: string) => string | undefined,
+    durable: (oid: string) => boolean,
   ): Promise<{ loose: string[]; fresh: string[]; holdingIndexes: string[] }> {
     const loose: string[] = [];
     const fresh: string[] = [];
@@ -268,7 +255,7 @@ export async function stagePack(
       }
       const index = packHolding(oid);
       if (index === undefined) fresh.push(oid);
-      else holdingIndexes.add(index);
+      else if (!durable(oid)) holdingIndexes.add(index);
     });
     return { loose, fresh, holdingIndexes: [...holdingIndexes] };
   }
@@ -340,7 +327,7 @@ export async function stagePack(
   return {
     oids,
     fs: viewFs,
-    async publish(cache = {}) {
+    async publish(durable = () => false, cache = {}) {
       if (state !== "staged") {
         throw new Error(
           `staged pack "${transferId}" in ${dir} cannot be published: it is ${state}`,
@@ -358,6 +345,7 @@ export async function stagePack(
           large
             ? await packedObjectLookup(runtime, packDir, packNames)
             : () => undefined,
+          durable,
         );
         // Reads find an object the repository holds already where it is,
         // a loose copy before any pack, and a store that did not sync may
@@ -376,7 +364,7 @@ export async function stagePack(
           stagingDir,
           "object-",
         );
-        for (const oid of loose) writer.keep(oid);
+        for (const oid of loose) if (!durable(oid)) writer.keep(oid);
         if (movable && fresh.length >= UNPACK_LIMIT) {
           await writer.finish();
           await movePack();

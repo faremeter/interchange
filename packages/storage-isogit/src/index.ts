@@ -12,12 +12,12 @@ import {
   removeStagedPacks,
   stagePack,
 } from "./pack-receive";
-import { repairDamagedPacks } from "./pack-repair";
 import { createDeployPack, createNegotiatedPack } from "./pack-send";
 import { collectReachableObjects } from "./object-walk";
-import { createObjectPresence } from "./object-presence";
-import { writeRefDurably } from "./commit-helpers";
+import { syncRepositoryDurably, writeRefDurably } from "./commit-helpers";
 import { createDurableObjectWrites } from "./loose-objects";
+import { createObjectPresence } from "./pack-index";
+import { repairDamagedPacks } from "./pack-repair";
 import { holdSyncRecord, syncObjectsAndRefs } from "./sync-record";
 import { writeTreeToDisk } from "./write-tree";
 import { indexPackIntoGitDir } from "./index-pack";
@@ -29,6 +29,7 @@ import {
 import type { CommitSigner } from "./signer";
 import {
   normalizeRuntime,
+  pathExists,
   type IsogitRuntime,
   type StorageRuntime,
 } from "./runtime";
@@ -36,7 +37,6 @@ import {
 export type { ContextStore, AuditStore, CommitSigner };
 export type { StagedPack } from "./pack-receive";
 export type { IncludeShaPredicate } from "./pack-send";
-export type { ObjectPresence } from "./object-presence";
 export type { DurableMirrorReads, ParkedReplyTargetBuffer };
 export type { InitRepoOpts } from "./init";
 export type { IsogitPath, IsogitRuntime } from "./runtime";
@@ -80,8 +80,11 @@ export function createIsogitStorage(runtime: IsogitRuntime) {
     currentBranch: bindRepoDir(storageRuntime, currentBranch),
     listBranches: bindRepoDir(storageRuntime, listBranches),
     logHistory: bindRepoDir(storageRuntime, logHistory),
+    pathExists: bindRepoDir(storageRuntime, pathExists),
+    createObjectPresence: bindRepoDir(storageRuntime, createObjectPresence),
     stagePack: bindRepoDir(storageRuntime, stagePack),
     writeRefDurably: bindRepoDir(storageRuntime, writeRefDurably),
+    syncRepositoryDurably: bindRepoDir(storageRuntime, syncRepositoryDurably),
     createDurableObjectWrites: bindRepoDir(
       storageRuntime,
       createDurableObjectWrites,
@@ -100,7 +103,6 @@ export function createIsogitStorage(runtime: IsogitRuntime) {
       storageRuntime,
       collectReachableObjects,
     ),
-    createObjectPresence: bindRepoDir(storageRuntime, createObjectPresence),
     writeTreeToDisk: bindRepoDir(storageRuntime, writeTreeToDisk),
     indexPackIntoGitDir: bindRepoDir(storageRuntime, indexPackIntoGitDir),
   };
