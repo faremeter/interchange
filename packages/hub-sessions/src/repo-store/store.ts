@@ -13,6 +13,7 @@ import {
   HUB_REF_NAMESPACE,
   removeOrphanPackIndexes,
   removeStagedPacks,
+  repairDamagedPacks,
   stagePack,
   syncPathDurable,
   syncRemovedPathDurable,
@@ -113,11 +114,13 @@ async function withRepoLock<T>(
 }
 
 /**
- * Repo dirs whose leftover staged packs this process has removed. A
- * staged pack lives only as long as the receive that holds it, so one
- * this process did not make was left by a crash, and nothing can name
- * it again. Process-wide like `locks`, because two stores over one data
- * dir share its repos.
+ * Repo dirs whose leftover staged packs this process has removed, and
+ * whose damaged packs it has repaired or set aside. A staged pack lives
+ * only as long as the receive that holds it, so one this process did not
+ * make was left by a crash, and nothing can name it again; this process
+ * syncs every index before it renames it, so only a crash before it
+ * started can have damaged one. Process-wide like `locks`, because two
+ * stores over one data dir share its repos.
  */
 const cleanedStagingDirs = new Set<string>();
 
@@ -187,15 +190,15 @@ export type LocalRepoStore = RepoStore & {
    * of that tip and the pack does not bring it, the receive fails as
    * `missing_objects`.
    *
-   * The returned `commit()` takes the repo lock, publishes the pack, and
-   * moves `ref` to `commitSha`, with the live tip as the old value. The
-   * ref can move while the pack validates, so there is no
-   * `expectedOldSha`: when the live tip already holds `commitSha`,
-   * `commit()` answers `already_applied`, and publishes the pack only
-   * when it brings objects the store lacks; when the live tip is a commit
-   * of this pack, it returns only the findings of the later commits. Any
-   * other live tip gets the pack tip, because the sender is authoritative
-   * for the shape of its history.
+   * The returned `commit()` takes the repo lock, publishes the pack,
+   * mostly as loose objects, and moves `ref` to `commitSha`, with the
+   * live tip as the old value. The ref can move while the pack validates,
+   * so there is no `expectedOldSha`: when the live tip already holds
+   * `commitSha`, `commit()` answers `already_applied`, and publishes the
+   * pack only when it brings objects the store lacks; when the live tip
+   * is a commit of this pack, it returns only the findings of the later
+   * commits. Any other live tip gets the pack tip, because the sender is
+   * authoritative for the shape of its history.
    *
    * `discard()` takes the repo lock and removes the staged pack. It does
    * nothing when called again or once `commit()` is called. `commit()`
@@ -253,16 +256,17 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // The cache keys a pack by its filename, so it depends on pack names
   // that never repeat with different bytes. @intx/storage-isogit names a
   // received pack `pack-recv-<transferId>`, where the receive draws a
-  // random transferId. Thus a
-  // pack receive needs no invalidation after it writes objects and moves
-  // a ref. A receive validates a pack through a view that shows the
-  // staged pack under the name it gets when published, so an entry
-  // loaded during the validation is the same entry after the publish.
-  // An entry for a rejected (discarded) pack stays until
-  // the next budget rebuild, but the directory listing does not name
-  // that pack, so no read uses the entry again. These
-  // properties also make it safe to drop a dir's cache at any instant:
-  // the next call just re-reads from disk.
+  // random transferId. Thus a pack receive needs no invalidation after it
+  // writes objects and moves a ref. A receive validates a pack through a
+  // view that shows the staged pack in objects/pack under a name of the
+  // view's own, which sorts first. Its publish either moves the pack
+  // there under its `pack-recv-` name, which the next read loads again,
+  // or writes its objects as loose objects. The entry the validation
+  // loaded, like one for a rejected pack, stays until the next budget
+  // rebuild, but the directory listing never names that pack, so no read
+  // uses it. A moved pack is cached under both names until then. These
+  // properties also make it safe to drop a dir's cache at any instant: the
+  // next call just re-reads from disk.
   //
   // Two bounds keep a long-lived store from retaining parsed packfiles
   // (and their pack bytes) without limit: a dir's cache is rebuilt once
@@ -2174,9 +2178,41 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const handler = handlerFor(repoId);
     return withReceiveCache(dir, async (cache) => {
       chargePrebuiltScan(dir, prebuilt);
-      // An index whose pack is gone fails each read of an object it names,
-      // the history scan below included, so no receive could reach the
-      // full resend that brings those objects back.
+      // The first receive of a repository in a process, before it reads the
+      // repository, removes the staged packs that crashed receives left and
+      // repairs the packs whose index a crash damaged. A read that takes no
+      // repo lock can still fail at a damaged index before then.
+      if (!cleanedStagingDirs.has(dir)) {
+        await removeStagedPacks(dir);
+        const { recovered, setAside, lostIndexes } =
+          await repairDamagedPacks(dir);
+        for (const index of lostIndexes) {
+          logger.error`Removed the damaged ${index} from ${repoId.kind}/${repoId.id}: its pack is gone, and with it every object the index named`;
+        }
+        for (const damaged of recovered) {
+          logger.warn`Received ${damaged} into ${repoId.kind}/${repoId.id} again from its own bytes: a crash damaged its index`;
+        }
+        for (const { path: setAsidePath, reason, earlier } of setAside) {
+          if (earlier) {
+            logger.warn`${setAsidePath} in ${repoId.kind}/${repoId.id} stays set aside from an earlier process: ${reason}`;
+          } else {
+            logger.error`Set aside ${setAsidePath} in ${repoId.kind}/${repoId.id}, whose index is damaged: ${reason}. Every object only that pack held counts as missing until a sender resends it`;
+          }
+        }
+        if (setAside.some(({ earlier }) => !earlier)) {
+          // A scan before the lock can have read a commit from a pack this
+          // run set aside.
+          existingCommitsEpochs.delete(indexCacheKey(repoId));
+          existingCommitsScans.delete(indexCacheKey(repoId));
+        }
+        cleanedStagingDirs.add(dir);
+      }
+      // A receive syncs a pack's rename before it renames the index, so an
+      // index without its pack comes from damage outside the store, or
+      // from a store that did not sync that rename first. An index whose
+      // pack is gone fails each read of an object it names, the history
+      // scan below included, so no receive could reach the full resend
+      // that brings those objects back.
       for (const removed of await removeOrphanPackIndexes(dir)) {
         logger.error`Removed ${removed} from ${repoId.kind}/${repoId.id}: its pack is gone, and with it every object the index named`;
       }
@@ -2194,10 +2230,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         existingCommits = await snapshotExistingCommits(dir, cache, seed);
         existingCommitsCache.set(existingKey, existingCommits);
         existingCommitsScans.delete(existingKey);
-      }
-      if (!cleanedStagingDirs.has(dir)) {
-        await removeStagedPacks(dir);
-        cleanedStagingDirs.add(dir);
       }
       // The tip is read under the lock, not taken from the caller, which
       // read it outside the lock. A held tip still stages its pack: the
@@ -2442,9 +2474,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     });
   }
 
-  // The locked last step of every receive: publish the staged pack and
-  // move the ref. The caller holds the repo lock. `findings` is the result
-  // of `validateStaged`.
+  // The locked last step of every receive: write the staged pack's
+  // objects into the repo and move the ref. The caller holds the repo
+  // lock. `findings` is the result of `validateStaged`.
   async function commitStaged(
     s: StagedReceive,
     findings: readonly PushFindings[],
@@ -2484,7 +2516,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
     // The store runs on the node runtime, which defines no flush, so no
     // flush step comes between the publish and the ref write.
-    await s.staged.publish();
+    await withReceiveCache(dir, (cache) => s.staged.publish(cache()));
     await git.writeRef({ fs, dir, ref, value: commitSha, force: true });
 
     for (const sha of s.chain) s.incarnation.add(sha);

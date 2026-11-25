@@ -12,6 +12,7 @@ import {
   removeStagedPacks,
   stagePack,
 } from "./pack-receive";
+import { repairDamagedPacks } from "./pack-repair";
 import { createDeployPack, createNegotiatedPack } from "./pack-send";
 import { collectReachableObjects } from "./object-walk";
 import { createObjectPresence } from "./object-presence";
@@ -80,6 +81,7 @@ export function createIsogitStorage(runtime: IsogitRuntime) {
       storageRuntime,
       removeOrphanPackIndexes,
     ),
+    repairDamagedPacks: bindRepoDir(storageRuntime, repairDamagedPacks),
     createDeployPack: bindRepoDir(storageRuntime, createDeployPack),
     createNegotiatedPack: bindRepoDir(storageRuntime, createNegotiatedPack),
     collectReachableObjects: bindRepoDir(
