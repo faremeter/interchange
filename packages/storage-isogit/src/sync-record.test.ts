@@ -90,7 +90,7 @@ test("after a failed sync, or once the repository is built again, the next sync 
   await syncObjectsAndRefs(runtime, dir);
   const packSync = `sync ${path.join(".git", "objects", "pack")}`;
   const dropWrite = async (text: string) => {
-    const durable = createDurableObjectWrites(runtime, dir);
+    const durable = createDurableObjectWrites(runtime, dir, () => false);
     return git.writeBlob({
       fs: durable.fs,
       dir,

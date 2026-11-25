@@ -236,7 +236,7 @@ describe("stagePack", () => {
     const spy = spyOn(fs.promises, "readFile");
     let packReads: string[];
     try {
-      await staged.publish(cache);
+      await staged.publish(() => false, cache);
       packReads = spy.mock.calls
         .map(([target]) => String(target))
         .filter((target) => target.endsWith(".pack"));
@@ -990,6 +990,22 @@ test("a resend of what a pack holds writes no object and moves no pack, and sync
   ]);
 });
 
+test("a resend of what a pack holds syncs no pack when the caller knows its objects are on disk", async () => {
+  const source = await makeLargeSourceRepo(UNPACK_LIMIT - 2);
+  const pack = await createPackFromRepo(source.dir, source.oids);
+  const targetDir = await tempDir();
+  await initAgentRepo(targetDir);
+  const { runtime, steps } = recordingRuntime(targetDir);
+  await (await stagePackOn(runtime, targetDir, pack, "first")).publish();
+  steps.length = 0;
+
+  await (
+    await stagePackOn(runtime, targetDir, pack, "resend")
+  ).publish(() => true);
+
+  expect(steps).toEqual([]);
+});
+
 // A store that did not sync, such as an older Hub, may have left the file of
 // an object already in place unsynced, and the ref is about to rely on it.
 test("a publish keeps an object already loose and syncs its file", async () => {
@@ -1015,6 +1031,31 @@ test("a publish keeps an object already loose and syncs its file", async () => {
 
   expect((await fs.promises.stat(keptPath)).ino).toBe(before.ino);
   expect(steps).toContain(`sync ${path.relative(targetDir, keptPath)}`);
+});
+
+test("a publish keeps an object the caller knows is on disk without a sync", async () => {
+  const source = await makeSourceRepo();
+  const targetDir = await tempDir();
+  await initAgentRepo(targetDir);
+  const [kept] = source.oids;
+  if (kept === undefined) throw new Error("no object");
+  const keptPath = loosePath(targetDir, kept);
+  await fs.promises.mkdir(path.dirname(keptPath), { recursive: true });
+  await fs.promises.copyFile(loosePath(source.dir, kept), keptPath);
+  const before = await fs.promises.stat(keptPath);
+  const { runtime, steps } = recordingRuntime(targetDir);
+
+  await (
+    await stagePackOn(
+      runtime,
+      targetDir,
+      await createPackFromRepo(source.dir, source.oids),
+      "kept",
+    )
+  ).publish((oid) => oid === kept);
+
+  expect((await fs.promises.stat(keptPath)).ino).toBe(before.ino);
+  expect(steps).not.toContain(`sync ${path.relative(targetDir, keptPath)}`);
 });
 
 test("a large pack that brings fewer than UNPACK_LIMIT new objects is written loose", async () => {

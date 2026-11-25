@@ -1,6 +1,7 @@
+import { hasCode } from "@intx/types/has-code";
 import { hexDecode } from "@intx/types/hex";
 
-import type { StorageRuntime } from "./runtime";
+import { pathExists, type StorageRuntime } from "./runtime";
 
 // Version 2 pack index layout: magic, version, a 256-entry fanout of
 // cumulative object counts by first byte, the sorted object names, a CRC
@@ -123,5 +124,37 @@ export async function packedObjectLookup(
   return (oid) => {
     const name = hexDecode(oid);
     return indexes.find((index) => indexHolds(index, name))?.name;
+  };
+}
+
+/**
+ * Whether the repository at `dir` holds an object, told without reading
+ * it: loose by its path, or packed by the names a pack index lists. The
+ * pack directory is listed, and its indexes read, once, at the first
+ * object no loose file holds, so a pack published after that counts as
+ * holding nothing.
+ */
+export function createObjectPresence(
+  runtime: StorageRuntime,
+  dir: string,
+): (oid: string) => Promise<boolean> {
+  const objectsDir = runtime.path.join(dir, ".git", "objects");
+  const packDir = runtime.path.join(objectsDir, "pack");
+  let packed: Promise<(oid: string) => string | undefined> | undefined;
+  async function lookUpPacks() {
+    let entries: string[];
+    try {
+      entries = await runtime.fs.readdir(packDir);
+    } catch (cause) {
+      if (hasCode(cause) && cause.code === "ENOENT") return () => undefined;
+      throw cause;
+    }
+    return packedObjectLookup(runtime, packDir, entries);
+  }
+  return async (oid) => {
+    const loose = runtime.path.join(objectsDir, oid.slice(0, 2), oid.slice(2));
+    if (await pathExists(runtime, loose)) return true;
+    packed ??= lookUpPacks();
+    return (await packed)(oid) !== undefined;
   };
 }

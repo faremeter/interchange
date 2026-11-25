@@ -141,12 +141,14 @@ export function createLooseObjectWriter(
 /**
  * An isomorphic-git client that writes each new loose object through a
  * `LooseObjectWriter`, so once `finish` returns a ref can name every object
- * made through `fs`. An object already in place is kept. The caller holds
- * the repository's lock until `finish` returns.
+ * made through `fs`. An object already in place is kept unless `durable`
+ * says it is on disk. The caller holds the repository's lock until
+ * `finish` returns.
  */
 export function createDurableObjectWrites(
   runtime: StorageRuntime,
   dir: string,
+  durable: (oid: string) => boolean,
 ): { fs: FsClient; finish(): Promise<void> } {
   const objectsDir = runtime.path.resolve(
     runtime.path.join(dir, ".git", "objects"),
@@ -178,7 +180,7 @@ export function createDurableObjectWrites(
       stat: async (...args: unknown[]) => {
         const found = await base.stat(...args);
         const oid = looseOid(args[0]);
-        if (oid !== undefined) writer.keep(oid);
+        if (oid !== undefined && !durable(oid)) writer.keep(oid);
         return found;
       },
       writeFile: async (...args: unknown[]) => {
