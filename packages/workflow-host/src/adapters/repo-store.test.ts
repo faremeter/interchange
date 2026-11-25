@@ -184,6 +184,14 @@ describe("workflow-host RepoStore adapter — happy path", () => {
 
     const fromCombined = await adapter.read(runId);
     expect(fromCombined).toEqual(fromPerEvent);
+    for (const event of fromCombined) {
+      expect(await adapter.read(runId, event.seq)).toEqual(
+        fromCombined.filter((later) => later.seq > event.seq),
+      );
+    }
+    await expect(adapter.read(runId, 4)).rejects.toThrow(
+      "which its log does not hold",
+    );
   });
 
   test("on-disk envelope carries top-level seq and type matching the workflow-run kind handler contract", async () => {
@@ -738,6 +746,100 @@ describe("workflow-host RepoStore adapter — read cache", () => {
     blobReads.length = 0;
     expect(await adapter.read(runId)).toHaveLength(3);
     expect(blobReads).toHaveLength(0);
+  });
+
+  test("a read after a seq returns and reads only the later events", async () => {
+    const { adapter, blobReads } = await countingSubstrate();
+    const runId = "run-after";
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    await adapter.append(runId, freshStepStarted(2));
+    await adapter.append(runId, freshStepStarted(3));
+    expect(await adapter.read(runId)).toHaveLength(3);
+
+    blobReads.length = 0;
+    await adapter.append(runId, freshStepStarted(4));
+    expect((await adapter.read(runId, 2)).map((e) => e.seq)).toEqual([3, 4]);
+    expect(blobReads).toHaveLength(1);
+
+    // The events the hinted read skipped stay parsed for a whole read.
+    blobReads.length = 0;
+    expect((await adapter.read(runId)).map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+    expect(blobReads).toHaveLength(0);
+  });
+
+  test("a read after a seq equals the whole read without the events at or below it", async () => {
+    const { adapter } = await countingSubstrate();
+    const runId = "run-after-each";
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    await adapter.append(runId, freshStepStarted(2));
+    await adapter.append(runId, freshStepStarted(3));
+    await adapter.append(runId, freshRunCompleted(4));
+    const whole = await adapter.read(runId);
+    for (const event of whole) {
+      expect(await adapter.read(runId, event.seq)).toEqual(
+        whole.filter((later) => later.seq > event.seq),
+      );
+    }
+  });
+
+  test("a read after a seq throws when the ref holds no commit, and a whole read returns no events", async () => {
+    const { adapter } = await countingSubstrate();
+    const runId = "run-after-no-ref";
+
+    await expect(adapter.read(runId, 1)).rejects.toThrow(
+      "which its log does not hold",
+    );
+    expect(await adapter.read(runId)).toEqual([]);
+  });
+
+  test("a read after a seq the log no longer holds throws", async () => {
+    const { store, adapter } = await countingSubstrate();
+    const runId = "run-after-rewind";
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    await adapter.append(runId, freshStepStarted(2));
+    await adapter.append(runId, freshStepStarted(3));
+    expect(await adapter.read(runId)).toHaveLength(3);
+
+    await store.writeTreeDelta({ kind: "test" }, repoId, REF, {
+      computeDelta: async () => ({
+        puts: {},
+        deletes: [runEventPath(runId, 3)],
+      }),
+      changedPathPrefixes: undefined,
+      message: "rewind",
+    });
+
+    await expect(adapter.read(runId, 3)).rejects.toThrow(
+      "which its log does not hold",
+    );
+  });
+
+  test("a read after an ended run's last seq drops its cached log", async () => {
+    const { store, adapter, blobReads } = await countingSubstrate();
+    const runId = "run-ended-elsewhere";
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    await adapter.append(runId, freshStepStarted(2));
+    expect(await adapter.read(runId)).toHaveLength(2);
+
+    // Another writer ends the run, and a caller that learned its last seq
+    // reads after it.
+    await store.writeTreeDelta({ kind: "test" }, repoId, REF, {
+      computeDelta: async () => ({
+        puts: {
+          [runEventPath(runId, 3)]: JSON.stringify(
+            workflowEventToOnDisk(freshRunCompleted(3), 3),
+          ),
+        },
+        deletes: [],
+      }),
+      changedPathPrefixes: undefined,
+      message: "end",
+    });
+    expect(await adapter.read(runId, 3)).toEqual([]);
+
+    blobReads.length = 0;
+    expect(await adapter.read(runId)).toHaveLength(3);
+    expect(blobReads).toHaveLength(3);
   });
 
   test("a read follows the listing when a committed event changes or goes", async () => {

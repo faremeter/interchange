@@ -62,8 +62,15 @@ export function createInMemoryRepoStore(): RepoStore {
   }
 
   return {
-    async read(runId) {
-      return logs.get(runId) ?? [];
+    async read(runId, afterSeq) {
+      const log = logs.get(runId) ?? [];
+      if (afterSeq === undefined) return log;
+      if (!log.some((event) => event.seq === afterSeq)) {
+        throw new Error(
+          `repo_store_read_after_unknown_seq: runId=${runId} afterSeq=${String(afterSeq)}`,
+        );
+      }
+      return log.filter((event) => event.seq > afterSeq);
     },
     async append(runId, event) {
       appendOne(logs, notify, runId, event);

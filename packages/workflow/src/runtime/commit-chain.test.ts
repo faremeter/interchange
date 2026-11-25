@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { createInMemoryRepoStore } from "../runlocal/repo-store";
+import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
+import type { RepoStore } from "./env";
 import {
   commit,
   commitBuffered,
@@ -312,6 +314,219 @@ test("an immediate duplicate signal still flushes events already buffered", asyn
     expect(log.filter((event) => event.kind === "SignalReceived")).toEqual([
       expect.objectContaining({ signalId: "sig-1", payload: firstPayload }),
     ]);
+  } finally {
+    dropChain(runId);
+  }
+});
+
+// A store over `inner` that records the `afterSeq` hint and the number of
+// events each read returns. With `ignoreHint` it returns the whole log, as
+// a store that does not use the hint does.
+function recordingStore(
+  inner: RepoStore,
+  opts: { ignoreHint: boolean },
+): {
+  repoStore: RepoStore;
+  reads: { afterSeq: number | undefined; returned: number }[];
+} {
+  const reads: { afterSeq: number | undefined; returned: number }[] = [];
+  return {
+    reads,
+    repoStore: {
+      ...inner,
+      async read(runId, afterSeq) {
+        const events = await inner.read(
+          runId,
+          opts.ignoreHint ? undefined : afterSeq,
+        );
+        reads.push({ afterSeq, returned: events.length });
+        return events;
+      },
+    },
+  };
+}
+
+function cachedStateEvents(runId: string): WorkflowEvent[] {
+  const at = "2026-01-01T00:00:00.000Z";
+  return [
+    {
+      kind: "RunStarted",
+      seq: 0,
+      at,
+      runId,
+      definitionHash: "definition",
+      trigger: { type: "manual", payload: null },
+    },
+    {
+      kind: "StepStarted",
+      seq: 0,
+      at,
+      stepId: "work",
+      attempt: 1,
+      input: { ref: "inline:null" },
+    },
+    {
+      kind: "SignalAwaited",
+      seq: 0,
+      at,
+      stepId: "work",
+      signalName: "go",
+    },
+    signalReceived("sig-1", { n: 1 }),
+    {
+      kind: "StepCompleted",
+      seq: 0,
+      at,
+      stepId: "work",
+      attempt: 1,
+      output: { ref: "inline:null" },
+    },
+  ];
+}
+
+for (const ignoreHint of [false, true]) {
+  test(`the folded state equals a full reduce after each commit (store ${ignoreHint ? "ignores" : "uses"} the hint)`, async () => {
+    const runId = `run_folded_state_${String(ignoreHint)}`;
+    const inner = createInMemoryRepoStore();
+    const { repoStore, reads } = recordingStore(inner, { ignoreHint });
+    const env = { repoStore };
+    try {
+      for (const event of cachedStateEvents(runId)) {
+        const state = await commit(env, runId, event);
+        const fullReduce = resumeFromLog(runId, await inner.read(runId));
+        expect(state).toEqual(fullReduce);
+        expect(await reloadState(env, runId)).toEqual(fullReduce);
+      }
+      // A writer outside the chain appends; the next read folds it on.
+      const tip = (await inner.read(runId)).length;
+      await inner.append(runId, {
+        kind: "CancelRequested",
+        seq: tip + 1,
+        at: "2026-01-01T00:00:00.000Z",
+        origin: "supervisor-operator",
+        reason: "Operator requested cancellation",
+      });
+      expect(await reloadState(env, runId)).toEqual(
+        resumeFromLog(runId, await inner.read(runId)),
+      );
+      // Each read after the first asks only for the events after the seq
+      // the cache holds.
+      expect(reads[0]?.afterSeq).toBeUndefined();
+      expect(reads.at(-1)?.afterSeq).toBe(tip);
+      if (!ignoreHint) expect(reads.at(-1)?.returned).toBe(1);
+    } finally {
+      dropChain(runId);
+    }
+  });
+}
+
+test("a fresh process reads the whole log and folds the same state", async () => {
+  const runId = "run_folded_state_fresh";
+  const inner = createInMemoryRepoStore();
+  const first = recordingStore(inner, { ignoreHint: false });
+  try {
+    for (const event of cachedStateEvents(runId)) {
+      await commit({ repoStore: first.repoStore }, runId, event);
+    }
+    const before = await reloadState({ repoStore: first.repoStore }, runId);
+
+    // A process that starts over the same log holds no folded state.
+    // Its store is a new object; the same store after `dropChain` holds
+    // no folded state either.
+    const fresh = recordingStore(inner, { ignoreHint: false });
+    const dropped = recordingStore(inner, { ignoreHint: false });
+    await reloadState({ repoStore: dropped.repoStore }, runId);
+    dropChain(runId);
+    dropped.reads.length = 0;
+    for (const { repoStore, reads } of [dropped, fresh]) {
+      const state = await reloadState({ repoStore }, runId);
+      expect(reads).toEqual([
+        { afterSeq: undefined, returned: before.lastSeq },
+      ]);
+      expect(state).toEqual(before);
+      expect(state).toEqual(resumeFromLog(runId, await inner.read(runId)));
+    }
+  } finally {
+    dropChain(runId);
+  }
+});
+
+function runStarted(runId: string): WorkflowEvent {
+  return {
+    kind: "RunStarted",
+    seq: 1,
+    at: "2026-01-01T00:00:00.000Z",
+    runId,
+    definitionHash: "definition",
+    trigger: { type: "manual", payload: null },
+  };
+}
+
+test("the folded states keep the 64 most recently read runs", async () => {
+  const inner = createInMemoryRepoStore();
+  const { repoStore, reads } = recordingStore(inner, { ignoreHint: false });
+  const env = { repoStore };
+  const runIds = Array.from({ length: 65 }, (_, i) => `run_lru_${String(i)}`);
+  try {
+    for (const runId of runIds) {
+      await commit(env, runId, runStarted(runId));
+      await reloadState(env, runId);
+    }
+    const [oldest] = runIds;
+    const newest = runIds.at(-1);
+    if (oldest === undefined || newest === undefined) {
+      throw new Error("no runs");
+    }
+    reads.length = 0;
+    await reloadState(env, newest);
+    await reloadState(env, oldest);
+    expect(reads.map((read) => read.afterSeq)).toEqual([1, undefined]);
+  } finally {
+    for (const runId of runIds) dropChain(runId);
+  }
+});
+
+test("a read that finishes late does not move the folded state back", async () => {
+  const inner = createInMemoryRepoStore();
+  const runId = "run_late_read";
+  const slowReadDone = Promise.withResolvers<undefined>();
+  const releaseSlowRead = Promise.withResolvers<undefined>();
+  let slow = true;
+  const hints: (number | undefined)[] = [];
+  const repoStore: RepoStore = {
+    ...inner,
+    async read(id, afterSeq) {
+      hints.push(afterSeq);
+      const events = [...(await inner.read(id, afterSeq))];
+      if (slow) {
+        slow = false;
+        slowReadDone.resolve(undefined);
+        await releaseSlowRead.promise;
+      }
+      return events;
+    },
+  };
+  const env = { repoStore };
+  try {
+    await inner.append(runId, runStarted(runId));
+    const slowRead = reloadState(env, runId);
+    await slowReadDone.promise;
+    await inner.append(runId, {
+      kind: "StepStarted",
+      seq: 2,
+      at: "2026-01-01T00:00:00.000Z",
+      stepId: "a",
+      attempt: 1,
+      input: { ref: "inline:null" },
+    });
+    expect((await reloadState(env, runId)).lastSeq).toBe(2);
+    releaseSlowRead.resolve(undefined);
+    expect((await slowRead).lastSeq).toBe(1);
+
+    hints.length = 0;
+    const after = await reloadState(env, runId);
+    expect(hints).toEqual([2]);
+    expect(after).toEqual(resumeFromLog(runId, await inner.read(runId)));
   } finally {
     dropChain(runId);
   }

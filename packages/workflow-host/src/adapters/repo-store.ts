@@ -1,6 +1,6 @@
 // Production `WorkflowRuntimeEnv.RepoStore` adapter.
 //
-// The runtime body sees the runtime-env shape: `read(runId)`,
+// The runtime body sees the runtime-env shape: `read(runId, afterSeq?)`,
 // `append(runId, event)`, `subscribe(runId, opts)`. This adapter
 // translates each call into operations against the workflow-run
 // substrate (`@intx/hub-sessions` RepoStore plus the workflow-run kind
@@ -161,8 +161,8 @@ export function createWorkflowRunRepoStore(
   opts: WorkflowRunRepoStoreOpts,
 ): RepoStore {
   return {
-    async read(runId) {
-      return readAllEventsForRun(opts, runId);
+    async read(runId, afterSeq) {
+      return readEventsForRun(opts, runId, afterSeq);
     },
     async append(runId, event) {
       await appendBatchEvents(opts, runId, [event]);
@@ -176,9 +176,13 @@ export function createWorkflowRunRepoStore(
   };
 }
 
-async function readAllEventsForRun(
+// The run's committed events in seq order, without the events whose seq
+// is at or below `afterSeq`; `undefined` reads the whole log. An
+// `afterSeq` the log does not hold throws (see `RepoStore.read`).
+async function readEventsForRun(
   opts: WorkflowRunRepoStoreOpts,
   runId: string,
+  afterSeq: number | undefined,
 ): Promise<readonly WorkflowEvent[]> {
   // Read the committed tree through the substrate, never the working
   // checkout under `getRepoDir`. `openCommittedReads` pins the ref to its
@@ -199,8 +203,12 @@ async function readAllEventsForRun(
     opts.ref,
   );
   // Null mirrors the prior readdir-ENOENT contract: an uninitialised repo
-  // or an unresolved ref holds no runs at all.
-  if (reads === null) return [];
+  // or an unresolved ref holds no runs at all. Such a log holds no event
+  // that `afterSeq` can name.
+  if (reads === null) {
+    if (afterSeq !== undefined) requireHeldSeq(runId, afterSeq, []);
+    return [];
+  }
 
   const runDir = `${RUNS_PREFIX}/${runId}`;
   const runChildren = await reads.listDir(runDir);
@@ -234,7 +242,16 @@ async function readAllEventsForRun(
       );
     }
     entries.sort((a, b) => a.seq - b.seq);
-    return entries.map((e) => e.event);
+    if (afterSeq !== undefined) {
+      requireHeldSeq(
+        runId,
+        afterSeq,
+        entries.map((e) => e.seq),
+      );
+    }
+    return entries
+      .filter((e) => afterSeq === undefined || e.seq > afterSeq)
+      .map((e) => e.event);
   }
 
   // Per-event form. `listDir` on an absent or non-tree path returns the
@@ -244,26 +261,48 @@ async function readAllEventsForRun(
   const eventBlobs = await reads.listDir(`${runDir}/${EVENTS_DIR}`);
   const cached = takeRunLog(opts.substrate, opts.repoId, runId);
   const parsed = new Map<string, ParsedRunEvent>();
+  const listed: { oid: string; name: string; seq: number }[] = [];
   for (const child of eventBlobs) {
     if (child.type !== "blob") continue;
-    const seqFromName = parseEventSeq(child.name);
-    if (seqFromName === null) continue;
-    const source = `${opts.repoId.id}/${runId}/${EVENTS_DIR}/${child.name}`;
-    let entry = cached?.get(child.oid);
+    const seq = parseEventSeq(child.name);
+    if (seq !== null) listed.push({ oid: child.oid, name: child.name, seq });
+  }
+  if (afterSeq !== undefined) {
+    requireHeldSeq(
+      runId,
+      afterSeq,
+      listed.map((b) => b.seq),
+    );
+  }
+  // The log's last event decides whether the run ended, so it is parsed
+  // even when the hint skips it. A reduce, not a spread into `Math.max`: a
+  // spread passes one argument per event and overflows the call stack on a
+  // long log.
+  const lastSeq = listed.reduce((max, b) => Math.max(max, b.seq), -Infinity);
+  let last: ParsedRunEvent | undefined;
+  for (const blob of listed) {
+    let entry = cached?.get(blob.oid);
+    const skipped = afterSeq !== undefined && blob.seq <= afterSeq;
+    if (skipped && blob.seq !== lastSeq) {
+      // Keep a parsed event the caller skips, for a later whole read.
+      if (entry !== undefined) parsed.set(blob.oid, entry);
+      continue;
+    }
+    const source = `${opts.repoId.id}/${runId}/${EVENTS_DIR}/${blob.name}`;
     if (entry === undefined) {
-      const raw = decoder.decode(await reads.readBlobByOid(child.oid));
+      const raw = decoder.decode(await reads.readBlobByOid(blob.oid));
       entry = parseEventEnvelope(raw, source);
     }
-    if (entry.seq !== seqFromName) {
+    if (entry.seq !== blob.seq) {
       throw new Error(
-        `workflow-runtime: read ${source} body.seq ${String(entry.seq)} does not match filename seq ${String(seqFromName)}`,
+        `workflow-runtime: read ${source} body.seq ${String(entry.seq)} does not match filename seq ${String(blob.seq)}`,
       );
     }
-    parsed.set(child.oid, entry);
-    entries.push(entry);
+    parsed.set(blob.oid, entry);
+    if (blob.seq === lastSeq) last = entry;
+    if (!skipped) entries.push(entry);
   }
   entries.sort((a, b) => a.seq - b.seq);
-  const last = entries.at(-1);
   if (last === undefined || !classifyTerminalEvent(last.event.kind).terminal) {
     keepRunLog(opts.substrate, opts.repoId, runId, parsed);
   }
@@ -273,6 +312,18 @@ async function readAllEventsForRun(
 }
 
 type ParsedRunEvent = { seq: number; event: WorkflowEvent };
+
+function requireHeldSeq(
+  runId: string,
+  afterSeq: number,
+  seqs: readonly number[],
+): void {
+  if (!seqs.includes(afterSeq)) {
+    throw new Error(
+      `workflow-runtime: read of run ${runId} after seq ${String(afterSeq)}, which its log does not hold`,
+    );
+  }
+}
 
 // A run's parsed events by blob oid, kept between reads so a long-lived
 // child that reloads its state several times per turn reads and parses
@@ -696,7 +747,7 @@ async function* subscribeRun(
       // so it counts until the consumer has taken what the read found.
       const endRead = beginDelivery();
       try {
-        for (const event of await readAllEventsForRun(opts, runId)) {
+        for (const event of await readEventsForRun(opts, runId, undefined)) {
           if (event.seq < subOpts.from.seq) continue;
           if (subOpts.signal.aborted) return;
           replayedThrough = event.seq;
