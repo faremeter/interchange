@@ -56,6 +56,9 @@ export async function appendRunEvents(args: {
   ref: string;
   runId: string;
   message: string;
+  // Set when `compute` also writes a file of the run's own directory, not
+  // only its events: the write then names the run's directory as changed.
+  alsoChangesRunDir?: true;
   compute: (
     events: readonly PriorRunEvent[],
     prior: SubstrateDeltaReads,
@@ -63,7 +66,12 @@ export async function appendRunEvents(args: {
 }): Promise<WriteResult> {
   const dir = `${WORKFLOW_RUN_RUNS_PREFIX}/${args.runId}/${WORKFLOW_RUN_EVENTS_DIR}`;
   return args.substrate.writeTreeDelta(args.principal, args.repoId, args.ref, {
-    changedPathPrefixes: new Set([`${dir}/`]),
+    changedPathPrefixes: new Set([
+      `${dir}/`,
+      ...(args.alsoChangesRunDir === true
+        ? [`${WORKFLOW_RUN_RUNS_PREFIX}/${args.runId}/`]
+        : []),
+    ]),
     message: args.message,
     computeDelta: async (_parentCommitSha, prior) => {
       const events: PriorRunEvent[] = [];

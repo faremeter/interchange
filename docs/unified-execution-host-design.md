@@ -1410,7 +1410,7 @@ exceeds operator consent. At **runtime** the child is capped to what the child
 body itself declares rather than inheriting the whole run's flat grant set.
 `buildChildRunEnv`
 (`packages/workflow-host/src/child/substrate-factory.ts`) caps the child
-through `capAndPersistChildGrants`. That helper hands the **pre-rewrite**
+through `capAndStageChildGrants`. That helper hands the **pre-rewrite**
 definition — its childWorkflow grandchildren still inline — to the injected
 `collectDeclaredResources` and `collectDeclaredCredentialConsumers`, then
 filters the parent run's grants with the injected
@@ -1852,7 +1852,7 @@ are explicitly **not** a go-live gate for INTR-209.
   (`createSidecarSubstrateFactory`, `createSidecarStepBuildEnv`, the real
   top-level step-invoker, `childInvokeStep` — the real tool-bearing
   child-runtime invoker (INTR-310), `buildChildRunEnv`,
-  `capAndPersistChildGrants`, `readChildStepInferenceSources`,
+  `capAndStageChildGrants`, `readChildStepInferenceSources`,
   `SIDECAR_SUBSTRATE_CONFIG_KEYS`, `STEP_INFERENCE_SOURCES`,
   `listActiveDeployments`, sub-namespacing). The sidecar closes that factory
   in `apps/sidecar/src/workflow-child-bindings.ts`.

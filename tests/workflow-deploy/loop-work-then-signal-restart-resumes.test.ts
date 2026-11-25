@@ -1,13 +1,13 @@
 // Deployed regression guard for the WRITE-ONCE loop-iteration grants rule, made
 // observable by a PRE-PARK effect.
 //
-// A loop iteration writes its own capped `runs/<iterationRunId>/grants.json`
-// once, at birth, before the body runs. That write commits to the shared
-// workflow-run ref through a writer separate from the runtime's event log, so a
-// repeat on the resume re-drive would race the replay re-appends (a single-
-// writer seq violation) or clobber the iteration's committed `events/` and re-run
-// the body. Write-once prevents the repeat: on resume the existing grants file
-// is read back, the durable child log replays intact, and the body does not
+// A loop iteration stages its own capped `runs/<iterationRunId>/grants.json`
+// before the body runs, and the file lands in the same commit as the
+// iteration's first events. Grants staged for a run whose log already holds
+// events fail its appends unless the committed file holds the same grants, so
+// a repeat on the resume re-drive with other grants would fail the run.
+// Write-once prevents the repeat: on resume the committed grants file is
+// read back, the durable child log replays intact, and the body does not
 // re-execute. The existing bare-awaitSignal restart test
 // (loop-await-signal-restart-resumes) cannot observe a regression here -- its
 // body does no work before parking, so a from-scratch re-spawn is
@@ -17,8 +17,8 @@
 // `awaitSignal`. After crash + restart + resume the test asserts `work` ran
 // EXACTLY ONCE -- at the log layer (one `StepCompleted{work}` on the iteration
 // run `rework__0`) and the effect layer (one inference invocation of the work
-// agent). Reintroducing a resume-time grants re-write would either fail the run
-// (seq conflict) or re-run `work`, driving a count to two.
+// agent). A resume that staged other grants would fail the run, so it would not
+// reach `RunCompleted`; a resume that re-ran `work` would drive a count to two.
 //
 // Harness justification: SPAWN-REAL. Real hub, real sidecar subprocess, real
 // workflow-process child, mock inference. The crash is a genuine kill of the
@@ -264,9 +264,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // ---- exactly-once: the pre-park `work` step survived the resume ----
       // Write-once leaves the iteration run's durable log untouched on resume, so
       // `work`'s StepCompleted survives and replays rather than re-running. A
-      // single occurrence proves the resume neither re-wrote the grants file
-      // (which would clobber the nested events subtree or fail the run on a seq
-      // conflict) nor re-executed the step from scratch.
+      // single occurrence proves the resume did not re-execute the step from
+      // scratch.
       const finalBody = await readWorkflowRunEvents(
         env,
         DEPLOYMENT_ID,

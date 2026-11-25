@@ -1,17 +1,16 @@
 // Source-entry builder for a loop whose BODY runs an observable agent step and
 // THEN parks on an `awaitSignal`. The pre-park step is a regression probe on the
-// WRITE-ONCE grants rule: a loop iteration writes its own capped
-// `runs/<iterationRunId>/grants.json` once, at birth, before the body runs. That
-// write commits to the shared workflow-run ref through a writer separate from
-// the runtime's event log, so if it were repeated on the resume re-drive it
-// would race the replay re-appends (a single-writer seq violation) or clobber
-// the iteration's committed `events/` and re-run `work`. Because the write is
-// write-once, resume reads the existing file back and the durable child log
-// replays intact, so `work` runs exactly once. Without the pre-park step a
-// from-scratch re-spawn would be indistinguishable from a clean replay; the
-// consumer asserts exactly-once at both the log layer (one StepCompleted) and
-// the effect layer (one inference invocation), which fails if anyone
-// reintroduces a resume-time grants re-write.
+// WRITE-ONCE grants rule: a loop iteration stages its own capped
+// `runs/<iterationRunId>/grants.json` before the body runs, and the file lands
+// in the same commit as the iteration's first events. Grants staged for a run
+// whose log already holds events fail its appends unless the committed file
+// holds the same grants, so a resume re-drive that staged other grants would
+// fail the run. Because the grants are write-once, resume reads the committed
+// file back and the durable child log replays intact, so `work` runs exactly
+// once. Without the pre-park step a from-scratch re-spawn would be
+// indistinguishable from a clean replay; the consumer asserts that the run
+// completes, and exactly-once at both the log layer (one StepCompleted) and
+// the effect layer (one inference invocation).
 //
 // The entry module exports BOTH `workflow` and the loop `while`/`carry`
 // functions, so the deployment points `interchange.loops` at the same bundled

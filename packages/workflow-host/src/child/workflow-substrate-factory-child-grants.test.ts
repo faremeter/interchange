@@ -343,6 +343,49 @@ describe("createSidecarRunChild grant capping", () => {
     expect(childGrants).toEqual(persisted);
   });
 
+  test("a second build of a child before its first events reuses the staged grants", async () => {
+    const substrate = await makeSubstrate("child-grants-staged-");
+    const parentRunId = "run-parent";
+    await seedRunGrants(substrate, parentRunId, [
+      grant(DECLARED_RESOURCE, "invoke"),
+    ]);
+    let filters = 0;
+    const staged = [grant("tool:staged", "invoke")];
+    const runChild = makeRunChild(substrate, complete, {
+      collectDeclaredResources: () => new Set<string>(),
+      collectDeclaredCredentialConsumers: () => new Set<string>(),
+      filterGrantsToDeclaredResources: () => {
+        filters += 1;
+        return filters === 1 ? staged : [grant("tool:recomputed", "invoke")];
+      },
+    });
+    const args = {
+      definition: childDefinition("child-wf"),
+      definitionRef: REF,
+      childRunId: "run-child",
+      input: null,
+      parentRunId,
+      parentStepId: "s",
+      signal: new AbortController().signal,
+      depth: 1,
+      maxChildSpawnDepth: 32,
+      stepPathPrefix: ["s"],
+    };
+    await runChild(args, noopOnEvent);
+    const second = await runChild(args, noopOnEvent);
+    expect(filters).toBe(1);
+
+    const event = await second.next(noWake);
+    if (event.kind !== "terminal") throw new Error("expected a terminal");
+    expect(
+      await readRunGrants({
+        repoStore: substrate,
+        anchorRunId: DEPLOYMENT_ID,
+        runId: "run-child",
+      }),
+    ).toEqual(staged);
+  });
+
   test("an existing child grants file is read back, not recomputed (write-once)", async () => {
     const substrate = await makeSubstrate("child-grants-write-once-");
     const parentRunId = "run-parent";
