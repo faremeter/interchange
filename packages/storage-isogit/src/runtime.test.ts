@@ -6,7 +6,7 @@ import path from "node:path";
 import git, { type CallbackFsClient, type FsClient } from "isomorphic-git";
 import { createIsogitStorage } from "./index";
 import { createNodeIsogitRuntime } from "./node-runtime";
-import { normalizeRuntime, type IsogitRuntime } from "./runtime";
+import { normalizeRuntime, pathExists, type IsogitRuntime } from "./runtime";
 
 const tempDirs: string[] = [];
 
@@ -261,4 +261,25 @@ test("checkpoints and their rollback run through a callback filesystem client", 
     "tool-output/first",
     "tool-output/second",
   ]);
+});
+
+// A path that cannot be checked is not known to be missing.
+test("pathExists answers false only for a missing path, and throws any other failure", async () => {
+  const denied = Object.assign(new Error("permission denied"), {
+    code: "EACCES",
+  });
+  const fsClient = callbackFs();
+  fsClient.lstat = (
+    filepath: string,
+    callback: (cause: unknown, stats?: fs.Stats) => void,
+  ) => {
+    if (filepath === "denied") callback(denied);
+    else fs.lstat(filepath, callback);
+  };
+  const runtime = normalizeRuntime(runtimeWith(fsClient));
+  const dir = await tempDir();
+
+  expect(await pathExists(runtime, dir)).toBe(true);
+  expect(await pathExists(runtime, path.join(dir, "missing"))).toBe(false);
+  await expect(pathExists(runtime, "denied")).rejects.toBe(denied);
 });
