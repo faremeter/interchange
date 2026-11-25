@@ -190,7 +190,6 @@ const MAX_UNCOMPACTED_WAL = 2 * CHECKPOINT_INTERVAL;
  * and rolls back a turn it left parked on an approval.
  */
 export type DurableConversationLifetime = {
-  readonly kind: "invocation";
   readonly invocation: StepStateInvocation;
   readonly resumes?: string;
 };
@@ -1093,7 +1092,7 @@ function startOfTurn(state: ContinuedState | null): number | null {
  * since moved away from; neither is current. A thrown turn can also leave a
  * lead, such as a park recorded locally before an abort or a failed
  * `parkTurn`. When a crash beats the step's failure record, same-host
- * recovery adopts that park, and `persistColdRecoveredPark` commits it before
+ * recovery adopts that park, and `commitRecoveredPark` commits it before
  * the runtime records it, so a later host agrees.
  */
 export function isLocalStateCurrent(

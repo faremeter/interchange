@@ -3933,7 +3933,6 @@ async function setUpOneStepDeployment(opts: {
       runId: stateRunId,
       stepId: stepPlaceKey(req.place),
       lifetime: {
-        kind: "invocation",
         invocation: { runId, stepId, attempt },
       },
       mailboxAddress: "deployment-x@example.com",

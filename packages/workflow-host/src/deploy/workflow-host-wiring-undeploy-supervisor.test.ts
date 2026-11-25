@@ -386,7 +386,7 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
         "workspace",
         "notes.txt",
       );
-      const coldLeftoverFile = path.join(
+      const leftoverFile = path.join(
         stepWorkspaceDir({
           dataDir,
           workflowRunRepoId: { kind: "workflow-run", id: anchorRunId },
@@ -420,7 +420,7 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
       for (const file of [
         topRunWorkspaceFile,
         legacyWarmWorkspaceFile,
-        coldLeftoverFile,
+        leftoverFile,
         otherDeploymentFile,
         conversationFile,
         otherConversationFile,
@@ -517,7 +517,7 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
       if (operation === "stop then undeploy") {
         expect(await fs.readFile(topRunWorkspaceFile, "utf8")).toBe("x");
         expect(await fs.readFile(legacyWarmWorkspaceFile, "utf8")).toBe("x");
-        expect(await fs.readFile(coldLeftoverFile, "utf8")).toBe("x");
+        expect(await fs.readFile(leftoverFile, "utf8")).toBe("x");
         await undeploy({
           type: "agent.undeploy",
           requestId: "undeploy-after-stop",
