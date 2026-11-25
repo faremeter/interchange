@@ -20,6 +20,7 @@ export type {
   TreeContent,
   ValidatePushResult,
   WriteResult,
+  WriteTreeDeltaArgs,
   WriteTreePreservingPrefixArgs,
 } from "./types";
 export {

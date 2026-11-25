@@ -373,7 +373,8 @@ export async function stagePack(
         const writer = createLooseObjectWriter(
           runtime,
           dir,
-          runtime.path.join(stagingDir, "object-"),
+          stagingDir,
+          "object-",
         );
         for (const oid of loose) writer.keep(oid);
         if (movable && fresh.length >= UNPACK_LIMIT) {
@@ -408,10 +409,12 @@ export async function stagePack(
 }
 
 /**
- * Remove every staged pack under `dir`, and the temporary file of any
- * unfinished ref write. Each lives only as long as the receive or write
- * that made it, so the caller must know that none is live for `dir`, for
- * example on the first receive for `dir` after a process start.
+ * Remove every staged pack under `dir`, and the temporary files of any
+ * unfinished durable object or ref write. Each lives only as long as the
+ * receive or write that made it, so the caller must know that none is
+ * live for `dir`, for example on the first receive or write of `dir`
+ * after a process start, when the process is the repository's only
+ * writer.
  */
 export async function removeStagedPacks(
   runtime: StorageRuntime,

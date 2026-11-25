@@ -9,6 +9,7 @@ import { createSSHSignature } from "@intx/crypto";
 import {
   initRepo as storageInitRepo,
   createDeployPack,
+  createDurableObjectWrites,
   createObjectPresence,
   holdSyncRecord,
   HUB_REF_NAMESPACE,
@@ -55,6 +56,7 @@ import {
   NoBlobAtPathError,
   RepoRemovedDuringReceiveError,
   SAFE_REPO_ID,
+  WriteNotDurableError,
 } from "./types";
 
 const DEFAULT_SUBSCRIBE_BUFFER_LIMIT = 1024;
@@ -119,13 +121,13 @@ async function withRepoLock<T>(
 }
 
 /**
- * Repo dirs whose leftover staged packs this process has removed, and
- * whose damaged packs it has repaired or set aside. A staged pack lives
- * only as long as the receive that holds it, so one this process did not
- * make was left by a crash, and nothing can name it again; this process
- * syncs every index before it renames it, so only a crash before it
- * started can have damaged one. Process-wide like `locks`, because two
- * stores over one data dir share its repos.
+ * Repo dirs whose leftover staged packs and write temporaries this process
+ * has removed, and whose damaged packs it has repaired or set aside. Each
+ * leftover lives only as long as the receive or write that made it, so one
+ * this process did not make was left by a crash, and nothing can name it
+ * again; this process syncs every index before it renames it, so only a
+ * crash before it started can have damaged one. Process-wide like `locks`,
+ * because two stores over one data dir share its repos.
  */
 const cleanedStagingDirs = new Set<string>();
 
@@ -1497,6 +1499,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // an empty root tree when the whole repo empties).
   async function assembleTree(
     dir: string,
+    writeFs: FsClient,
     reads: ObjectReads,
     baseTreeOid: string | null,
     prefix: string,
@@ -1624,6 +1627,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           base !== undefined && base.type === "tree" ? base.oid : null;
         const childOid = await assembleTree(
           dir,
+          writeFs,
           reads,
           baseChildOid,
           `${full}/`,
@@ -1650,7 +1654,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       });
     }
     if (entries.length === 0) return null;
-    return await git.writeTree({ fs, dir, tree: entries });
+    return await git.writeTree({ fs: writeFs, dir, tree: entries });
   }
 
   // Prospective-side validatePush closures sourced from a root tree oid,
@@ -1725,8 +1729,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     pinnedParent?: { sha: string | null },
   ): Promise<WriteResult> {
     const dir = repoDir(repoId);
-    await storageInitRepo(dir, storageOptsFor(repoId, undefined));
-
     const handler = handlerFor(repoId);
 
     // Assemble the commit's tree directly and commit that tree oid,
@@ -1762,17 +1764,22 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // Write the put blobs, then splice them and `w.deletes` onto the
     // parent root tree. writeBlob and writeTree emit unreferenced
     // objects; nothing the ref can reach moves until the commit lands.
+    // They go through `durable`, which syncs each one, so the ref never
+    // names an object a crash could lose: a receive that builds on this
+    // commit checks only what it changes.
+    const durable = createDurableObjectWrites(dir);
     const puts = new Map<string, string>();
     for (const [relPath, contents] of Object.entries(w.files)) {
       const bytes =
         typeof contents === "string"
           ? new TextEncoder().encode(contents)
           : contents;
-      const oid = await git.writeBlob({ fs, dir, blob: bytes });
+      const oid = await git.writeBlob({ fs: durable.fs, dir, blob: bytes });
       puts.set(relPath, oid);
     }
     const assembled = await assembleTree(
       dir,
+      durable.fs,
       reads,
       baseRootTreeOid,
       "",
@@ -1780,7 +1787,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       w.deletes,
     );
     const newRootTreeOid =
-      assembled ?? (await git.writeTree({ fs, dir, tree: [] }));
+      assembled ?? (await git.writeTree({ fs: durable.fs, dir, tree: [] }));
 
     // validatePush sees the full prospective tree via closures over the
     // assembled tree oid; the prior-side closures read the parent commit
@@ -1847,7 +1854,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const oldSha = parentCommitSha;
 
     const commitSha = await git.commit({
-      fs,
+      fs: durable.fs,
       dir,
       cache: cacheFor(dir),
       tree: newRootTreeOid,
@@ -1855,6 +1862,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       author: AUTHOR,
       parent: [commitParentSha],
       ref,
+      noUpdateBranch: true,
       signingKey: "sshsig",
       onSign: async ({ payload }) => ({
         signature: await createSSHSignature(
@@ -1864,13 +1872,65 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         ),
       }),
     });
+    await durable.finish();
+    const notDurable = await moveRef(dir, ref, commitSha);
 
     const cachedExisting = existingCommitsCache.get(indexCacheKey(repoId));
     if (cachedExisting !== undefined) cachedExisting.add(commitSha);
     await handler.onRefUpdated({ repoId, ref, oldSha, newSha: commitSha });
     await emitRefUpdate(repoId, ref, oldSha, commitSha);
+    const result = {
+      commitSha,
+      newlyTerminalRuns: validation.newlyTerminalRuns ?? [],
+    };
+    if (notDurable !== null) throw new WriteNotDurableError(notDurable, result);
+    return result;
+  }
 
-    return { commitSha, newlyTerminalRuns: validation.newlyTerminalRuns ?? [] };
+  // The first receive, write or durable read of a repository in a process,
+  // under the repo lock and before it reads the repository, removes what
+  // crashed receives and writes left in its git dir, since a repository may
+  // take only one kind, and repairs the packs whose index a crash damaged.
+  // A read that takes no repo lock, or reads the directory `getRepoDir`
+  // names, can still fail at a damaged index before then.
+  async function removeLeftoversOnce(
+    repoId: RepoId,
+    dir: string,
+  ): Promise<void> {
+    if (cleanedStagingDirs.has(dir)) return;
+    await removeStagedPacks(dir);
+    const { recovered, setAside, lostIndexes } = await repairDamagedPacks(dir);
+    for (const index of lostIndexes) {
+      logger.error`Removed the damaged ${index} from ${repoId.kind}/${repoId.id}: its pack is gone, and with it every object the index named`;
+    }
+    for (const pack of recovered) {
+      logger.warn`Received ${pack} into ${repoId.kind}/${repoId.id} again from its own bytes: a crash damaged its index`;
+    }
+    for (const { path: setAsidePath, reason, earlier } of setAside) {
+      if (earlier) {
+        logger.warn`${setAsidePath} in ${repoId.kind}/${repoId.id} stays set aside from an earlier process: ${reason}`;
+      } else {
+        logger.error`Set aside ${setAsidePath} in ${repoId.kind}/${repoId.id}, whose index is damaged: ${reason}. Every object only that pack held counts as missing until a sender resends it`;
+      }
+    }
+    if (setAside.some(({ earlier }) => !earlier)) {
+      // A scan before the lock can have read a commit from a pack this run
+      // set aside.
+      existingCommitsEpochs.delete(indexCacheKey(repoId));
+      existingCommitsScans.delete(indexCacheKey(repoId));
+    }
+    cleanedStagingDirs.add(dir);
+  }
+
+  // Under the repo lock, before a write reads the ref it answers from: a
+  // write here that failed, or a process that stopped, can have left that
+  // ref unsynced.
+  async function openForWrite(repoId: RepoId): Promise<string> {
+    const dir = repoDir(repoId);
+    await storageInitRepo(dir, storageOptsFor(repoId, undefined));
+    await removeLeftoversOnce(repoId, dir);
+    await syncObjectsAndRefs(dir);
+    return dir;
   }
 
   async function writeTree(
@@ -1890,12 +1950,12 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // assembly, validatePush, commit, and the onRefUpdated hook. Holding
     // the lock through onRefUpdated keeps post-update consumers
     // serialized against the same ref's next writer.
-    return withRepoLock(repoId, () =>
+    return withRepoLock(repoId, async () =>
       writeTreeUnderLock(
         principal,
         repoId,
         ref,
-        memoizedDirReads(repoDir(repoId)),
+        memoizedDirReads(await openForWrite(repoId)),
         {
           files: content.files,
           deletes: new Set<string>(),
@@ -1952,8 +2012,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       // concurrent callers targeting the same prefix observe each
       // other's commits in serial order — no lost-update window
       // between the read and the writeTree.
-      await storageInitRepo(repoDir(repoId), storageOptsFor(repoId, undefined));
-      const reads = memoizedDirReads(repoDir(repoId));
+      const reads = memoizedDirReads(await openForWrite(repoId));
       const existing = await readPrefixBlobs(
         repoId,
         reads,
@@ -1999,8 +2058,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     gateAccess(principal, repoId, ref, "writeTree");
     validateDeltaScope(args.changedPathPrefixes);
     return withRepoLock(repoId, async () => {
-      const dir = repoDir(repoId);
-      await storageInitRepo(dir, storageOptsFor(repoId, undefined));
+      const dir = await openForWrite(repoId);
       // Pin the parent tip ONCE under the lock and hand the same oid to
       // computeDelta's dedup reads and to the assembly below, so the
       // pre-image the delta is computed against is exactly the pre-image
@@ -2211,35 +2269,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const releaseSyncRecord = holdSyncRecord(dir);
     return withReceiveCache(dir, async (cache) => {
       chargePrebuiltScan(dir, prebuilt);
-      // The first receive of a repository in a process, before it reads the
-      // repository, removes the staged packs that crashed receives left and
-      // repairs the packs whose index a crash damaged. A read that takes no
-      // repo lock can still fail at a damaged index before then.
-      if (!cleanedStagingDirs.has(dir)) {
-        await removeStagedPacks(dir);
-        const { recovered, setAside, lostIndexes } =
-          await repairDamagedPacks(dir);
-        for (const index of lostIndexes) {
-          logger.error`Removed the damaged ${index} from ${repoId.kind}/${repoId.id}: its pack is gone, and with it every object the index named`;
-        }
-        for (const damaged of recovered) {
-          logger.warn`Received ${damaged} into ${repoId.kind}/${repoId.id} again from its own bytes: a crash damaged its index`;
-        }
-        for (const { path: setAsidePath, reason, earlier } of setAside) {
-          if (earlier) {
-            logger.warn`${setAsidePath} in ${repoId.kind}/${repoId.id} stays set aside from an earlier process: ${reason}`;
-          } else {
-            logger.error`Set aside ${setAsidePath} in ${repoId.kind}/${repoId.id}, whose index is damaged: ${reason}. Every object only that pack held counts as missing until a sender resends it`;
-          }
-        }
-        if (setAside.some(({ earlier }) => !earlier)) {
-          // A scan before the lock can have read a commit from a pack this
-          // run set aside.
-          existingCommitsEpochs.delete(indexCacheKey(repoId));
-          existingCommitsScans.delete(indexCacheKey(repoId));
-        }
-        cleanedStagingDirs.add(dir);
-      }
+      await removeLeftoversOnce(repoId, dir);
       // A receive syncs a pack's rename before it renames the index, so an
       // index without its pack comes from damage outside the store, or
       // from a store that did not sync that rename first. An index whose
@@ -2741,6 +2771,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         throw new Error("Invalid pinned definition commit");
       return withRepoLock(repoId, async () => {
         const dir = repoDir(repoId);
+        await removeLeftoversOnce(repoId, dir);
         await git.readCommit({ fs, dir, oid: pinned.commitSha });
         if (pinned.retain) {
           // Nothing prunes a Hub repo today, but this ref is all that keeps
@@ -2748,13 +2779,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           // later prune or a manual `git gc` cannot lose them. Its name is its
           // value, so retaining it is idempotent.
           const retainedRef = `${DEFINITION_REF_NAMESPACE}/${pinned.commitSha}`;
-          await git.writeRef({
-            fs,
-            dir,
-            ref: retainedRef,
-            value: pinned.commitSha,
-            force: true,
-          });
+          await writeRefDurably(dir, retainedRef, pinned.commitSha);
         }
         const packed = await createDeployPack(dir, pinned.commitSha);
         return { ...packed, ref };
@@ -2906,6 +2931,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return withRepoLock(repoId, async () => {
       if (!(await repoHasGitDir(dir))) return null;
       await storageInitRepo(dir, storageOptsFor(repoId, undefined));
+      await removeLeftoversOnce(repoId, dir);
       await syncObjectsAndRefs(dir);
       return resolveRefSha(dir, ref);
     });
