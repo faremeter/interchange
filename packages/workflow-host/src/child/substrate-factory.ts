@@ -485,8 +485,8 @@ function createStepStorageSigner(signingKey: {
  * suspending; a retried-then-suspended step lives under `attempt-2`+, and
  * reopening `attempt-1` would rehydrate an empty store and hang on a
  * decision that correlates nothing. `createSidecarStepBuildEnv` asserts
- * this invariant loudly on the cold path (a resume opening a store that
- * lacks the resumed correlationId's pending-op throws).
+ * this invariant loudly (a resume opening a store that lacks the resumed
+ * correlationId's pending-op throws).
  */
 export function stepStorageRoot(args: {
   dataDir: string;
@@ -604,13 +604,13 @@ function findApprovalSnapshot(
 }
 
 /**
- * Where a cold step invocation's state lives and which invocation it is. The
+ * Where a step invocation's state lives and which invocation it is. The
  * state lives under the deployment's top-level run at the key of the step's
  * place, which many invocations share. The invocation (`runId`, the scoped
  * `stepId` and `attempt`) names the one invocation whose stamp makes that
  * state its own, and roots the invocation's local store.
  */
-type ColdStepStateArgs = {
+type StepStateArgs = {
   dataDir: string;
   substrate: RepoStore;
   workflowRunRepoId: RepoId;
@@ -623,18 +623,18 @@ type ColdStepStateArgs = {
   place: StepPlace;
 };
 
-function coldInvocation(args: ColdStepStateArgs): StepStateInvocation {
+function stepStateInvocation(args: StepStateArgs): StepStateInvocation {
   return { runId: args.runId, stepId: args.stepId, attempt: args.attempt };
 }
 
 /**
- * The committed state of a cold step invocation's key, or `null` when the
+ * The committed state of a step invocation's key, or `null` when the
  * key holds none or holds state another invocation wrote. A read for the
  * approval park `correlationId` also takes state with no stamp that is parked
  * on that gate as the invocation's own (`isOwnStepState`).
  */
-async function readColdOwnState(
-  args: ColdStepStateArgs & { correlationId?: string },
+async function readOwnState(
+  args: StepStateArgs & { correlationId?: string },
 ): Promise<ReconstructedStepState | null> {
   // Each write of a step's state refuses a key too long to name its state
   // directory (`stepPlaceKey`), so no state can exist at such a key.
@@ -650,7 +650,7 @@ async function readColdOwnState(
   });
   if (
     committed === null ||
-    !isOwnStepState(committed, coldInvocation(args), args.correlationId)
+    !isOwnStepState(committed, stepStateInvocation(args), args.correlationId)
   ) {
     return null;
   }
@@ -658,8 +658,8 @@ async function readColdOwnState(
 }
 
 /**
- * Read a cold parked step's durable pending operations. Every cold
- * invocation commits the step's state to the workflow-run substrate
+ * Read a parked step's durable pending operations. Every invocation
+ * commits the step's state to the workflow-run substrate
  * before it returns, including one that suspends on an approval, but the
  * reactor records a suspension in the attempt's local store first. A crash
  * between the two leaves the park only in the local store, so the attempt's
@@ -667,14 +667,14 @@ async function readColdOwnState(
  * the host that ran the attempt is whenever it holds anything. Otherwise --
  * on a replacement host -- the committed state stamped with the invocation
  * answers. A read for the approval park `correlationId` takes committed state
- * with no stamp that is parked on that gate too (see `readColdOwnState`).
+ * with no stamp that is parked on that gate too (see `readOwnState`).
  * Returns an empty list when neither holds state for that invocation.
  */
-export async function readColdParkedPendingOperations(
-  args: ColdStepStateArgs & { correlationId?: string },
+export async function readParkedPendingOperations(
+  args: StepStateArgs & { correlationId?: string },
 ): Promise<PersistedPendingOperation[]> {
-  const own = await readColdOwnState(args);
-  const local = await readLocalColdState(args);
+  const own = await readOwnState(args);
+  const local = await readLocalState(args);
   if (
     local !== null &&
     isLocalStateCurrent(local, own === null ? null : own.turns)
@@ -685,16 +685,16 @@ export async function readColdParkedPendingOperations(
 }
 
 /**
- * Commit the state behind a cold step's recovered park before the runtime
- * records the park. `readColdParkedPendingOperations` answers from the
+ * Commit the state behind a step's recovered park before the runtime
+ * records the park. `readParkedPendingOperations` answers from the
  * attempt's local store when a crash beat the settle mirror, and a park
  * recorded over state only this host holds names a pending operation a
  * replacement host cannot find. When the committed state already holds the
  * operation this writes nothing; otherwise it commits the local store the way
  * the settle mirror would have.
  */
-export async function persistColdRecoveredPark(
-  args: ColdStepStateArgs & {
+export async function commitRecoveredPark(
+  args: StepStateArgs & {
     signer: (payload: string) => Promise<string>;
     correlationId: string;
     mailboxAddress: string;
@@ -702,9 +702,9 @@ export async function persistColdRecoveredPark(
 ): Promise<void> {
   const key = stepPlaceKey(args.place);
   const label = `recovered park ${args.correlationId} of step ${args.stepId} (run ${args.runId}, attempt ${String(args.attempt)})`;
-  const own = await readColdOwnState(args);
+  const own = await readOwnState(args);
   if (holdsPendingOperation(own, args.correlationId)) return;
-  const local = await readLocalColdState(args);
+  const local = await readLocalState(args);
   // The park came from the local store only if it is current; persisting a
   // store that is not would overwrite it with the committed copy instead.
   if (
@@ -727,14 +727,12 @@ export async function persistColdRecoveredPark(
     principal: args.principal,
     runId: args.topLevelRunId,
     stepId: key,
-    lifetime: { kind: "invocation", invocation: coldInvocation(args) },
+    lifetime: { invocation: stepStateInvocation(args) },
     mailboxAddress: args.mailboxAddress,
   });
   await store.restoreFromSubstrate();
   await store.mirrorToSubstrate();
-  if (
-    !holdsPendingOperation(await readColdOwnState(args), args.correlationId)
-  ) {
+  if (!holdsPendingOperation(await readOwnState(args), args.correlationId)) {
     throw new Error(
       `${label}: committing the local store left the pending operation out of the committed step state`,
     );
@@ -752,14 +750,14 @@ function holdsPendingOperation(
 }
 
 /**
- * The conversation and pending operations in a cold step attempt's local
+ * The conversation and pending operations in a step attempt's local
  * store, or `null` when the store directory is absent. Checked first rather
  * than manufacturing an empty repo on the read path: `createIsogitStore`
  * calls `initAgentRepo`, which would `mkdir` and init a fresh repo for a
  * non-existent dir. On an existing store `initAgentRepo` finds a repo and
  * commits nothing, so no signer is needed (`load()` never signs).
  */
-async function readLocalColdState(args: {
+async function readLocalState(args: {
   dataDir: string;
   workflowRunRepoId: RepoId;
   runId: string;
@@ -784,11 +782,11 @@ async function directoryExists(dir: string): Promise<boolean> {
   }
 }
 
-export async function readColdParkedApprovalSnapshot(
-  args: ColdStepStateArgs & { correlationId: string },
+export async function readParkedApprovalSnapshot(
+  args: StepStateArgs & { correlationId: string },
 ): Promise<ApprovalSnapshot | undefined> {
   return findApprovalSnapshot(
-    await readColdParkedPendingOperations(args),
+    await readParkedPendingOperations(args),
     args.correlationId,
   );
 }
@@ -820,11 +818,10 @@ export interface ParkedApprovalHooks {
 /**
  * The durable park reads, and the recovered-park write, for every run of a
  * deployment. Every step's state lives under the deployment's top-level run,
- * `topLevelRunId`, at the key of the step's place. Each run's steps are
- * stored by the invoker that ran them. The cold invoker runs every run of
- * the sidecar's deployments: the top-level run, each loop iteration body,
- * each `childWorkflow` child and each onTrigger body. It stamps each step's
- * state with the invocation that wrote it.
+ * `topLevelRunId`, at the key of the step's place. One step invoker runs
+ * every run of the sidecar's deployments: the top-level run, each loop
+ * iteration body, each `childWorkflow` child and each onTrigger body. It
+ * stamps each step's state with the invocation that wrote it.
  */
 export function createParkedApprovalHooks(args: {
   dataDir: string;
@@ -839,13 +836,13 @@ export function createParkedApprovalHooks(args: {
   const { signer, mailboxAddress, ...store } = args;
   return {
     loadParkedApproval: (park) =>
-      readColdParkedApprovalSnapshot({ ...store, ...park }),
+      readParkedApprovalSnapshot({ ...store, ...park }),
     readParkedApprovalOps: async (step) =>
       toParkedApprovalOps(
-        await readColdParkedPendingOperations({ ...store, ...step }),
+        await readParkedPendingOperations({ ...store, ...step }),
       ),
     persistRecoveredPark: (park) =>
-      persistColdRecoveredPark({ ...store, signer, mailboxAddress, ...park }),
+      commitRecoveredPark({ ...store, signer, mailboxAddress, ...park }),
   };
 }
 
@@ -853,15 +850,15 @@ export interface SidecarStepBuildEnvDeps {
   dataDir: string;
   workflowRunRepoId: RepoId;
   /**
-   * Proxy workflow-run substrate, ref, and principal a cold step's durable
-   * state is committed through.
+   * Proxy workflow-run substrate, ref, and principal a step's durable state
+   * is committed through.
    */
   substrate: RepoStore;
   workflowRunRef: string;
   principal: Principal;
   signer: (payload: string) => Promise<string>;
   /**
-   * The deployment's one top-level run. Every cold step's durable state
+   * The deployment's one top-level run. Every step's durable state
    * lives under it, at the key of the step's place, whichever run the step
    * runs in.
    */
@@ -1056,7 +1053,6 @@ export function createSidecarStepBuildEnv(
       runId: deps.topLevelRunId,
       stepId: stepPlaceKey(req.place),
       lifetime: {
-        kind: "invocation",
         invocation: { runId, stepId, attempt },
         ...(req.resume !== undefined
           ? { resumes: req.resume.correlationId }
@@ -1096,7 +1092,7 @@ export function createSidecarStepBuildEnv(
       );
       if (!hasPendingGate) {
         throw new Error(
-          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}) reopened a ContextStore with no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. The cold-path store is keyed by attempt (${storeDir}); a resume that finds no suspendedCall-bearing pending operation here means it reopened the wrong attempt's store (the reactor would come up gateless and the decision would correlate against nothing), matched only an async pending marker (the reactor would clear the gate without re-running the approved call), or found the committed state of the step's place stamped by another invocation, so the store rolled that state back and dropped its pending operations. This is a keying violation, not a recoverable state.`,
+          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}) reopened a ContextStore with no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. The local store is per invocation, keyed by run, step and attempt (${storeDir}), and the durable conversation is keyed by the step's place; a resume that finds no suspendedCall-bearing pending operation here means it reopened the wrong attempt's store (the reactor would come up gateless and the decision would correlate against nothing), matched only an async pending marker (the reactor would clear the gate without re-running the approved call), or found the committed state of the step's place stamped by another invocation, so the store rolled that state back and dropped its pending operations. This is a keying violation, not a recoverable state.`,
         );
       }
     }

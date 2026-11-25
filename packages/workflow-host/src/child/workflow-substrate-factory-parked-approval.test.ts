@@ -5,7 +5,7 @@
 // substrate, under the top-level run at the key of the step's place, stamped
 // with the invocation that parked; the read reconstructs it and ignores
 // another invocation's state. A read for a park's gate also takes state with
-// no stamp parked on that gate. A step that parked before cold step state was
+// no stamp parked on that gate. A step that parked before step state was
 // committed is read from its local per-attempt store instead.
 
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
@@ -68,9 +68,9 @@ import { collectParkedApprovalCorrelations } from "./parked-correlations";
 import {
   createDeploymentHostScheduler,
   createParkedApprovalHooks,
-  persistColdRecoveredPark,
-  readColdParkedApprovalSnapshot,
-  readColdParkedPendingOperations,
+  commitRecoveredPark,
+  readParkedApprovalSnapshot,
+  readParkedPendingOperations,
   stepStorageRoot,
   toParkedApprovalOps,
 } from "./substrate-factory";
@@ -158,11 +158,11 @@ const testSigner = (payload: string): Promise<string> =>
   Promise.resolve(`sig:${payload.length}`);
 
 /**
- * Park attempt `attempt` of step "s" in `runId`, at `stepPath`, the way the
- * cold path does: its durable store commits the pending operations to the
+ * Park attempt `attempt` of step "s" in `runId`, at `stepPath`, the way a
+ * step invocation does: its durable store commits the pending operations to the
  * state of the step's place under the top-level run.
  */
-async function parkColdStep(
+async function parkStep(
   substrate: RepoStore,
   runId: string,
   attempt: number,
@@ -179,7 +179,6 @@ async function parkColdStep(
     runId: RUN_ID,
     stepId: stepPlaceKey({ stepPath }),
     lifetime: {
-      kind: "invocation",
       invocation: { runId, stepId: "s", attempt },
     },
     mailboxAddress: "agent@example.com",
@@ -192,7 +191,7 @@ async function parkColdStep(
   await store.mirrorToSubstrate();
 }
 
-describe("readColdParkedApprovalSnapshot", () => {
+describe("readParkedApprovalSnapshot", () => {
   async function coordinate(correlationId: string) {
     const dataDir = await makeTempDir();
     return {
@@ -211,33 +210,33 @@ describe("readColdParkedApprovalSnapshot", () => {
 
   test("reconstructs the snapshot from the step's committed state", async () => {
     const at = await coordinate("corr-1");
-    await parkColdStep(at.substrate, "run-1", 1, [
+    await parkStep(at.substrate, "run-1", 1, [
       pendingApproval("corr-1", snapshot),
     ]);
 
-    expect(await readColdParkedApprovalSnapshot(at)).toEqual(snapshot);
+    expect(await readParkedApprovalSnapshot(at)).toEqual(snapshot);
   });
 
   test("returns undefined when the step has no committed state", async () => {
     const at = await coordinate("corr-x");
 
-    expect(await readColdParkedApprovalSnapshot(at)).toBeUndefined();
+    expect(await readParkedApprovalSnapshot(at)).toBeUndefined();
   });
 
   test("returns undefined for a correlation with no matching pending op", async () => {
     const at = await coordinate("corr-other");
-    await parkColdStep(at.substrate, "run-1", 1, [
+    await parkStep(at.substrate, "run-1", 1, [
       pendingApproval("corr-a", snapshot),
     ]);
 
-    expect(await readColdParkedApprovalSnapshot(at)).toBeUndefined();
+    expect(await readParkedApprovalSnapshot(at)).toBeUndefined();
   });
 
   test("returns undefined for a matching op that carries no snapshot", async () => {
     const at = await coordinate("corr-1");
-    await parkColdStep(at.substrate, "run-1", 1, [pendingApproval("corr-1")]);
+    await parkStep(at.substrate, "run-1", 1, [pendingApproval("corr-1")]);
 
-    expect(await readColdParkedApprovalSnapshot(at)).toBeUndefined();
+    expect(await readParkedApprovalSnapshot(at)).toBeUndefined();
   });
 
   describe("over a gate park with no stamp", () => {
@@ -276,7 +275,7 @@ describe("readColdParkedApprovalSnapshot", () => {
         (await readStepState({ ...at, runId: RUN_ID }))?.invocation,
       ).toBeUndefined();
 
-      expect(await readColdParkedApprovalSnapshot(at)).toEqual(snapshot);
+      expect(await readParkedApprovalSnapshot(at)).toEqual(snapshot);
     });
 
     test("a read for another gate does not take the park", async () => {
@@ -285,8 +284,8 @@ describe("readColdParkedApprovalSnapshot", () => {
 
       // The snapshot read filters by gate, so the pending operations show
       // whether the read took the park.
-      expect(await readColdParkedPendingOperations(at)).toEqual([]);
-      expect(await readColdParkedApprovalSnapshot(at)).toBeUndefined();
+      expect(await readParkedPendingOperations(at)).toEqual([]);
+      expect(await readParkedApprovalSnapshot(at)).toBeUndefined();
     });
 
     test("a re-registration on a replacement host collects the park", async () => {
@@ -354,7 +353,7 @@ describe("readColdParkedApprovalSnapshot", () => {
       const { correlationId: _, ...at } = await coordinate("corr-1");
       await parkWithNoStamp(at.substrate);
 
-      expect(await readColdParkedPendingOperations(at)).toEqual([]);
+      expect(await readParkedPendingOperations(at)).toEqual([]);
     });
   });
 });
@@ -363,7 +362,7 @@ describe("readColdParkedApprovalSnapshot", () => {
 // binding (the crash-mid-park recovery hook), where the snapshot readers back the
 // re-registration enumeration. Both project the same durable store; these pin the
 // enumeration variant returns every parked op, not just one matched by correlationId.
-describe("readColdParkedPendingOperations", () => {
+describe("readParkedPendingOperations", () => {
   async function coordinate(
     runId: string,
     attempt: number,
@@ -393,7 +392,7 @@ describe("readColdParkedPendingOperations", () => {
   }
 
   /**
-   * Park a step the way a sidecar that predates committed cold step state
+   * Park a step the way a sidecar that predates committed step state
    * did: the pending operations live only in its local per-attempt store.
    */
   async function parkLocally(
@@ -406,28 +405,28 @@ describe("readColdParkedPendingOperations", () => {
 
   test("returns every pending operation from the step's committed state", async () => {
     const at = await coordinate("run-1", 1);
-    await parkColdStep(at.substrate, "run-1", 1, [
+    await parkStep(at.substrate, "run-1", 1, [
       pendingApproval("corr-1", snapshot),
     ]);
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-1", snapshot),
     ]);
   });
 
   test("ignores another attempt's committed state", async () => {
     const at = await coordinate("run-1", 2);
-    await parkColdStep(at.substrate, "run-1", 1, [
+    await parkStep(at.substrate, "run-1", 1, [
       pendingApproval("corr-1", snapshot),
     ]);
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([]);
+    expect(await readParkedPendingOperations(at)).toEqual([]);
   });
 
   test("reads a body step's park from the key of its place", async () => {
     const stepPath = ["section", "s"];
     const at = await coordinate("run-body-1", 1, { stepPath });
-    await parkColdStep(
+    await parkStep(
       at.substrate,
       "run-body-1",
       1,
@@ -435,11 +434,11 @@ describe("readColdParkedPendingOperations", () => {
       stepPath,
     );
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-1", snapshot),
     ]);
     expect(
-      await readColdParkedPendingOperations(
+      await readParkedPendingOperations(
         await coordinate("run-body-1", 1, { stepPath: ["other", "s"] }),
       ),
     ).toEqual([]);
@@ -448,7 +447,7 @@ describe("readColdParkedPendingOperations", () => {
   test("ignores a park another invocation of the same place committed", async () => {
     const stepPath = ["section", "s"];
     const at = await coordinate("run-body-2", 1, { stepPath });
-    await parkColdStep(
+    await parkStep(
       at.substrate,
       "run-body-1",
       1,
@@ -456,9 +455,9 @@ describe("readColdParkedPendingOperations", () => {
       stepPath,
     );
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([]);
+    expect(await readParkedPendingOperations(at)).toEqual([]);
     expect(
-      await readColdParkedApprovalSnapshot({ ...at, correlationId: "corr-1" }),
+      await readParkedApprovalSnapshot({ ...at, correlationId: "corr-1" }),
     ).toBeUndefined();
   });
 
@@ -466,7 +465,7 @@ describe("readColdParkedPendingOperations", () => {
     const at = await coordinate("run-1", 1);
     await parkLocally(at, [pendingApproval("corr-1", snapshot)]);
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-1", snapshot),
     ]);
   });
@@ -476,12 +475,12 @@ describe("readColdParkedPendingOperations", () => {
   }
 
   /**
-   * One cold invocation over a local store (the attempt's own unless
+   * One step invocation over a local store (the attempt's own unless
    * `localStoreDir` names another host's): restore, record the turn's
    * conversation and pending operations locally, and mirror them to the
    * substrate unless the invocation crashed first.
    */
-  async function runColdTurn(
+  async function runTurn(
     at: Awaited<ReturnType<typeof coordinate>>,
     turns: ConversationTurn[],
     pendingOperations: PendingOperation[],
@@ -498,7 +497,6 @@ describe("readColdParkedPendingOperations", () => {
       runId: at.topLevelRunId,
       stepId: stepPlaceKey(at.place),
       lifetime: {
-        kind: "invocation",
         invocation: { runId: at.runId, stepId: at.stepId, attempt: at.attempt },
       },
       mailboxAddress: "agent@example.com",
@@ -515,38 +513,38 @@ describe("readColdParkedPendingOperations", () => {
 
   test("reads a park the local store holds ahead of the committed state", async () => {
     const at = await coordinate("run-1", 1);
-    await runColdTurn(
+    await runTurn(
       at,
       [turn("ask")],
       [pendingApproval("corr-1", snapshot)],
       "mirrored",
     );
     // The approved turn parks on a second gate and crashes before its mirror.
-    await runColdTurn(
+    await runTurn(
       at,
       [turn("ask"), turn("approved")],
       [pendingApproval("corr-2", snapshot)],
       "crashed",
     );
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-2", snapshot),
     ]);
   });
 
   test("reads a retried attempt's park from its local store over an earlier attempt's committed state", async () => {
     const at = await coordinate("run-1", 2);
-    await parkColdStep(at.substrate, "run-1", 1, [
+    await parkStep(at.substrate, "run-1", 1, [
       pendingApproval("corr-1", snapshot),
     ]);
-    await runColdTurn(
+    await runTurn(
       at,
       [turn("retry")],
       [pendingApproval("corr-2", snapshot)],
       "crashed",
     );
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-2", snapshot),
     ]);
   });
@@ -555,7 +553,7 @@ describe("readColdParkedPendingOperations", () => {
     const at = await coordinate("run-1", 1);
     // The attempt ran on and committed from another host, leaving this host's
     // local store behind.
-    await runColdTurn(
+    await runTurn(
       at,
       [turn("elsewhere")],
       [pendingApproval("corr-1", snapshot)],
@@ -569,7 +567,7 @@ describe("readColdParkedPendingOperations", () => {
       tokenUsage: EMPTY_USAGE,
     });
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-1", snapshot),
     ]);
   });
@@ -577,7 +575,7 @@ describe("readColdParkedPendingOperations", () => {
   test("reads the committed state over a restore lost between its two writes", async () => {
     const at = await coordinate("run-1", 1);
     // The attempt parked on another host; this host replaces it.
-    await runColdTurn(
+    await runTurn(
       at,
       [turn("ask")],
       [pendingApproval("corr-1", snapshot)],
@@ -594,7 +592,6 @@ describe("readColdParkedPendingOperations", () => {
       runId: at.topLevelRunId,
       stepId: stepPlaceKey(at.place),
       lifetime: {
-        kind: "invocation",
         invocation: { runId: at.runId, stepId: at.stepId, attempt: at.attempt },
       },
       mailboxAddress: "agent@example.com",
@@ -624,7 +621,7 @@ describe("readColdParkedPendingOperations", () => {
       metadataSpy.mockRestore();
     }
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([
+    expect(await readParkedPendingOperations(at)).toEqual([
       pendingApproval("corr-1", snapshot),
     ]);
   });
@@ -632,12 +629,12 @@ describe("readColdParkedPendingOperations", () => {
   test("returns an empty list without creating a repo when neither holds state", async () => {
     const at = await coordinate("missing", 1);
 
-    expect(await readColdParkedPendingOperations(at)).toEqual([]);
+    expect(await readParkedPendingOperations(at)).toEqual([]);
     await expect(fs.stat(stepStorageRoot(at))).rejects.toThrow();
   });
 
-  describe("persistColdRecoveredPark", () => {
-    /** Count the substrate writes `persistColdRecoveredPark` makes. */
+  describe("commitRecoveredPark", () => {
+    /** Count the substrate writes `commitRecoveredPark` makes. */
     function countWrites(substrate: RepoStore): {
       substrate: RepoStore;
       writes: () => number;
@@ -666,7 +663,7 @@ describe("readColdParkedPendingOperations", () => {
       correlationId: string,
       substrate: RepoStore = at.substrate,
     ): Promise<void> {
-      return persistColdRecoveredPark({
+      return commitRecoveredPark({
         ...at,
         substrate,
         signer: testSigner,
@@ -684,13 +681,13 @@ describe("readColdParkedPendingOperations", () => {
 
     test("commits a park only the local store holds, so a replacement host finds it", async () => {
       const at = await coordinate("run-1", 1);
-      await runColdTurn(
+      await runTurn(
         at,
         [turn("ask")],
         [pendingApproval("corr-1", snapshot)],
         "mirrored",
       );
-      await runColdTurn(
+      await runTurn(
         at,
         [turn("ask"), turn("approved")],
         [pendingApproval("corr-2", snapshot)],
@@ -698,7 +695,7 @@ describe("readColdParkedPendingOperations", () => {
       );
       const hostB = await onReplacementHost(at);
       expect(
-        await readColdParkedApprovalSnapshot({
+        await readParkedApprovalSnapshot({
           ...hostB,
           correlationId: "corr-2",
         }),
@@ -707,7 +704,7 @@ describe("readColdParkedPendingOperations", () => {
       await persist(at, "corr-2");
 
       expect(
-        await readColdParkedApprovalSnapshot({
+        await readParkedApprovalSnapshot({
           ...hostB,
           correlationId: "corr-2",
         }),
@@ -723,7 +720,7 @@ describe("readColdParkedPendingOperations", () => {
 
     test("writes nothing when the committed state already holds the park", async () => {
       const at = await coordinate("run-1", 1);
-      await runColdTurn(
+      await runTurn(
         at,
         [turn("ask")],
         [pendingApproval("corr-1", snapshot)],
@@ -739,10 +736,10 @@ describe("readColdParkedPendingOperations", () => {
 
     test("replaces an earlier attempt's committed state with the retried attempt's park", async () => {
       const at = await coordinate("run-1", 2);
-      await parkColdStep(at.substrate, "run-1", 1, [
+      await parkStep(at.substrate, "run-1", 1, [
         pendingApproval("corr-1", snapshot),
       ]);
-      await runColdTurn(
+      await runTurn(
         at,
         [turn("retry")],
         [pendingApproval("corr-2", snapshot)],
@@ -770,12 +767,7 @@ describe("readColdParkedPendingOperations", () => {
           arguments: {},
         },
       });
-      await runColdTurn(
-        first,
-        [turn("first event")],
-        [gate("corr-1")],
-        "mirrored",
-      );
+      await runTurn(first, [turn("first event")], [gate("corr-1")], "mirrored");
       // The next event's body continues the conversation rolled back to the
       // start of the first body's parked turn, parks, and crashes before its
       // mirror.
@@ -783,14 +775,14 @@ describe("readColdParkedPendingOperations", () => {
         ...first,
         runId: "run-body-2",
       };
-      await runColdTurn(
+      await runTurn(
         second,
         [turn("second event")],
         [gate("corr-2")],
         "crashed",
       );
 
-      expect(await readColdParkedPendingOperations(second)).toEqual([
+      expect(await readParkedPendingOperations(second)).toEqual([
         gate("corr-2"),
       ]);
       await persist(second, "corr-2");
@@ -801,7 +793,7 @@ describe("readColdParkedPendingOperations", () => {
       expect(committed?.parkedTurnStart).toBe(0);
       expect(committed?.invocation?.runId).toBe("run-body-2");
       expect(
-        await readColdParkedApprovalSnapshot({
+        await readParkedApprovalSnapshot({
           ...(await onReplacementHost(second)),
           correlationId: "corr-2",
         }),
@@ -811,7 +803,7 @@ describe("readColdParkedPendingOperations", () => {
     test("commits a body step's park under the key of its place", async () => {
       const stepPath = ["section", "s"];
       const at = await coordinate("run-body-1", 1, { stepPath });
-      await runColdTurn(
+      await runTurn(
         at,
         [turn("ask")],
         [pendingApproval("corr-1", snapshot)],
@@ -847,7 +839,7 @@ describe("readColdParkedPendingOperations", () => {
 
     test("fails without touching a local store that no longer extends the committed state", async () => {
       const at = await coordinate("run-1", 1);
-      await runColdTurn(
+      await runTurn(
         at,
         [turn("elsewhere")],
         [pendingApproval("corr-1", snapshot)],
@@ -920,23 +912,23 @@ describe("createParkedApprovalHooks", () => {
       ["child", "loop", "s"],
     ],
   ])(
-    "%s reads its parks from its cold step state",
+    "%s reads its parks from its committed step state",
     async (_name, runId, stepPath) => {
       const { substrate, hooks } = await deployment();
-      await parkColdStep(
+      await parkStep(
         substrate,
         runId,
         1,
-        [pendingApproval("corr-cold", snapshot)],
+        [pendingApproval("corr-parked", snapshot)],
         stepPath,
       );
       const at = { runId, stepId: "s", attempt: 1, place: { stepPath } };
 
       expect(
-        await hooks.loadParkedApproval({ ...at, correlationId: "corr-cold" }),
+        await hooks.loadParkedApproval({ ...at, correlationId: "corr-parked" }),
       ).toEqual(snapshot);
       expect(await hooks.readParkedApprovalOps(at)).toEqual([
-        { correlationId: "corr-cold" },
+        { correlationId: "corr-parked" },
       ]);
     },
   );
@@ -944,7 +936,7 @@ describe("createParkedApprovalHooks", () => {
   test("a body does not adopt the park an earlier body of its place committed", async () => {
     const { substrate, hooks } = await deployment();
     const stepPath = ["section", "s"];
-    await parkColdStep(
+    await parkStep(
       substrate,
       sectionBodyRunId(RUN_ID, "section", 0),
       1,
@@ -1104,7 +1096,7 @@ describe("createParkedApprovalHooks", () => {
     const bodyLog = await beforePark(childRunId);
     stop.abort();
     await first.complete;
-    await parkColdStep(
+    await parkStep(
       substrate,
       childRunId,
       1,
@@ -1265,7 +1257,7 @@ describe("createParkedApprovalHooks at a place too long to hold state", () => {
     const runtimeRepoStore = createInMemoryRepoStore();
     await runtimeRepoStore.appendBatch(RUN_ID, topLog);
     await runtimeRepoStore.appendBatch("run-body", bodyLog);
-    await parkColdStep(
+    await parkStep(
       substrate,
       "run-body",
       1,
