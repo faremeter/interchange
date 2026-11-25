@@ -30,6 +30,8 @@ import { isMail } from "@intx/types/runtime";
 import type { NewlyTerminalRun, RepoId, RepoStore } from "@intx/hub-sessions";
 import { claimCheckIdentity, StaleInboxEnqueueError } from "@intx/hub-sessions";
 import type { EnqueueInboxOutcome } from "@intx/hub-sessions";
+import { WriteNotDurableError } from "@intx/hub-sessions/substrate";
+import { RefNotDurableError } from "@intx/storage-isogit";
 import {
   createMemoryFrameStream,
   createMemoryNdjsonStream,
@@ -3225,6 +3227,115 @@ describe("createWorkflowSupervisor", () => {
       ),
     ).resolves.toBeUndefined();
 
+    await wired.supervisor.shutdown();
+  });
+
+  test("a redelivery that finds its message still in the inbox wakes dispatch", async () => {
+    const baseDir = await makeTempDir("supervisor-redelivery-wake-");
+    await seedStepGrants(baseDir, "step-1", [
+      { resource: "thing", action: "read" },
+    ]);
+    const memory = createMemoryInboxPrimitives();
+    // The first enqueue lands its entry and then fails before it wakes
+    // dispatch, as a crash right after the write would.
+    let failAfterLanding = true;
+    const inboxPrimitives: MemoryInboxPrimitives = {
+      ...memory,
+      async enqueueInbox(store, principal, repoId, args) {
+        const outcome = await memory.enqueueInbox(
+          store,
+          principal,
+          repoId,
+          args,
+        );
+        if (failAfterLanding) {
+          failAfterLanding = false;
+          throw new Error("ref landed but was not synced");
+        }
+        return outcome;
+      },
+    };
+    const mailBus = createSettleableMailBus();
+    const wired = await spawnWithRunStart({
+      baseDir,
+      inboxPrimitives,
+      mailBus,
+    });
+    const address = "run_deployment-x@example.com";
+    const delivery = () =>
+      inboundDelivery(new TextEncoder().encode("m-landed"));
+
+    await expect(mailBus.settle(address, delivery())).rejects.toThrow(
+      /not synced/,
+    );
+    await expect(mailBus.settle(address, delivery())).resolves.toBeUndefined();
+
+    await memory.awaitState(() => memory.snapshot(address).inbox.size === 0);
+    await wired.supervisor.shutdown();
+  });
+
+  // Its redelivery acks on finding the entry, so a step in `mail_wait`
+  // sees the mail only if the failed call committed it to the mailbox.
+  test("an enqueue whose ref lands but cannot be synced commits its mail to the mailbox once", async () => {
+    const baseDir = await makeTempDir("supervisor-enqueue-not-durable-");
+    await seedStepGrants(baseDir, "step-1", [
+      { resource: "thing", action: "read" },
+    ]);
+    const memory = createMemoryInboxPrimitives();
+    let failAfterLanding = true;
+    const inboxPrimitives: MemoryInboxPrimitives = {
+      ...memory,
+      async enqueueInbox(store, principal, repoId, args) {
+        const outcome = await memory.enqueueInbox(
+          store,
+          principal,
+          repoId,
+          args,
+        );
+        if (failAfterLanding) {
+          failAfterLanding = false;
+          throw new WriteNotDurableError(
+            new RefNotDurableError(
+              "refs/heads/events",
+              "a".repeat(40),
+              new Error("fsync failed"),
+            ),
+            { commitSha: "a".repeat(40), newlyTerminalRuns: [] },
+          );
+        }
+        return outcome;
+      },
+    };
+    const mailBus = createSettleableMailBus();
+    const wired = await spawnWithRunStart({
+      baseDir,
+      inboxPrimitives,
+      mailBus,
+      statefulWrites: true,
+    });
+    const raw = buildInboundMail({
+      from: "sender@example.com",
+      to: MAILBOX_ADDRESS,
+      subject: "hello",
+      messageId: "<not-durable@example.com>",
+      body: "first turn",
+    });
+
+    await expect(
+      mailBus.settle(MAILBOX_ADDRESS, inboundDelivery(raw)),
+    ).rejects.toThrow(/not durable/);
+    await waitForUpstreamPayloads(wired.supervisorToChild, "mailbox.notify", 1);
+    await expect(
+      mailBus.settle(MAILBOX_ADDRESS, inboundDelivery(raw)),
+    ).resolves.toBeUndefined();
+
+    await memory.awaitState(
+      () => memory.snapshot(MAILBOX_ADDRESS).inbox.size === 0,
+    );
+    const notifies = parseMailboxNotifies(wired.supervisorToChild.flushed());
+    expect(notifies.map((notify) => notify.headers.messageId)).toEqual([
+      "<not-durable@example.com>",
+    ]);
     await wired.supervisor.shutdown();
   });
 

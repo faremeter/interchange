@@ -1,4 +1,5 @@
 import { type } from "arktype";
+import { RefNotDurableError } from "@intx/storage-isogit";
 import { RepoAction as RepoActionSchema } from "@intx/types/repo";
 import type { RepoKind, RepoId, RepoAction } from "@intx/types/repo";
 
@@ -438,7 +439,7 @@ export type CommittedReads = {
 /**
  * A call that moves a ref but cannot sync it, a prepared receive's
  * `commit()` included, runs the ref's hooks and then throws
- * `RefNotDurableError`.
+ * `RefNotDurableError`; a write throws `WriteNotDurableError`.
  */
 export interface RepoStore {
   /**
@@ -724,6 +725,21 @@ export type PreparedReceivePack =
       commit(): Promise<PackCommitResult>;
       discard(): Promise<void>;
     };
+
+/**
+ * A write whose ref names its commit but could not be synced. It carries
+ * what the write would have returned, so the caller can finish the work the
+ * commit implies before it fails.
+ */
+export class WriteNotDurableError extends RefNotDurableError {
+  readonly result: WriteResult;
+
+  constructor(notDurable: RefNotDurableError, result: WriteResult) {
+    super(notDurable.ref, notDurable.oid, notDurable.cause);
+    this.name = "WriteNotDurableError";
+    this.result = result;
+  }
+}
 
 /** A `validatePush` read found no blob at its path in the prospective tree. */
 export class NoBlobAtPathError extends Error {

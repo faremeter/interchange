@@ -55,9 +55,12 @@ longer [restore time](../../docs/HARNESS_DESIGN.md#self-restoration).
 
 `SIDECAR_DATA_DIR` must be durably established on a filesystem that supports
 file and directory synchronization (`fsync`). Deployment creation, state
-markers, and removal require both; filesystems that reject directory
-synchronization are unsupported. A failed state-marker write or durable
-removal keeps capacity reserved. If undeploy cannot persist its teardown marker,
+markers, removal, and each repository and commit the sidecar's repository
+store writes require both; filesystems that reject directory synchronization
+are unsupported. On Linux a sync reaches the disk. Under Bun on macOS it is a
+plain `fsync`, which does not flush the drive's cache, so there a power loss
+can still lose a write the sidecar acknowledged. A failed state-marker write or
+durable removal keeps capacity reserved. If undeploy cannot persist its teardown marker,
 it still stops the child but preserves local state until a retry can persist
 the marker and delete the state. A directory-sync failure during the startup
 inventory aborts boot, because the sidecar cannot safely

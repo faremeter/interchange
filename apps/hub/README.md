@@ -20,3 +20,12 @@ overrides the 10 MiB tool-package upload cap, and `PORT` sets the
 listen port (default 3000). The optional `WORKFLOW_DEFAULT_*` variables
 set the platform defaults for workflow lifetime, capacity retention and
 the disconnect limit; see `docs/workflow-lifecycle-policy.md`.
+
+`HUB_DATA_DIR` must be on a filesystem that supports file and directory
+synchronization (`fsync`). The Hub syncs every object and ref of a
+repository before it acknowledges a push or answers from one of its own
+commits, so a filesystem that rejects a directory sync fails repository
+creation, every received push and every Hub commit. On Linux a sync reaches
+the disk. Under Bun on macOS it is a plain `fsync`, which does not flush the
+drive's cache, so there a power loss can still lose a write the Hub
+acknowledged.

@@ -56,6 +56,8 @@ import { hexEncode } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import { claimCheckIdentity } from "@intx/hub-sessions";
 import type { NewlyTerminalRun, RepoId, RepoStore } from "@intx/hub-sessions";
+import { WriteNotDurableError } from "@intx/hub-sessions/substrate";
+import { RefNotDurableError } from "@intx/storage-isogit";
 import {
   createLogCapture,
   createMemoryFrameStream,
@@ -787,6 +789,94 @@ describe("substrate-write delta round-trip", () => {
     if (response.data.result.ok) throw new Error("unreachable");
     expect(response.data.result.reason).toContain("seq conflict in the child");
     expect(committed).toBe(false);
+
+    await harness.supervisor.shutdown();
+  });
+});
+
+describe("substrate-write with a ref that cannot be synced", () => {
+  // The commit landed, so readers already see the run it ended.
+  test("seals the runs the landed commit ended and fails the write", async () => {
+    const event = JSON.stringify({ seq: 4, type: "RunCompleted" });
+    const sealed = Promise.withResolvers<DeltaCapture>();
+    let commits = 0;
+    const harness = await bootSupervisor({
+      prefix: "delta-not-durable-",
+      onDelta: (cap) => {
+        if (cap.principal.kind === "supervisor") sealed.resolve(cap);
+      },
+      commit: async () => {
+        commits += 1;
+        if (commits > 1) return;
+        throw new WriteNotDurableError(
+          new RefNotDurableError(
+            "refs/heads/main",
+            STUB_PARENT_COMMIT,
+            new Error("fsync failed"),
+          ),
+          {
+            commitSha: STUB_PARENT_COMMIT,
+            newlyTerminalRuns: [
+              { runId: "r-1", status: "completed", terminalEventJson: event },
+            ],
+          },
+        );
+      },
+    });
+    const eventsDir = path.join(
+      harness.bindings.repoStore.getRepoDir({
+        kind: "workflow-run",
+        id: "deployment-x",
+      }),
+      "runs",
+      "r-1",
+      "events",
+    );
+    await fs.mkdir(eventsDir, { recursive: true });
+    await fs.writeFile(path.join(eventsDir, "4.json"), event);
+
+    const requestId = "delta-req-not-durable";
+    await harness.childSender.send({
+      type: "substrate.write-delta.request",
+      data: {
+        requestId,
+        repoId: { kind: "workflow-run", id: "deployment-x" },
+        ref: "refs/heads/main",
+        changedPathPrefixes: ["runs/r-1/events/"],
+        message: "child delta write",
+      },
+    });
+    await waitForUpstreamPayload(
+      harness.supervisorToChild,
+      "substrate.delta.request",
+      (m) => m.data.requestId === requestId,
+    );
+    await harness.childSender.send({
+      type: "substrate.delta.response",
+      data: {
+        requestId,
+        result: {
+          ok: true,
+          puts: [
+            {
+              path: "runs/r-1/events/4.json",
+              contentBase64: Buffer.from(event).toString("base64"),
+            },
+          ],
+          deletes: [],
+        },
+      },
+    });
+    const response = await waitForUpstreamPayload(
+      harness.supervisorToChild,
+      "substrate.write.response",
+      (r) => r.data.requestId === requestId,
+    );
+
+    expect(response.data.result.ok).toBe(false);
+    expect((await sealed.promise).changedPathPrefixes).toEqual(
+      new Set(["runs/r-1/"]),
+    );
 
     await harness.supervisor.shutdown();
   });

@@ -2,8 +2,11 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import git from "isomorphic-git";
 import { configureSync, getConfig } from "@intx/log";
 import { RefNotDurableError, writeRefDurably } from "./commit-helpers";
+import { initRepo } from "./init";
+import { createDurableObjectWrites } from "./loose-objects";
 import { initAgentRepo } from "./node";
 import { createNodeIsogitRuntime } from "./node-runtime";
 import { normalizeRuntime, type StorageRuntime } from "./runtime";
@@ -78,6 +81,39 @@ test("a ref write that lands but cannot sync leaves the next sync to sync every 
   expect(steps).toContain(`sync ${path.join(heads, "events")}`);
   expect(steps).toContain(`sync ${heads}`);
   expect(steps).not.toContain(`sync ${path.join(".git", "objects", "pack")}`);
+});
+
+test("after a failed sync, or once the repository is built again, the next sync lists the object directories again", async () => {
+  const dir = await tempDir();
+  await initAgentRepo(dir);
+  const { runtime, steps } = recordingRuntime(dir);
+  await syncObjectsAndRefs(runtime, dir);
+  const packSync = `sync ${path.join(".git", "objects", "pack")}`;
+  const dropWrite = async (text: string) => {
+    const durable = createDurableObjectWrites(runtime, dir);
+    return git.writeBlob({
+      fs: durable.fs,
+      dir,
+      blob: new TextEncoder().encode(text),
+    });
+  };
+  const objects = path.join(dir, ".git", "objects");
+
+  const dropped = await dropWrite("its commit failed validation");
+  await fs.promises.rm(path.join(objects, dropped.slice(0, 2)), {
+    recursive: true,
+  });
+  await expect(syncObjectsAndRefs(runtime, dir)).rejects.toThrow(/ENOENT/);
+  steps.length = 0;
+  await syncObjectsAndRefs(runtime, dir);
+  expect(steps).toContain(packSync);
+
+  await dropWrite("dropped before the repository was removed");
+  await fs.promises.rm(path.join(dir, ".git"), { recursive: true });
+  await initRepo(runtime, dir);
+  steps.length = 0;
+  await syncObjectsAndRefs(runtime, dir);
+  expect(steps).toContain(packSync);
 });
 
 // A runtime that records the paths it syncs without syncing them, and

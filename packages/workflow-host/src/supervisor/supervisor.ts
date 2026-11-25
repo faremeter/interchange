@@ -63,6 +63,7 @@ import {
   StaleInboxEnqueueError,
   NotInProcessingError,
   DEFAULT_CONSUMED_RETENTION_MS,
+  WriteNotDurableError,
   type ClaimCheckEnvelope,
   type Principal,
   type WorkflowRunSupervisorPrincipal,
@@ -71,7 +72,11 @@ import {
 import { validateAttachments } from "@intx/types/attachment-validation";
 import { MAX_MAIL_OUTBOUND_BODY_BYTES } from "@intx/types/sidecar";
 import { base64Decode, base64Encode } from "@intx/types/base64";
-import { deriveMessageId, type InboundDelivery } from "@intx/types/message-id";
+import {
+  deriveDeliveryKey,
+  deriveMessageId,
+  type InboundDelivery,
+} from "@intx/types/message-id";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
 import { signalName } from "@intx/types/signals";
 import { RepoId } from "@intx/types/repo";
@@ -1937,24 +1942,35 @@ export function createWorkflowSupervisor(
     // messageId, the same per-message key every in-window leg uses, so the
     // D2 per-message OLS fit groups the enqueue leg with the rest.
     legMarkStart(messageId, "enqueue");
-    const outcome = await inboxPrimitives.enqueueInbox(
-      bindings.repoStore,
-      inboxWritePrincipal,
-      bindings.workflowRunRepoId,
-      {
-        address: bindings.deploymentMailAddress,
-        messageId,
-        authenticatedSender: delivery.authenticatedSender,
-        receivedAt,
-        rawMessage: rawMessageBase64,
-      },
-    );
+    const outcome = await inboxPrimitives
+      .enqueueInbox(
+        bindings.repoStore,
+        inboxWritePrincipal,
+        bindings.workflowRunRepoId,
+        {
+          address: bindings.deploymentMailAddress,
+          messageId,
+          authenticatedSender: delivery.authenticatedSender,
+          receivedAt,
+          rawMessage: rawMessageBase64,
+        },
+      )
+      .catch(async (cause: unknown) => {
+        // The entry landed though its ref could not be synced. Its
+        // redelivery finds it and acks without these steps, so they run
+        // now, as for a fresh entry.
+        if (cause instanceof WriteNotDurableError) {
+          await commitInboundToMailbox(
+            await deriveDeliveryKey(delivery.authenticatedSender, messageId),
+            messageId,
+            delivery.rawMessage,
+          );
+          wakeDispatch();
+        }
+        throw cause;
+      });
     legMarkEnd(messageId, "enqueue");
-    // Only a fresh enqueue added a new inbox entry; wake the dispatch loop for
-    // it alone. An `already-present` outcome landed nothing new -- returning
-    // (which acks) without waking is correct, since the earlier delivery of
-    // the same message already drives dispatch. This resolves for both
-    // outcomes: both mean the bytes are durably accounted for, so both ack.
+    // Both outcomes mean the bytes are durably accounted for, so both ack.
     if (outcome.outcome === "enqueued") {
       // Eager-commit the fresh message into the per-run mailbox and notify the
       // child BEFORE waking dispatch, so a step agent's mail_wait can observe
@@ -1968,11 +1984,16 @@ export function createWorkflowSupervisor(
       wakeDispatch();
       return true;
     }
-    // A redelivery of a message already durably present: the ack still fires
-    // (it is on disk), but no new run is dispatched. Surface it so an
-    // at-least-once redelivery being made effectively-once is observable.
-    logger.info`inbound mail ${messageId} already durably present (${outcome.reason}); acknowledging without re-dispatch`;
-    return outcome.reason === "duplicate" || outcome.reason === "already_inbox";
+    // A redelivery of a message already durably present acks without a new
+    // entry. Surface it so an at-least-once redelivery being made
+    // effectively-once is observable.
+    logger.info`inbound mail ${messageId} already durably present (${outcome.reason}); acknowledging without enqueuing it again`;
+    const inInbox =
+      outcome.reason === "duplicate" || outcome.reason === "already_inbox";
+    // The earlier delivery can have landed the entry and then failed before
+    // it woke dispatch.
+    if (inInbox) wakeDispatch();
+    return inInbox;
   }
 
   /**
@@ -3396,6 +3417,24 @@ export function createWorkflowSupervisor(
     if (legClassification !== null) {
       legMarkStart(legClassification.messageId, legClassification.leg);
     }
+    // Seal each run that reached a terminal event in the commit: fold its
+    // per-event files into one combined events.jsonl. Off the hot path, and
+    // the fold waits for the dispatch to end (`foldEndedRun`), so a failure
+    // is logged and does not block dispatch; the run is left in per-event
+    // form, which readers handle. A run whose fold a crash or a shutdown cut
+    // off is sealed by the boot sweep (`recoverAtBoot`). The fold commit adds
+    // no terminal event, so it does not seal again.
+    const sealTerminalRuns = (runs: readonly { runId: string }[]): void => {
+      for (const { runId } of runs) {
+        foldEndedRun({
+          substrate: bindings.repoStore,
+          repoId: validatedRepoId,
+          ref: data.ref,
+          anchorRunId: bindings.anchorRunId,
+          runId,
+        });
+      }
+    };
     try {
       const { commitSha, newlyTerminalRuns } =
         request.kind === "prefix"
@@ -3470,25 +3509,12 @@ export function createWorkflowSupervisor(
           result: { ok: true, commitSha },
         },
       });
-      // Seal each run that reached a terminal event in this commit: fold
-      // its per-event files into one combined events.jsonl. Off the hot
-      // path -- the child's write has already been acknowledged above, and
-      // the fold waits for the dispatch to end (`foldEndedRun`) -- so a
-      // failure is logged and does not block dispatch; the run is left in
-      // per-event form, which readers handle. A run whose fold a crash or a
-      // shutdown cut off is sealed by the boot sweep (`recoverAtBoot`). The
-      // fold commit carries no newly-added terminal event, so it does not
-      // re-fire this terminal-write coupling.
-      for (const { runId } of newlyTerminalRuns) {
-        foldEndedRun({
-          substrate: bindings.repoStore,
-          repoId: validatedRepoId,
-          ref: data.ref,
-          anchorRunId: bindings.anchorRunId,
-          runId,
-        });
-      }
+      sealTerminalRuns(newlyTerminalRuns);
     } catch (cause) {
+      // The commit landed, so the runs it ended are sealed though the write
+      // fails.
+      if (cause instanceof WriteNotDurableError)
+        sealTerminalRuns(cause.result.newlyTerminalRuns);
       // Clean up any round-trip awaiter that the substrate may not have
       // reached (e.g. the write threw before invoking the merge or delta
       // callback at all, leaving the map empty -- safe), and the
