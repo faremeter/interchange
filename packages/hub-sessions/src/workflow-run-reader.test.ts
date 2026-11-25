@@ -10,10 +10,14 @@ import type { RepoId, RepoStore } from "./repo-store/types";
 const REF = "refs/heads/main";
 const REPO_ID: RepoId = { kind: "workflow-run", id: "run_test" };
 
-// The reader only consults `getRepoDir`; the remaining RepoStore methods
-// throw so any drift onto a substrate method this read path does not own
-// fails loudly rather than returning a misleading empty result.
-function repoStoreFor(dirById: Map<string, string>): RepoStore {
+// The reader only consults `getRepoDir` and `resolveRef`; the remaining
+// RepoStore methods throw so any drift onto a substrate method this read
+// path does not own fails loudly rather than returning a misleading empty
+// result. `tipReads` records whether each `resolveRef` read durably.
+function repoStoreFor(
+  dirById: Map<string, string>,
+  tipReads: boolean[] = [],
+): RepoStore {
   const unused = () =>
     Promise.reject(new Error("workflow-run reader test: method not wired"));
   return {
@@ -29,7 +33,18 @@ function repoStoreFor(dirById: Map<string, string>): RepoStore {
     forgetPackedTip: () => {
       throw new Error("workflow-run reader test: method not wired");
     },
-    resolveRef: unused,
+    resolveRef: async (_principal, repoId, ref, opts) => {
+      tipReads.push(opts?.durable === true);
+      const dir = dirById.get(repoId.id);
+      if (dir === undefined || !fs.existsSync(path.join(dir, ".git")))
+        return null;
+      try {
+        return await git.resolveRef({ fs, dir, ref });
+      } catch (cause) {
+        if (cause instanceof git.Errors.NotFoundError) return null;
+        throw cause;
+      }
+    },
     listRefs: unused,
     resolveHead: unused,
     getRepoDir: (repoId) => {
@@ -204,6 +219,25 @@ describe("WorkflowRunReader", () => {
       seq: 2,
       type: "RunCompleted",
     });
+  });
+
+  // Callers record in SQL what they read from this tip, so a crash must
+  // not be able to roll it back.
+  test("reads the tip it pins durably", async () => {
+    await commitFiles(dir, {
+      "runs/run-1/events/0.json": JSON.stringify({
+        seq: 0,
+        type: "RunStarted",
+      }),
+    });
+    const tipReads: boolean[] = [];
+    const durableReader = createWorkflowRunReader(
+      repoStoreFor(new Map([[REPO_ID.id, dir]]), tipReads),
+    );
+
+    await durableReader.readLatestRunEvents(REPO_ID, REF, () => true);
+
+    expect(tipReads).toEqual([true]);
   });
 
   test("reads a tip without a runs tree as empty history", async () => {

@@ -11,6 +11,7 @@ export type {
   PriorDeltaReads,
   Principal,
   RefEntry,
+  RefReadOpts,
   RepoAction,
   RepoId,
   RepoKind,

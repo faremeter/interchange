@@ -3,7 +3,8 @@ import { hexEncode } from "@intx/types/hex";
 
 import { isWholePackIndex, trailerMatches } from "./pack-index";
 import { stagePack } from "./pack-receive";
-import { syncPath, syncPaths, type StorageRuntime } from "./runtime";
+import { syncPaths, type StorageRuntime } from "./runtime";
+import { syncObjectsAndRefs } from "./sync-record";
 
 // Out of `objects/pack`, which is all isomorphic-git lists.
 const DAMAGED_PACKS_DIR = "damaged-packs";
@@ -94,12 +95,13 @@ async function setAsideDamagedPacks(
   // Each pack's move is durable before its index goes, so no crash leaves a
   // pack without an index in `objects/pack`, where no run looks for it.
   if (setAside.size > 0) {
-    await syncPaths(runtime, [damagedDir, gitdir, packDir]);
+    await syncPaths(runtime, [damagedDir, gitdir]);
+    await syncObjectsAndRefs(runtime, dir, [packDir]);
   }
   for (const indexPath of damagedIndexes) {
     await runtime.fs.remove(indexPath, { force: true });
   }
-  await syncPath(runtime, packDir);
+  await syncObjectsAndRefs(runtime, dir, [packDir]);
   return { setAside, lostIndexes };
 }
 

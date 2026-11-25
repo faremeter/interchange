@@ -337,6 +337,25 @@ export async function syncPaths(
   );
 }
 
+/** Sync every file and directory under `root`, and `root` itself. */
+export async function syncTree(
+  runtime: StorageRuntime,
+  root: string,
+): Promise<void> {
+  if (runtime.sync === undefined) return;
+  const paths: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    for (const name of await runtime.fs.readdir(dir)) {
+      const entry = runtime.path.join(dir, name);
+      if ((await runtime.fs.stat(entry)).isDirectory()) await walk(entry);
+      else paths.push(entry);
+    }
+    paths.push(dir);
+  };
+  await walk(root);
+  await syncPaths(runtime, paths);
+}
+
 export async function pathExists(
   runtime: StorageRuntime,
   filepath: string,
