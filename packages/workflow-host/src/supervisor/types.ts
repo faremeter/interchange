@@ -714,7 +714,19 @@ export interface WorkflowSupervisorBindings {
    * timing line. A throwing observer is swallowed and logged so a
    * benchmark hook bug cannot wedge dispatch.
    */
-  onDispatchTiming?: (mark: DispatchTimingMark) => void;
+  onDispatchTiming?: (mark: DispatchRoundtripMark) => void;
+  /**
+   * Optional D2 per-leg attribution observer. When supplied, the
+   * supervisor brackets each substrate leg (`DispatchSubstrateLeg`) with a
+   * start and an end mark, and samples the structural counters at each
+   * end mark. It is separate from `onDispatchTiming` because the counter
+   * sample walks the repo's `.git` directory: its cost grows with the repo
+   * and lands inside the round-trip window, so a latency run that does not
+   * need the legs leaves this unwired. The same rules as
+   * `onDispatchTiming` apply: absent in production, no control-flow
+   * effect, and a throwing observer is swallowed and logged.
+   */
+  onDispatchLegTiming?: (mark: DispatchLegMark) => void;
   /**
    * D2 §10c forced-repack A/B toggle (measurement-only). When supplied
    * with a non-zero `everyMessages`, the dispatch loop forces a
@@ -788,40 +800,40 @@ export type DispatchStructuralCounters = {
 };
 
 /**
- * One observation emitted by `WorkflowSupervisorBindings.onDispatchTiming`.
+ * One observation emitted by `WorkflowSupervisorBindings.onDispatchTiming`:
+ * the 4.7 latency-gate bracket. Pair the `"dispatch-start"` and
+ * `"reply-produced"` marks for the same `messageId` to recover the
+ * per-message round-trip. `atMs` is a high-resolution monotonic timestamp
+ * (`performance.now()`).
  *
- * Both variants key on `messageId`, the per-message identifier (the mail's
- * Message-ID). The top-level run id cannot serve as the key: one deployment
- * keeps that stable id across all of its live trigger occurrences, so it does
- * not distinguish one dispatched message from the next.
- *
- * The `"roundtrip"` variant is the 4.7 latency-gate bracket: pair the
- * `"dispatch-start"` and `"reply-produced"` marks for the same `messageId` to
- * recover the per-message round-trip. `atMs` is a high-resolution
- * monotonic timestamp (`performance.now()`).
- *
- * The `"leg"` variant is the D2 per-leg attribution surface: a paired
- * `start`/`end` mark around one of the five substrate commits
- * (`DispatchSubstrateLeg`), so each leg's per-message slope (ms added per
- * sustained message) and floor (intercept) can be fit independently. The
- * `end` mark of a `runevent`/`markconsumed`/`enqueue`/`dequeue` leg also
- * carries the structural counters sampled at commit time. Both variants
- * flow through the same off-by-default observer; production leaves the
- * observer unwired and samples no clock and no counter.
+ * `messageId` is the per-message identifier (the mail's Message-ID). The
+ * top-level run id cannot serve as the key: one deployment keeps that
+ * stable id across all of its live trigger occurrences, so it does not
+ * distinguish one dispatched message from the next.
  */
-export type DispatchTimingMark =
-  | {
-      kind: "roundtrip";
-      messageId: string;
-      marker: "dispatch-start" | "reply-produced";
-      atMs: number;
-    }
-  | {
-      kind: "leg";
-      messageId: string;
-      leg: DispatchSubstrateLeg;
-      phase: "start" | "end";
-      atMs: number;
-      /** Sampled only on the `"end"` phase; absent on `"start"`. */
-      counters?: DispatchStructuralCounters;
-    };
+export type DispatchRoundtripMark = {
+  messageId: string;
+  marker: "dispatch-start" | "reply-produced";
+  atMs: number;
+};
+
+/**
+ * One observation emitted by `WorkflowSupervisorBindings.onDispatchLegTiming`:
+ * the D2 per-leg attribution surface. A paired `start`/`end` mark around one
+ * of the five substrate commits (`DispatchSubstrateLeg`), so each leg's
+ * per-message slope (ms added per sustained message) and floor (intercept)
+ * can be fit independently. The `end` mark carries the structural counters
+ * sampled at commit time, unless that sample fails. `messageId` and `atMs`
+ * are as on `DispatchRoundtripMark`.
+ */
+export type DispatchLegMark = {
+  messageId: string;
+  leg: DispatchSubstrateLeg;
+  phase: "start" | "end";
+  atMs: number;
+  /**
+   * Sampled only on the `"end"` phase; absent on `"start"` and when the
+   * sample fails.
+   */
+  counters?: DispatchStructuralCounters;
+};

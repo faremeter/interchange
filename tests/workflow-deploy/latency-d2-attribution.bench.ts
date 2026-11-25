@@ -12,7 +12,8 @@
 // The five legs (design §10a), each a single git
 // `writeTreePreservingPrefix` commit against the growing workflow-run
 // repo, all emitted through the supervisor's off-by-default
-// `onDispatchTiming` seam to `SIDECAR_LATENCY_BENCH_FILE`:
+// `onDispatchLegTiming` seam to `SIDECAR_LATENCY_BENCH_FILE` (with
+// `SIDECAR_LATENCY_BENCH_LEGS=1`):
 //
 //   enqueue       inbox claim-check WRITE in onMailMessage, BEFORE
 //                 dispatch (paid OUTSIDE the 4.7 measured window).
@@ -350,6 +351,7 @@ async function runUnifiedD2(opts: {
 }): Promise<string[]> {
   const sidecarEnv: Record<string, string> = {
     SIDECAR_LATENCY_BENCH_FILE: opts.timingFile,
+    SIDECAR_LATENCY_BENCH_LEGS: "1",
   };
   if (opts.repackEvery !== null) {
     sidecarEnv["SIDECAR_REPACK_EVERY_MESSAGES"] = String(opts.repackEvery);

@@ -1039,7 +1039,7 @@ export function createWorkflowSupervisor(
     const observer = bindings.onDispatchTiming;
     if (observer === undefined) return;
     try {
-      observer({ kind: "roundtrip", messageId, marker, atMs });
+      observer({ messageId, marker, atMs });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`onDispatchTiming observer threw for ${messageId} (${marker}): ${message}`;
@@ -1054,13 +1054,12 @@ export function createWorkflowSupervisor(
   // can be correlated with the grower that explains it. Pure
   // observability: a throwing observer is swallowed + logged so a
   // benchmark hook bug cannot wedge dispatch, and no clock or directory
-  // is sampled when the observer is unwired.
+  // is sampled when the leg observer is unwired.
   function legMarkStart(messageId: string, leg: DispatchSubstrateLeg): number {
-    if (bindings.onDispatchTiming === undefined) return 0;
+    if (bindings.onDispatchLegTiming === undefined) return 0;
     const atMs = performance.now();
     try {
-      bindings.onDispatchTiming({
-        kind: "leg",
+      bindings.onDispatchLegTiming({
         messageId,
         leg,
         phase: "start",
@@ -1068,13 +1067,13 @@ export function createWorkflowSupervisor(
       });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      logger.warn`onDispatchTiming leg observer threw for ${messageId} (${leg} start): ${message}`;
+      logger.warn`onDispatchLegTiming observer threw for ${messageId} (${leg} start): ${message}`;
     }
     return atMs;
   }
 
   function legMarkEnd(messageId: string, leg: DispatchSubstrateLeg): void {
-    const observer = bindings.onDispatchTiming;
+    const observer = bindings.onDispatchLegTiming;
     if (observer === undefined) return;
     const atMs = performance.now();
     let counters: DispatchStructuralCounters | undefined;
@@ -1091,7 +1090,6 @@ export function createWorkflowSupervisor(
     }
     try {
       observer({
-        kind: "leg",
         messageId,
         leg,
         phase: "end",
@@ -1100,7 +1098,7 @@ export function createWorkflowSupervisor(
       });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      logger.warn`onDispatchTiming leg observer threw for ${messageId} (${leg} end): ${message}`;
+      logger.warn`onDispatchLegTiming observer threw for ${messageId} (${leg} end): ${message}`;
     }
   }
 
@@ -1144,14 +1142,14 @@ export function createWorkflowSupervisor(
    * prefix carries the message identity (the run-event prefix names only the
    * stable per-deployment run id), so both are attributed to the dispatch
    * loop's current serial message. Any other prefix is an unmarked proxied
-   * write. Returns `null` when no observer is wired (so the supervisor
+   * write. Returns `null` when no leg observer is wired (so the supervisor
    * samples nothing), when the prefix is not an attributed leg, or when no
    * message is in flight to attribute it to.
    */
   function classifyProxiedWriteLeg(
     changedPrefixes: readonly string[],
   ): { leg: DispatchSubstrateLeg; messageId: string } | null {
-    if (bindings.onDispatchTiming === undefined) return null;
+    if (bindings.onDispatchLegTiming === undefined) return null;
     if (currentDispatchMessageId === null) return null;
     for (const prefix of changedPrefixes) {
       if (/^runs\/[^/]+\/events\/$/.test(prefix)) {
@@ -1168,10 +1166,13 @@ export function createWorkflowSupervisor(
   // production). When an observer is present, the dispatch loop samples
   // `performance.now()` BEFORE `dequeueToProcessing` so the claim-check
   // READ falls inside the measured per-message interval, and stamps the
-  // `dispatch-start` mark with that pre-dequeue sample once the runId is
-  // known.
+  // `dispatch-start` mark and the dequeue leg's start mark with that
+  // pre-dequeue sample once the runId is known.
   function dispatchTimingEnabled(): boolean {
-    return bindings.onDispatchTiming !== undefined;
+    return (
+      bindings.onDispatchTiming !== undefined ||
+      bindings.onDispatchLegTiming !== undefined
+    );
   }
   const inboxPrimitives: InboxPrimitives = bindings.inboxPrimitives ?? {
     enqueueInbox: defaultEnqueueInbox,
@@ -4508,10 +4509,9 @@ export function createWorkflowSupervisor(
     // completed). Emitting the start retroactively here -- rather than
     // before the await -- keeps the leg keyed by the messageId, which is
     // only known after the dequeue resolves.
-    if (bindings.onDispatchTiming !== undefined) {
+    if (bindings.onDispatchLegTiming !== undefined) {
       try {
-        bindings.onDispatchTiming({
-          kind: "leg",
+        bindings.onDispatchLegTiming({
           messageId,
           leg: "dequeue",
           phase: "start",
@@ -4519,7 +4519,7 @@ export function createWorkflowSupervisor(
         });
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
-        logger.warn`onDispatchTiming leg observer threw for ${messageId} (dequeue start): ${message}`;
+        logger.warn`onDispatchLegTiming observer threw for ${messageId} (dequeue start): ${message}`;
       }
     }
     legMarkEnd(messageId, "dequeue");

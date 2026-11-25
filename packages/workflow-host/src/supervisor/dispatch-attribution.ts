@@ -2,8 +2,8 @@
 //
 // This module is the off-by-default observability + A/B surface the D2
 // latency re-attribution drives. NONE of it runs in production: the
-// supervisor only reaches these helpers when a `onDispatchTiming`
-// observer is wired (the same env-gated seam the 4.7 latency gate added)
+// supervisor only reaches these helpers when an `onDispatchLegTiming`
+// observer is wired (an env-gated seam beside the 4.7 latency gate's)
 // and only consults the repack toggle when the boot edge supplies a
 // non-zero repack interval. With the observer unwired and the toggle
 // absent, the supervisor samples no clock, reads no directory, and forks
