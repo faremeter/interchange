@@ -332,6 +332,7 @@ export type {
 } from "./repo-store";
 export {
   createRepoStore,
+  HeldCommitMovedOffError,
   isPlainPathSegment,
   RepoRemovedDuringReceiveError,
   subscribeKind,

@@ -10,7 +10,10 @@ import { waitUntil } from "@intx/types/testing";
 import { createRepoStore, type LocalRepoStore } from "./store";
 import { workflowAuthorize, workflowKindHandler } from "../workflow-kind";
 import { createWorkflowRunReader } from "../workflow-run-reader";
-import { RepoRemovedDuringReceiveError } from "./types";
+import {
+  HeldCommitMovedOffError,
+  RepoRemovedDuringReceiveError,
+} from "./types";
 import type {
   ApprovalWaitChange,
   AuthorizeFn,
@@ -4940,6 +4943,40 @@ describe("RepoStore", () => {
       return { ...set, lost, thirdSha, fanout, lostPath, resend };
     }
 
+    // A sibling of the second commit, prepared while the ref is at the
+    // first, so its commit moves the ref off the line that holds the
+    // second; then the second lands.
+    async function sideLineThenSecond(set: Awaited<ReturnType<typeof setUp>>) {
+      const { sourceStore, sourceDir, targetStore, firstSha } = set;
+      await git.writeRef({
+        fs,
+        dir: sourceDir,
+        ref: "refs/heads/side",
+        value: firstSha,
+      });
+      const { commitSha: sideSha } = await sourceStore.writeTree(
+        principal,
+        wfRepoId,
+        "refs/heads/side",
+        { files: { "runs/r2/events/0.json": "side" }, message: "side" },
+      );
+      const side = await prepareOn(
+        targetStore,
+        await set.packOf(await collectReachableObjects(sourceDir, sideSha)),
+        sideSha,
+      );
+      expect(
+        await (
+          await prepareOn(
+            targetStore,
+            await set.packOf(set.newObjects),
+            set.secondSha,
+          )
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+      return { side, sideSha };
+    }
+
     test("an older commit a checked ref holds is walked whole, so its resend restores what an older store lost", async () => {
       const { targetStore, targetDir, firstSha, thirdSha, lost, resend } =
         await olderCommitMissingABlob();
@@ -5015,6 +5052,214 @@ describe("RepoStore", () => {
         spy.mockRestore();
       }
       expect(repaired).toBe(true);
+    });
+
+    test("a resend staged to repair an older commit is refused once the ref moved to another line", async () => {
+      const set = await setUp();
+      const { sourceStore, sourceDir, targetStore, targetDir } = set;
+      const { side, sideSha } = await sideLineThenSecond(set);
+      const lost = await set.oidAt("runs/r1/events/1.json");
+      // The tip no longer names the second commit's blob, so the store can
+      // lose it while the ref stays checked.
+      const { commitSha: thirdSha } = await sourceStore.writeTreeDelta(
+        principal,
+        wfRepoId,
+        REF,
+        {
+          changedPathPrefixes: new Set(["runs/"]),
+          message: "v3",
+          computeDelta: async () => ({
+            puts: { "runs/r1/events/2.json": "two" },
+            deletes: ["runs/r1/events/1.json"],
+          }),
+        },
+      );
+      expect(
+        await (
+          await prepareOn(
+            targetStore,
+            await set.packOf(
+              await collectReachableObjects(sourceDir, thirdSha),
+            ),
+            thirdSha,
+          )
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+      await fs.promises.rm(looseObjectPath(targetDir, lost));
+      const repair = await prepareOn(
+        targetStore,
+        await set.packOf(
+          await collectReachableObjects(sourceDir, set.secondSha),
+        ),
+        set.secondSha,
+      );
+
+      expect(await side.commit()).toMatchObject({ kind: "applied" });
+      await expect(repair.commit()).rejects.toBeInstanceOf(
+        HeldCommitMovedOffError,
+      );
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        sideSha,
+      );
+    });
+
+    test("a resend staged to repair an older commit is answered already_applied once the ref moved on past it", async () => {
+      const set = await olderCommitMissingABlob();
+      const {
+        sourceStore,
+        sourceDir,
+        targetStore,
+        targetDir,
+        firstSha,
+        lost,
+        resend,
+      } = set;
+      const repair = await resend(firstSha);
+      if (repair.kind !== "prepared") throw new Error("expected prepared");
+      const { commitSha: fourthSha } = await sourceStore.writeTree(
+        principal,
+        wfRepoId,
+        REF,
+        { files: { "runs/r1/events/3.json": "three" }, message: "v4" },
+      );
+      expect(
+        await (
+          await prepareOn(
+            targetStore,
+            await set.packOf(
+              await collectReachableObjects(sourceDir, fourthSha),
+            ),
+            fourthSha,
+          )
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+
+      expect(await repair.commit()).toEqual({ kind: "already_applied" });
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        fourthSha,
+      );
+      expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
+        lost,
+      );
+    });
+
+    test("an older commit the store holds whole is refused when the ref moves off it while it is checked", async () => {
+      const set = await setUp();
+      const { sourceStore, sourceDir, targetStore, secondSha } = set;
+      const { side, sideSha } = await sideLineThenSecond(set);
+      const { commitSha: thirdSha } = await sourceStore.writeTree(
+        principal,
+        wfRepoId,
+        REF,
+        { files: { "runs/r1/events/2.json": "two" }, message: "v3" },
+      );
+      expect(
+        await (
+          await prepareOn(
+            targetStore,
+            await set.packOf(
+              await collectReachableObjects(sourceDir, thirdSha),
+            ),
+            thirdSha,
+          )
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+
+      // The side line lands while the resend walks the second commit's tree.
+      const readCommit = git.readCommit.bind(git);
+      let armed = true;
+      const spy = spyOn(git, "readCommit").mockImplementation(async (args) => {
+        if (armed && args.oid === secondSha) {
+          armed = false;
+          await side.commit();
+        }
+        return readCommit(args);
+      });
+      try {
+        await expect(
+          targetStore.prepareReceivePack(
+            principal,
+            wfRepoId,
+            REF,
+            await set.packOf(
+              await collectReachableObjects(sourceDir, secondSha),
+            ),
+            secondSha,
+          ),
+        ).rejects.toBeInstanceOf(HeldCommitMovedOffError);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(armed).toBe(false);
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        sideSha,
+      );
+    });
+
+    test("an older commit the store holds whole is answered already_applied when the ref moves on past it while it is checked", async () => {
+      const set = await setUp();
+      const { sourceStore, sourceDir, targetStore, secondSha } = set;
+      const packAt = async (sha: string) =>
+        set.packOf(await collectReachableObjects(sourceDir, sha));
+      expect(
+        await (
+          await prepareOn(
+            targetStore,
+            await set.packOf(set.newObjects),
+            secondSha,
+          )
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+      const { commitSha: thirdSha } = await sourceStore.writeTree(
+        principal,
+        wfRepoId,
+        REF,
+        { files: { "runs/r1/events/2.json": "two" }, message: "v3" },
+      );
+      expect(
+        await (
+          await prepareOn(targetStore, await packAt(thirdSha), thirdSha)
+        ).commit(),
+      ).toMatchObject({ kind: "applied" });
+      const { commitSha: fourthSha } = await sourceStore.writeTree(
+        principal,
+        wfRepoId,
+        REF,
+        { files: { "runs/r1/events/3.json": "three" }, message: "v4" },
+      );
+      const fourth = await prepareOn(
+        targetStore,
+        await packAt(fourthSha),
+        fourthSha,
+      );
+
+      // The fourth commit lands while the resend walks the second's tree.
+      const readCommit = git.readCommit.bind(git);
+      let armed = true;
+      const spy = spyOn(git, "readCommit").mockImplementation(async (args) => {
+        if (armed && args.oid === secondSha) {
+          armed = false;
+          await fourth.commit();
+        }
+        return readCommit(args);
+      });
+      try {
+        expect(
+          await targetStore.prepareReceivePack(
+            principal,
+            wfRepoId,
+            REF,
+            await packAt(secondSha),
+            secondSha,
+          ),
+        ).toEqual({ kind: "already_applied" });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(armed).toBe(false);
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        fourthSha,
+      );
     });
 
     test("a push onto a tip whose tree the store lost fails as missing_objects", async () => {

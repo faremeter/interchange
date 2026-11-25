@@ -35,6 +35,7 @@ import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
 import type { AgentRepoStore } from "./agent-repo";
 import { generateId } from "@intx/hub-common";
 import {
+  HeldCommitMovedOffError,
   RepoRemovedDuringReceiveError,
   type ApprovalWaitChange,
 } from "./repo-store";
@@ -672,10 +673,15 @@ export function createHubSessionLookups(
         // A receive that reached Git keeps its pending row: the ref may have
         // advanced before the failure, so only a Git read can prove nothing was
         // lost. One that failed earlier provably left Git unchanged, and so
-        // did a commit that found its repository removed: that check runs
-        // before the publish. A row kept for a removed repository would make
-        // recovery report lost history on every pass.
-        if (!reachedGit || err instanceof RepoRemovedDuringReceiveError)
+        // did a commit that found its repository removed, or the ref moved
+        // off the commit it held: those checks run before the publish. A
+        // row kept for a removed repository would make recovery report lost
+        // history on every pass.
+        if (
+          !reachedGit ||
+          err instanceof RepoRemovedDuringReceiveError ||
+          err instanceof HeldCommitMovedOffError
+        )
           await pendingProjections.close(pendingId).catch((cause: unknown) => {
             logger.warn`Cannot clear pending projection for ${anchor.id}: ${cause instanceof Error ? cause.message : String(cause)}`;
           });
