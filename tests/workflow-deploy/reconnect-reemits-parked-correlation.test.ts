@@ -70,9 +70,6 @@
 // run; a run-once guard below fails loud if a second test is ever added here
 // rather than letting that assumption rot.
 
-import fs from "node:fs";
-import path from "node:path";
-
 import {
   afterAll,
   beforeAll,
@@ -628,25 +625,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         stepId: STEP_ID,
         attempt: 1,
       });
-      expect(
-        fs.existsSync(
-          path.join(
-            env.sidecar.dataDir,
-            "workflow-step-state",
-            workflowRunRepoId.id,
-            "warm",
-          ),
-        ),
-      ).toBe(false);
-      expect(
-        fs.existsSync(
-          path.join(
-            env.sidecar.dataDir,
-            "agent-conversation-state",
-            workflowRunRepoId.id,
-          ),
-        ),
-      ).toBe(false);
 
       // ---- drop the hub link ----
       //
