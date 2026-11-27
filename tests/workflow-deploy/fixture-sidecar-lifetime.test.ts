@@ -281,4 +281,31 @@ describe("deploy-flow fixture sidecar lifetime", () => {
       if (!tornDown) await env.teardown();
     }
   });
+
+  test("teardown stops a sidecar whose start is still in flight", async () => {
+    const childrenBefore = new Set(listProcessSubtree(process.pid));
+    const env = await startDeployFlowEnv();
+    // `startSidecar` records the spawn, and `teardown` sets its flag, before
+    // either first awaits, so teardown always starts while the spawn is in
+    // flight.
+    const start = env.startSidecar({ role: "second" });
+    // A plain handler, attached before teardown so the rejection always has
+    // one. `expect(start).rejects` would wait for the start here, before
+    // teardown begins.
+    const outcome = start.then(
+      () => "started",
+      (err: unknown) => String(err),
+    );
+    await env.teardown();
+    // This rejection comes only after the spawn returned, so the second
+    // sidecar did start, and the check below covers it.
+    expect(await outcome).toMatch(/teardown started during a sidecar spawn/);
+
+    // Filtered on liveness so the `ps` the walk itself spawns, which has
+    // exited by now, does not count.
+    const leftover = listProcessSubtree(process.pid).filter(
+      (pid) => !childrenBefore.has(pid) && pidAlive(pid),
+    );
+    expect(leftover).toEqual([]);
+  });
 });
