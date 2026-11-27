@@ -195,47 +195,35 @@ export type LocalRepoStore = RepoStore & {
   /**
    * Receive a pack in two steps, so the slow validation holds no lock.
    * Under the repo lock, stage the pack where no reader finds it and find
-   * its new commits; then validate each commit with no lock held. A pack
-   * whose tip the ref already holds (its tip or a first-parent ancestor)
-   * moves no ref: a receive checks what it adds and makes it durable
-   * before it moves the ref, so for the tip of a checked ref prepare
-   * answers `already_applied` and stages nothing, without reading the
-   * pack: one that is not a valid pack gets the same answer. A new commit
-   * that adds or changes an entry whose object neither the pack nor the
-   * store holds fails the receive as `missing_objects`. On a ref whose tip
-   * the store did not check itself, such as one an older store wrote, the
-   * validation walks the whole tree of each new commit instead, and a held
-   * tip is staged so its pack can restore objects the store is missing; so
-   * is an older commit a checked ref holds that the store does not hold
-   * whole, since the check vouches for the ref's tip only, and a tip the
-   * store holds from another ref has its tree walked whole before the ref
-   * moves to it. An older commit the store holds whole is answered
-   * `already_applied` by prepare, which removes the staged pack without
-   * writing it. An object the store holds loose is kept in place without
-   * being read, so one a crash left torn stays torn. A pack of 100 objects
-   * or more keeps a packed one the same way; a smaller pack writes it
-   * loose again, where reads look first.
+   * its new commits; then validate each commit with no lock held, and,
+   * under the repo lock again, publish a pack that passes, mostly as loose
+   * objects, synced, before prepare returns. A new commit that adds or
+   * changes an entry whose object neither the pack nor the store holds
+   * fails as `missing_objects`. On a ref whose tip the store has not
+   * checked (see `RefVouch`), each new commit's tree is walked whole.
    *
-   * The returned `commit()` takes the repo lock, publishes the pack,
-   * mostly as loose objects, and moves `ref` to `commitSha`, with the
-   * live tip as the old value. Both are durable before `commit()`
-   * returns. The ref can move while the pack validates, so there is no
-   * `expectedOldSha`: when the live tip already holds `commitSha`,
-   * `commit()` answers `already_applied`, after it publishes the pack on a
-   * ref not checked whole; when the live tip is a commit
-   * of this pack, it returns only the findings of the later commits. Any
-   * other live tip gets the pack tip, because the sender is authoritative
-   * for the shape of its history, except under a pack staged only to
-   * restore a commit the ref held at prepare: that `commit()` fails, so a
-   * retry validates against the new tip.
+   * A pack whose tip the ref already holds moves no ref. Prepare answers
+   * `already_applied` when the store holds that commit whole, and
+   * otherwise stages the pack so its objects restore what the store is
+   * missing. An object the store holds is kept in place without being
+   * read, so one a crash left torn stays torn.
    *
-   * `discard()` takes the repo lock and removes the staged pack. It does
-   * nothing when called again or once `commit()` is called. `commit()`
-   * leaves nothing staged, and fails when called again or after
-   * `discard()`. A failed validation removes the staged pack under the
-   * repo lock before it throws. Throws
-   * `RepoRemovedDuringReceiveError`, from the validation or from
-   * `commit()`, when `removeRepo` removed the repo after the pack was
+   * The returned `commit()` takes the repo lock and moves `ref` to
+   * `commitSha` from the live tip, durably. It is left with the ref only,
+   * so a caller can run it under a lock of its own, though its repo lock
+   * can wait for another receive into the repo to publish. The ref can
+   * move while the pack validates: a live tip that holds `commitSha`
+   * answers `already_applied`, a live tip that is a commit of this pack
+   * returns the findings of the later commits only, and any other gets
+   * the pack tip, since the sender is authoritative for the shape of its
+   * history. A pack staged only to restore a commit the ref held at
+   * prepare fails instead, so a retry validates against the new tip.
+   *
+   * `discard()` takes the repo lock and ends the receive without moving
+   * the ref; the published objects stay, with no ref naming them. Either
+   * call ends the receive: `discard()` then does nothing, and `commit()`
+   * fails. Throws `RepoRemovedDuringReceiveError`, from the validation or
+   * from `commit()`, when `removeRepo` removed the repo after the pack was
    * staged.
    *
    * Only for the workflow-run kind. The validation runs with no repo
@@ -2879,8 +2867,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   }
 
   // The locked last step of every receive: write the staged pack's
-  // objects into the repo and move the ref. The caller holds the repo
-  // lock. `validated` is the result of `validateStaged`.
+  // objects into the repo and move the ref. A prepared receive published
+  // its pack ahead, so its publish here does nothing. The caller holds the
+  // repo lock. `validated` is the result of `validateStaged`.
   async function commitStaged(
     s: StagedReceive,
     validated: ValidatedPack,
@@ -3067,6 +3056,21 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           validated.findings.map((found) => found.dispatchEvidence),
         );
       }
+      // The caller runs `commit()` under a database lock, so the pack is
+      // published here and `commit()` only moves the ref. It takes the
+      // repo lock to do so, so it can still wait for another receive into
+      // this repo to publish its pack. When it moves none, or never runs,
+      // the objects stay with no ref naming them.
+      if (!heldWhole) {
+        await withRepoLock(repoId, async () => {
+          if (!repoStillHolds(s)) {
+            throw new RepoRemovedDuringReceiveError(repoId);
+          }
+          await withReceiveCache(s.dir, (cache) =>
+            s.staged.publish(heldOnDisk(s, validated), cache()),
+          );
+        });
+      }
     } catch (err) {
       // A repo removed during validation can fail its reads. That is not
       // a fault of the pack, so it gets its own error. `removeRepo`
@@ -3078,7 +3082,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         await discardStaged(s);
         return !repoStillHolds(s);
       });
-      if (removed) {
+      if (removed && !(err instanceof RepoRemovedDuringReceiveError)) {
         throw new RepoRemovedDuringReceiveError(repoId, { cause: err });
       }
       throw err;
