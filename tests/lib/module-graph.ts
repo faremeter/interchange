@@ -8,7 +8,9 @@ import { dirname, extname, join } from "node:path";
 // a bundler would drop some of these edges, such as a barrel's unused
 // re-exports, a module evaluator does not. Packages resolve under this
 // process's conditions, which include `node`, so a package that ships a
-// separate Node build is walked in that build.
+// separate Node build is walked in that build. An `import()` or `require()`
+// whose specifier is computed names no module to follow, so a workspace
+// module that makes one is reported for review instead.
 
 const repoRoot = join(import.meta.dir, "..", "..");
 const NODE_BUILTINS = new Set(builtinModules);
@@ -17,6 +19,8 @@ const NODE_GLOBALS = [
   "Bun",
   "Buffer",
   "global",
+  "require",
+  "module",
   "__dirname",
   "__filename",
 ];
@@ -33,9 +37,12 @@ export interface ModuleGraph {
   readonly modules: ReadonlySet<string>;
   /**
    * Every Node builtin a module imports, every native addon it loads, and
-   * every Node global a workspace module reads. Third-party modules are not
-   * checked for globals, since their `process.env.NODE_ENV` checks are
-   * ubiquitous and harmless.
+   * every Node global a workspace module reads, plus every computed
+   * `import()` or `require()` a workspace module makes, as
+   * `computed import` or `computed require`: the walk cannot see what one
+   * loads. Third-party modules are checked for neither, since their
+   * `process.env.NODE_ENV` checks are ubiquitous and harmless and their
+   * computed loads are their own packages' business.
    */
   readonly nodeUses: readonly NodeUse[];
 }
@@ -134,17 +141,141 @@ function describeUse(
   return probe ? null : `global ${name}`;
 }
 
+// `require` is renamed as the globals above are, so a local function of the
+// same name is not taken for it.
+const REQUIRE_MARKER = "__computedLoad_require__";
+
+const JS_TRANSPILER = new Bun.Transpiler({ loader: "js" });
+const SOURCE_TRANSPILERS: Record<"ts" | "tsx" | "js", Bun.Transpiler> = {
+  ts: new Bun.Transpiler({ loader: "ts" }),
+  tsx: new Bun.Transpiler({ loader: "tsx" }),
+  js: JS_TRANSPILER,
+};
+const JS_GLOBAL_TRANSPILER = new Bun.Transpiler({
+  loader: "js",
+  define: GLOBAL_DEFINES,
+});
+const JS_REQUIRE_TRANSPILER = new Bun.Transpiler({
+  loader: "js",
+  define: { require: REQUIRE_MARKER },
+});
+
+function transpileToJs(file: string, source: string): string {
+  return SOURCE_TRANSPILERS[loaderOf(file)].transformSync(source);
+}
+
+function nodeGlobalsReadFromJs(js: string): string[] {
+  return [
+    ...JS_GLOBAL_TRANSPILER.transformSync(js).matchAll(MARKED_USE),
+  ].flatMap(([, typeOf, name = "", member, past]) => {
+    const use = describeUse(typeOf, name, member, past);
+    return use === null ? [] : [use];
+  });
+}
+
 /** The Node globals a module's source reads, as the walk reports them. */
 export function nodeGlobalsRead(file: string, source: string): string[] {
-  const transpiler = new Bun.Transpiler({
-    loader: loaderOf(file),
-    define: GLOBAL_DEFINES,
-  });
-  return [...transpiler.transformSync(source).matchAll(MARKED_USE)].flatMap(
-    ([, typeOf, name = "", member, past]) => {
-      const use = describeUse(typeOf, name, member, past);
-      return use === null ? [] : [use];
-    },
+  return nodeGlobalsReadFromJs(transpileToJs(file, source));
+}
+
+// What the scan below reads in transpiled code: a string, a regex or a
+// comment, whose text is not code; a backtick or a brace, which open and
+// close a template and its holes; and a load.
+const LOAD_TOKEN = new RegExp(
+  [
+    String.raw`"(?:[^"\\\n]|\\[^])*"`,
+    String.raw`'(?:[^'\\\n]|\\[^])*'`,
+    String.raw`\/\/[^\n]*`,
+    String.raw`\/\*[^]*?\*\/`,
+    // A slash opens a regex after an operator or a keyword, and divides
+    // after a value.
+    String.raw`(?:(?<=\b(?:return|typeof|case|do|else|in|of|void|delete|throw|new|instanceof|yield|await)\s*)|(?<![\w$.)\]}]\s*))\/(?![/*])(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[\w$]*`,
+    "[`{}]",
+    String.raw`(?<![\w$.])import\s*\(\s*`,
+    String.raw`${REQUIRE_MARKER}(?:\s*\(\s*)?`,
+  ].join("|"),
+  "g",
+);
+// A lone string argument, as a literal specifier prints once transpiled.
+const LONE_STRING = /^(?:"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*')\s*[,)]/;
+
+function computedLoadsFromJs(js: string): string[] {
+  // First pass already lowered `module.require(...)` into `require(...)`;
+  // second pass renames free `require` references without touching locals.
+  const code = JS_REQUIRE_TRANSPILER.transformSync(js);
+  const found: string[] = [];
+  // The brace depth to return to at the end of each template hole the scan
+  // is inside, and the depth within the innermost one.
+  const holes: number[] = [];
+  let depth = 0;
+  // Where code resumes after the template text that starts at `from`: past
+  // its closing backtick, or inside its next hole.
+  const afterTemplateText = (from: number): number => {
+    let at = from;
+    while (at < code.length) {
+      const char = code[at];
+      if (char === "\\") at += 2;
+      else if (char === "`") return at + 1;
+      else if (char === "$" && code[at + 1] === "{") {
+        holes.push(depth);
+        depth = 0;
+        return at + 2;
+      } else at += 1;
+    }
+    return at;
+  };
+  LOAD_TOKEN.lastIndex = 0;
+  for (
+    let match = LOAD_TOKEN.exec(code);
+    match !== null;
+    match = LOAD_TOKEN.exec(code)
+  ) {
+    const [token] = match;
+    if (token === "`") {
+      LOAD_TOKEN.lastIndex = afterTemplateText(LOAD_TOKEN.lastIndex);
+    } else if (token === "{") {
+      depth += 1;
+    } else if (token === "}") {
+      if (depth > 0) {
+        depth -= 1;
+        continue;
+      }
+      const outer = holes.pop();
+      if (outer === undefined) continue;
+      depth = outer;
+      LOAD_TOKEN.lastIndex = afterTemplateText(LOAD_TOKEN.lastIndex);
+    } else if (token.startsWith("import") || token.startsWith(REQUIRE_MARKER)) {
+      const literalCall =
+        /\(\s*$/.test(token) &&
+        LONE_STRING.test(code.slice(LOAD_TOKEN.lastIndex));
+      if (literalCall) continue;
+      found.push(
+        token.startsWith("import") ? "computed import" : "computed require",
+      );
+    }
+  }
+  return found;
+}
+
+/**
+ * The computed loads a module's source makes, as the walk reports them:
+ * `computed import` for each `import()` whose specifier is not a lone
+ * string, and `computed require` for each use of the global `require` other
+ * than a call with one. The source is transpiled first, which drops types
+ * and comments and prints a template with no hole as a string.
+ */
+export function computedLoads(file: string, source: string): string[] {
+  return computedLoadsFromJs(transpileToJs(file, source));
+}
+
+/**
+ * Specifiers loaded by `source` after transpilation, so constant-folded
+ * dynamic imports (`import("node:" + "fs")`) and lowered `module.require`
+ * calls are visible to the walk.
+ */
+export function scanTranspiledImports(file: string, source: string): string[] {
+  return JS_TRANSPILER.scanImports(transpileToJs(file, source)).map(
+    ({ path }) => path,
   );
 }
 
@@ -167,9 +298,8 @@ export function moduleGraph(entry: string): ModuleGraph {
       continue;
     }
     if (ext === ".json" || ext === ".wasm") continue;
-    const source = readFileSync(file, "utf8");
-    const transpiler = new Bun.Transpiler({ loader: loaderOf(file) });
-    for (const { path } of transpiler.scanImports(source)) {
+    const js = transpileToJs(file, readFileSync(file, "utf8"));
+    for (const { path } of JS_TRANSPILER.scanImports(js)) {
       if (isBuiltin(path)) {
         nodeUses.push({ owner, use: path.replace(/^node:/, "") });
         continue;
@@ -183,8 +313,8 @@ export function moduleGraph(entry: string): ModuleGraph {
       }
     }
     if (isThirdParty(file)) continue;
-    for (const use of nodeGlobalsRead(file, source))
-      nodeUses.push({ owner, use });
+    for (const use of nodeGlobalsReadFromJs(js)) nodeUses.push({ owner, use });
+    for (const use of computedLoadsFromJs(js)) nodeUses.push({ owner, use });
   }
   return { modules: new Set([...seen].map(repoPath)), nodeUses };
 }

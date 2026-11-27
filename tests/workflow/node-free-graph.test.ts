@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
 
-import { moduleGraph, nodeGlobalsRead } from "@intx/test-harness/module-graph";
+import {
+  computedLoads,
+  moduleGraph,
+  nodeGlobalsRead,
+  scanTranspiledImports,
+} from "@intx/test-harness/module-graph";
 
 // Code that takes its host's pieces injected, so that a host without Node
 // can run it, must not reach a Node builtin or Node global anywhere in its
-// module graph.
+// module graph. A workspace module's computed `import()` or `require()` is
+// reviewed the same way, since the walk cannot follow one to what it loads.
 
 // Node uses the walk accepts, each reviewed, by the module or package that
 // makes them. `safe-buffer` and `inherits` arrive through `sha.js` under
@@ -26,6 +32,10 @@ const ALLOWED: readonly { owner: string; use: string }[] = [
   { owner: "packages/agent/src/lock.ts", use: "global globalThis" },
   // Hands the global object only to `fetch`, as its receiver.
   { owner: "packages/inference/src/harness.ts", use: "global globalThis" },
+  // Loads the adapter modules an adapter manifest names, through an importer
+  // its caller can replace: what loads is the manifest's choice, not a module
+  // of this graph.
+  { owner: "packages/inference/src/manifest.ts", use: "computed import" },
 ];
 
 // Every Node use the graph from `entry` makes, as `owner: use`, leaving out
@@ -99,6 +109,48 @@ test("the walk sees a workspace module read a Node global", () => {
   );
 });
 
+test("the walk reports a workspace module's computed import", () => {
+  expect(
+    unreviewedNodeUses("packages/workflow-host/src/node-workflow-closure.ts"),
+  ).toContain(
+    "packages/workflow-host/src/node-workflow-closure.ts: computed import",
+  );
+});
+
+test("the walk tells a computed load from a literal one and from text", () => {
+  const source = `
+    // import(commented)
+    /* require(alsoCommented) */
+    export const text = "import(inString)";
+    export const pattern = (t: string) => { return /"import(/.test(t); };
+    export const literal = () => import("./literal");
+    export const plain = () => import(\`./plain.ts\`);
+    export const required = require("./required");
+    export function local() {
+      function require(uid: number) { return uid; }
+      return require(3);
+    }
+    export const quoted = (n: string) => \`\${n} import(text) \${"import(x)"}\`;
+    export const named = (u: string) => import(u);
+    export const adapter = () =>
+      import(new URL("./node.ts", import.meta.url).href);
+    export const joined = (n: string) => import("./a" + n);
+    export const held = (n: string) => import(\`./\${n}.ts\`);
+    export const inHole = (n: string) => \`\${{ a: import(n) }.a} import(t)\`;
+    export const dynamic = (n: string) => require(n);
+    export const resolved = require.resolve("x");
+  `;
+  expect(computedLoads("module.ts", source)).toEqual([
+    "computed import",
+    "computed import",
+    "computed import",
+    "computed import",
+    "computed import",
+    "computed require",
+    "computed require",
+  ]);
+});
+
 test("the walk sees a read through the global object it cannot name", () => {
   const source = `
     export const a = globalThis["process"];
@@ -125,4 +177,33 @@ test("the walk sees a read through the global object it cannot name", () => {
     "global process.env",
     "global typeof process",
   ]);
+});
+
+test("the walk sees folded dynamic imports, module.require, and globalThis.require", () => {
+  expect(
+    scanTranspiledImports(
+      "module.ts",
+      `
+        export const a = () => import("node:" + "fs");
+        export const b = () => import(\`\${"node:fs"}\`);
+        export const c = () => module.require("node:fs");
+      `,
+    ),
+  ).toEqual(["node:fs", "node:fs", "node:fs"]);
+  expect(
+    computedLoads(
+      "module.ts",
+      `export const dyn = (n: string) => module.require(n);`,
+    ),
+  ).toEqual(["computed require"]);
+  expect(
+    nodeGlobalsRead(
+      "module.ts",
+      `
+        export const a = globalThis.require("node:fs");
+        export const b = self.require("node:fs");
+        export const c = module.require("node:fs");
+      `,
+    ),
+  ).toEqual(["global require", "global require", "global require"]);
 });
