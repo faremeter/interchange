@@ -845,6 +845,13 @@ export type HubEnv = {
   deployAcks: Map<string, string>;
   workflowRunPackReceiveFailures: { agentAddress: string; error: string }[];
   /**
+   * Every token a sidecar presented on its handshake and the hub refused. A
+   * refused sidecar redials, so a set keeps one entry per token. A sidecar
+   * from another env can also dial this hub's port, so a reader checks for a
+   * specific token rather than for any refusal.
+   */
+  refusedSidecarTokens: Set<string>;
+  /**
    * Every delivered `mail.outbound` frame the sidecar forwarded to the hub
    * for persistence, keyed by the signing sender. A frame reaches here only
    * after the sidecar signed and delivered the send, so its presence proves
@@ -929,6 +936,7 @@ export async function startHub(
   const workflowRunPackReceiveFailures: HubEnv["workflowRunPackReceiveFailures"] =
     [];
   const outboundMail: HubEnv["outboundMail"] = [];
+  const refusedSidecarTokens: HubEnv["refusedSidecarTokens"] = new Set();
   // Every live server-side WsHandle, so the reconnect helpers can force-close
   // the sidecar's hub link. Populated by the upgrade callback's onOpen/onClose.
   const liveHandles = new Set<WsHandle>();
@@ -1002,6 +1010,7 @@ export async function startHub(
       if (token === identity.second.token) {
         return { sidecarId: secondSidecarId };
       }
+      refusedSidecarTokens.add(token);
       return null;
     },
     resolveSidecarBindings: async (sidecarId) => {
@@ -1278,6 +1287,7 @@ export async function startHub(
     agentEvents,
     deployAcks,
     workflowRunPackReceiveFailures,
+    refusedSidecarTokens,
     outboundMail,
     undeliveredMail,
     hubDataDir,
@@ -1984,8 +1994,14 @@ async function startDeployFlowEnvOnHub(args: {
   const sidecarDiagnostics = (): string => {
     const parts: string[] = [];
     for (const [index, { handle }] of started.sidecars.entries()) {
-      if (handle.stderr.length === 0) continue;
       const label = index === 0 ? "sidecar" : `sidecar #${String(index)}`;
+      // Checked per sidecar, because the set also holds the tokens of
+      // other envs' sidecars that dialed this hub's port.
+      const token = handle.env["SIDECAR_TOKEN"];
+      if (token !== undefined && hub.refusedSidecarTokens.has(token)) {
+        parts.push(`${label}: the hub refused its token`);
+      }
+      if (handle.stderr.length === 0) continue;
       parts.push(`${label} stderr:\n${handle.stderr.slice(-300).join("")}`);
     }
     const failures = hub.workflowRunPackReceiveFailures;
@@ -2004,13 +2020,22 @@ async function startDeployFlowEnvOnHub(args: {
   // Wait for the primary sidecar's identity, not for any connected sidecar.
   // A sidecar that exits before it connects, for example on a bad boot
   // config, fails setup here instead of leaving the wait to the runner's
-  // budget.
+  // budget. So does a sidecar whose token the hub refuses: it stays alive
+  // and redials, so without this check the wait never ends and the runner
+  // abandons the setup before its cleanup stops the sidecar. The token is
+  // read from the env the process got, so a `sidecarEnv` override counts.
   await waitFor(
     () => {
       if (
         hub.router.getConnectedSidecars().includes(identity.primary.sidecarId)
       ) {
         return true;
+      }
+      const token = sidecar.env["SIDECAR_TOKEN"];
+      if (token !== undefined && hub.refusedSidecarTokens.has(token)) {
+        throw new Error(
+          `deploy-flow env: the hub refused the sidecar's token before it connected\n${sidecarDiagnostics()}`,
+        );
       }
       if (hasExited(sidecar)) {
         throw new Error(
