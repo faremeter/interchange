@@ -396,9 +396,6 @@ function buildStorageAwareSpyAgentFactory(): {
       setSource() {
         throw new Error("spy setSource() unused");
       },
-      setSources() {
-        throw new Error("spy setSources() unused");
-      },
       async history() {
         return turns;
       },
@@ -568,7 +565,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         req,
         onEvent,
         authorize,
-        _sourcesRef,
+        _stepSources,
         _credentialWiring,
         mailPartReader,
       ) => {
@@ -588,6 +585,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         principal,
         topLevelRunId: DEPLOYMENT_ID,
         invokeStep,
+        stepSources: {},
         actionCredentials: () => unavailableActionCredentials,
         spawnChild: async () => createTerminalChildHandle("completed"),
         scheduler: { scheduleIn: () => () => undefined },

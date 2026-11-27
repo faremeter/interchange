@@ -173,41 +173,6 @@ describe("createSourceRegistry", () => {
     expect(inputs[0]?.baseURL).toBe("https://api.anthropic.com");
   });
 
-  test("setSources replaces the list and activates the new default in place", () => {
-    const reg = createSourceRegistry({
-      sources: [S_ANTHROPIC],
-      defaultSource: S_ANTHROPIC.id,
-    });
-    const reference = reg.active;
-
-    reg.setSources([S_ANTHROPIC, S_OPENAI], "openai:gpt-5.5");
-
-    expect(reg.active).toBe(reference);
-    expect(reg.active.id).toBe("openai:gpt-5.5");
-    expect(reg.active.provider).toBe("openai");
-    expect(reg.active.credentialId).toBe("sk-openai-1");
-  });
-
-  test("setSources throws when the new default matches no source", () => {
-    const reg = createSourceRegistry({
-      sources: [S_ANTHROPIC],
-      defaultSource: S_ANTHROPIC.id,
-    });
-    expect(() => reg.setSources([S_OPENAI], "anthropic:none")).toThrow(
-      SourceNotFoundError,
-    );
-  });
-
-  test("setSources rejects an empty list", () => {
-    const reg = createSourceRegistry({
-      sources: [S_ANTHROPIC],
-      defaultSource: S_ANTHROPIC.id,
-    });
-    expect(() => reg.setSources([], "anything")).toThrow(
-      InvalidInferenceSourceError,
-    );
-  });
-
   test("failOverToNextSource advances through the list and reports exhaustion", () => {
     const reg = createSourceRegistry({
       sources: [S_ANTHROPIC, S_OPENAI],
@@ -248,19 +213,6 @@ describe("createSourceRegistry", () => {
     reg.resetToPreferredSource();
     expect(reg.active).toBe(reference);
     expect(reg.active.id).toBe(S_ANTHROPIC.id);
-  });
-
-  test("setSources repositions the default that resetToPreferredSource restores", () => {
-    const reg = createSourceRegistry({
-      sources: [S_ANTHROPIC],
-      defaultSource: S_ANTHROPIC.id,
-    });
-    reg.setSources([S_ANTHROPIC, S_OPENAI], S_OPENAI.id);
-    expect(reg.active.id).toBe(S_OPENAI.id);
-
-    reg.resetToPreferredSource();
-    expect(reg.active.id).toBe(S_OPENAI.id);
-    expect(reg.failOverToNextSource()).toBe(false);
   });
 
   test("a setSource hot-swap survives resetToPreferredSource after a failover", () => {

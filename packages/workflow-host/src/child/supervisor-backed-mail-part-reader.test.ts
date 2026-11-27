@@ -296,9 +296,6 @@ describe("createSupervisorBackedMailPartReader", () => {
       setSource() {
         throw new Error("stub setSource() not used");
       },
-      setSources() {
-        throw new Error("stub setSources() not used");
-      },
       async history() {
         return [];
       },

@@ -631,6 +631,7 @@ function buildBindings(
     principal: { kind: "supervisor" } as Principal,
     topLevelRunId,
     invokeStep: async () => ({ output: null }),
+    stepSources: {},
     actionCredentials: () => unavailableActionCredentials,
     spawnChild: async () => createTerminalChildHandle("completed"),
     scheduler: { scheduleIn: () => () => undefined },

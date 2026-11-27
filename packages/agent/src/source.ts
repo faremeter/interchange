@@ -40,19 +40,13 @@ export class SourceNotFoundError extends Error {
 export type SourceRegistry = {
   /**
    * The mutable active source. The same object reference is held by the
-   * reactor; mutating it (through `setSource`, `setSources`,
-   * `failOverToNextSource`, or `resetToPreferredSource`) is what swaps the
-   * source for subsequent inference calls.
+   * reactor; mutating it (through `setSource`, `failOverToNextSource`, or
+   * `resetToPreferredSource`) is what swaps the source for subsequent
+   * inference calls.
    */
   readonly active: InferenceSource;
   /** Replace the active source's fields in place. */
   setSource(source: InferenceSource): void;
-  /**
-   * Replace the whole ordered list and position the active source at
-   * `defaultSource`. Used when the control plane pushes a re-resolved
-   * source list to a running agent.
-   */
-  setSources(sources: InferenceSource[], defaultSource: string): void;
   /**
    * Fail over the active source to the next entry in priority order, in
    * place. Returns false when the active source is already the last in the
@@ -99,8 +93,8 @@ export function createSourceRegistry(opts: {
 }): SourceRegistry {
   // The ordered list, the default index, and the active cursor are private
   // to the registry. Only the registry mutates which source is active.
-  let list = validateSources(opts.sources);
-  let defaultIndex = indexOfDefault(list, opts.defaultSource);
+  const list = validateSources(opts.sources);
+  const defaultIndex = indexOfDefault(list, opts.defaultSource);
   let activeIndex = defaultIndex;
 
   const active: InferenceSource = { ...sourceAt(list, activeIndex) };
@@ -117,15 +111,6 @@ export function createSourceRegistry(opts: {
     // override survives — even when a failover had moved the cursor off the
     // default before the swap.
     activeIndex = defaultIndex;
-  }
-
-  function setSources(sources: InferenceSource[], defaultSource: string): void {
-    const validated = validateSources(sources);
-    const index = indexOfDefault(validated, defaultSource);
-    list = validated;
-    defaultIndex = index;
-    activeIndex = index;
-    applyInferenceSourceFields(active, sourceAt(list, activeIndex));
   }
 
   function failOverToNextSource(): boolean {
@@ -148,7 +133,6 @@ export function createSourceRegistry(opts: {
   return {
     active,
     setSource,
-    setSources,
     failOverToNextSource,
     resetToPreferredSource,
   };

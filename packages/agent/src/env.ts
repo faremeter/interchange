@@ -63,8 +63,8 @@ export interface BaseEnv {
    * Ordered inference sources supplied at instantiation. The agent copies
    * these into its own internal source registry; the head of the priority
    * order (the source whose id is `defaultSource`) starts active, and the
-   * tail is the failover chain. Later `setSource`/`setSources` calls mutate
-   * the registry's copy, not these objects.
+   * tail is the failover chain. Later `setSource` calls mutate the
+   * registry's copy, not these objects.
    */
   sources: InferenceSource[];
 
