@@ -18,6 +18,7 @@ import {
   listProcessSubtree,
   pidAlive,
   startDeployFlowEnv,
+  type StartDeployFlowEnvOpts,
   startSidecarSubprocess,
   terminateSidecarSubprocess,
   waitFor,
@@ -109,6 +110,57 @@ function listListeningSockets(): string[] {
     .filter((line) => line.startsWith("n"));
 }
 
+// Runs a setup that must fail, and checks that it leaves no listener, temp
+// dir or child process behind.
+async function expectSetupFailureLeavesNothing(
+  opts: StartDeployFlowEnvOpts,
+  error: RegExp,
+): Promise<void> {
+  // Every temp dir the fixture makes lands under this root, so an empty
+  // root after the rejection shows the cleanup ran to its last step.
+  const tempRoot = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "failed-setup-"),
+  );
+  tempDirs.push(tempRoot);
+  const childrenBefore = new Set(listProcessSubtree(process.pid));
+  const listenersBefore = new Set(listListeningSockets());
+  // The refusing hub is already listening, so an empty listing would mean
+  // `lsof` cannot see this process and the check below proves nothing.
+  expect(
+    [...listenersBefore].some((socket) =>
+      socket.endsWith(`:${String(refusingHubPort)}`),
+    ),
+  ).toBe(true);
+  // This changes TMPDIR for the whole worker, which other test files share
+  // under `--no-isolate`. That is safe only while no async work from an
+  // earlier file still runs. A temp dir from such work would make the root
+  // non-empty, so that failure points to a leak in the other file.
+  const savedTmpdir = process.env["TMPDIR"];
+  process.env["TMPDIR"] = tempRoot;
+  try {
+    await expect(startDeployFlowEnv(opts)).rejects.toThrow(error);
+  } finally {
+    if (savedTmpdir === undefined) {
+      delete process.env["TMPDIR"];
+    } else {
+      process.env["TMPDIR"] = savedTmpdir;
+    }
+  }
+
+  // The hub and the inference server run in this process, so a listening
+  // socket the setup opened and left open is one of them.
+  expect(
+    listListeningSockets().filter((socket) => !listenersBefore.has(socket)),
+  ).toEqual([]);
+  expect(await fs.promises.readdir(tempRoot)).toEqual([]);
+  // Filtered on liveness so the `ps` the walk itself spawns, which has
+  // exited by now, does not count.
+  const leftover = listProcessSubtree(process.pid).filter(
+    (pid) => !childrenBefore.has(pid) && pidAlive(pid),
+  );
+  expect(leftover).toEqual([]);
+}
+
 describe("deploy-flow fixture sidecar lifetime", () => {
   test("a sidecar exits when the process that spawned it is killed", async () => {
     const dialed = nextDial();
@@ -164,54 +216,11 @@ describe("deploy-flow fixture sidecar lifetime", () => {
   });
 
   test("a failed setup stops its servers and removes its temp dirs", async () => {
-    // Every temp dir the fixture makes lands under this root, so an empty
-    // root after the rejection shows the cleanup ran to its last step.
-    const tempRoot = await fs.promises.mkdtemp(
-      path.join(os.tmpdir(), "failed-setup-"),
+    // The sidecar rejects this value at boot and exits.
+    await expectSetupFailureLeavesNothing(
+      { sidecarEnv: { SIDECAR_RECONNECT_DELAY_MS: "not-a-number" } },
+      /sidecar exited .* before it connected/,
     );
-    tempDirs.push(tempRoot);
-    const childrenBefore = new Set(listProcessSubtree(process.pid));
-    const listenersBefore = new Set(listListeningSockets());
-    // The refusing hub is already listening, so an empty listing would mean
-    // `lsof` cannot see this process and the check below proves nothing.
-    expect(
-      [...listenersBefore].some((socket) =>
-        socket.endsWith(`:${String(refusingHubPort)}`),
-      ),
-    ).toBe(true);
-    // This changes TMPDIR for the whole worker, which other test files share
-    // under `--no-isolate`. That is safe only while no async work from an
-    // earlier file still runs. A temp dir from such work would make the root
-    // non-empty, so that failure points to a leak in the other file.
-    const savedTmpdir = process.env["TMPDIR"];
-    process.env["TMPDIR"] = tempRoot;
-    try {
-      // The sidecar rejects this value at boot and exits.
-      await expect(
-        startDeployFlowEnv({
-          sidecarEnv: { SIDECAR_RECONNECT_DELAY_MS: "not-a-number" },
-        }),
-      ).rejects.toThrow(/sidecar exited .* before it connected/);
-    } finally {
-      if (savedTmpdir === undefined) {
-        delete process.env["TMPDIR"];
-      } else {
-        process.env["TMPDIR"] = savedTmpdir;
-      }
-    }
-
-    // The hub and the inference server run in this process, so a listening
-    // socket the setup opened and left open is one of them.
-    expect(
-      listListeningSockets().filter((socket) => !listenersBefore.has(socket)),
-    ).toEqual([]);
-    expect(await fs.promises.readdir(tempRoot)).toEqual([]);
-    // Filtered on liveness so the `ps` the walk itself spawns, which has
-    // exited by now, does not count.
-    const leftover = listProcessSubtree(process.pid).filter(
-      (pid) => !childrenBefore.has(pid) && pidAlive(pid),
-    );
-    expect(leftover).toEqual([]);
   });
 
   test("teardown stops every sidecar the env started", async () => {
