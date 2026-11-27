@@ -16,11 +16,13 @@ import {
   createSidecarOrchestrator,
   isConnectionLost,
   MAX_INLINE_ASSET_PAYLOAD_BYTES,
-  materializeWorkflowAssets,
   resolveInboundMailPolicy,
-  sourceAssetGitDir,
   type HubLink,
 } from "@intx/hub-agent";
+import {
+  materializeWorkflowAssets,
+  sourceAssetGitDir,
+} from "@intx/hub-agent/node";
 import { hexDecode, hexEncode } from "@intx/types/hex";
 import { createWorkflowRunLocalRepoStore } from "@intx/hub-sessions/substrate";
 import {

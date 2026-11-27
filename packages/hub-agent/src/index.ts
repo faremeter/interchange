@@ -45,17 +45,13 @@ export {
   type WorkflowControlOutcome,
 } from "./ws/hub-link";
 export {
+  assetReferenceFormats,
+  MAX_INLINE_ASSET_PAYLOAD_BYTES,
+} from "./asset-references";
+export {
   createSidecarOrchestrator,
   type CreateDeployRouter,
   type SidecarOrchestrator,
   type SidecarOrchestratorConfig,
   type SidecarCryptoOps,
 } from "./sidecar-orchestrator";
-export { applyAssetPack, type ApplyAssetPackArgs } from "./apply-asset-pack";
-export {
-  assetReferenceFormats,
-  indexAssetPackIntoGitDir,
-  materializeWorkflowAssets,
-  sourceAssetGitDir,
-  MAX_INLINE_ASSET_PAYLOAD_BYTES,
-} from "./source-asset-delivery";

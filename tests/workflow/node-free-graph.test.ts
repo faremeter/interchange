@@ -70,6 +70,10 @@ test("the deploy program makes no unreviewed Node use", () => {
   ).toEqual([]);
 });
 
+test("the sidecar orchestrator's package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/hub-agent/src/index.ts")).toEqual([]);
+});
+
 test("the mime package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/mime/src/index.ts")).toEqual([]);
 });
