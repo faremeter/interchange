@@ -3,8 +3,9 @@
 //
 // Two layouts, verified against the production read helpers:
 //   - COLD (multi-step): the snapshot lives in the step's committed state in
-//     the workflow-run substrate, stamped with the attempt that parked; the
-//     read reconstructs it and ignores another attempt's state. A step that
+//     the workflow-run substrate, under the top-level run at the key of the
+//     step's place, stamped with the invocation that parked; the read
+//     reconstructs it and ignores another invocation's state. A step that
 //     parked before cold step state was committed is read from its local
 //     per-attempt store instead.
 //   - WARM (single-step): the snapshot lives in the durable conversation
@@ -35,7 +36,9 @@ import {
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { signalName } from "@intx/types/signals";
+import { stepPlaceKey, type StepPlace } from "@intx/types/step-place";
 import {
+  bodyLogForRelays,
   childWorkflow,
   createInMemoryBlobSubstrate,
   createInMemoryRepoStore,
@@ -66,6 +69,7 @@ import {
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import type { ControlChannelSender } from "../ipc/control-sender";
 import { createParkReleases } from "./park-releases";
+import { collectParkedApprovalCorrelations } from "./parked-correlations";
 import {
   createDeploymentHostScheduler,
   createParkedApprovalHooks,
@@ -161,14 +165,16 @@ const testSigner = (payload: string): Promise<string> =>
   Promise.resolve(`sig:${payload.length}`);
 
 /**
- * Park attempt `attempt` of step "s" in `runId` the way the cold path does:
- * its durable store commits the pending operations to the step's state.
+ * Park attempt `attempt` of step "s" in `runId`, at `stepPath`, the way the
+ * cold path does: its durable store commits the pending operations to the
+ * state of the step's place under the top-level run.
  */
 async function parkColdStep(
   substrate: RepoStore,
   runId: string,
   attempt: number,
   pendingOperations: PendingOperation[],
+  stepPath: readonly string[] = ["s"],
 ): Promise<void> {
   const store = await createDurableConversationStore({
     localStoreDir: await makeTempDir(),
@@ -177,9 +183,12 @@ async function parkColdStep(
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: WORKFLOW_RUN_REF,
     principal: PRINCIPAL,
-    runId,
-    stepId: "s",
-    lifetime: { kind: "attempt", attempt },
+    runId: RUN_ID,
+    stepId: stepPlaceKey({ stepPath }),
+    lifetime: {
+      kind: "invocation",
+      invocation: { runId, stepId: "s", attempt },
+    },
     mailboxAddress: "agent@example.com",
   });
   await store.restoreFromSubstrate();
@@ -198,9 +207,11 @@ describe("readColdParkedApprovalSnapshot", () => {
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,
+      topLevelRunId: RUN_ID,
       runId: "run-1",
       stepId: "s",
       attempt: 1,
+      place: { stepPath: ["s"] },
       correlationId,
     };
   }
@@ -323,17 +334,32 @@ describe("readWarmParkedApprovalSnapshot", () => {
 // re-registration enumeration. Both project the same durable store; these pin the
 // enumeration variant returns every parked op, not just one matched by correlationId.
 describe("readColdParkedPendingOperations", () => {
-  async function coordinate(runId: string, attempt: number) {
+  async function coordinate(
+    runId: string,
+    attempt: number,
+    place: StepPlace = { stepPath: ["s"] },
+  ) {
     const dataDir = await makeTempDir();
     return {
       dataDir,
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,
+      topLevelRunId: RUN_ID,
       runId,
       stepId: "s",
       attempt,
+      place,
     };
+  }
+
+  /** The committed state of the key of `at`'s place, whatever its stamp. */
+  function readCommitted(at: Awaited<ReturnType<typeof coordinate>>) {
+    return readStepState({
+      ...at,
+      runId: at.topLevelRunId,
+      stepId: stepPlaceKey(at.place),
+    });
   }
 
   /**
@@ -366,6 +392,44 @@ describe("readColdParkedPendingOperations", () => {
     ]);
 
     expect(await readColdParkedPendingOperations(at)).toEqual([]);
+  });
+
+  test("reads a body step's park from the key of its place", async () => {
+    const stepPath = ["section", "s"];
+    const at = await coordinate("run-body-1", 1, { stepPath });
+    await parkColdStep(
+      at.substrate,
+      "run-body-1",
+      1,
+      [pendingApproval("corr-1", snapshot)],
+      stepPath,
+    );
+
+    expect(await readColdParkedPendingOperations(at)).toEqual([
+      pendingApproval("corr-1", snapshot),
+    ]);
+    expect(
+      await readColdParkedPendingOperations(
+        await coordinate("run-body-1", 1, { stepPath: ["other", "s"] }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("ignores a park another invocation of the same place committed", async () => {
+    const stepPath = ["section", "s"];
+    const at = await coordinate("run-body-2", 1, { stepPath });
+    await parkColdStep(
+      at.substrate,
+      "run-body-1",
+      1,
+      [pendingApproval("corr-1", snapshot)],
+      stepPath,
+    );
+
+    expect(await readColdParkedPendingOperations(at)).toEqual([]);
+    expect(
+      await readColdParkedApprovalSnapshot({ ...at, correlationId: "corr-1" }),
+    ).toBeUndefined();
   });
 
   test("reads a park that predates committed step state from the local store", async () => {
@@ -401,9 +465,12 @@ describe("readColdParkedPendingOperations", () => {
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       workflowRunRef: WORKFLOW_RUN_REF,
       principal: PRINCIPAL,
-      runId: at.runId,
-      stepId: at.stepId,
-      lifetime: { kind: "attempt", attempt: at.attempt },
+      runId: at.topLevelRunId,
+      stepId: stepPlaceKey(at.place),
+      lifetime: {
+        kind: "invocation",
+        invocation: { runId: at.runId, stepId: at.stepId, attempt: at.attempt },
+      },
       mailboxAddress: "agent@example.com",
     });
     await store.restoreFromSubstrate();
@@ -494,9 +561,12 @@ describe("readColdParkedPendingOperations", () => {
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       workflowRunRef: WORKFLOW_RUN_REF,
       principal: PRINCIPAL,
-      runId: at.runId,
-      stepId: at.stepId,
-      lifetime: { kind: "attempt", attempt: at.attempt },
+      runId: at.topLevelRunId,
+      stepId: stepPlaceKey(at.place),
+      lifetime: {
+        kind: "invocation",
+        invocation: { runId: at.runId, stepId: at.stepId, attempt: at.attempt },
+      },
       mailboxAddress: "agent@example.com",
     });
     // The host is lost at the restore's second write, whichever file it is.
@@ -612,9 +682,13 @@ describe("readColdParkedPendingOperations", () => {
           correlationId: "corr-2",
         }),
       ).toEqual(snapshot);
-      const committed = await readStepState(at);
+      const committed = await readCommitted(at);
       expect(committed?.turns).toEqual([turn("ask"), turn("approved")]);
-      expect(committed?.attempt).toBe(1);
+      expect(committed?.invocation).toEqual({
+        runId: "run-1",
+        stepId: "s",
+        attempt: 1,
+      });
     });
 
     test("writes nothing when the committed state already holds the park", async () => {
@@ -647,12 +721,38 @@ describe("readColdParkedPendingOperations", () => {
 
       await persist(at, "corr-2");
 
-      const committed = await readStepState(at);
-      expect(committed?.attempt).toBe(2);
+      const committed = await readCommitted(at);
+      expect(committed?.invocation?.attempt).toBe(2);
       expect(committed?.turns).toEqual([turn("retry")]);
       expect(committed?.pendingOperations).toEqual([
         pendingApproval("corr-2", snapshot),
       ]);
+    });
+
+    test("commits a body step's park under the key of its place", async () => {
+      const stepPath = ["section", "s"];
+      const at = await coordinate("run-body-1", 1, { stepPath });
+      await runColdTurn(
+        at,
+        [turn("ask")],
+        [pendingApproval("corr-1", snapshot)],
+        "crashed",
+      );
+
+      await persist(at, "corr-1");
+
+      const committed = await readCommitted(at);
+      expect(committed?.pendingOperations).toEqual([
+        pendingApproval("corr-1", snapshot),
+      ]);
+      expect(committed?.invocation).toEqual({
+        runId: "run-body-1",
+        stepId: "s",
+        attempt: 1,
+      });
+      expect(
+        await readStepState({ ...at, runId: "run-body-1", stepId: "s" }),
+      ).toBeNull();
     });
 
     test("fails without creating a store when no copy holds the park", async () => {
@@ -786,6 +886,7 @@ describe("createParkedApprovalHooks", () => {
       ...COMMITTED_READS,
       signer: testSigner,
       mailboxAddress: "agent@example.com",
+      topLevelRunId: RUN_ID,
       warmRunId: RUN_ID,
     });
     return { substrate, hooks };
@@ -824,9 +925,13 @@ describe("createParkedApprovalHooks", () => {
     "%s reads its parks from its cold step state",
     async (_name, runId, stepPath) => {
       const { substrate, hooks } = await warmDeployment();
-      await parkColdStep(substrate, runId, 1, [
-        pendingApproval("corr-cold", snapshot),
-      ]);
+      await parkColdStep(
+        substrate,
+        runId,
+        1,
+        [pendingApproval("corr-cold", snapshot)],
+        stepPath,
+      );
       const at = { runId, stepId: "s", attempt: 1, place: { stepPath } };
 
       expect(
@@ -907,6 +1012,7 @@ describe("createParkedApprovalHooks", () => {
       ...COMMITTED_READS,
       signer: testSigner,
       mailboxAddress: "agent@example.com",
+      topLevelRunId: RUN_ID,
       warmRunId: RUN_ID,
     });
     const invokeStep: StepInvoker = async (req) =>
@@ -992,9 +1098,13 @@ describe("createParkedApprovalHooks", () => {
     const bodyLog = await beforePark(childRunId);
     stop.abort();
     await first.complete;
-    await parkColdStep(substrate, childRunId, 1, [
-      pendingApproval("corr-1", snapshot),
-    ]);
+    await parkColdStep(
+      substrate,
+      childRunId,
+      1,
+      [pendingApproval("corr-1", snapshot)],
+      ["spawn", "s"],
+    );
 
     const repo = createInMemoryRepoStore();
     await repo.appendBatch(childRunId, bodyLog);
@@ -1011,6 +1121,196 @@ describe("createParkedApprovalHooks", () => {
       "approval-decision",
     );
     expect((await resumed.complete).terminalStatus).toBe("completed");
+  });
+});
+
+// A place whose key "<130 c>.<130 d>.s" is longer than a state directory
+// name can be. No write can store state at such a place.
+const OVER_LIMIT_PATH = ["c".repeat(130), "d".repeat(130), "s"];
+
+describe("createParkedApprovalHooks at a place too long to hold state", () => {
+  async function coldHooks(): Promise<{
+    substrate: RepoStore;
+    hooks: ReturnType<typeof createParkedApprovalHooks>;
+  }> {
+    const dataDir = await makeTempDir();
+    const substrate = await createSubstrate(dataDir);
+    const hooks = createParkedApprovalHooks({
+      dataDir,
+      substrate,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      ...COMMITTED_READS,
+      signer: testSigner,
+      mailboxAddress: "agent@example.com",
+      topLevelRunId: RUN_ID,
+    });
+    return { substrate, hooks };
+  }
+
+  test("a park read finds no state there and does not throw", async () => {
+    const { hooks } = await coldHooks();
+    const at = {
+      runId: "run-body",
+      stepId: "s",
+      attempt: 1,
+      place: { stepPath: OVER_LIMIT_PATH },
+    };
+
+    expect(await hooks.readParkedApprovalOps(at)).toEqual([]);
+    expect(
+      await hooks.loadParkedApproval({ ...at, correlationId: "corr-1" }),
+    ).toBeUndefined();
+  });
+
+  test("a recovered park's commit refuses the key", async () => {
+    const { hooks } = await coldHooks();
+
+    await expect(
+      hooks.persistRecoveredPark({
+        runId: "run-body",
+        stepId: "s",
+        attempt: 1,
+        place: { stepPath: OVER_LIMIT_PATH },
+        correlationId: "corr-1",
+      }),
+    ).rejects.toThrow("a step's state directory name is limited to 255 bytes");
+  });
+
+  // The top-level run's "spawn" step relays its body's park. The body holds
+  // an in-flight action at a place too long to hold state, so the relay walk
+  // reads that place for a park it stored but did not log.
+  async function relayedBodyPark(): Promise<{
+    substrate: RepoStore;
+    hooks: ReturnType<typeof createParkedApprovalHooks>;
+    runtimeRepoStore: RuntimeRepoStore;
+    bodyLog: WorkflowEvent[];
+  }> {
+    const { substrate, hooks } = await coldHooks();
+    const at = new Date().toISOString();
+    const longStepId = "a".repeat(250);
+    const topLog: WorkflowEvent[] = [
+      {
+        kind: "RunStarted",
+        seq: 1,
+        at,
+        runId: RUN_ID,
+        definitionHash: "x",
+        trigger: { type: "manual", payload: undefined },
+      },
+      {
+        kind: "StepStarted",
+        seq: 2,
+        at,
+        stepId: "spawn",
+        attempt: 1,
+        input: { ref: "inline:null" },
+      },
+      {
+        kind: "ChildSpawned",
+        seq: 3,
+        at,
+        stepId: "spawn",
+        childRunId: "run-body",
+        childDefinitionRef: "body",
+      },
+      {
+        kind: "SignalAwaited",
+        seq: 4,
+        at,
+        stepId: "spawn",
+        signalName: signalName("corr-1"),
+        parkKind: "approval",
+      },
+    ];
+    const bodyLog: WorkflowEvent[] = [
+      {
+        kind: "RunStarted",
+        seq: 1,
+        at,
+        runId: "run-body",
+        definitionHash: "y",
+        trigger: { type: "manual", payload: undefined },
+      },
+      {
+        kind: "StepStarted",
+        seq: 2,
+        at,
+        stepId: "s",
+        attempt: 1,
+        input: { ref: "inline:null" },
+      },
+      {
+        kind: "StepStarted",
+        seq: 3,
+        at,
+        stepId: longStepId,
+        attempt: 1,
+        input: { ref: "inline:null" },
+      },
+      {
+        kind: "SignalAwaited",
+        seq: 4,
+        at,
+        stepId: "s",
+        signalName: signalName("corr-1"),
+        parkKind: "approval",
+      },
+    ];
+    const runtimeRepoStore = createInMemoryRepoStore();
+    await runtimeRepoStore.appendBatch(RUN_ID, topLog);
+    await runtimeRepoStore.appendBatch("run-body", bodyLog);
+    await parkColdStep(
+      substrate,
+      "run-body",
+      1,
+      [pendingApproval("corr-1", snapshot)],
+      ["spawn", "s"],
+    );
+    // Self-discovery lists the run ids under the repo's `runs/` directory.
+    const runsDir = path.join(
+      substrate.getRepoDir(WORKFLOW_RUN_REPO_ID),
+      "runs",
+    );
+    await fs.mkdir(path.join(runsDir, RUN_ID), { recursive: true });
+    await fs.mkdir(path.join(runsDir, "run-body"), { recursive: true });
+    return { substrate, hooks, runtimeRepoStore, bodyLog };
+  }
+
+  test("a body's log for relays reads the in-flight step's place and adds no park", async () => {
+    const { hooks, runtimeRepoStore, bodyLog } = await relayedBodyPark();
+
+    expect(
+      await bodyLogForRelays(
+        {
+          repoStore: runtimeRepoStore,
+          readParkedApprovalOps: hooks.readParkedApprovalOps,
+          clock: () => new Date(),
+        },
+        "run-body",
+        ["spawn"],
+      ),
+    ).toEqual(bodyLog);
+  });
+
+  test("the parked correlations of a relayed park are found past the in-flight step", async () => {
+    const { substrate, hooks, runtimeRepoStore } = await relayedBodyPark();
+
+    expect(
+      await collectParkedApprovalCorrelations({
+        substrate,
+        repoId: WORKFLOW_RUN_REPO_ID,
+        runtimeRepoStore,
+        loadParkedApproval: hooks.loadParkedApproval,
+        readParkedApprovalOps: hooks.readParkedApprovalOps,
+      }),
+    ).toEqual([
+      {
+        runId: RUN_ID,
+        correlationId: "corr-1",
+        parkKind: "approval",
+        snapshot,
+      },
+    ]);
   });
 });
 

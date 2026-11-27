@@ -322,8 +322,10 @@ turn's reply through the outbound bridge before the turn returns. This
 holds for the warm agent and for each cold step: each step of a
 multi-step deployment, and each step of a spawned child run such as an
 `onTrigger` body, also in a deployment whose only top-level step is the
-section. A cold step's turn runs over a connector thread in the step's
-attempt-scoped store. A reply that no turn waits for is not sent: the step
+section. A cold step's turn runs over a connector thread. The thread is
+part of the step's durable state, which lives at the step's place under
+the deployment's top-level run. A reply that no turn waits for is not
+sent: the step
 invoker logs a warning when a warm turn is aborted, because its cycle can
 still reply. An aborted cold step closes its agent, so its cycle cannot
 reply. A cold step sends its reply before it commits its turn, so a crash
@@ -413,6 +415,13 @@ multi-step durability model:
   turn boundaries, once per turn. The live stable run reads that state before
   delivering the next message, so multi-turn continuity survives child
   respawns without creating another top-level run.
+- **Where step state lives.** A step's conversation state lives under the
+  deployment's top-level run at the step's key,
+  `runs/<topLevelRunId>/steps/<key>/`, whichever run the step runs in. The
+  key is the step's path of step ids joined with `.`, plus `[i]` for a map
+  item, so a top-level step's key is its step id. A cold step stamps the
+  state with the invocation that wrote it (its run, step id and attempt). An
+  invocation that did not write the state starts over from the seed.
 - **Kill+respawn mid-conversation.** If the child dies mid-turn, the in-flight
   run's log lacks a terminal event; `discoverInFlightRuns`
   (`packages/workflow-host/src/child/run-child.ts`) finds it on respawn and
