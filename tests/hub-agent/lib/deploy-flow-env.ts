@@ -1621,8 +1621,10 @@ export type DeployFlowEnv = {
    *
    * The env owns the process: `sidecarDiagnostics` reports its output and
    * `teardown()` terminates it before the hub stops. It runs with the env's
-   * `sidecarEnv`. Only one sidecar per role may run at a time, so a
-   * restart terminates the old process first.
+   * `sidecarEnv`, which must not set what this start selects: the data dir
+   * when `dataDir` is given or the role is "second", and the credentials
+   * when the role is "second". Only one sidecar per role may run at a time,
+   * so a restart terminates the old process first.
    */
   startSidecar(opts?: {
     dataDir?: string;
@@ -1643,7 +1645,9 @@ export type StartDeployFlowEnvOpts = {
    * over every fixture-owned key, including `HUB_WS_URL`,
    * `SIDECAR_ID`, `SIDECAR_TOKEN`, `SIDECAR_DATA_DIR`, and the
    * inherited `PATH`/`HOME`/`TMPDIR`, so callers can both inject new
-   * flags and override any fixture default.
+   * flags and override any fixture default. A pin of the data dir or the
+   * credentials makes `DeployFlowEnv.startSidecar` refuse the starts that
+   * select their own; see there.
    *
    * Every variable named here is verified against the env the subprocess was
    * spawned with; a value that does not arrive throws rather than letting the
@@ -1939,6 +1943,25 @@ async function startDeployFlowEnvOnHub(args: {
     sidecarOpts = {},
   ) => {
     const role = sidecarOpts.role ?? "primary";
+    // `sidecarEnv` is written last into every sidecar's env, so it would
+    // replace the data dir or the credentials that this start selects, and
+    // the process would run on values the caller did not ask for.
+    const selected = [
+      ...(sidecarOpts.dataDir !== undefined || role === "second"
+        ? ["SIDECAR_DATA_DIR"]
+        : []),
+      ...(role === "second"
+        ? ["SIDECAR_ID", "SIDECAR_TOKEN", "SIDECAR_CREDENTIAL_ENCRYPTION_KEY"]
+        : []),
+    ];
+    const overridden = selected.filter(
+      (key) => opts.sidecarEnv?.[key] !== undefined,
+    );
+    if (overridden.length > 0) {
+      throw new Error(
+        `deploy-flow env: the env's sidecarEnv sets ${overridden.join(", ")}, which this ${role} sidecar start selects itself`,
+      );
+    }
     if (tornDown) {
       throw new Error("deploy-flow env: cannot start a sidecar after teardown");
     }
