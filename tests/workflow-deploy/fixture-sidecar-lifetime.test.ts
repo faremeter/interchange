@@ -223,6 +223,15 @@ describe("deploy-flow fixture sidecar lifetime", () => {
     );
   });
 
+  test("a setup whose sidecar the hub refuses stops that sidecar", async () => {
+    // A refused sidecar stays alive and redials, so the cleanup checks
+    // below show that a failed setup stops a live sidecar.
+    await expectSetupFailureLeavesNothing(
+      { sidecarEnv: { SIDECAR_TOKEN: "refused-token" } },
+      /hub refused the sidecar's token before it connected/,
+    );
+  });
+
   test("teardown stops every sidecar the env started", async () => {
     const env = await startDeployFlowEnv();
     let tornDown = false;
