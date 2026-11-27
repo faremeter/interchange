@@ -699,6 +699,7 @@
         "@intx/types": "workspace:*",
         "drizzle-orm": "catalog:",
         "postgres": "catalog:",
+        "typescript": "5.9.3",
       },
     },
   },
