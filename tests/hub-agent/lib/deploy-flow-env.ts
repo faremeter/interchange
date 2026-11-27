@@ -1530,13 +1530,17 @@ export function listProcessSubtree(rootPid: number): number[] {
  * and they can no longer be attributed to it.
  *
  * Safe to call twice on the same handle (crash tests terminate the sidecar
- * mid-test, then `teardown()` terminates it again): `proc.kill()` is a no-op
- * and `proc.exited` is already resolved on a finished subprocess, and a
- * subtree walk from a dead pid finds nothing.
+ * mid-test, then `teardown()` terminates it again): a sidecar that already
+ * exited returns at once. Bun reaps the pid when it records the exit, and
+ * from then on the OS can give the pid to an unrelated process, so a subtree
+ * walk from it would kill that process's children. The return skips no
+ * descendant of this sidecar: an earlier call already reaped them, and the
+ * kernel re-parents the children of a sidecar that exited by itself to init.
  */
 export async function terminateSidecarSubprocess(
   handle: SidecarHandle,
 ): Promise<void> {
+  if (hasExited(handle)) return;
   const pid = handle.proc.pid;
   const subtree = pid !== undefined ? listProcessSubtree(pid) : [];
   handle.proc.kill();
