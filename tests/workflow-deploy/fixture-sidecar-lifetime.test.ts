@@ -308,4 +308,53 @@ describe("deploy-flow fixture sidecar lifetime", () => {
     );
     expect(leftover).toEqual([]);
   });
+
+  test("a start refuses a sidecarEnv that overrides what it selects", async () => {
+    const pinnedDataDir = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), "pinned-sidecar-"),
+    );
+    tempDirs.push(pinnedDataDir);
+    const env = await startDeployFlowEnv({
+      sidecarEnv: { SIDECAR_DATA_DIR: pinnedDataDir },
+    });
+    try {
+      // Both are refused before the one-per-role check, so the running
+      // primary does not decide the result.
+      await expect(
+        env.startSidecar({ dataDir: env.sidecar.dataDir }),
+      ).rejects.toThrow(/sidecarEnv sets SIDECAR_DATA_DIR/);
+      await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
+        /sidecarEnv sets SIDECAR_DATA_DIR/,
+      );
+    } finally {
+      await env.teardown();
+    }
+  });
+
+  test("a second-role start refuses a sidecarEnv that pins credentials", async () => {
+    // The setup still connects with both pins, because the hub finds the
+    // sidecar id from the token. The token is not pinned: the env makes its
+    // own, so any pinned token is refused at setup.
+    //
+    // The sidecar parses its credential key as 32 bytes of hex, so the pin
+    // takes a fixture-made key.
+    const env = await startDeployFlowEnv({
+      sidecarEnv: {
+        SIDECAR_ID: "pinned-sidecar",
+        SIDECAR_CREDENTIAL_ENCRYPTION_KEY:
+          createFixtureIdentity().primary.credentialKey,
+      },
+    });
+    try {
+      await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
+        /sidecarEnv sets SIDECAR_ID, SIDECAR_CREDENTIAL_ENCRYPTION_KEY, which this second sidecar start/,
+      );
+      // The pins apply to every primary start in the same way, so a primary
+      // restart is not refused. The start resolving is the check.
+      await terminateSidecarSubprocess(env.sidecar);
+      await env.startSidecar({ dataDir: env.sidecar.dataDir });
+    } finally {
+      await env.teardown();
+    }
+  });
 });
