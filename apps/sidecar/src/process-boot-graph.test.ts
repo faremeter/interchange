@@ -74,9 +74,10 @@ function binaryEntrypoints(binary: string): string[] {
 
 /**
  * Returns the package reason if a value-import specifier is forbidden in the
- * child boot graph, or null otherwise. `@intx/db` / `drizzle-orm` are banned
- * entirely; the `@intx/hub-sessions` and `@intx/hub-agent` *barrels* are banned
- * (their `/substrate` and `/paths` subpaths are the supported db-free doors).
+ * child boot graph, or null otherwise. `@intx/db` / `drizzle-orm` and
+ * `@intx/hub-agent`, every entry of it, are banned entirely; the
+ * `@intx/hub-sessions` *barrel* is banned (its `/substrate` subpath is the
+ * supported db-free door).
  */
 function forbiddenReason(spec: string): string | null {
   if (spec === "@intx/db" || spec.startsWith("@intx/db/")) {
@@ -88,8 +89,8 @@ function forbiddenReason(spec: string): string | null {
   if (spec === "@intx/hub-sessions") {
     return "control-plane barrel; import @intx/hub-sessions/substrate instead";
   }
-  if (spec === "@intx/hub-agent") {
-    return "sidecar orchestrator barrel";
+  if (spec === "@intx/hub-agent" || spec.startsWith("@intx/hub-agent/")) {
+    return "sidecar orchestrator package";
   }
   return null;
 }

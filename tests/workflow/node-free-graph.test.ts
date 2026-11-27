@@ -72,6 +72,10 @@ test("the deploy program makes no unreviewed Node use", () => {
   ).toEqual([]);
 });
 
+test("the sidecar orchestrator's package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/hub-agent/src/index.ts")).toEqual([]);
+});
+
 test("the walk sees a workspace module's node:fs import", () => {
   expect(
     unreviewedNodeUses("packages/workflow-host/src/node-workflow-closure.ts"),

@@ -9,8 +9,8 @@ import { base64Encode } from "@intx/types";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import { collectReachableObjects } from "@intx/storage-isogit/node";
 
+import { assetReferenceFormats } from "./asset-references";
 import {
-  assetReferenceFormats,
   indexAssetPackIntoGitDir,
   materializeWorkflowAssets,
   sourceAssetGitDir,
