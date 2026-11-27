@@ -271,12 +271,6 @@ export type Agent = {
    */
   setSource(source: InferenceSource): void;
   /**
-   * Replace the whole ordered source list and activate `defaultSource`.
-   * Used when the control plane pushes a re-resolved source list to a
-   * running agent (credential rotation, sidecar reconnect).
-   */
-  setSources(sources: InferenceSource[], defaultSource: string): void;
-  /**
    * Project conversation history from the underlying context store.
    * Remains callable after `close()` -- reads do not need the reactor
    * and the store is not destroyed by close. Returns the full-fidelity
@@ -973,14 +967,6 @@ export async function createAgent<EnvReq extends BaseEnv>(
       sourceRegistry.setSource(source);
     }
 
-    function setSources(
-      sources: InferenceSource[],
-      defaultSource: string,
-    ): void {
-      ensureOpen();
-      sourceRegistry.setSources(sources, defaultSource);
-    }
-
     async function history(): Promise<ConversationTurn[]> {
       const loaded = await contextStore.load();
       return loaded.turns;
@@ -1045,7 +1031,6 @@ export async function createAgent<EnvReq extends BaseEnv>(
       deliver,
       close,
       setSource,
-      setSources,
       history,
       checkpoints,
       readAt,

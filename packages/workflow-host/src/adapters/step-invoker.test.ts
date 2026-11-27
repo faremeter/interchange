@@ -197,9 +197,6 @@ function buildStubAgent(): StubAgentControl {
     setSource(_source: InferenceSource) {
       throw new Error("stub setSource() not used");
     },
-    setSources(_sources: InferenceSource[], _defaultSource: string) {
-      throw new Error("stub setSources() not used");
-    },
     async history() {
       return [];
     },
@@ -282,9 +279,6 @@ function buildStreamingStubAgent(
     },
     setSource(_source: InferenceSource) {
       throw new Error("stub setSource() not used");
-    },
-    setSources(_sources: InferenceSource[], _defaultSource: string) {
-      throw new Error("stub setSources() not used");
     },
     async history() {
       return [];
@@ -508,9 +502,6 @@ describe("workflow-host StepInvoker adapter - happy path", () => {
       },
       setSource() {
         throw new Error("stub setSource() not used");
-      },
-      setSources() {
-        throw new Error("stub setSources() not used");
       },
       history() {
         return Promise.resolve([]);
@@ -1032,9 +1023,6 @@ function buildResultStubAgent(result: SendResult): {
     },
     setSource(_source: InferenceSource) {
       throw new Error("stub setSource() not used");
-    },
-    setSources(_sources: InferenceSource[], _defaultSource: string) {
-      throw new Error("stub setSources() not used");
     },
     async history() {
       return [];
@@ -1986,9 +1974,6 @@ function buildResumeStubAgent(
     setSource() {
       throw new Error("stub setSource() not used");
     },
-    setSources() {
-      throw new Error("stub setSources() not used");
-    },
     async history() {
       return [];
     },
@@ -2063,9 +2048,6 @@ describe("workflow-host StepInvoker adapter - inbound mail input", () => {
       },
       setSource(_source: InferenceSource) {
         throw new Error("stub setSource() not used");
-      },
-      setSources(_sources: InferenceSource[], _defaultSource: string) {
-        throw new Error("stub setSources() not used");
       },
       async history() {
         return [];
