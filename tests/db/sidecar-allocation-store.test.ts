@@ -6168,6 +6168,60 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ).toEqual(firstFailure);
     });
 
+    test.each([
+      ["a deployed copy starts it again", true],
+      ["a copy that never deployed keeps it", false],
+    ] as const)(
+      "the first-deploy retry window: a replacement of %s",
+      async (_, deployed) => {
+        const { store, allocation, leaseId, initialization } =
+          await createClaimedAllocation(`alloc-window-${String(deployed)}`);
+        const firstFailure = new Date(Date.now() - 60_000);
+        await store.scheduleRetry({
+          allocationId: allocation.id,
+          expectedStatus: "allocated",
+          expectedGeneration: allocation.generation,
+          expectedLeaseId: leaseId,
+          nextAttemptAt: new Date(Date.now() + 30_000),
+          failure: {
+            code: "sidecar_initialization_failed",
+            message: "catalog temporarily unavailable",
+          },
+          firstDeployFailedAt: firstFailure,
+        });
+        await store.wakeReconciliation(allocation.id, allocation.generation);
+        const claimed = await store.claimNextReconcilable({
+          leaseId: "lease-replace",
+          leaseDurationMs: 60_000,
+        });
+        expect(claimed?.id).toBe(allocation.id);
+        if (deployed) {
+          const deploying = { ...initialization, leaseId: "lease-replace" };
+          expect(await store.beginInitialization(deploying)).toBe(true);
+          await store.completeInitialization({
+            ...deploying,
+            publicKey: "deployed-key",
+            credentialRefs: NO_CREDENTIALS,
+          });
+        }
+
+        const replacing = await store.beginReplacement({
+          allocationId: allocation.id,
+          expectedStatus: "allocated",
+          expectedGeneration: allocation.generation,
+          expectedLeaseId: "lease-replace",
+          firstAttemptAt: new Date(),
+          nextAttemptAt: new Date(),
+          failureCode: "sidecar_lost",
+          failureMessage: "The sidecar was lost",
+        });
+        expect(replacing?.status).toBe("replacing");
+        expect(replacing?.firstDeployFailedAt).toEqual(
+          deployed ? undefined : firstFailure,
+        );
+      },
+    );
+
     test("a ready pass clears a first-deploy retry's reason", async () => {
       const retrying = await createClaimedAllocation("alloc-ready-retry");
       const scheduled = await retrying.store.scheduleRetry({
