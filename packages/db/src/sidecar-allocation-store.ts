@@ -918,8 +918,9 @@ function buildSidecarAllocationStore(
     if (args.onlyIfInitializationIncomplete && initialized) return null;
     const held = await heldForWake(tx, args.allocationId);
     const endsWake = endWake !== undefined && held?.standbyState === "resuming";
-    // An unlink never asks for capacity, so the provisioning budget and its
-    // failed ensures start again with the wake that places it.
+    // An unlink never asks for capacity, so the provisioning budget, its
+    // failed ensures and the first-deploy window start again with the wake
+    // that places it.
     const restart = initialized || held?.standbyState === "paused" || endsWake;
     // The digest stays: the row still names the sidecar being destroyed,
     // which hosts it for reuse until `destroy` returns, and
@@ -933,6 +934,11 @@ function buildSidecarAllocationStore(
         // Provider acceptance alone does not complete a provisioning sequence.
         // Preserve its budget until a worker has actually initialized.
         ensureAttempts: restart ? 0 : sidecarAllocation.ensureAttempts,
+        // A deployed copy's next deploy is a restore, which gets its own time
+        // to fail before the Hub gives up on it.
+        firstDeployFailedAt: restart
+          ? null
+          : sidecarAllocation.firstDeployFailedAt,
         deploymentCleanupConfirmed: sql`${sidecarAllocation.ensureAcceptedGeneration} is null`,
         providerHoldReleased: false,
         initializationLeaseId: null,
