@@ -194,10 +194,9 @@ export function createWorkflowRunPackRestorer(args: {
     );
     await materializeRestoredRefs(substrate, repoId);
 
-    // `markRestored` updates both the substrate's incremental-pack cursor and
-    // the pack client's acknowledged-tip shadow. It runs only after the ref is
-    // known to equal `commitSha`, so a failed receive never suppresses a later
-    // retry.
+    // `markRestored` moves the substrate's incremental-pack cursor. It runs
+    // only after the ref is known to equal `commitSha`, so a failed receive
+    // never suppresses a later retry.
     markRestored(repoId, ref, commitSha);
   };
 }

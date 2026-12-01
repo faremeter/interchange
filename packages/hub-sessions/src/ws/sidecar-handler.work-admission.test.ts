@@ -71,6 +71,7 @@ test("reconnect publishes readiness while replay admission is blocked", async ()
       JSON.stringify({
         type: "welcome",
         routed: [{ address, generation: TEST_IDENTITY.generation }],
+        refTips: { [address]: TEST_REF_TIPS },
       }),
     ]);
   } finally {

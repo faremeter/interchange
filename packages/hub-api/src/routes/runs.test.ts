@@ -416,6 +416,9 @@ function createReaderRepoStore(dir: string): RepoStore {
     forgetPackedTip: () => {
       throw new Error("runs route test: RepoStore method not wired");
     },
+    packedTip: () => {
+      throw new Error("runs route test: RepoStore method not wired");
+    },
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,

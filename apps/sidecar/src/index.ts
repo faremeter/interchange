@@ -77,6 +77,7 @@ import {
   resolveHostPlatform,
 } from "./sidecar-materialization-config";
 import { loadOrMintSidecarKeypair } from "./signing-keypair";
+import { createWorkflowRunLinkRouting } from "./workflow-run-link-routing";
 import {
   defaultSubprocessSpawner,
   SIDECAR_WORKFLOW_CHILD_BINARY,
@@ -516,6 +517,21 @@ const workflowProbeExecutor = createWorkflowProbeExecutor({
 // during construction) so the boot edge can drive the router's restore pass
 // before `orchestrator.start()` connects to the hub.
 let sidecarDeployRouter: SidecarDeployRouter | undefined;
+const linkRouting = createWorkflowRunLinkRouting({
+  pushes: wrappedRepoStore,
+  // The deploy router is captured synchronously during orchestrator
+  // construction, before the link ever connects, so a `welcome` can only
+  // arrive once it exists; assert (like `getIncarnations`) rather than
+  // optional-chain so a wiring regression fails loud.
+  deployRouter: () => {
+    if (sidecarDeployRouter === undefined) {
+      throw new Error(
+        "sidecar boot: deploy router was not constructed before a welcome made workflow addresses routable",
+      );
+    }
+    return sidecarDeployRouter;
+  },
+});
 
 const orchestrator = createSidecarOrchestrator({
   hubURL: hubWsUrl,
@@ -571,56 +587,8 @@ const orchestrator = createSidecarOrchestrator({
   // run's mail, on its grants barrier); the link stays source-opaque and
   // reports whatever this returns.
   getCachedSenderAddresses: () => senderKeyCache.rotatableAddresses(),
-  // When the Hub's `welcome` routes a held incarnation again, re-drive any
-  // workflow-run pack the disconnect cancelled. The Hub has routed the
-  // address by the time it sends `welcome`, so it accepts the re-shipped
-  // pack. This is the liveness half of reconnect recovery: without it, a
-  // synchronous single-step run whose only pack was interrupted mid-transfer
-  // never re-ships, because it has no later local write to re-arm the
-  // coalescing loop.
-  onWorkflowAddressesRoutable: (addresses) => {
-    // The deploy router is captured synchronously during orchestrator
-    // construction, before the link ever connects, so a routable callback can
-    // only fire once it exists; assert (like `getIncarnations`) rather
-    // than optional-chain so a wiring regression fails loud.
-    if (sidecarDeployRouter === undefined) {
-      throw new Error(
-        "sidecar boot: deploy router was not constructed before a welcome made workflow addresses routable",
-      );
-    }
-    for (const address of addresses) {
-      wrappedRepoStore.notifyAddressRoutable(address);
-      // Trigger B: re-register the deployment's parked correlations. A long hub
-      // outage can evict a `signal.correlation.register` frame from the link's
-      // bounded send queue; re-driving it on reconnect recovers the parked
-      // run's approvability. Two independent facts make this safe:
-      //   - The hub-side co-write's `registerSignalCorrelation` throws only when
-      //     the deployment has no `status = "deployed"` row. That row is written
-      //     at DEPLOY time and persists across the outage -- the reconnect
-      //     re-routes the address in the hub's in-memory index but writes no DB
-      //     status, so the lookup already resolves. (The frame also lands after
-      //     the address is routable: the link fires this on `welcome`, which
-      //     the Hub sends once it has routed the address.)
-      //   - A sidecar restart re-emits the parked set twice (child
-      //     re-establishment fires Trigger A too), but the co-write dedups on
-      //     the `correlationId` PK/unique constraints via `onConflictDoNothing`,
-      //     so the duplicate is a no-op. The pre-existing non-transactional
-      //     status-check window in `registerSignalCorrelation` that this
-      //     widened concurrency exercises is tracked in INTR-338, out of scope
-      //     here.
-      sidecarDeployRouter.reEmitParkedCorrelations(address);
-    }
-    sidecarDeployRouter.reportStoppedDeployments();
-  },
-  // When a connection opens or closes, block the deployment addresses'
-  // workflow-run pushes until the next `welcome` routes them. Without the
-  // block, the coalescing pusher keeps trying to send packs the link cannot
-  // carry until then.
-  onWorkflowAddressesUnroutable: (addresses) => {
-    for (const address of addresses) {
-      wrappedRepoStore.markAddressUnroutable(address);
-    }
-  },
+  onWorkflowAddressesRoutable: linkRouting.addressesRoutable,
+  onWorkflowAddressesUnroutable: linkRouting.addressesUnroutable,
   createDeployRouter: ({
     sessions,
     keyStore,
@@ -642,6 +610,7 @@ const orchestrator = createSidecarOrchestrator({
       assertSourceBuildable: buildHarness.canBuildSource,
       registerDeployment: ({ runId, agentAddress, generation }) => {
         deploymentAddressRegistry.record(runId, { agentAddress, generation });
+        linkRouting.deploymentRegistered(agentAddress);
       },
       unregisterDeployment: ({ runId, agentAddress }) => {
         deploymentAddressRegistry.unregister(runId);
@@ -713,4 +682,5 @@ if (sidecarDeployRouter === undefined) {
 }
 await sidecarDeployRouter.restoreWorkflowRuns();
 
+linkRouting.linkStarting();
 orchestrator.start();

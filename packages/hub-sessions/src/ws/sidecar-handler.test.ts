@@ -184,7 +184,7 @@ describe("SidecarRouter allocation routing", () => {
         generation: identity.generation,
       }),
     ).toBe(false);
-    expect(lastFrame(ws)).toEqual({ type: "welcome", routed: [] });
+    expect(lastFrame(ws)).toEqual({ type: "welcome", routed: [], refTips: {} });
   });
 
   test("undeploys what a retired sidecar reports and closes its handshake", async () => {
@@ -233,7 +233,11 @@ describe("SidecarRouter allocation routing", () => {
         reason: "The Hub does not keep this incarnation on this sidecar",
       },
     ]);
-    expect(lastFrame(rogueWs)).toEqual({ type: "welcome", routed: [] });
+    expect(lastFrame(rogueWs)).toEqual({
+      type: "welcome",
+      routed: [],
+      refTips: {},
+    });
   });
 
   test("reconciles credentials for newly routed run addresses", async () => {
@@ -274,6 +278,7 @@ describe("SidecarRouter allocation routing", () => {
     expect(ws.sent.map((raw) => JSON.parse(raw))).toContainEqual({
       type: "welcome",
       routed: [{ address: runAddress, generation: identity.generation }],
+      refTips: { [runAddress]: {} },
     });
     expect(ws.closed).toBe(false);
     expect(router.getRoutableAddresses()).toEqual([runAddress]);

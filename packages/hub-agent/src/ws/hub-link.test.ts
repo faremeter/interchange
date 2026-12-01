@@ -2464,6 +2464,143 @@ describe("initial handshake on connect", () => {
     }
   });
 
+  test("hands on the Hub's history tips of every held incarnation the welcome reports, routed or not", async () => {
+    const sockets: { send(data: string): void }[] = [];
+    const app = new Hono();
+    app.get(
+      "/ws",
+      upgradeWebSocket((_c) => ({
+        onOpen(_evt, ws) {
+          sockets.push(ws);
+        },
+      })),
+    );
+    const server = Bun.serve({ fetch: app.fetch, websocket, port: 0 });
+    const welcomed = Promise.withResolvers<{
+      addresses: string[];
+      refTips: ReadonlyMap<string, unknown>;
+    }>();
+    const live = "live@integration.interchange";
+    const stopped = "stopped@integration.interchange";
+    const tips = {
+      "refs/heads/main": "a".repeat(40),
+      "refs/heads/events": null,
+    };
+
+    const client = createHubLink({
+      capacity: DEFAULT_SIDECAR_CAPACITY,
+      hubURL: `ws://localhost:${server.port}/ws`,
+      sidecarId: "sc-hub-tips",
+      token: "test-token",
+      transport: createInMemoryTransport(),
+      sessions: createMockSessionManager(),
+      ...withTestDeployBindings(),
+      getIncarnations: () => [
+        { address: live, generation: 1, state: "live" },
+        {
+          address: stopped,
+          generation: 1,
+          state: "stopped",
+          error: "the run ended itself",
+        },
+      ],
+      onWorkflowAddressesRoutable: (addresses, refTips) => {
+        welcomed.resolve({ addresses, refTips });
+      },
+    });
+
+    client.connect();
+    try {
+      await waitUntil(() => sockets.length > 0);
+      sockets[0]!.send(
+        JSON.stringify({
+          type: "welcome",
+          routed: [{ address: live, generation: 1 }],
+          refTips: {
+            [live]: tips,
+            [stopped]: tips,
+            "not-held@integration.interchange": tips,
+          },
+        }),
+      );
+      const { addresses, refTips } = await welcomed.promise;
+      expect(addresses).toEqual([live]);
+      expect(refTips).toEqual(
+        new Map([
+          [live, tips],
+          [stopped, tips],
+        ]),
+      );
+    } finally {
+      client.close();
+      await server.stop(true);
+    }
+  });
+
+  test("has every held incarnation send its history whole when a Hub older than tips welcomes it", async () => {
+    const sockets: { send(data: string): void }[] = [];
+    const app = new Hono();
+    app.get(
+      "/ws",
+      upgradeWebSocket((_c) => ({
+        onOpen(_evt, ws) {
+          sockets.push(ws);
+        },
+      })),
+    );
+    const server = Bun.serve({ fetch: app.fetch, websocket, port: 0 });
+    const welcomed = Promise.withResolvers<{
+      addresses: string[];
+      refTips: ReadonlyMap<string, unknown>;
+    }>();
+    const live = "live@integration.interchange";
+    const stopped = "stopped@integration.interchange";
+
+    const client = createHubLink({
+      capacity: DEFAULT_SIDECAR_CAPACITY,
+      hubURL: `ws://localhost:${server.port}/ws`,
+      sidecarId: "sc-older-hub",
+      token: "test-token",
+      transport: createInMemoryTransport(),
+      sessions: createMockSessionManager(),
+      ...withTestDeployBindings(),
+      getIncarnations: () => [
+        { address: live, generation: 1, state: "live" },
+        {
+          address: stopped,
+          generation: 1,
+          state: "stopped",
+          error: "the run ended itself",
+        },
+      ],
+      onWorkflowAddressesRoutable: (addresses, refTips) => {
+        welcomed.resolve({ addresses, refTips });
+      },
+    });
+
+    client.connect();
+    try {
+      await waitUntil(() => sockets.length > 0);
+      sockets[0]!.send(
+        JSON.stringify({
+          type: "welcome",
+          routed: [{ address: live, generation: 1 }],
+        }),
+      );
+      const { addresses, refTips } = await welcomed.promise;
+      expect(addresses).toEqual([live]);
+      expect(refTips).toEqual(
+        new Map([
+          [live, {}],
+          [stopped, {}],
+        ]),
+      );
+    } finally {
+      client.close();
+      await server.stop(true);
+    }
+  });
+
   test("reconnects when the Hub does not answer hello in time", async () => {
     const frames: string[] = [];
     const app = new Hono();

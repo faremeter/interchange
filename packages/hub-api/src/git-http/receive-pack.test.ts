@@ -109,6 +109,9 @@ function createStubStore(stub: ReceivePackStub): {
     forgetPackedTip: () => {
       throw new Error("forgetPackedTip: not used in this test");
     },
+    packedTip: () => {
+      throw new Error("packedTip: not used in this test");
+    },
     resolveRef: async () => {
       throw new Error("resolveRef: not used in this test");
     },

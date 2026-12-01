@@ -559,12 +559,13 @@ export interface RepoStore {
    * Commit the "last shipped tip" for an incremental (`workflow-run`)
    * pack ref, advancing the cursor `createPack` walks back to. The
    * caller invokes this only once the receiver has acked the transfer
-   * that shipped `commitSha`, so an incremental pack the receiver never
-   * acknowledged — a transfer a reconnect cancelled before its ack —
-   * leaves the cursor where it was and the next `createPack` re-ships
-   * the un-acked commits. Building a pack must NOT advance the cursor
-   * itself: a built-but-un-acked transfer would then strand the
-   * receiver with a chain whose base commit the pack omits. A no-op for
+   * that shipped `commitSha`, or reported holding it, so an incremental
+   * pack the receiver never acknowledged — a transfer a reconnect
+   * cancelled before its ack — leaves the cursor where it was and the
+   * next `createPack` re-ships the un-acked commits. Building a pack
+   * must NOT advance the cursor itself: a built-but-un-acked transfer
+   * would then strand the receiver with a chain whose base commit the
+   * pack omits. The cursor lives as long as the store. A no-op for
    * kinds whose packs are not incremental.
    */
   commitPackedTip(repoId: RepoId, ref: string, commitSha: string): void;
@@ -572,10 +573,17 @@ export interface RepoStore {
    * Drop the "last shipped tip" of an incremental (`workflow-run`) pack
    * ref, so the next `createPack` ships the ref's full history. The
    * caller invokes this when the receiver reports that it lacks objects
-   * the cursor says it holds. A no-op for kinds whose packs are not
-   * incremental.
+   * the cursor says it holds, or may hold less than it acked. A no-op
+   * for kinds whose packs are not incremental.
    */
   forgetPackedTip(repoId: RepoId, ref: string): void;
+  /**
+   * The "last shipped tip" `createPack` walks back to for an incremental
+   * (`workflow-run`) pack ref, as `commitPackedTip` left it; null when
+   * there is none, or `forgetPackedTip` dropped it, and for kinds whose
+   * packs are not incremental.
+   */
+  packedTip(repoId: RepoId, ref: string): string | null;
   resolveRef(
     principal: Principal,
     repoId: RepoId,

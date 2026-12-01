@@ -193,8 +193,12 @@ export function createHubSessionLookups(
   const dispatchStore = createWorkflowRunDispatchStore(db);
 
   return {
-    readWorkflowRunRefTips(agentAddress) {
-      return readWorkflowRunRefTips(agentRepoStore.repoStore, agentAddress);
+    readWorkflowRunRefTips(agentAddress, opts) {
+      return readWorkflowRunRefTips(
+        agentRepoStore.repoStore,
+        agentAddress,
+        opts,
+      );
     },
 
     async isWorkflowRunHistoryFinal(source) {

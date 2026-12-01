@@ -595,7 +595,7 @@ describe("SidecarRouter allocation control protocols", () => {
     async (final) => {
       let received = 0;
       let finalityReads = 0;
-      let tipReads = 0;
+      let durableTipReads = 0;
       const router = createAllocatedRouter({
         requestTimeoutMs: CONTROL_TIMEOUT_MS,
         validateSidecarIdentity: async (_identity, use) =>
@@ -605,8 +605,9 @@ describe("SidecarRouter allocation control protocols", () => {
             finalityReads++;
             return final;
           },
-          readWorkflowRunRefTips: async () => {
-            tipReads++;
+          // `welcome` reads the tips too, but not durably.
+          readWorkflowRunRefTips: async (_address, { durable }) => {
+            if (durable) durableTipReads++;
             return TEST_REF_TIPS;
           },
           receiveWorkflowRunPack: async () => {
@@ -643,7 +644,7 @@ describe("SidecarRouter allocation control protocols", () => {
         await router.syncSidecar(TEST_IDENTITY.sidecarId);
         expect(received).toBe(final ? 0 : 1);
         expect(finalityReads).toBe(1);
-        expect(tipReads).toBe(0);
+        expect(durableTipReads).toBe(0);
         expect(
           framesOfType(ws, final ? "repo.pack.reject" : "repo.pack.ack"),
         ).not.toHaveLength(0);
@@ -656,6 +657,75 @@ describe("SidecarRouter allocation control protocols", () => {
       }
     },
   );
+
+  // The sidecar sends each branch from where the Hub's history stands, which
+  // can be older than what the Hub acked, as after a restore from a backup.
+  test("welcome reports the tips of the Hub's history as they stand", async () => {
+    const reads: unknown[] = [];
+    const router = createAllocatedRouter({
+      lookups: {
+        readWorkflowRunRefTips: async (address, opts) => {
+          reads.push([address, opts]);
+          return TEST_REF_TIPS;
+        },
+      },
+    });
+    const ws = await connectAllocated(router, [
+      TEST_IDENTITY.workflowRunAddress,
+    ]);
+    try {
+      await ws.awaitSent(() => framesOfType(ws, "welcome").length > 0);
+      expect(framesOfType(ws, "welcome")).toEqual([
+        {
+          type: "welcome",
+          routed: [
+            {
+              address: TEST_IDENTITY.workflowRunAddress,
+              generation: TEST_IDENTITY.generation,
+            },
+          ],
+          refTips: { [TEST_IDENTITY.workflowRunAddress]: TEST_REF_TIPS },
+        },
+      ]);
+      expect(reads).toEqual([
+        [TEST_IDENTITY.workflowRunAddress, { durable: false }],
+      ]);
+    } finally {
+      router.handleClose(ws);
+    }
+  });
+
+  // The sidecar then sends that history whole, which the Hub takes as it
+  // takes a resend.
+  test("welcome still routes an incarnation whose tips the Hub cannot read, and gives it none", async () => {
+    const router = createAllocatedRouter({
+      lookups: {
+        readWorkflowRunRefTips: async () => {
+          throw new Error("disk read failed");
+        },
+      },
+    });
+    const ws = await connectAllocated(router, [
+      TEST_IDENTITY.workflowRunAddress,
+    ]);
+    try {
+      await ws.awaitSent(() => framesOfType(ws, "welcome").length > 0);
+      expect(framesOfType(ws, "welcome")).toEqual([
+        {
+          type: "welcome",
+          routed: [
+            {
+              address: TEST_IDENTITY.workflowRunAddress,
+              generation: TEST_IDENTITY.generation,
+            },
+          ],
+          refTips: { [TEST_IDENTITY.workflowRunAddress]: {} },
+        },
+      ]);
+    } finally {
+      router.handleClose(ws);
+    }
+  });
 
   test("confirms a stop only once the Hub holds the history the worker reported", async () => {
     let hubRefTips: WorkflowRunRefTips = {

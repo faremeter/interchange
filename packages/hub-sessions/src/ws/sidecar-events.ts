@@ -417,9 +417,11 @@ export type SidecarLookups = {
 
   /** Reads the Hub's tip of each authoritative ref of the deployment's
    * workflow-run repo, `null` for a ref it has not received. A stop is
-   * confirmed only once the worker reports the same tips. */
+   * confirmed only once the worker reports the same durable tips; a
+   * `welcome` reports them to the sidecar as they stand. */
   readWorkflowRunRefTips?: (
     agentAddress: string,
+    opts: { readonly durable: boolean },
   ) => Promise<WorkflowRunRefTips>;
   /** The terminal anchor's admission cutoff is closed and the receives that can still move Git have ended. */
   isWorkflowRunHistoryFinal?: (

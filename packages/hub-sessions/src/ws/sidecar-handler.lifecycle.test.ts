@@ -167,7 +167,7 @@ describe("SidecarRouter allocation connection lifecycle", () => {
         agentAddress: "run_starting@example.test",
         generation: 1,
       }),
-      { type: "welcome", routed: [] },
+      { type: "welcome", routed: [], refTips: {} },
     ]);
     expect(router.getConnectedSidecars()).toEqual(["sc-idle"]);
     expect(router.getSidecarInventory("sc-idle")).toEqual({

@@ -129,23 +129,27 @@ test("does not send anything for a prepared deployment with no prior run refs", 
   }
 });
 
-test("reads each restore ref's tip durably", async () => {
-  const reads: unknown[] = [];
-  const tips = await readWorkflowRunRefTips(
-    {
-      resolveRef: async (_principal, _repoId, ref, opts) => {
-        reads.push([ref, opts]);
-        return "a".repeat(40);
+test.each([true, false])(
+  "reads each restore ref's tip with durable %p",
+  async (durable) => {
+    const reads: unknown[] = [];
+    const tips = await readWorkflowRunRefTips(
+      {
+        resolveRef: async (_principal, _repoId, ref, opts) => {
+          reads.push([ref, opts]);
+          return "a".repeat(40);
+        },
       },
-    },
-    "run_hub_tips@workflow.test",
-  );
-  expect(reads).toEqual([
-    ["refs/heads/main", { durable: true }],
-    ["refs/heads/events", { durable: true }],
-  ]);
-  expect(tips).toEqual({
-    "refs/heads/main": "a".repeat(40),
-    "refs/heads/events": "a".repeat(40),
-  });
-});
+      "run_hub_tips@workflow.test",
+      { durable },
+    );
+    expect(reads).toEqual([
+      ["refs/heads/main", { durable }],
+      ["refs/heads/events", { durable }],
+    ]);
+    expect(tips).toEqual({
+      "refs/heads/main": "a".repeat(40),
+      "refs/heads/events": "a".repeat(40),
+    });
+  },
+);

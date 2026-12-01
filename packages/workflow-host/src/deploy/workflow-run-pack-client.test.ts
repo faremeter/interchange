@@ -15,8 +15,10 @@ import {
   createMultistepCredentialsRouter,
   createWorkflowRunPackClient,
   createWorkflowRunPackPushingRepoStore,
+  StalePackError,
   type WorkflowRunPackClient,
   type WorkflowRunPackPushingRepoStore,
+  type WorkflowRunPackPushingRepoStoreOpts,
 } from "./workflow-run-pack-client";
 
 function isConnectionLost(error: unknown): boolean {
@@ -56,6 +58,7 @@ function createRecordingUnderlyingRepoStore(
     commitSha: string;
   }[] = [];
   const forgottenTips: { repoId: RepoId; ref: string }[] = [];
+  const cursors = new Map<string, string | null>();
   const stub: Partial<RepoStore> = {
     getRepoDir(_repoId: RepoId): string {
       return "/tmp/unused";
@@ -87,9 +90,14 @@ function createRecordingUnderlyingRepoStore(
     },
     commitPackedTip(repoId, ref, commitSha) {
       packedTipCommits.push({ repoId, ref, commitSha });
+      cursors.set(`${repoId.id}/${ref}`, commitSha);
     },
     forgetPackedTip(repoId, ref) {
       forgottenTips.push({ repoId, ref });
+      cursors.set(`${repoId.id}/${ref}`, null);
+    },
+    packedTip(repoId, ref) {
+      return cursors.get(`${repoId.id}/${ref}`) ?? null;
     },
   };
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- in-test stub; the unused RepoStore methods are guarded by the Proxy below
@@ -155,6 +163,7 @@ describe("createWorkflowRunPackClient", () => {
       generation: 1,
       repoId: { kind: "workflow-run", id: "agent-example-com" },
       ref: "refs/heads/main",
+      current: () => true,
     });
 
     expect(packs).toHaveLength(1);
@@ -206,9 +215,36 @@ describe("createWorkflowRunPackClient", () => {
       generation: 1,
       repoId: { kind: "workflow-run", id: "agent-example-com" },
       ref: "refs/heads/main",
+      current: () => true,
     });
 
     expect(steps).toEqual(["read", "pack", "durable read", "send"]);
+  });
+
+  test("push sends no pack built from a cursor that moved while it built", async () => {
+    const { store, packedTipCommits } = createRecordingUnderlyingRepoStore();
+    let sent = 0;
+    const client = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        async pushWorkflowRunPack() {
+          sent += 1;
+        },
+      },
+    });
+
+    await expect(
+      client.push({
+        agentAddress: "agent@example.com",
+        generation: 1,
+        repoId: { kind: "workflow-run", id: "agent-example-com" },
+        ref: "refs/heads/main",
+        current: () => false,
+      }),
+    ).rejects.toBeInstanceOf(StalePackError);
+
+    expect(sent).toBe(0);
+    expect(packedTipCommits).toHaveLength(0);
   });
 
   test("push does not commit the packed tip when the hub link rejects the transfer", async () => {
@@ -227,6 +263,7 @@ describe("createWorkflowRunPackClient", () => {
         generation: 1,
         repoId: { kind: "workflow-run", id: "agent-example-com" },
         ref: "refs/heads/main",
+        current: () => true,
       }),
     ).rejects.toThrow(/Connection lost/);
 
@@ -256,6 +293,7 @@ describe("createWorkflowRunPackClient", () => {
       generation: 1,
       repoId: { kind: "workflow-run", id: "agent-example-com" },
       ref: "refs/heads/main",
+      current: () => true,
     });
 
     // The cursor is dropped before the rebuild, so the second pack carries
@@ -287,6 +325,7 @@ describe("createWorkflowRunPackClient", () => {
         generation: 1,
         repoId: { kind: "workflow-run", id: "agent-example-com" },
         ref: "refs/heads/main",
+        current: () => true,
       }),
     ).rejects.toThrow(/reason=missing_objects/);
 
@@ -311,6 +350,7 @@ describe("createWorkflowRunPackClient", () => {
         generation: 1,
         repoId: { kind: "workflow-run", id: "agent-example-com" },
         ref: "refs/heads/main",
+        current: () => true,
       }),
     ).rejects.toThrow(/reason=corrupt/);
 
@@ -318,10 +358,14 @@ describe("createWorkflowRunPackClient", () => {
     expect(forgottenTips).toHaveLength(0);
   });
 
-  test("forgetting a repository drops its acknowledged tips", async () => {
+  // A `welcome` sets the cursor to the tip the hub holds, before this client
+  // acked anything.
+  test("a client ships nothing for a tip the store holds as the hub's, though it acked none", async () => {
     const { store } = createRecordingUnderlyingRepoStore({
       "refs/heads/main": "stub-pack-sha",
     });
+    const repoId: RepoId = { kind: "workflow-run", id: "agent-example-com" };
+    store.commitPackedTip(repoId, "refs/heads/main", "stub-pack-sha");
     let sent = 0;
     const client = createWorkflowRunPackClient({
       substrate: store,
@@ -332,23 +376,15 @@ describe("createWorkflowRunPackClient", () => {
         },
       },
     });
-    const repoId: RepoId = { kind: "workflow-run", id: "agent-example-com" };
-    const push = () =>
-      client.push({
-        agentAddress: "agent@example.com",
-        generation: 1,
-        repoId,
-        ref: "refs/heads/main",
-      });
 
-    await push();
-    // The tip is the one just acknowledged, so nothing is left to ship.
-    await push();
-    expect(sent).toBe(1);
-
-    client.forget(repoId);
-    await push();
-    expect(sent).toBe(2);
+    await client.push({
+      agentAddress: "agent@example.com",
+      generation: 1,
+      repoId,
+      ref: "refs/heads/main",
+      current: () => true,
+    });
+    expect(sent).toBe(0);
   });
 
   test("a push acknowledged after its repository was forgotten writes nothing back", async () => {
@@ -375,6 +411,7 @@ describe("createWorkflowRunPackClient", () => {
         generation: 1,
         repoId,
         ref: "refs/heads/main",
+        current: () => true,
       });
 
     const inFlight = push();
@@ -404,6 +441,7 @@ describe("createWorkflowRunPackClient", () => {
         generation: 1,
         repoId: { kind: "skill", id: "a@example.com" },
         ref: "refs/heads/deploy",
+        current: () => true,
       }),
     ).rejects.toThrow(/workflow-run/);
   });
@@ -1197,7 +1235,8 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       packClient: {
         forget: () => undefined,
         async push(opts) {
-          pushed.push(opts);
+          const { current: _current, ...pushedOpts } = opts;
+          pushed.push(pushedOpts);
         },
       },
       registry: createDeploymentAddressRegistry(),
@@ -1214,45 +1253,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       "refs/heads/main": "main-tip",
       "refs/heads/events": null,
     });
-    await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
-    expect(pushed).toEqual([
-      { agentAddress, generation: 1, repoId, ref: "refs/heads/main" },
-    ]);
-  });
-
-  test("reportWorkflowRunRefTips ships a stopped deployment's history after a disconnect blocked it", async () => {
-    const { store } = createRecordingUnderlyingRepoStore({
-      "refs/heads/main": "main-tip",
-      "refs/heads/events": null,
-    });
-    const pushed: {
-      agentAddress: string;
-      generation: number;
-      repoId: RepoId;
-      ref: string;
-    }[] = [];
-    const facade = createWorkflowRunPackPushingRepoStore({
-      isConnectionLost,
-      deriveWorkflowRunRepoId,
-      underlying: store,
-      packClient: {
-        forget: () => undefined,
-        async push(opts) {
-          pushed.push(opts);
-        },
-      },
-      registry: createDeploymentAddressRegistry(),
-    });
-    const agentAddress = "run_stopped_blocked@example.com";
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
-
-    // The link dropped while the deployment was stopping. No `welcome` routes
-    // the stopped address, so nothing else lifts this block.
-    facade.markAddressUnroutable(agentAddress);
-    await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
     await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
     expect(pushed).toEqual([
       { agentAddress, generation: 1, repoId, ref: "refs/heads/main" },
@@ -1302,6 +1302,304 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     facade.notifyAddressRoutable("agent-clean@example.com");
     await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
     expect(pushCount).toBe(1);
+  });
+
+  describe("the Hub's tips a welcome reports", () => {
+    const agentAddress = "run_restored@example.com";
+    const repoId: RepoId = {
+      kind: "workflow-run",
+      id: deriveWorkflowRunRepoId(agentAddress),
+    };
+
+    // The sidecar's `main` is at `local-v3`, which the Hub acked before the
+    // link dropped.
+    function setUp(
+      packClientOver: (
+        store: RepoStore,
+      ) => WorkflowRunPackPushingRepoStoreOpts["packClient"],
+    ) {
+      const { store } = createRecordingUnderlyingRepoStore({
+        "refs/heads/main": "local-v3",
+        "refs/heads/events": null,
+      });
+      store.commitPackedTip(repoId, "refs/heads/main", "local-v3");
+      const registry = createDeploymentAddressRegistry();
+      registry.record(repoId.id, { agentAddress, generation: 1 });
+      const facade = createWorkflowRunPackPushingRepoStore({
+        isConnectionLost,
+        deriveWorkflowRunRepoId,
+        underlying: store,
+        packClient: packClientOver(store),
+        registry,
+      });
+      return { store, facade };
+    }
+
+    // The Hub was restored from a backup taken at `hub-v1` while the link was
+    // down, and the run is waiting, so it writes nothing that would push.
+    test("a Hub behind the sidecar gets the rest from where it stands, though the run writes nothing", async () => {
+      const pushedFrom: { ref: string; cursor: string | null }[] = [];
+      const { facade } = setUp((store) => ({
+        forget: () => undefined,
+        async push({ ref }) {
+          pushedFrom.push({ ref, cursor: store.packedTip(repoId, ref) });
+        },
+      }));
+
+      facade.markAddressUnroutable(agentAddress);
+      facade.adoptHubRefTips(agentAddress, {
+        "refs/heads/main": "hub-v1",
+        "refs/heads/events": null,
+      });
+      facade.notifyAddressRoutable(agentAddress);
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+
+      expect(pushedFrom).toEqual([
+        { ref: "refs/heads/main", cursor: "hub-v1" },
+        { ref: "refs/heads/events", cursor: null },
+      ]);
+    });
+
+    test("a branch whose tip the Hub holds, or that does not exist here, ships nothing", async () => {
+      let sent = 0;
+      const { facade } = setUp((store) =>
+        createWorkflowRunPackClient({
+          substrate: store,
+          hubLink: {
+            async pushWorkflowRunPack() {
+              sent += 1;
+            },
+          },
+        }),
+      );
+
+      facade.markAddressUnroutable(agentAddress);
+      facade.adoptHubRefTips(agentAddress, {
+        "refs/heads/main": "local-v3",
+        "refs/heads/events": null,
+      });
+      facade.notifyAddressRoutable(agentAddress);
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+
+      expect(sent).toBe(0);
+    });
+
+    // The link dropped and came back while the push built its pack from the
+    // cursor it had then, here none, which would carry the whole history.
+    test("a pack built across a reconnect is built again from the tips the welcome reports", async () => {
+      const firstBuildStarted = Promise.withResolvers<undefined>();
+      const firstBuild = Promise.withResolvers<undefined>();
+      const builtFrom: (string | null)[] = [];
+      const sentFrom: (string | null)[] = [];
+      const { store, facade } = setUp((store) => {
+        const substrate = new Proxy(store, {
+          get: (target, prop, receiver) => {
+            if (prop !== "createPack")
+              return Reflect.get(target, prop, receiver);
+            return async (...args: Parameters<RepoStore["createPack"]>) => {
+              const cursor = target.packedTip(repoId, "refs/heads/main");
+              builtFrom.push(cursor);
+              if (builtFrom.length === 1) {
+                firstBuildStarted.resolve(undefined);
+                await firstBuild.promise;
+              }
+              const built = await target.createPack(...args);
+              return { ...built, commitSha: `from-${String(cursor)}` };
+            };
+          },
+        });
+        return createWorkflowRunPackClient({
+          substrate,
+          hubLink: {
+            async pushWorkflowRunPack({ commitSha }) {
+              sentFrom.push(commitSha === "from-null" ? null : commitSha);
+            },
+          },
+        });
+      });
+      store.forgetPackedTip(repoId, "refs/heads/main");
+
+      await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
+      await firstBuildStarted.promise;
+      facade.markAddressUnroutable(agentAddress);
+      facade.adoptHubRefTips(agentAddress, {
+        "refs/heads/main": "hub-v1",
+        "refs/heads/events": null,
+      });
+      facade.notifyAddressRoutable(agentAddress);
+      firstBuild.resolve(undefined);
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+
+      expect(builtFrom).toEqual([null, "hub-v1"]);
+      expect(sentFrom).toEqual(["from-hub-v1"]);
+    });
+
+    // A sidecar drops a deployment once the Hub has removed it, so a pack
+    // built before the drop has nowhere to go.
+    test("a push whose deployment is forgotten while it builds sends nothing", async () => {
+      const buildStarted = Promise.withResolvers<undefined>();
+      const build = Promise.withResolvers<undefined>();
+      const sent: string[] = [];
+      const pushes: Promise<void>[] = [];
+      const { store, facade } = setUp((store) => {
+        const substrate = new Proxy(store, {
+          get: (target, prop, receiver) => {
+            if (prop !== "createPack")
+              return Reflect.get(target, prop, receiver);
+            return async (...args: Parameters<RepoStore["createPack"]>) => {
+              buildStarted.resolve(undefined);
+              await build.promise;
+              return target.createPack(...args);
+            };
+          },
+        });
+        const client = createWorkflowRunPackClient({
+          substrate,
+          hubLink: {
+            async pushWorkflowRunPack({ commitSha }) {
+              sent.push(commitSha);
+            },
+          },
+        });
+        return {
+          ...client,
+          push: (opts) => {
+            const pushed = client.push(opts);
+            pushes.push(pushed);
+            return pushed;
+          },
+        };
+      });
+      store.forgetPackedTip(repoId, "refs/heads/main");
+
+      await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
+      await buildStarted.promise;
+      facade.forgetDeployment(repoId.id, agentAddress);
+      build.resolve(undefined);
+      const settled = await Promise.allSettled(pushes);
+
+      expect(sent).toEqual([]);
+      expect(settled).toEqual([
+        { status: "rejected", reason: expect.any(StalePackError) },
+      ]);
+    });
+
+    test("tips the Hub could not read send each branch whole at once", async () => {
+      const pushedFrom: { ref: string; cursor: string | null }[] = [];
+      const { facade } = setUp((store) => ({
+        forget: () => undefined,
+        async push({ ref }) {
+          pushedFrom.push({ ref, cursor: store.packedTip(repoId, ref) });
+        },
+      }));
+
+      facade.markAddressUnroutable(agentAddress);
+      facade.adoptHubRefTips(agentAddress, {});
+      facade.notifyAddressRoutable(agentAddress);
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+
+      expect(pushedFrom).toEqual([
+        { ref: "refs/heads/main", cursor: null },
+        { ref: "refs/heads/events", cursor: null },
+      ]);
+    });
+
+    // The deployment stopped while the link was down, or at boot, so no
+    // cursor is known until a welcome gives the Hub's tips. The sidecar
+    // reports the stop again after that welcome.
+    test("a stop report pushes only from the tips a welcome gives", async () => {
+      const pushedFrom: { ref: string; cursor: string | null }[] = [];
+      const { facade } = setUp((store) => ({
+        forget: () => undefined,
+        async push({ ref }) {
+          pushedFrom.push({ ref, cursor: store.packedTip(repoId, ref) });
+        },
+      }));
+
+      facade.markAddressUnroutable(agentAddress);
+      expect(
+        await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 }),
+      ).toEqual({ "refs/heads/main": "local-v3", "refs/heads/events": null });
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      expect(pushedFrom).toEqual([]);
+
+      facade.adoptHubRefTips(agentAddress, {
+        "refs/heads/main": "hub-v1",
+        "refs/heads/events": null,
+      });
+      await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+
+      expect(pushedFrom).toEqual([
+        { ref: "refs/heads/main", cursor: "hub-v1" },
+      ]);
+    });
+
+    // The welcome gives no tips for a copy the Hub cleans up or undeploys as
+    // stale, and the Hub refuses its packs.
+    test("a stop report without the Hub's tips keeps a held push blocked", async () => {
+      let pushes = 0;
+      const { facade } = setUp(() => ({
+        forget: () => undefined,
+        async push() {
+          pushes += 1;
+        },
+      }));
+
+      facade.markAddressUnroutable(agentAddress);
+      await facade.writeTreePreservingPrefix(
+        { kind: "supervisor" },
+        repoId,
+        "refs/heads/main",
+        {
+          preservePrefix: "runs/r-1/events/",
+          merge: async () => ({ "runs/r-1/events/0.json": "{}" }),
+          message: "event",
+        },
+      );
+      await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
+
+      await expect(
+        facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
+      ).rejects.toThrow(
+        `the Hub does not route ${agentAddress} on a connection yet`,
+      );
+      expect(pushes).toBe(0);
+    });
+
+    // A Hub that predates the tips in `welcome` says nothing about where its
+    // history stands.
+    test("without the Hub's tips, nothing ships until a push is due, and that push carries the whole history", async () => {
+      const pushedFrom: (string | null)[] = [];
+      const { facade } = setUp((store) => ({
+        forget: () => undefined,
+        async push({ ref }) {
+          pushedFrom.push(store.packedTip(repoId, ref));
+        },
+      }));
+
+      facade.markAddressUnroutable(agentAddress);
+      facade.notifyAddressRoutable(agentAddress);
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      expect(pushedFrom).toEqual([]);
+
+      await facade.writeTreePreservingPrefix(
+        { kind: "supervisor" },
+        repoId,
+        "refs/heads/main",
+        {
+          preservePrefix: "runs/r-1/events/",
+          merge: async () => ({ "runs/r-1/events/0.json": "{}" }),
+          message: "event",
+        },
+      );
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+
+      expect(pushedFrom).toEqual([null]);
+    });
   });
 });
 

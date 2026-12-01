@@ -19,18 +19,21 @@ export const WORKFLOW_RUN_RESTORE_REFS = [
 
 /**
  * Read the Hub's tip of each authoritative ref of a deployment's history.
- * They are read durably: the Hub confirms from them that it holds a
- * worker's whole history, after which the worker may let its copy go.
+ * Read durably when the Hub confirms from them that it holds a worker's whole
+ * history, after which the worker may let its copy go. A `welcome` reads them
+ * as they stand: they only say where the sidecar's next push starts, and a
+ * crash that loses one also ends the connection that carried it.
  */
 export async function readWorkflowRunRefTips(
   repoStore: Pick<RepoStore, "resolveRef">,
   agentAddress: string,
+  { durable }: { readonly durable: boolean },
 ): Promise<WorkflowRunRefTips> {
   const repoId = workflowRunRepoIdForAddress(agentAddress);
   const tips: WorkflowRunRefTips = {};
   for (const ref of WORKFLOW_RUN_RESTORE_REFS)
     tips[ref] = await repoStore.resolveRef({ kind: "hub" }, repoId, ref, {
-      durable: true,
+      durable,
     });
   return tips;
 }

@@ -736,13 +736,18 @@ export type HubLinkConfig = {
   getCachedSenderAddresses?: () => string[];
   /**
    * Invoked on every `welcome` with the addresses of the held incarnations
-   * the Hub routes on the new connection, possibly none. Everything owed to
-   * the Hub is re-driven from here: the workflow-run pack pusher re-ships
-   * what the Hub has not acknowledged for those addresses, their parked
-   * correlations are registered again, and deployments that stopped on their
-   * own are reported again.
+   * the Hub routes on the new connection, possibly none, and the tips of the
+   * history the Hub holds for each held incarnation it keeps, routed or not;
+   * a welcome from a Hub older than those tips gives `{}` for each of them.
+   * Everything owed to the Hub is re-driven from here: the workflow-run pack
+   * pusher ships each branch from where the Hub's history stands, their
+   * parked correlations are registered again, and deployments that stopped
+   * on their own are reported again.
    */
-  onWorkflowAddressesRoutable?: (addresses: string[]) => void;
+  onWorkflowAddressesRoutable?: (
+    addresses: string[],
+    refTips: ReadonlyMap<string, WorkflowRunRefTips>,
+  ) => void;
   /**
    * Invoked when a connection opens and when it closes, with the address of
    * every incarnation this link holds. None of them is routed until the next
@@ -1966,12 +1971,23 @@ export function createHubLink(config: HubLinkConfig): HubLink {
         incarnation.generation,
       ]),
     );
+    // A Hub older than `refTips` gives none, so every held incarnation sends
+    // each branch whole, which that Hub takes as it took every push.
+    const refTips: ReadonlyMap<string, WorkflowRunRefTips> =
+      frame.refTips === undefined
+        ? new Map([...held.keys()].map((address) => [address, {}]))
+        : new Map(
+            Object.entries(frame.refTips).filter(([address]) =>
+              held.has(address),
+            ),
+          );
     onWorkflowAddressesRoutable(
       frame.routed.flatMap((incarnation) =>
         held.get(incarnation.address) === incarnation.generation
           ? [incarnation.address]
           : [],
       ),
+      refTips,
     );
   }
 

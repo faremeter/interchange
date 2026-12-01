@@ -891,9 +891,12 @@ export type WorkflowControlFrame = typeof WorkflowControlFrame.infer;
 
 export const WORKFLOW_CONTROL_INITIALIZING_ERROR = "workflow_initializing";
 
-/** The tip of each authoritative workflow-run ref, `null` for an absent ref. */
+/**
+ * The tip of each authoritative workflow-run ref as a 40-hex object id,
+ * `null` for an absent ref.
+ */
 export const WorkflowRunRefTips = type({
-  "[string]": type("string").atMostLength(MAX_REF_TIP_ENTRY_LENGTH).or("null"),
+  "[string]": type(/^[0-9a-f]{40}$/).or("null"),
 }).narrow(
   (tips, ctx) =>
     (Object.keys(tips).length <= MAX_REF_TIPS_FRAME &&
@@ -983,12 +986,34 @@ export type DeploymentWokenFrame = typeof DeploymentWokenFrame.infer;
  * binding whose removal belongs to the allocation reconciler. From here on
  * the sidecar may send what must be delivered, and it re-drives what it owes
  * the Hub for each routed incarnation.
+ *
+ * `refTips` holds, by address, the tips of the history branches the Hub holds
+ * for each incarnation it keeps, routed or not, so the sidecar sends each
+ * branch from where the Hub is rather than from what it last acknowledged:
+ * the Hub's history can be older than that after a restore from a backup. An
+ * incarnation whose tips the Hub could not read gets none, `{}`, and sends
+ * each branch's whole history. A copy under a cleanup binding, or one it
+ * undeploys, is left out and pushes nothing, since the Hub takes no pack from
+ * it. The Hub always sends `refTips`: a welcome without it comes from a Hub
+ * older than it, and every held incarnation sends each branch whole.
  */
 export const WelcomeFrame = type({
   type: "'welcome'",
   routed: type({ address: "string", generation: Generation })
     .array()
     .atMostLength(MAX_SIDECAR_INCARNATIONS),
+  "refTips?": type({
+    "[string]": WorkflowRunRefTips,
+  }).narrow(
+    (tips, ctx) =>
+      (Object.keys(tips).length <= MAX_SIDECAR_INCARNATIONS &&
+        Object.keys(tips).every(
+          (address) => address.length <= MAX_DEPLOYMENT_ADDRESS_LENGTH,
+        )) ||
+      ctx.mustBe(
+        `at most ${String(MAX_SIDECAR_INCARNATIONS)} addresses of at most ${String(MAX_DEPLOYMENT_ADDRESS_LENGTH)} characters`,
+      ),
+  ),
 });
 export type WelcomeFrame = typeof WelcomeFrame.infer;
 

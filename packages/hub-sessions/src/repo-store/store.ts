@@ -575,7 +575,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // Gating the advance on the ack keeps a cancelled transfer cleanly
   // re-shippable. The cache key is `${repoId.kind}/${repoId.id}/${ref}`
   // so writes against different refs on the same repo (events vs the
-  // workflow-run ref) do not interfere.
+  // workflow-run ref) do not interfere. The cursor lives in memory: the
+  // push pipeline also sets it to the tip the receiver reports holding when
+  // a connection starts, which covers a restarted sender.
   const lastPackedTip = new Map<string, string>();
   function lastPackedTipKey(repoId: RepoId, ref: string): string {
     return `${repoId.kind}/${repoId.id}/${ref}`;
@@ -3187,8 +3189,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     if (repoId.kind === "workflow-run") {
       const dir = repoDir(repoId);
       const commitSha = await git.resolveRef({ fs, dir, ref });
-      const tipKey = lastPackedTipKey(repoId, ref);
-      const stopAt = lastPackedTip.get(tipKey) ?? null;
+      const stopAt = packedTip(repoId, ref);
       const oids = await collectChainObjects(dir, commitSha, stopAt);
       const result = await git.packObjects({
         fs,
@@ -3217,7 +3218,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
   // Advance the incremental-pack cursor for `(repoId, ref)` to
   // `commitSha`. Called by the pack-push pipeline once the receiver has
-  // acked the transfer that shipped `commitSha`. Gating the advance on
+  // acked the transfer that shipped `commitSha`, or reported holding it
+  // when a connection starts. Gating the advance on
   // the ack — rather than advancing inside `createPack` when the pack
   // bytes are produced — is what lets a cancelled-before-ack transfer
   // (a reconnect drops the in-flight push) be re-shipped cleanly: the
@@ -3233,6 +3235,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
   function forgetPackedTip(repoId: RepoId, ref: string) {
     lastPackedTip.delete(lastPackedTipKey(repoId, ref));
+  }
+
+  function packedTip(repoId: RepoId, ref: string): string | null {
+    return lastPackedTip.get(lastPackedTipKey(repoId, ref)) ?? null;
   }
 
   // Collect the objects a workflow-run pack carries: each commit on the
@@ -3643,6 +3649,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     createPack,
     commitPackedTip,
     forgetPackedTip,
+    packedTip,
     resolveRef,
     listRefs,
     resolveHead,

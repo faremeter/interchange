@@ -66,3 +66,8 @@ the marker and delete the state. A directory-sync failure during the startup
 inventory aborts boot, because the sidecar cannot safely
 reuse capacity based on an unconfirmed record write or deletion. Invalid
 record contents are skipped individually.
+
+Upgrade the Hub before its sidecars. The Hub's `welcome` names the tip of each
+history branch it holds, and the sidecar pushes from there. A Hub that predates
+them names none, so the sidecar pushes each branch's whole history to it on
+every reconnect, idle deployments included.

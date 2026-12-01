@@ -133,6 +133,7 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
       generation: 1,
       repoId,
       ref: "refs/heads/events",
+      current: () => true,
     });
     expect(pushed).toEqual([]);
 
@@ -147,6 +148,7 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
       generation: 1,
       repoId,
       ref: "refs/heads/events",
+      current: () => true,
     });
 
     expect(pushed).toHaveLength(1);

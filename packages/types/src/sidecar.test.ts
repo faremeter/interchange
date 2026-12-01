@@ -615,6 +615,38 @@ describe("frame array-length ceilings", () => {
       expect(SidecarFrame(frame) instanceof type.errors).toBe(true);
     });
 
+    test("bounds the history tips a welcome reports like the incarnations", () => {
+      const tips = {
+        "refs/heads/main": "a".repeat(40),
+        "refs/heads/events": null,
+      };
+      const welcome = (refTips: Record<string, typeof tips>) =>
+        HubFrame({ type: "welcome", routed: [], refTips }) instanceof
+        type.errors;
+      const tipsOf = (n: number) =>
+        Object.fromEntries(addresses(n).map((address) => [address, tips]));
+      expect(welcome(tipsOf(MAX_SIDECAR_INCARNATIONS))).toBe(false);
+      expect(welcome(tipsOf(MAX_SIDECAR_INCARNATIONS + 1))).toBe(true);
+      expect(
+        welcome({ ["a".repeat(MAX_DEPLOYMENT_ADDRESS_LENGTH + 1)]: tips }),
+      ).toBe(true);
+    });
+
+    // A sidecar starts its pushes from these tips, and one that names no
+    // object would make each push carry the whole history.
+    test.each(["hub-tip", "a".repeat(39), "A".repeat(40), "a".repeat(41)])(
+      "rejects a welcome whose tip %s is not a 40-hex object id",
+      (tip) => {
+        expect(
+          HubFrame({
+            type: "welcome",
+            routed: [],
+            refTips: { "wf@example.test": { "refs/heads/main": tip } },
+          }) instanceof type.errors,
+        ).toBe(true);
+      },
+    );
+
     test("enforces the active and kept limits independently", () => {
       expect(
         HelloFrame({
