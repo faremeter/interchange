@@ -1082,9 +1082,10 @@ export async function startHub(
         return Promise.resolve([]);
       },
       // The Hub's own history tips, so a stop is confirmed against the
-      // commits this Hub actually received, as in production.
-      readWorkflowRunRefTips: (agentAddress) =>
-        readWorkflowRunRefTips(agentRepoStore.repoStore, agentAddress),
+      // commits this Hub actually received, and a welcome reports them, as
+      // in production.
+      readWorkflowRunRefTips: (agentAddress, opts) =>
+        readWorkflowRunRefTips(agentRepoStore.repoStore, agentAddress, opts),
       // Co-write the signal_correlation + approval rows when a suspending
       // agent step's `signal.correlation.register` frame arrives. Only the
       // approval capstone wires this (against a real DB); every other test

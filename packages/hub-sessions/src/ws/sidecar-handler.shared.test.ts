@@ -433,7 +433,7 @@ describe("SidecarRouter retention accounting", () => {
         type: "workflow.control.ack",
         requestId: request.frame.requestId,
         retention: "kept",
-        refTips: { "refs/heads/main": "final-tip" },
+        refTips: { "refs/heads/main": "f".repeat(40) },
       }),
     );
     expect(await request.pending).toBeInstanceOf(
@@ -453,7 +453,7 @@ describe("SidecarRouter retention accounting", () => {
         type: "workflow.control.ack",
         requestId: retry.frame.requestId,
         retention: "kept",
-        refTips: { "refs/heads/main": "unaccepted-local-tip" },
+        refTips: { "refs/heads/main": "e".repeat(40) },
       }),
     );
     expect(await retry.pending).toBe("kept");
@@ -1523,7 +1523,7 @@ describe("SidecarRouter allocation cleanup", () => {
     const { router } = createSharedRouter([cleanup]);
     const ws = await connectForCleanup(router, [first.workflowRunAddress]);
     expect(framesOfType(ws, "welcome")).toEqual([
-      { type: "welcome", routed: [] },
+      { type: "welcome", routed: [], refTips: {} },
     ]);
     expect(router.getRoutableAddresses()).toEqual([]);
     expect(ws.closed).toBe(false);
@@ -2106,6 +2106,10 @@ describe("SidecarRouter shared sidecars", () => {
       {
         type: "welcome",
         routed: [{ address: second.workflowRunAddress, generation: 1 }],
+        refTips: {
+          [first.workflowRunAddress]: {},
+          [second.workflowRunAddress]: {},
+        },
       },
     ]);
 
@@ -2172,7 +2176,7 @@ describe("SidecarRouter shared sidecars", () => {
     ]);
     expect(ws.closed).toBe(false);
     expect(framesOfType(ws, "welcome")).toEqual([
-      { type: "welcome", routed: [] },
+      { type: "welcome", routed: [], refTips: {} },
     ]);
   });
 
@@ -3038,6 +3042,7 @@ describe("SidecarRouter replacing a generation on the same sidecar", () => {
         {
           type: "welcome",
           routed: [{ address: second.workflowRunAddress, generation: 1 }],
+          refTips: { [second.workflowRunAddress]: {} },
         },
       ]);
       expect(ws.closed).toBe(false);
@@ -3069,6 +3074,7 @@ describe("SidecarRouter replacing a generation on the same sidecar", () => {
         {
           type: "welcome",
           routed: [{ address: second.workflowRunAddress, generation: 1 }],
+          refTips: { [second.workflowRunAddress]: {} },
         },
       ]);
       expect(ws.closed).toBe(false);
@@ -3091,6 +3097,10 @@ describe("SidecarRouter replacing a generation on the same sidecar", () => {
       {
         type: "welcome",
         routed: [{ address: second.workflowRunAddress, generation: 1 }],
+        refTips: {
+          [first.workflowRunAddress]: {},
+          [second.workflowRunAddress]: {},
+        },
       },
     ]);
     expect(ws.closed).toBe(false);
@@ -3108,6 +3118,7 @@ describe("SidecarRouter replacing a generation on the same sidecar", () => {
     async ({ state, cleanupSidecarId }) => {
       const checkingNeighbour = Promise.withResolvers<undefined>();
       const finishCheck = Promise.withResolvers<boolean>();
+      const hubTips = { "refs/heads/main": "d".repeat(40) };
       const { router, hosted } = createSharedRouter([first, second], {
         validateSidecarIdentity: async (identity, use) => {
           if (
@@ -3119,6 +3130,7 @@ describe("SidecarRouter replacing a generation on the same sidecar", () => {
           }
           return true;
         },
+        lookups: { readWorkflowRunRefTips: async () => hubTips },
       });
       const sameSidecar = cleanupSidecarId === SIDECAR;
       const cleanup = {
@@ -3150,6 +3162,14 @@ describe("SidecarRouter replacing a generation on the same sidecar", () => {
           });
         expect(router.getRoutableAddresses()).toEqual([
           second.workflowRunAddress,
+        ]);
+        // The released copy can push nothing, so only the routed one gets tips.
+        expect(framesOfType(ws, "welcome")).toEqual([
+          {
+            type: "welcome",
+            routed: [{ address: second.workflowRunAddress, generation: 1 }],
+            refTips: { [second.workflowRunAddress]: hubTips },
+          },
         ]);
 
         // Welcome must already carry cleanup access: the sidecar re-reports

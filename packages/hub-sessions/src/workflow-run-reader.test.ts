@@ -33,6 +33,9 @@ function repoStoreFor(
     forgetPackedTip: () => {
       throw new Error("workflow-run reader test: method not wired");
     },
+    packedTip: () => {
+      throw new Error("workflow-run reader test: method not wired");
+    },
     resolveRef: async (_principal, repoId, ref, opts) => {
       tipReads.push(opts?.durable === true);
       const dir = dirById.get(repoId.id);

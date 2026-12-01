@@ -6536,6 +6536,55 @@ describe("RepoStore", () => {
     );
   });
 
+  // A Hub that is ahead of the sidecar, or holds another history, reports
+  // a tip in `welcome` that this history does not hold.
+  test("a packed tip this history does not hold makes the next createPack ship the full history", async () => {
+    const handler = (): TestHandler => ({
+      ...createTestHandler(),
+      kind: "workflow-run",
+      directoryPrefix: "workflow-runs-under-test",
+    });
+    const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
+    const sourceStore = createRepoStore({
+      dataDir: await makeTempDir("repo-store-foreign-tip-source-"),
+      signingKey,
+      handlers: { "workflow-run": handler() },
+      authorize: allowAll,
+    });
+    await sourceStore.writeTree(principal, wfRepoId, REF, {
+      files: { "runs/r1/events/0.json": "v1" },
+      message: "v1",
+    });
+    const { commitSha: secondSha } = await sourceStore.writeTree(
+      principal,
+      wfRepoId,
+      REF,
+      { files: { "runs/r1/events/1.json": "v2" }, message: "v2" },
+    );
+
+    sourceStore.commitPackedTip(wfRepoId, REF, "f".repeat(40));
+    const { pack } = await sourceStore.createPack(principal, wfRepoId, REF);
+
+    const targetStore = createRepoStore({
+      dataDir: await makeTempDir("repo-store-foreign-tip-target-"),
+      signingKey,
+      handlers: { "workflow-run": handler() },
+      authorize: allowAll,
+    });
+    await targetStore.initRepo(wfRepoId);
+    await targetStore.receivePack(
+      principal,
+      wfRepoId,
+      REF,
+      pack,
+      secondSha,
+      null,
+    );
+    expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+      secondSha,
+    );
+  });
+
   test("openCommittedReads lists committed entries and reads blobs by oid", async () => {
     const dataDir = await makeTempDir("repo-store-committed-reads-");
     const handler = createTestHandler();

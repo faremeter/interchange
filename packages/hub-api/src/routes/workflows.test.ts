@@ -829,6 +829,9 @@ function createStubRepoStore(
     forgetPackedTip: () => {
       throw new Error("stub repoStore is not wired in workflow tests");
     },
+    packedTip: () => {
+      throw new Error("stub repoStore is not wired in workflow tests");
+    },
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,

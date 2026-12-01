@@ -33,6 +33,9 @@ function repoStoreFor(root: string): RepoStore {
     forgetPackedTip: () => {
       throw new Error("parked-run test: method not wired");
     },
+    packedTip: () => {
+      throw new Error("parked-run test: method not wired");
+    },
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,

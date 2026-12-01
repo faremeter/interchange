@@ -19,6 +19,7 @@ import type {
   DeploymentWokenFrame,
   HostedIncarnation,
   SidecarCapacity,
+  WorkflowRunRefTips,
 } from "@intx/types/sidecar";
 import type {
   ApprovalSnapshot,
@@ -228,12 +229,17 @@ export type SidecarOrchestratorConfig = {
   getCachedSenderAddresses?: () => string[];
   /**
    * Invoked on `welcome` with the addresses of the held incarnations the Hub
-   * routes. Forwarded to the hub link so the workflow-run pack pusher can
-   * re-drive a push a disconnect cancelled, and parked correlations are
-   * registered again. Production wires this to the boot-edge pack-pushing
-   * store's "address routable" notifier; omitted, the link fires nothing.
+   * routes, and the tips of the history the Hub holds for each held
+   * incarnation it keeps. Forwarded to the hub link so the workflow-run pack
+   * pusher ships each branch from where the Hub's history stands, including a
+   * push a disconnect cancelled, and parked correlations are registered
+   * again. Production wires this to the boot-edge pack-pushing store's
+   * "address routable" notifier; omitted, the link fires nothing.
    */
-  onWorkflowAddressesRoutable?: (addresses: string[]) => void;
+  onWorkflowAddressesRoutable?: (
+    addresses: string[],
+    refTips: ReadonlyMap<string, WorkflowRunRefTips>,
+  ) => void;
   /**
    * Invoked when a connection opens and when it closes, with the address of
    * every incarnation the link holds, so the workflow-run pack pusher blocks

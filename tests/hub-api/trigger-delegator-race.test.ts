@@ -99,6 +99,7 @@ function stubRepoStore(): RepoStore {
     createPack: unused,
     commitPackedTip: () => notImpl("commitPackedTip"),
     forgetPackedTip: () => notImpl("forgetPackedTip"),
+    packedTip: () => notImpl("packedTip"),
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,

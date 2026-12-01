@@ -44,7 +44,9 @@ export type WorkflowRunPackClient = {
    * failure shape is intentionally loud per the project's
    * defensive-coding rule. A `missing_objects` reject means the hub no
    * longer holds what it acked, so the push forgets the acked tip and
-   * ships the full history once before it gives up.
+   * ships the full history once before it gives up. A pack built from a
+   * cursor that `current` no longer vouches for is not sent: the push
+   * throws `StalePackError` instead.
    */
   push(opts: {
     agentAddress: string;
@@ -52,6 +54,8 @@ export type WorkflowRunPackClient = {
     generation: number;
     repoId: RepoId;
     ref: string;
+    /** Whether the cursor the pack was built from still holds. */
+    current: () => boolean;
   }): Promise<void>;
   /**
    * Seed the acknowledged-tip state after the Hub restores a ref into a fresh
@@ -59,9 +63,26 @@ export type WorkflowRunPackClient = {
    * the restored tip; the next real local commit remains incremental from it.
    */
   markRestored(repoId: RepoId, ref: string, commitSha: string): void;
-  /** Forget the acknowledged tips of a repository its deployment left. */
+  /**
+   * Retire the pushes of a repository its deployment left, so an ack that
+   * lands afterwards moves no cursor.
+   */
   forget(repoId: RepoId): void;
 };
+
+/**
+ * A push whose pack was built from a cursor that a connection opening or
+ * closing, or a `welcome`, has since moved. Sending it could carry history
+ * the Hub holds already, or build on a commit it no longer holds.
+ */
+export class StalePackError extends Error {
+  constructor(repoId: RepoId, ref: string) {
+    super(
+      `the pack for ${repoId.id} ${ref} was built from a cursor that has since moved`,
+    );
+    this.name = "StalePackError";
+  }
+}
 
 export type CreateWorkflowRunPackClientOpts = {
   substrate: RepoStore;
@@ -82,22 +103,6 @@ export function createWorkflowRunPackClient(
 ): WorkflowRunPackClient {
   const { substrate, hubLink } = opts;
 
-  // Shadow of the substrate's shipped-tip cursor, keyed by `(repoId.id, ref)`.
-  // This client is the SOLE caller of `commitPackedTip` for the workflow-run
-  // kind, so its own record of "the last commitSha I acked" cannot drift from
-  // the substrate cursor. It exists to answer one question `createPack` cannot
-  // answer to its caller: is the current ref tip already shipped? When the tip
-  // equals the last acked sha there is nothing un-acked to ship, and building
-  // a pack would produce an empty delta whose declared tip is not in the pack
-  // -- which the hub rejects as `sha_mismatch`. Skipping the wire send in that
-  // case is what makes a re-drive of an already-shipped tip a clean no-op
-  // rather than a spurious rejection. The reconnect re-drive path
-  // (`notifyAddressRoutable`) can legitimately fire for a slot whose commits
-  // already landed on an earlier attempt, so this guard is load-bearing.
-  const lastAckedSha = new Map<string, string>();
-  function ackKey(repoId: RepoId, ref: string): string {
-    return `${repoId.id}/${ref}`;
-  }
   // A repository's pushes share a token that `forget` retires, so a push whose
   // ack lands after the repository was forgotten writes nothing back.
   const pushTokens = new Map<string, symbol>();
@@ -118,16 +123,11 @@ export function createWorkflowRunPackClient(
         );
       }
       substrate.commitPackedTip(repoId, ref, commitSha);
-      lastAckedSha.set(ackKey(repoId, ref), commitSha);
     },
     forget(repoId) {
-      const prefix = `${repoId.id}/`;
-      for (const key of [...lastAckedSha.keys()]) {
-        if (key.startsWith(prefix)) lastAckedSha.delete(key);
-      }
       pushTokens.delete(repoId.id);
     },
-    async push({ agentAddress, generation, repoId, ref }) {
+    async push({ agentAddress, generation, repoId, ref, current }) {
       if (repoId.kind !== "workflow-run") {
         throw new Error(
           `workflow-run pack client: repoId.kind must be "workflow-run", got ${JSON.stringify(repoId.kind)}`,
@@ -138,14 +138,14 @@ export function createWorkflowRunPackClient(
         kind: "supervisor",
         anchorRunId: repoId.id,
       };
-      // Nothing to ship when the local tip is already the last acked tip:
-      // the run's commits landed on a prior push. Return without a wire send
-      // so a re-drive of an already-shipped tip is a clean no-op instead of
-      // an empty-delta pack the hub rejects.
+      // Nothing to ship when the ref does not exist here, or its tip is the
+      // one the hub holds, as its last ack or `welcome` said. Building a pack
+      // then would produce an empty delta whose declared tip is not in the
+      // pack, which the hub rejects as `sha_mismatch`, so a re-drive of an
+      // already-shipped tip, such as the reconnect re-drive
+      // (`notifyAddressRoutable`), returns without a wire send instead.
       const tip = await substrate.resolveRef(principal, repoId, ref);
-      if (tip !== null && tip === lastAckedSha.get(ackKey(repoId, ref))) {
-        return;
-      }
+      if (tip === null || tip === substrate.packedTip(repoId, ref)) return;
       const ship = async () => {
         const { pack, commitSha } = await substrate.createPack(
           principal,
@@ -156,6 +156,7 @@ export function createWorkflowRunPackClient(
         // it. Synced now, the ref names this commit or one after it, so a
         // crash cannot leave the sidecar behind the tip the Hub accepts.
         await substrate.resolveRef(principal, repoId, ref, { durable: true });
+        if (!current()) throw new StalePackError(repoId, ref);
         await hubLink.pushWorkflowRunPack({
           agentAddress,
           generation,
@@ -179,7 +180,6 @@ export function createWorkflowRunPackClient(
         }
         logger.error`The hub lacks objects of ${repoId.id} ${ref} that it acked; sending the full history`;
         substrate.forgetPackedTip(repoId, ref);
-        lastAckedSha.delete(ackKey(repoId, ref));
         commitSha = await ship();
       }
       // `pushWorkflowRunPack` resolves only on the hub's
@@ -191,7 +191,6 @@ export function createWorkflowRunPackClient(
       // `createPack` re-includes the un-acked commits.
       if (pushTokens.get(repoId.id) !== token) return;
       substrate.commitPackedTip(repoId, ref, commitSha);
-      lastAckedSha.set(ackKey(repoId, ref), commitSha);
     },
   };
 }
@@ -596,7 +595,10 @@ export function createMultistepCredentialsRouter(): MultistepCredentialsRouter {
  * reconnect cancels before its ack therefore leaves the cursor where
  * it was, so the retry loop's next `createPack` re-includes the
  * un-acked commits and the receiver gets a self-consistent chain
- * rather than a pack whose base commit it never received.
+ * rather than a pack whose base commit it never received. A new
+ * connection forgets the cursor, and its `welcome` sets it to the tip
+ * the hub holds, which can be older than the last ack after a restore
+ * from a backup, so the next pack starts from there.
  *
  * Failure surfacing: a failed push latches its error on the
  * per-(repoId, ref) slot's `lastError` field. The next call to
@@ -640,13 +642,24 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
    */
   flushWorkflowRunPushes: (repoId: RepoId, ref: string) => Promise<void>;
   /**
+   * Set the pack cursor of each history branch of `agentAddress` to the tip
+   * the Hub holds, as a `welcome` reports it, `null` for none. The Hub's
+   * history can be older than what it acknowledged, as after a restore from a
+   * backup, so the next pushes start from where it stands, and the next
+   * `notifyAddressRoutable` or `reportWorkflowRunRefTips` pushes every branch
+   * whose tip differs.
+   */
+  adoptHubRefTips: (agentAddress: string, tips: WorkflowRunRefTips) => void;
+  /**
    * Re-drive any workflow-run push for `agentAddress` that a disconnect
    * cancelled or a block held. Called when a `welcome` routes the deployment
    * address again. For each slot bound to `agentAddress` with a push still
    * due or whose last push attempt failed (its `lastError` is latched), it
    * re-arms the coalescing loop so a fresh `createPack` re-ships the un-acked
    * commits -- the liveness path a synchronous single-step run lacks, because
-   * it has no later local write to re-set `dirty`.
+   * it has no later local write to re-set `dirty`. After `adoptHubRefTips`,
+   * it also pushes each branch, so a Hub whose history is older than this
+   * sidecar's gets the rest without waiting for the run to write.
    *
    * A re-ship that fails again re-latches without self-retrying, so a
    * genuinely unrecoverable failure still surfaces loudly on the next local
@@ -657,12 +670,17 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
   notifyAddressRoutable: (agentAddress: string) => void;
   /**
    * Block workflow-run pushes for `agentAddress` until the next
-   * `notifyAddressRoutable`, or until a stop reports the address's tips.
-   * Called when a hub-link connection opens or closes: the Hub does not route
-   * the address on a connection until its `welcome` does, and the link carries
-   * no push until then. Holding the push at the block -- rather than shipping
-   * and failing -- is what lets the reconnect re-ship wait for route
-   * restoration.
+   * `notifyAddressRoutable`, or until a stop reports the address's tips
+   * after a `welcome` gave the Hub's. Called for a deployment restored before
+   * the link starts, and when a hub-link connection opens or closes: the Hub
+   * does not route the address on a connection until its `welcome` does, and
+   * the link carries no push until then. Holding the push at the block --
+   * rather than shipping and failing -- is what lets the reconnect re-ship
+   * wait for route restoration. It also forgets the address's pack cursors:
+   * the Hub on the next connection can hold older history than it
+   * acknowledged, and only its `welcome` says where that history stands.
+   * Routed without one, the next push of each branch carries its whole
+   * history.
    */
   markAddressUnroutable: (agentAddress: string) => void;
   /**
@@ -670,8 +688,12 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
    * workflow-run repo, `null` for an absent ref, and schedule a push of every
    * existing ref without waiting for it. The push ships commits the hub has not
    * acknowledged, including ones written outside this facade's write hooks,
-   * such as run grants. It lifts a disconnect's block on the address: no
-   * `welcome` routes a stopped deployment, so no reconnect would lift it.
+   * such as run grants. No `welcome` routes a stopped deployment, so this
+   * lifts a disconnect's block once a `welcome` gave the address's tips. A
+   * blocked address without them pushes nothing: before that `welcome` no
+   * connection carries the push, and one that gives none refuses the copy's
+   * packs, as for a copy the Hub cleans up or undeploys as stale. The sidecar
+   * reports such a stop again after every `welcome`.
    */
   reportWorkflowRunRefTips: (
     incarnation: DeploymentIncarnation,
@@ -707,13 +729,30 @@ export function createWorkflowRunPackPushingRepoStore(
   // Addresses the Hub does not route on the current connection yet. Absent
   // means routable -- the steady state, and the state of a deployment deployed
   // on the current connection, which the Hub routes from its `agent.deploy`.
-  // An address the link held when a connection opened or closed is added on
-  // `markAddressUnroutable` and removed on `notifyAddressRoutable`, once a
-  // `welcome` routes it, or when a stop reports its tips: no `welcome` routes
-  // a stopped deployment. A push for a blocked address is held: the coalescing
-  // loop pauses with `dirty` still set rather than shipping before the link can
-  // carry it -- which is what makes the re-ship wait for route restoration.
+  // An address restored before the link starts, or that the link held when a
+  // connection opened or closed, is added on `markAddressUnroutable` and
+  // removed on `notifyAddressRoutable`, once a `welcome` routes it, or when a
+  // stop reports its tips after a `welcome` gave the Hub's: no `welcome`
+  // routes a stopped deployment. A push for a blocked address is held: the
+  // coalescing loop pauses with `dirty` still set rather than shipping before
+  // the link can carry it -- which is what makes the re-ship wait for route
+  // restoration.
   const blockedAddresses = new Set<string>();
+  // Addresses whose cursors a `welcome` set since their block, so the next
+  // `notifyAddressRoutable` or stop report pushes each of their branches.
+  const adoptedAddresses = new Set<string>();
+  // Bumped whenever something other than a push's own ack moves an
+  // address's cursors, so a push can tell that the pack it built is stale.
+  const cursorEpochs = new Map<string, number>();
+  const cursorEpoch = (agentAddress: string) =>
+    cursorEpochs.get(agentAddress) ?? 0;
+  function moveCursors(agentAddress: string): void {
+    cursorEpochs.set(agentAddress, cursorEpoch(agentAddress) + 1);
+  }
+
+  function workflowRunRepoId(agentAddress: string): RepoId {
+    return { kind: "workflow-run", id: deriveWorkflowRunRepoId(agentAddress) };
+  }
 
   function notifySettled(slot: Slot): void {
     const callbacks = slot.settled;
@@ -737,19 +776,30 @@ export function createWorkflowRunPackPushingRepoStore(
         // it.
         if (slots.get(slotKey(repoId, ref)) !== slot) break;
         slot.dirty = false;
+        const epoch = cursorEpoch(slot.agentAddress);
         try {
           await packClient.push({
             agentAddress: slot.agentAddress,
             generation: slot.generation,
             repoId,
             ref,
+            current: () =>
+              slots.get(slotKey(repoId, ref)) === slot &&
+              cursorEpoch(slot.agentAddress) === epoch,
           });
           slot.lastError = null;
         } catch (cause) {
+          // Built from cursors that moved: build again from where they are
+          // now, once the address is routable. A forgotten deployment's
+          // pack is dropped, as the loop then stops.
+          if (cause instanceof StalePackError) {
+            slot.dirty = true;
+            continue;
+          }
           // Nothing carried the push, so nothing about it failed: it stays due
-          // until a `welcome` routes the address again or a stop reports its
-          // tips. Failing the deployment's next write with it would blame the
-          // deployment for the link.
+          // until a `welcome` routes the address again or gives its tips to a
+          // stop report. Failing the deployment's next write with it would
+          // blame the deployment for the link.
           if (opts.isConnectionLost(cause)) {
             slot.dirty = true;
             break;
@@ -803,6 +853,26 @@ export function createWorkflowRunPackPushingRepoStore(
     // already in flight when the link dropped is cancelled and stays due; the
     // block stops the coalescing loop from re-shipping it before then.
     blockedAddresses.add(agentAddress);
+    adoptedAddresses.delete(agentAddress);
+    moveCursors(agentAddress);
+    const repoId = workflowRunRepoId(agentAddress);
+    for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
+      underlying.forgetPackedTip(repoId, ref);
+    }
+  }
+
+  function adoptHubRefTips(
+    agentAddress: string,
+    tips: WorkflowRunRefTips,
+  ): void {
+    const repoId = workflowRunRepoId(agentAddress);
+    moveCursors(agentAddress);
+    for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
+      const tip = tips[ref] ?? null;
+      if (tip === null) underlying.forgetPackedTip(repoId, ref);
+      else underlying.commitPackedTip(repoId, ref, tip);
+    }
+    adoptedAddresses.add(agentAddress);
   }
 
   function notifyAddressRoutable(agentAddress: string): void {
@@ -813,6 +883,17 @@ export function createWorkflowRunPackPushingRepoStore(
     // has no later local write to re-arm the coalescing loop, so the drop
     // would otherwise strand it forever.
     blockedAddresses.delete(agentAddress);
+    // A branch whose tip is the one the Hub holds ships nothing, so this
+    // sends only what the Hub's history lacks.
+    if (adoptedAddresses.delete(agentAddress)) {
+      const repoId = workflowRunRepoId(agentAddress);
+      const incarnation = registry.resolve(repoId.id);
+      if (incarnation !== null) {
+        for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
+          schedulePush(incarnation, repoId, ref);
+        }
+      }
+    }
     for (const slot of slots.values()) {
       if (slot.agentAddress !== agentAddress) continue;
       // Re-drive a slot that has pending work (`dirty`, e.g. a push held at
@@ -835,6 +916,8 @@ export function createWorkflowRunPackPushingRepoStore(
       if (slot.repoId.id === deploymentId) slots.delete(key);
     }
     blockedAddresses.delete(agentAddress);
+    adoptedAddresses.delete(agentAddress);
+    cursorEpochs.delete(agentAddress);
     packClient.forget({ kind: "workflow-run", id: deploymentId });
   }
 
@@ -864,7 +947,8 @@ export function createWorkflowRunPackPushingRepoStore(
     // The loop stopped, or never started, with a push still due, because the
     // Hub does not route the address on the current connection or the
     // connection carrying the push closed. A `welcome` that routes the address,
-    // or a stop report, ships it; until then nothing drains.
+    // or a stop report after a `welcome` gave its tips, ships it; until then
+    // nothing drains.
     throw new Error(
       `workflow-run pushes for ${repoId.id} ${ref} did not drain: the Hub does not route ${slot.agentAddress} on a connection yet`,
     );
@@ -882,12 +966,15 @@ export function createWorkflowRunPackPushingRepoStore(
       kind: "supervisor",
       anchorRunId: repoId.id,
     };
-    blockedAddresses.delete(agentAddress);
+    const pushes =
+      adoptedAddresses.delete(agentAddress) ||
+      !blockedAddresses.has(agentAddress);
+    if (pushes) blockedAddresses.delete(agentAddress);
     const tips: WorkflowRunRefTips = {};
     for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
       const tip = await underlying.resolveRef(principal, repoId, ref);
       tips[ref] = tip;
-      if (tip !== null) schedulePush(incarnation, repoId, ref);
+      if (pushes && tip !== null) schedulePush(incarnation, repoId, ref);
     }
     return tips;
   }
@@ -929,6 +1016,7 @@ export function createWorkflowRunPackPushingRepoStore(
     createPack: underlying.createPack.bind(underlying),
     commitPackedTip: underlying.commitPackedTip.bind(underlying),
     forgetPackedTip: underlying.forgetPackedTip.bind(underlying),
+    packedTip: underlying.packedTip.bind(underlying),
     resolveRef: underlying.resolveRef.bind(underlying),
     listRefs: underlying.listRefs.bind(underlying),
     resolveHead: underlying.resolveHead.bind(underlying),
@@ -938,6 +1026,7 @@ export function createWorkflowRunPackPushingRepoStore(
       underlying.openCommittedReadsAtCommit.bind(underlying),
     subscribe: underlying.subscribe.bind(underlying),
     flushWorkflowRunPushes,
+    adoptHubRefTips,
     notifyAddressRoutable,
     markAddressUnroutable,
     reportWorkflowRunRefTips,

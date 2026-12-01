@@ -2624,6 +2624,7 @@ export function createSidecarRouter(
       binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>;
       error: string;
     }[];
+    refTips: Map<string, WorkflowRunRefTips>;
   } | null> {
     let bindings: SidecarAuthIdentity[];
     try {
@@ -2669,6 +2670,22 @@ export function createSidecarRouter(
       binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>;
       error: string;
     }[] = [];
+    const refTips = new Map<string, WorkflowRunRefTips>();
+    // `welcome` tells the sidecar where the history of each incarnation the
+    // Hub keeps stands, so the sidecar sends each branch from there. One
+    // whose tips cannot be read gets none, and the sidecar sends its whole
+    // history again.
+    async function readKeptTips(address: string): Promise<WorkflowRunRefTips> {
+      if (lookups.readWorkflowRunRefTips === undefined) return {};
+      try {
+        return await lookups.readWorkflowRunRefTips(address, {
+          durable: false,
+        });
+      } catch (cause) {
+        logger.warn`Cannot read the history tips of ${address} for sidecar ${sidecarId}, so it sends that history whole: ${cause instanceof Error ? cause.message : String(cause)}`;
+        return {};
+      }
+    }
     async function readIncarnation(incarnation: HostedIncarnation) {
       const address = incarnation.address;
       const binding = bindings.find(
@@ -2684,7 +2701,12 @@ export function createSidecarRouter(
         return { incarnation, kind: "unkept" } as const;
       }
       if (incarnation.state === "stopped") {
-        return { incarnation, binding, kind: "stopped" } as const;
+        return {
+          incarnation,
+          binding,
+          kind: "stopped",
+          tips: await readKeptTips(address),
+        } as const;
       }
       const reportedStopped =
         reportedStops.get(binding.allocationId)?.generation ===
@@ -2699,13 +2721,19 @@ export function createSidecarRouter(
           !reportedStopped &&
           (alreadyRouted || (await validateSidecarIdentity(binding, "reclaim")))
         )
-          return { incarnation, binding, kind: "reclaimed" } as const;
+          return {
+            incarnation,
+            binding,
+            kind: "reclaimed",
+            tips: await readKeptTips(address),
+          } as const;
         if (await validateSidecarIdentity(binding, "retention-transition")) {
           const retain = await validateSidecarIdentity(binding, "retention");
           return {
             incarnation,
             binding,
             kind: retain ? "retained" : "stop-only",
+            tips: await readKeptTips(address),
           } as const;
         }
         return { incarnation, kind: "unkept" } as const;
@@ -2731,6 +2759,8 @@ export function createSidecarRouter(
         );
         for (const result of results) {
           const { incarnation } = result;
+          if (result.kind !== "unkept")
+            refTips.set(incarnation.address, result.tips);
           switch (result.kind) {
             case "reclaimed":
               reclaimed.set(incarnation.address, result.binding);
@@ -2760,7 +2790,15 @@ export function createSidecarRouter(
       ws.close();
       return null;
     }
-    return { bindings, reclaimed, retained, unkept, failed, stopOnly };
+    return {
+      bindings,
+      reclaimed,
+      retained,
+      unkept,
+      failed,
+      stopOnly,
+      refTips,
+    };
   }
 
   async function handleRegistration(
@@ -2805,7 +2843,7 @@ export function createSidecarRouter(
       }
       return;
     }
-    const { reclaimed, retained, unkept, failed, stopOnly } = hosted;
+    const { reclaimed, retained, unkept, failed, stopOnly, refTips } = hosted;
     // A release can commit while the hello reads other deployments. Carry its
     // cleanup binding into welcome so later stop reports still have an owner.
     const bindings = hosted.bindings.map((binding) => {
@@ -2908,6 +2946,14 @@ export function createSidecarRouter(
     }
     const newlyRoutedAddresses = new Set<string>();
     const routed: { address: string; generation: number }[] = [];
+    const keptTips = new Map<string, WorkflowRunRefTips>();
+    const keepTips = (address: string) => {
+      const tips = refTips.get(address);
+      if (tips !== undefined) keptTips.set(address, tips);
+    };
+    // A copy the current cleanup fence owns gets no tips, so it pushes
+    // nothing: the Hub takes no pack and no stop report from a cleanup
+    // binding. Neither does a copy of a stale generation, which is undeployed.
     for (const [address, binding] of reclaimed) {
       if (getCleanupFence(binding) !== undefined) continue;
       if (
@@ -2926,6 +2972,7 @@ export function createSidecarRouter(
       conn.workflowAddresses.set(address, binding.allocationId);
       addressIndex.set(address, ws);
       routed.push({ address, generation: binding.generation });
+      keepTips(address);
     }
     // Remove stale retained copies unless the current cleanup fence owns them.
     for (const [address, binding] of retained) {
@@ -2940,11 +2987,18 @@ export function createSidecarRouter(
           "The deployment is not current on this sidecar",
           { waitable: true },
         );
+        continue;
       }
+      keepTips(address);
     }
     // Routing is settled, so the sidecar can stop holding back what must be
-    // delivered and re-drive what it owes each routed incarnation.
-    conn.send({ type: "welcome", routed });
+    // delivered and re-drive what it owes each routed incarnation, from where
+    // the Hub's history of each stands.
+    conn.send({
+      type: "welcome",
+      routed,
+      refTips: Object.fromEntries(keptTips),
+    });
     welcomedSockets.add(ws);
     notifySidecarInventory(sidecarId);
     // Only incarnations this connection routes report standby, not one being
@@ -5798,7 +5852,9 @@ export function createSidecarRouter(
       return "the Hub cannot read workflow history";
     let received: WorkflowRunRefTips;
     try {
-      received = await lookups.readWorkflowRunRefTips(agentAddress);
+      received = await lookups.readWorkflowRunRefTips(agentAddress, {
+        durable: true,
+      });
     } catch (cause) {
       return `the Hub cannot read workflow history: ${cause instanceof Error ? cause.message : String(cause)}`;
     }

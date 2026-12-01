@@ -275,6 +275,9 @@ function unusedRepoStore(): LocalRepoStore {
     forgetPackedTip: () => {
       throw new Error("mock AgentRepoStore.repoStore is not wired");
     },
+    packedTip: () => {
+      throw new Error("mock AgentRepoStore.repoStore is not wired");
+    },
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
