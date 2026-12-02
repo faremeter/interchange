@@ -358,23 +358,51 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   ): ObjectReads {
     return {
       cache,
-      readCommit: async (oid) =>
-        (await git.readCommit({ fs: gitFs, dir, cache: cache(), oid })).commit,
-      readTree: async (oid) => {
-        const { tree } = await git.readTree({
-          fs: gitFs,
-          dir,
-          cache: cache(),
+      readCommit: (oid) =>
+        readingObject(
           oid,
-        });
-        return {
-          entries: tree,
-          byName: new Map(tree.map((e) => [e.path, e])),
-        };
-      },
-      readBlob: async (oid) =>
-        (await git.readBlob({ fs: gitFs, dir, cache: cache(), oid })).blob,
+          async () =>
+            (await git.readCommit({ fs: gitFs, dir, cache: cache(), oid }))
+              .commit,
+        ),
+      readTree: (oid) =>
+        readingObject(oid, async () => {
+          const { tree } = await git.readTree({
+            fs: gitFs,
+            dir,
+            cache: cache(),
+            oid,
+          });
+          return {
+            entries: tree,
+            byName: new Map(tree.map((e) => [e.path, e])),
+          };
+        }),
+      readBlob: (oid) =>
+        readingObject(
+          oid,
+          async () =>
+            (await git.readBlob({ fs: gitFs, dir, cache: cache(), oid })).blob,
+        ),
     };
+  }
+
+  // isomorphic-git reports an object a crash left torn without naming it,
+  // so a read that fails for any reason but a missing object names it. A
+  // missing one keeps its error, which callers test for.
+  async function readingObject<T>(
+    oid: string,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await read();
+    } catch (cause) {
+      if (hasCode(cause) && cause.code === "NotFoundError") throw cause;
+      throw new Error(
+        `cannot read object ${oid}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
+      );
+    }
   }
 
   // Reads outside a pack receive. Each call takes the dir's cache from
@@ -479,14 +507,12 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // that ships only its tip leaves that chain without its older commits, and
   // then there is no root to find.
   async function initialCommit(dir: string): Promise<string> {
-    let history: Awaited<ReturnType<typeof git.log>>;
+    let history: string[];
     try {
-      history = await git.log({
-        fs,
+      history = await commitChain(
         dir,
-        cache: cacheFor(dir),
-        ref: "HEAD",
-      });
+        await git.resolveRef({ fs, dir, ref: "HEAD" }),
+      );
     } catch (err) {
       if (!hasCode(err) || err.code !== "NotFoundError") throw err;
       throw new Error(
@@ -498,7 +524,25 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     if (root === undefined) {
       throw new Error(`repository ${dir} has no initial commit`);
     }
-    return root.oid;
+    return root;
+  }
+
+  // The commits from `tip` back to the root, newest first. A missing one
+  // throws NotFoundError, as `git.log` does; `git.log` names no commit it
+  // cannot parse, so this walk reads each one itself.
+  async function commitChain(dir: string, tip: string): Promise<string[]> {
+    const cache = cacheFor(dir);
+    const chain: string[] = [];
+    let current: string | undefined = tip;
+    while (current !== undefined) {
+      const oid: string = current;
+      const { commit } = await readingObject(oid, () =>
+        git.readCommit({ fs, dir, cache, oid }),
+      );
+      chain.push(oid);
+      current = commit.parent[0];
+    }
+    return chain;
   }
 
   // Per-(repoId, ref) seq cache: a commit and its seq. In a complete
@@ -612,12 +656,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       }
       let parent: string | undefined;
       try {
-        const { commit } = await git.readCommit({
-          fs,
-          dir,
-          cache: cache(),
-          oid: current,
-        });
+        const { commit } = await readingObject(current, () =>
+          git.readCommit({ fs, dir, cache: cache(), oid: current }),
+        );
         parent = commit.parent[0];
       } catch (err) {
         if (!hasCode(err) || err.code !== "NotFoundError") throw err;
@@ -639,9 +680,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     dir: string,
     ref: string,
   ): Promise<{ entries: SubscribeEntry[]; tip: string | null }> {
-    let entries: Awaited<ReturnType<typeof git.log>>;
+    let entries: string[];
     try {
-      entries = await git.log({ fs, dir, cache: cacheFor(dir), ref });
+      entries = await commitChain(dir, await git.resolveRef({ fs, dir, ref }));
     } catch (err) {
       if (hasCode(err) && err.code === "NotFoundError") {
         return { entries: [], tip: null };
@@ -658,10 +699,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         type: "ref.updated",
         ref,
         oldSha: prev,
-        newSha: entry.oid,
+        newSha: entry,
       };
       out.push({ seq: i, event });
-      prev = entry.oid;
+      prev = entry;
     }
     return { entries: out, tip: prev };
   }
@@ -1014,12 +1055,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     while (current !== null) {
       if (current === commitSha) return true;
       if (stopAt.has(current)) return false;
-      const { commit } = await git.readCommit({
-        fs,
-        dir,
-        cache: cache(),
-        oid: current,
-      });
+      const oid = current;
+      const { commit } = await readingObject(oid, () =>
+        git.readCommit({ fs, dir, cache: cache(), oid }),
+      );
       current = commit.parent[0] ?? null;
     }
     return false;
@@ -1364,7 +1403,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         if (out.has(oid)) continue;
         let parsed: Awaited<ReturnType<typeof git.readCommit>>;
         try {
-          parsed = await git.readCommit({ fs, dir, cache: cache(), oid });
+          parsed = await readingObject(oid, () =>
+            git.readCommit({ fs, dir, cache: cache(), oid }),
+          );
         } catch (err) {
           // A previously-received single-commit pack may leave the
           // tip's `parent` field pointing at a SHA the receiver has
@@ -1431,12 +1472,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       }
       let parsed: Awaited<ReturnType<typeof git.readCommit>>;
       try {
-        parsed = await git.readCommit({
-          fs: gitFs,
-          dir,
-          cache: cache(),
-          oid: current,
-        });
+        const oid = current;
+        parsed = await readingObject(oid, () =>
+          git.readCommit({ fs: gitFs, dir, cache: cache(), oid }),
+        );
       } catch (err) {
         if (hasCode(err) && err.code === "NotFoundError") break;
         throw err;
@@ -3163,7 +3202,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       return withRepoLock(repoId, async () => {
         const dir = repoDir(repoId);
         await removeLeftoversOnce(repoId, dir);
-        await git.readCommit({ fs, dir, oid: pinned.commitSha });
+        await readingObject(pinned.commitSha, () =>
+          git.readCommit({ fs, dir, oid: pinned.commitSha }),
+        );
         if (pinned.retain) {
           // Nothing prunes a Hub repo today, but this ref is all that keeps
           // approved source bytes reachable after a branch is replaced, so a
@@ -3482,8 +3523,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
     // Replay queue: events sourced from history that the iterator
     // surfaces before falling through to the live buffer. Filled
-    // synchronously by the first `next()` call (replayHistory does
-    // the git.log walk), then drained one entry per next().
+    // synchronously by the first `next()` call (replayHistory walks
+    // the history), then drained one entry per next().
     let replayQueue: SubscribeEntry[] | null = null;
     let replayPrimed = false;
 
