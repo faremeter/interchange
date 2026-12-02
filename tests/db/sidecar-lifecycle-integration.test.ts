@@ -57,6 +57,7 @@ const NO_MANIFEST_DIGEST = await adapterManifestDigest(undefined);
 const TENANT = "tenant-lifecycle-integration";
 const SIDECAR = "sidecar-lifecycle-integration";
 const TOKEN = "lifecycle-integration-token";
+const NO_CREDENTIALS = { credentialIds: [], bindings: [] };
 // Tips the sidecar holds that the Hub never accepted.
 const UNACCEPTED_MAIN_TIP = "a".repeat(40);
 const UNACCEPTED_EVENTS_TIP = "b".repeat(40);
@@ -759,6 +760,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           await store.completeInitialization({
             ...initialization,
             publicKey: "cd".repeat(32),
+            credentialRefs: NO_CREDENTIALS,
           }),
         ).toBe(true);
         const replacement = connect(

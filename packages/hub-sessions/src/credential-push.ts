@@ -338,8 +338,8 @@ async function deliverThenRevokeRemoved(
  * between could land first and be undone; the send therefore goes through
  * `deliverThenRevokeRemoved`, which re-checks the upserted ids after it.
  *
- * No-op when the run persisted no credential refs (a folded run, or a
- * deployment with neither credentials nor hub consumers). Fire-and-forget
+ * No-op when the run has no credential refs recorded, or its refs name
+ * neither credentials nor hub consumers. Fire-and-forget
  * from the reconnect handler: it never rejects. A live-but-unresolvable credential (its provider vanished
  * or has no API base URL) makes `reresolveCurrentMaterials` throw, which aborts
  * the WHOLE reconcile (logged, not sent) so a partial set with a spurious
@@ -363,6 +363,8 @@ export async function pushCredentialReconcile(
     if (run === undefined) return;
     const refs = run.credentialRefs;
     if (refs === null) return;
+    const hubConsumers = hubConsumersOf(refs);
+    if (refs.credentialIds.length === 0 && hubConsumers.length === 0) return;
 
     const materials = await reresolveCurrentMaterials(
       db,
@@ -382,7 +384,6 @@ export async function pushCredentialReconcile(
     // tokens may not exist yet: the first trigger can mint them and deliver
     // them on its barrier after this read. A token the hub deleted is refused
     // by the hub, so the material a revoke would remove is already inert.
-    const hubConsumers = hubConsumersOf(refs);
     const hub =
       hubConsumers.length > 0 ? await loadRunCredentials(run.id) : null;
     const delivery = withRunCredentials({ bindings, materials }, hub);

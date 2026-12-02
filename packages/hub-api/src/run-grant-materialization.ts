@@ -44,7 +44,6 @@ import type {
 import {
   createWorkflowRunStore,
   insertRunPrincipal,
-  loadRunPrincipalActiveKey,
   workflowRunExecutability,
   loadDeploymentGrantSnapshot,
   resolveLocalMailParty,
@@ -153,22 +152,25 @@ export function credentialUseBindings(
   ];
 }
 
+type CredentialResolution = {
+  credentialRefs: WorkflowRunCredentialRefs | null;
+  initializationLeaseId: string | null;
+};
+
 /**
  * Credential resolution is unrecorded while initialization has not published
- * it. That is a deployment that has neither finished initializing (its run
- * principal holds no key) nor recorded credential refs, or one whose
- * allocation holds an initialization lease. The lease means a deploy has
- * retired the key and the refs still on the row are the previous attempt's.
- * A finished initialization with null refs and no lease means there was no
- * delivery.
+ * it: the deployment has no credential refs, or its allocation holds an
+ * initialization lease. The lease means a deploy is under way and the refs
+ * still on the row are the previous attempt's. A deployment given no
+ * credentials records empty refs.
  */
-export function credentialResolutionUnrecorded(resolution: {
-  credentialRefs: WorkflowRunCredentialRefs | null;
-  initialized: boolean;
-  initializationLeaseId: string | null;
-}): boolean {
-  if (resolution.initializationLeaseId !== null) return true;
-  return resolution.credentialRefs === null && !resolution.initialized;
+export function credentialResolutionUnrecorded(
+  resolution: CredentialResolution,
+): boolean {
+  return (
+    resolution.initializationLeaseId !== null ||
+    resolution.credentialRefs === null
+  );
 }
 
 /**
@@ -179,21 +181,14 @@ export function credentialResolutionUnrecorded(resolution: {
 export async function lockAnchorCredentialResolution(
   tx: DBExecutor,
   anchorRunId: string,
-): Promise<{
-  credentialRefs: WorkflowRunCredentialRefs | null;
-  initialized: boolean;
-  initializationLeaseId: string | null;
-} | null> {
+): Promise<CredentialResolution | null> {
   // Lock the anchor only. The allocation lease is read afterwards and is not
   // locked: beginInitialization takes the allocation lock before the anchor,
-  // so locking it here would deadlock. The lease and the run principal's key
-  // are written in a transaction that holds the anchor lock, which cannot
-  // commit while this one holds the anchor.
+  // so locking it here would deadlock. A completion writes the refs and
+  // clears the lease in a transaction that holds the anchor lock, which
+  // cannot commit while this one holds the anchor.
   const [run] = await tx
-    .select({
-      tenantId: workflowRun.tenantId,
-      credentialRefs: workflowRun.credentialRefs,
-    })
+    .select({ credentialRefs: workflowRun.credentialRefs })
     .from(workflowRun)
     .where(
       and(
@@ -213,8 +208,6 @@ export async function lockAnchorCredentialResolution(
     .limit(1);
   return {
     credentialRefs: run.credentialRefs,
-    initialized:
-      (await loadRunPrincipalActiveKey(tx, run.tenantId, anchorRunId)) !== null,
     initializationLeaseId:
       allocation === undefined ? null : allocation.initializationLeaseId,
   };
@@ -227,11 +220,7 @@ export async function lockAnchorCredentialResolution(
  */
 export function grantRowsWithLockedCredentialResolution(
   rows: readonly MaterializedGrantRow[],
-  resolution: {
-    credentialRefs: WorkflowRunCredentialRefs | null;
-    initialized: boolean;
-    initializationLeaseId: string | null;
-  },
+  resolution: CredentialResolution,
   args: {
     tenantId: string;
     runPrincipalId: string;
@@ -1327,10 +1316,9 @@ function materializedRowToGrantRule(row: MaterializedGrantRow): GrantRule {
  * against the creator and the deployer, and the anchor's resolved
  * credential-binding grants.
  * A first commit returns `notReady` and writes nothing while initialization
- * has not published credential resolution. That is an anchor with neither a
- * public key nor credential refs, or one whose allocation holds an
- * initialization lease. Committing during the lease would freeze the
- * previous bindings.
+ * has not published credential resolution. That is an anchor with no
+ * credential refs, or one whose allocation holds an initialization lease.
+ * Committing during the lease would freeze the previous bindings.
  * The mail's sender is not the invoker: invoker-sourced requirements resolve
  * against the deployment's deployer, as on the external route.
  *

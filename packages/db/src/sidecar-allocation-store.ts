@@ -602,7 +602,7 @@ function buildSidecarAllocationStore(
     args: InitializationArgs,
     completion?: {
       readonly publicKey: string;
-      readonly credentialRefs?: WorkflowRunCredentialRefs;
+      readonly credentialRefs: WorkflowRunCredentialRefs;
     },
   ): Promise<boolean> {
     args.signal.throwIfAborted();
@@ -626,12 +626,10 @@ function buildSidecarAllocationStore(
           completion.publicKey,
         );
         if (!recorded) throw new Error("Initialization anchor is missing");
-        if (completion.credentialRefs !== undefined) {
-          await tx
-            .update(workflowRun)
-            .set({ credentialRefs: completion.credentialRefs })
-            .where(eq(workflowRun.id, args.anchorRunId));
-        }
+        await tx
+          .update(workflowRun)
+          .set({ credentialRefs: completion.credentialRefs })
+          .where(eq(workflowRun.id, args.anchorRunId));
       }
       // Check the lease again: ownership can expire while the transaction holds
       // the allocation lock, such as while a completion waits on the anchor
@@ -1178,7 +1176,7 @@ function buildSidecarAllocationStore(
     async completeInitialization(
       args: InitializationArgs & {
         readonly publicKey: string;
-        readonly credentialRefs?: WorkflowRunCredentialRefs;
+        readonly credentialRefs: WorkflowRunCredentialRefs;
       },
     ): Promise<boolean> {
       return writeInitialization(args, args);

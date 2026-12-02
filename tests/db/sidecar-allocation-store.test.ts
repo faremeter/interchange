@@ -69,6 +69,7 @@ const ANCHOR_RUN_PRINCIPAL_ID = "prn-dep-allocation";
 const PRINCIPAL_ID = "prn-allocation";
 const MANIFEST_DIGEST = "1".repeat(64);
 const OTHER_MANIFEST_DIGEST = "2".repeat(64);
+const NO_CREDENTIALS = { credentialIds: [], bindings: [] };
 const EC2_SPOT_BINDING = {
   provisionerId: "ec2-spot",
   provisionerApiVersion: 2,
@@ -921,6 +922,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await store.completeInitialization({
           ...initialization,
           publicKey: "key",
+          credentialRefs: NO_CREDENTIALS,
         });
         await h.db
           .update(workflowRun)
@@ -1321,6 +1323,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
                 await store.completeInitialization({
                   ...initializing,
                   publicKey: "restored-key",
+                  credentialRefs: NO_CREDENTIALS,
                 }),
               ).toBe(true);
             },
@@ -3901,6 +3904,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await store.completeInitialization({
           ...initialization,
           publicKey: "late-key",
+          credentialRefs: NO_CREDENTIALS,
         }),
       ).toBe(false);
       expect(await runPrincipalKeys()).toEqual([
@@ -3919,6 +3923,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         store.completeInitialization({
           ...initialization,
           publicKey: "ab".repeat(32),
+          credentialRefs: NO_CREDENTIALS,
         }),
       ).rejects.toThrow(/belongs to principal/);
 
@@ -4016,7 +4021,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const rejection = { ...initialization, message: "Old refusal" };
       expect(await store.rejectInitialization(rejection)).toBeNull();
       expect(
-        await store.completeInitialization({ ...next, publicKey: "new-key" }),
+        await store.completeInitialization({
+          ...next,
+          publicKey: "new-key",
+          credentialRefs: NO_CREDENTIALS,
+        }),
       ).toBe(true);
       expect(
         await store.rejectInitialization({ ...next, message: "Late refusal" }),
@@ -4067,7 +4076,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await store.beginInitialization(next)).toBe(true);
       expect(await store.clearUnsentInitialization(rollback)).toBe(false);
       expect(
-        await store.completeInitialization({ ...next, publicKey: "new-key" }),
+        await store.completeInitialization({
+          ...next,
+          publicKey: "new-key",
+          credentialRefs: NO_CREDENTIALS,
+        }),
       ).toBe(true);
       expect(await store.clearUnsentInitialization(rollback)).toBe(false);
       expect(await anchorKey()).toBe("new-key");
@@ -4160,6 +4173,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await store.completeInitialization({
           ...initialization,
           publicKey: "stale-key",
+          credentialRefs: NO_CREDENTIALS,
         }),
       ).toBe(false);
       expect(
@@ -4206,6 +4220,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await store.completeInitialization({
           ...initialization,
           publicKey: "expired-key",
+          credentialRefs: NO_CREDENTIALS,
         }),
       ).toBe(false);
       expect((await store.findById(allocation.id))?.initializationLeaseId).toBe(
@@ -4251,6 +4266,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await store.completeInitialization({
         ...initialization,
         publicKey: "committed-key",
+        credentialRefs: NO_CREDENTIALS,
       });
       const common = {
         expectedStatus: "allocated" as const,
@@ -4304,6 +4320,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const publishing = store.completeInitialization({
         ...initialization,
         publicKey: "committed-key",
+        credentialRefs: NO_CREDENTIALS,
       });
       let cleanup:
         | ReturnType<typeof store.beginUnrecoverableRelease>
@@ -4363,6 +4380,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           ...initialization,
           signal: controller.signal,
           publicKey: "cancelled-key",
+          credentialRefs: NO_CREDENTIALS,
         });
         // Wait until the initializer owns the allocation and is blocked on the
         // anchor. NOWAIT is independent of how long the database takes to run.
@@ -5272,6 +5290,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             await store.completeInitialization({
               ...initialization,
               publicKey: "key",
+              credentialRefs: NO_CREDENTIALS,
             }),
           ).toBe(true);
         }
@@ -5400,6 +5419,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await store.completeInitialization({
         ...initialization,
         publicKey: "key",
+        credentialRefs: NO_CREDENTIALS,
       });
       const firstDrop = new Date();
       await store.markConnectionLost({
@@ -6102,6 +6122,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           await store.completeInitialization({
             ...initialization,
             publicKey: "a".repeat(64),
+            credentialRefs: NO_CREDENTIALS,
           }),
         ).toBe(true);
         expect(

@@ -497,7 +497,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     test("does not commit grants before credential resolution is recorded", async () => {
       await seedFrozenSnapshot(snapshot("secret:vault"));
+      // A replacement retires the key and clears the refs until its copy
+      // records them.
       await retireRunPrincipalKey(h.db, TENANT, DEPLOYMENT);
+      await h.db
+        .update(workflowRun)
+        .set({ credentialRefs: null })
+        .where(eq(workflowRun.id, DEPLOYMENT));
 
       const runId = "<mail-run-unresolved@tenant.example>";
       const result = await materializeOnce(runId);
@@ -508,6 +514,34 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .from(principal)
         .where(eq(principal.refId, runId));
       expect(principals).toHaveLength(0);
+    });
+
+    test("does not commit grants for a recorded key with null refs", async () => {
+      await seedFrozenSnapshot(snapshot("secret:vault"));
+      // The key says a copy is deployed, not that its credentials were
+      // recorded.
+      await h.db
+        .update(workflowRun)
+        .set({ credentialRefs: null })
+        .where(eq(workflowRun.id, DEPLOYMENT));
+
+      const runId = "<mail-run-keyed-unresolved@tenant.example>";
+      expect(await materializeOnce(runId)).toEqual({ outcome: "notReady" });
+      const principals = await h.db
+        .select()
+        .from(principal)
+        .where(eq(principal.refId, runId));
+      expect(principals).toHaveLength(0);
+    });
+
+    test("commits grants from recorded empty refs without a key", async () => {
+      await seedFrozenSnapshot(snapshot("secret:vault"));
+      // The recorded refs decide, whatever the run key.
+      await retireRunPrincipalKey(h.db, TENANT, DEPLOYMENT);
+
+      expect(
+        await materializeOnce("<mail-run-unkeyed-resolved@tenant.example>"),
+      ).toMatchObject({ outcome: "materialized" });
     });
 
     test.each(["a null snapshot", "no launch spec"])(
