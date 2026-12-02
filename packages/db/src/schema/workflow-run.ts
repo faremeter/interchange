@@ -141,11 +141,12 @@ export const workflowRun = pgTable(
     modelPreferences: jsonb("model_preferences"),
     // The non-secret shape of the credential delivery this deployment resolved
     // at deploy: the credentialIds it references and the credential binding
-    // descriptors. Set on a deployment anchor run; null for runs that carry no
-    // credential delivery. Secrets are NEVER stored here -- only ids and
-    // descriptors -- so the reconnect resync can re-resolve each id's CURRENT
-    // material from the credential table (dropping a revoked or deleted id,
-    // picking up a rotated secret) and reconcile the reconnecting child.
+    // descriptors. Set on a deployment anchor run, empty when it was given no
+    // credentials; null until its copy records them, and on every other run.
+    // Secrets are NEVER stored here -- only ids and descriptors -- so the
+    // reconnect resync can re-resolve each id's CURRENT material from the
+    // credential table (dropping a revoked or deleted id, picking up a
+    // rotated secret) and reconcile the reconnecting child.
     credentialRefs: jsonb("credential_refs").$type<WorkflowRunCredentialRefs>(),
     lifecyclePolicy: jsonb("lifecycle_policy"),
     expiresAt: timestamp("expires_at"),

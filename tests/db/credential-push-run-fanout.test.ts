@@ -416,6 +416,29 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(captured).toHaveLength(0);
     });
 
+    test("reconcile is a no-op for a deployment given no credentials", async () => {
+      await seedWorkflowRun(h.db, {
+        id: "dep_3",
+        tenantId: "tnt_root",
+        definitionId: "wfd_1",
+        anchorRunId: "dep_3",
+        address: "dep_3@tnt.test",
+        status: "running",
+        credentialRefs: { credentialIds: [], bindings: [] },
+      });
+
+      const captured: Reconciled[] = [];
+      await pushCredentialReconcile(
+        h.db,
+        reconcilingRouter(captured),
+        "dep_3@tnt.test",
+        createNoopCredentialCipher(),
+        noRunCredentials,
+      );
+
+      expect(captured).toHaveLength(0);
+    });
+
     test("reconcile restores the run's hub credentials after a reconnect", async () => {
       await seedWorkflowRun(h.db, {
         id: "dep_4",

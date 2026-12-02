@@ -374,9 +374,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
         // The deploy-time birth state; the first mail trigger flips it running.
         status: "deployed",
       });
-      // A recorded key with no credential refs is a finished initialization
-      // that delivered nothing. The first grant commit refuses an anchor that
-      // has recorded neither.
+      // A finished initialization that delivered nothing records its key and
+      // empty credential refs. The first grant commit refuses an anchor that
+      // has recorded no refs.
       await seedRunPrincipalKey(
         h.db,
         TENANT_ID,
