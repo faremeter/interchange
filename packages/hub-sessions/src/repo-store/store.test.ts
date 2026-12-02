@@ -967,6 +967,84 @@ describe("RepoStore", () => {
     expect((await fs.promises.stat(loose)).ino).toBe(before.ino);
   });
 
+  // isomorphic-git's error for an object a crash cut short does not say
+  // which object it is.
+  test("a write onto a commit whose tree a crash left torn names the tree", async () => {
+    const dataDir = await makeTempDir("repo-store-torn-write-");
+    const handler = createTestHandler();
+    const config = {
+      dataDir,
+      signingKey,
+      handlers: { skill: handler },
+      authorize: allowAll,
+    };
+    const first = await createRepoStore(config).writeTree(
+      principal,
+      repoId,
+      REF,
+      { files: { "deploy/a.md": "v1" }, message: "first" },
+    );
+    const dir = path.join(dataDir, handler.directoryPrefix, repoId.id);
+    const { tree } = (await git.readCommit({ fs, dir, oid: first.commitSha }))
+      .commit;
+    await fs.promises.writeFile(looseObjectPath(dir, tree), new Uint8Array());
+
+    await expect(
+      createRepoStore(config).writeTree(principal, repoId, REF, {
+        files: { "deploy/a.md": "v2" },
+        message: "second",
+      }),
+    ).rejects.toThrow(`cannot read object ${tree}: `);
+  });
+
+  // A write to a new ref and a replay each walk the history back to its
+  // initial commit.
+  test.each(["first write to a ref", "replay"])(
+    "a %s over a history whose initial commit a crash left torn names the commit",
+    async (walk) => {
+      const dataDir = await makeTempDir("repo-store-torn-history-");
+      const handler = createTestHandler();
+      const config = {
+        dataDir,
+        signingKey,
+        handlers: { skill: handler },
+        authorize: allowAll,
+      };
+      await createRepoStore(config).writeTree(principal, repoId, REF, {
+        files: { "deploy/a.md": "v1" },
+        message: "first",
+      });
+      const dir = path.join(dataDir, handler.directoryPrefix, repoId.id);
+      const root = (await git.log({ fs, dir, ref: REF })).at(-1)?.oid;
+      if (root === undefined) throw new Error("no initial commit");
+      await fs.promises.writeFile(looseObjectPath(dir, root), new Uint8Array());
+      const store = createRepoStore(config);
+
+      if (walk === "replay") {
+        const controller = new AbortController();
+        const stream = store.subscribe(principal, repoId, REF, {
+          from: { seq: 0 },
+          signal: controller.signal,
+        });
+        try {
+          await expect(stream.next()).rejects.toThrow(
+            `cannot read object ${root}: `,
+          );
+        } finally {
+          controller.abort();
+          await stream.return?.();
+        }
+      } else {
+        await expect(
+          store.writeTree(principal, repoId, "refs/heads/other", {
+            files: { "deploy/b.md": "v1" },
+            message: "other",
+          }),
+        ).rejects.toThrow(`cannot read object ${root}: `);
+      }
+    },
+  );
+
   test("writeTree on an existing ref advances from that ref", async () => {
     const dataDir = await makeTempDir("repo-store-advance-");
     const handler = createTestHandler();
@@ -3696,17 +3774,21 @@ describe("RepoStore", () => {
     const dir = store.getRepoDir(repoId);
 
     // The replay has no entries, so the seed walks the readable history
-    // and stops at the missing parent.
+    // too, and each walk stops at the missing parent.
     let markWalked: () => void = () => undefined;
     const walked = new Promise<void>((resolve) => {
       markWalked = resolve;
     });
+    let missingReads = 0;
     const readCommit = spyOn(git, "readCommit").mockImplementation(
       async (args) => {
         try {
           return await gitReadCommit(args);
         } finally {
-          if (args.dir === dir && args.oid === missing) markWalked();
+          if (args.dir === dir && args.oid === missing) {
+            missingReads += 1;
+            if (missingReads === 2) markWalked();
+          }
         }
       },
     );
@@ -4251,6 +4333,64 @@ describe("RepoStore", () => {
         firstSha,
       );
       expect(targetHandler.onRefUpdatedCalls).toHaveLength(1);
+    });
+
+    // A store that did not sync can leave an object a crash cut short, and
+    // isomorphic-git's error for it does not say which object it is.
+    test("a receive that reads an object a crash left torn names the object", async () => {
+      const {
+        restartTarget,
+        targetDir,
+        sourceDir,
+        firstSha,
+        secondSha,
+        newObjects,
+        packOf,
+      } = await setUp();
+      const { tree } = (
+        await git.readCommit({ fs, dir: sourceDir, oid: firstSha })
+      ).commit;
+      await fs.promises.writeFile(
+        looseObjectPath(targetDir, tree),
+        new Uint8Array(),
+      );
+
+      await expect(
+        restartTarget().receivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await packOf(newObjects),
+          secondSha,
+          firstSha,
+        ),
+      ).rejects.toThrow(`cannot read object ${tree}: `);
+    });
+
+    test("a receive that reads a commit a crash left torn names the commit", async () => {
+      const {
+        restartTarget,
+        targetDir,
+        firstSha,
+        secondSha,
+        newObjects,
+        packOf,
+      } = await setUp();
+      await fs.promises.writeFile(
+        looseObjectPath(targetDir, firstSha),
+        new Uint8Array(),
+      );
+
+      await expect(
+        restartTarget().receivePack(
+          principal,
+          wfRepoId,
+          REF,
+          await packOf(newObjects),
+          secondSha,
+          firstSha,
+        ),
+      ).rejects.toThrow(`cannot read object ${firstSha}: `);
     });
 
     test("rejects a commit whose tree neither the pack nor the store holds", async () => {
@@ -8682,12 +8822,15 @@ describe("RepoStore prepared pack receive", () => {
       // commits this receive adds.
       const pack = await line.packAt(tip);
       const secondNext = live.next();
-      const log = spyOn(git, "log");
+      const beforeMiddle = new Set(line.commits.slice(0, 5));
+      const readCommit = spyOn(git, "readCommit");
       try {
         await (await prepare(store, repoId, pack, tip)).commit();
-        expect(log).toHaveBeenCalledTimes(0);
+        expect(
+          readCommit.mock.calls.filter(([args]) => beforeMiddle.has(args.oid)),
+        ).toEqual([]);
       } finally {
-        log.mockRestore();
+        readCommit.mockRestore();
       }
       const b = await secondNext;
       if (b.done) throw new Error("Missing update");
