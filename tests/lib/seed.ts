@@ -7,6 +7,8 @@
 // derived from the row id, so a test only specifies the fields its
 // assertions actually depend on.
 
+import { and, eq, isNull } from "drizzle-orm";
+
 import type { DB } from "@intx/db";
 import {
   createPrincipalKeyStore,
@@ -408,14 +410,23 @@ export async function seedWorkflowRun(
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}),
   });
   if (r.publicKey != null) {
-    await seedRunPrincipalKey(db, r.tenantId, r.id, r.publicKey, r.createdAt);
+    await seedRunPrincipalKey(
+      db,
+      r.tenantId,
+      r.id,
+      r.publicKey,
+      r.createdAt,
+      r.credentialRefs,
+    );
   }
 }
 
 /**
  * Make `publicKey` the active key of the run's principal, as a deploy records
- * it. The run must be a deployment anchor. The run principal is the one a test
- * already seeded for the run, or the one deploy would have created.
+ * it, with `credentialRefs` when the run has none yet: empty ones unless
+ * given, and none for null, as a deploy recorded before empty refs. The run
+ * must be a deployment anchor. The run principal is the one a test already
+ * seeded for the run, or the one deploy would have created.
  */
 export async function seedRunPrincipalKey(
   db: Db,
@@ -423,6 +434,10 @@ export async function seedRunPrincipalKey(
   runId: string,
   publicKey: string,
   createdAt: Date = new Date(),
+  credentialRefs: WorkflowRunCredentialRefs | null = {
+    credentialIds: [],
+    bindings: [],
+  },
 ): Promise<void> {
   await insertRunPrincipal(db, {
     id: await deriveRunPrincipalId(tenantId, runId),
@@ -433,6 +448,11 @@ export async function seedRunPrincipalKey(
   if (!(await recordRunPrincipalKey(db, tenantId, runId, publicKey))) {
     throw new Error(`Run ${runId} is not a deployment anchor`);
   }
+  if (credentialRefs === null) return;
+  await db
+    .update(workflowRun)
+    .set({ credentialRefs })
+    .where(and(eq(workflowRun.id, runId), isNull(workflowRun.credentialRefs)));
 }
 
 export type SeedWorkflowRunLaunchSpec = {

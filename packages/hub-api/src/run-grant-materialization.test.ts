@@ -132,12 +132,11 @@ function mockDb(opts: {
   lockedRunStatus?: "running" | "completed" | "failed" | "cancelled";
   anchorCancellationRequestedAt?: Date;
   lockedCancellationRequestedAt?: Date;
-  credentialRefs?: CredentialRefs;
+  /** Absent means a deployment given no credentials; null means its
+   * initialization has not recorded them. */
+  credentialRefs?: CredentialRefs | null;
   /** The anchor's legacy mail accept rule; absent means none. */
   legacyMailAccept?: LegacyMailAcceptRule;
-  /** The run principal's active key; null models a deployment whose
-   * initialization has not recorded one. */
-  publicKey?: string | null;
   /**
    * Set while a replacement has retired the key and left the previous refs.
    * Absent means the anchor has no allocation row.
@@ -149,6 +148,10 @@ function mockDb(opts: {
    */
   deployer?: { id: string; status: string } | null;
 }) {
+  const credentialRefs =
+    opts.credentialRefs === undefined
+      ? { credentialIds: [], bindings: [] }
+      : opts.credentialRefs;
   const inserted: { table: unknown; values: Record<string, unknown> }[] = [];
   function insertedValues(table: unknown): Record<string, unknown>[] {
     return inserted
@@ -185,9 +188,7 @@ function mockDb(opts: {
                 opts.anchorCancellationRequestedAt ?? null,
               topLevelRunStatus: opts.topLevelRunStatus ?? null,
               legacyMailAccept: opts.legacyMailAccept ?? null,
-              ...(opts.credentialRefs !== undefined
-                ? { credentialRefs: opts.credentialRefs }
-                : {}),
+              credentialRefs,
             },
           ]
         : [{ status: "running" }];
@@ -204,18 +205,6 @@ function mockDb(opts: {
       }
       if (opts.snapshotReads) opts.snapshotReads.count += 1;
       return [{ snapshot: opts.grantSnapshot }];
-    }
-    // The run principal's active key: the deployment finished initializing
-    // when it has one.
-    if (
-      table === principalTable &&
-      joined &&
-      fields !== undefined &&
-      "publicKey" in fields
-    ) {
-      const publicKey =
-        opts.publicKey !== undefined ? opts.publicKey : "recorded-key";
-      return publicKey === null ? [] : [{ publicKey }];
     }
     if (table === grantTable) {
       return opts.committedGrants === undefined
@@ -260,10 +249,7 @@ function mockDb(opts: {
                           cancellationRequestedAt:
                             opts.lockedCancellationRequestedAt ?? null,
                           tenantId: opts.deploymentRow.tenantId,
-                          credentialRefs:
-                            opts.credentialRefs !== undefined
-                              ? opts.credentialRefs
-                              : null,
+                          credentialRefs,
                         },
                       ]
                     : table === sidecarAllocationTable
@@ -552,7 +538,6 @@ describe("grantRowsWithLockedCredentialResolution", () => {
           bindings: [],
           hubConsumers: ["action:a", "tool:@acme/t"],
         },
-        initialized: true,
         initializationLeaseId: null,
       },
       args,
@@ -571,11 +556,21 @@ describe("grantRowsWithLockedCredentialResolution", () => {
     ]);
   });
 
-  test("a recorded key with null refs stamps nothing and keeps a creator credential grant", () => {
+  test("null refs are unrecorded", () => {
+    expect(
+      grantRowsWithLockedCredentialResolution(
+        [],
+        { credentialRefs: null, initializationLeaseId: null },
+        args,
+      ),
+    ).toBe("not-ready");
+  });
+
+  test("empty refs stamp nothing and keep a creator credential grant", () => {
+    const none = { credentialIds: [], bindings: [] };
     expect(
       credentialResolutionUnrecorded({
-        credentialRefs: null,
-        initialized: true,
+        credentialRefs: none,
         initializationLeaseId: null,
       }),
     ).toBe(false);
@@ -604,8 +599,7 @@ describe("grantRowsWithLockedCredentialResolution", () => {
     const result = grantRowsWithLockedCredentialResolution(
       [creator, stale],
       {
-        credentialRefs: null,
-        initialized: true,
+        credentialRefs: none,
         initializationLeaseId: null,
       },
       args,
@@ -617,7 +611,7 @@ describe("grantRowsWithLockedCredentialResolution", () => {
     expect(result[0]?.origin).toBe("creator");
   });
 
-  test("a null key with recorded bindings replaces staged system rows", () => {
+  test("recorded bindings replace staged system rows", () => {
     const refs = {
       credentialIds: ["cred-1", "inference-only"],
       bindings: [
@@ -629,7 +623,6 @@ describe("grantRowsWithLockedCredentialResolution", () => {
     expect(
       credentialResolutionUnrecorded({
         credentialRefs: refs,
-        initialized: false,
         initializationLeaseId: null,
       }),
     ).toBe(false);
@@ -637,7 +630,6 @@ describe("grantRowsWithLockedCredentialResolution", () => {
       [],
       {
         credentialRefs: refs,
-        initialized: false,
         initializationLeaseId: null,
       },
       args,
@@ -673,7 +665,6 @@ describe("grantRowsWithLockedCredentialResolution", () => {
     expect(
       credentialResolutionUnrecorded({
         credentialRefs: refs,
-        initialized: false,
         initializationLeaseId: "lease-1",
       }),
     ).toBe(true);
@@ -682,7 +673,6 @@ describe("grantRowsWithLockedCredentialResolution", () => {
         [],
         {
           credentialRefs: refs,
-          initialized: false,
           initializationLeaseId: "lease-1",
         },
         args,
@@ -1171,7 +1161,7 @@ describe("createMailTriggeredRunGrantsMaterializer staging", () => {
         deploymentRow,
         assetRow,
         grantSnapshot: invokerOnlySnapshot(),
-        publicKey: null,
+        credentialRefs: null,
       }),
       runTokenStore: stubRunTokenStore,
       grantStoreFor: () => createInMemoryGrantStore([deployerGrant()]),
@@ -1190,7 +1180,6 @@ describe("createMailTriggeredRunGrantsMaterializer staging", () => {
         deploymentRow,
         assetRow,
         grantSnapshot: invokerOnlySnapshot(),
-        publicKey: null,
         credentialRefs: {
           credentialIds: ["cred-old"],
           bindings: [
