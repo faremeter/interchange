@@ -55,10 +55,8 @@ import type {
   PerCallInferenceOptions,
 } from "@intx/types/runtime";
 
-import {
-  createChangeNotifier,
-  createLogCapture,
-} from "@intx/workflow-host/testing";
+import { createLogCapture } from "@intx/log/testing";
+import { createChangeNotifier } from "@intx/workflow-host/testing";
 
 import type { StepConversation } from "./step-conversation";
 import {

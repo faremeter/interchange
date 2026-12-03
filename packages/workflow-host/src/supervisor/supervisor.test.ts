@@ -32,6 +32,7 @@ import { claimCheckIdentity, StaleInboxEnqueueError } from "@intx/hub-sessions";
 import type { EnqueueInboxOutcome } from "@intx/hub-sessions";
 import { WriteNotDurableError } from "@intx/hub-sessions/substrate";
 import { RefNotDurableError } from "@intx/storage-isogit";
+import { createLogCapture } from "@intx/log/testing";
 import {
   createMemoryFrameStream,
   createMemoryNdjsonStream,
@@ -45,7 +46,6 @@ import {
   waitForUpstreamPayloads,
   createChangeNotifier,
   type UpstreamFrameSource,
-  createLogCapture,
   sendDefinition,
   TEST_DEFINITION,
   TEST_DEFINITION_HASH,

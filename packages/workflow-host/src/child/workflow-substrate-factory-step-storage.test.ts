@@ -70,10 +70,8 @@ import {
   type StepSources,
   type StepBuild,
 } from "@intx/workflow-host";
-import {
-  commitUnstampedStepState,
-  createLogCapture,
-} from "@intx/workflow-host/testing";
+import { createLogCapture } from "@intx/log/testing";
+import { commitUnstampedStepState } from "@intx/workflow-host/testing";
 import { enumerateInertBodies } from "@intx/workflow-deploy";
 import {
   scopedStepId,

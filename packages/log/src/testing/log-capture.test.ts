@@ -1,10 +1,10 @@
 import { describe, test, expect, afterEach } from "bun:test";
 
-import { getLogger } from "@intx/log";
+import { getLogger } from "../index";
 
 import { createLogCapture, type LogCapture } from "./log-capture";
 
-const logger = getLogger(["workflow-host", "testing", "log-capture-test"]);
+const logger = getLogger(["log", "testing", "log-capture-test"]);
 
 // Every capture this file installed and has not restored. `configureSync` is
 // process-global, so a capture a failed assertion left installed would go on

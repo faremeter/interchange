@@ -58,8 +58,8 @@ import { claimCheckIdentity } from "@intx/hub-sessions";
 import type { NewlyTerminalRun, RepoId, RepoStore } from "@intx/hub-sessions";
 import { WriteNotDurableError } from "@intx/hub-sessions/substrate";
 import { RefNotDurableError } from "@intx/storage-isogit";
+import { createLogCapture } from "@intx/log/testing";
 import {
-  createLogCapture,
   createMemoryFrameStream,
   createMemoryNdjsonStream,
   createSupervisorReaper,

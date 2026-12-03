@@ -33,8 +33,8 @@ import type { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import { signalName } from "@intx/types/signals";
 import type { RepoStore } from "@intx/hub-sessions";
 import { NotInProcessingError } from "@intx/hub-sessions";
+import { createLogCapture } from "@intx/log/testing";
 import {
-  createLogCapture,
   createMemoryFrameStream,
   createMemoryNdjsonStream,
   createMockMailBus,
