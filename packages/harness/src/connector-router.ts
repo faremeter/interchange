@@ -54,8 +54,9 @@
 // state stays as it was. `turnAnswersMail()` is true for `thread` and
 // `passthrough`. A turn in mode `none` replies to nobody: `composeReply()`
 // and `onReplySent()` throw `TurnAnswersNoMailError`, also when a thread is
-// active. `answerThread()` sets `thread` when a thread is active, for a
-// caller that restores a thread and answers it with no turn start or commit.
+// active. `restore()` sets no turn mode: a restored thread is answered
+// only by a turn whose mode is `thread`, which a start or continue commit
+// sets and an approval resume of a parked `thread` turn takes back.
 //
 // A mail turn that parks on an approval gate keeps its mode across the
 // park: `parkTurn()` files the mode under the gate's correlation id, and the
@@ -169,14 +170,6 @@ export interface ConnectorRouter {
    * Returns `true` when the parked modes changed.
    */
   beginTurn(turn?: { resume?: string }): boolean;
-
-  /**
-   * Set the turn mode to `thread` when a thread is active, so the reply goes
-   * on that thread. Does nothing when no thread is active. A caller that
-   * restores a thread and has no turn start or commit to set the mode uses
-   * this, so its replies answer the restored thread.
-   */
-  answerThread(): void;
 
   /**
    * Park the current turn on the approval gate `correlationId`: file the
@@ -540,11 +533,6 @@ export function createConnectorRouter(
     return parked.delete(resume);
   }
 
-  function answerThread(): void {
-    if (state === null) return;
-    turnMode = { kind: "thread" };
-  }
-
   function parkTurn(correlationId: string): boolean {
     if (turnMode.kind === "none") return false;
     parked.set(correlationId, copyMode(turnMode));
@@ -697,7 +685,6 @@ export function createConnectorRouter(
     route,
     commit,
     beginTurn,
-    answerThread,
     parkTurn,
     turnAnswersMail,
     parkedReplyTargets,

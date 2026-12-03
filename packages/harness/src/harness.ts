@@ -70,10 +70,10 @@ export const MAIL_FETCH_FAILED_FLAG = "$FetchFailed";
  * a caller has to observe the failure.
  *
  * The harness sets the router's turn mode to `thread` when it commits
- * start or continue mail, and when it restores a thread from disk. A reply
- * goes on the thread from then on. Before that, no thread exists: a reply
- * gets `TurnAnswersNoMailError` from `composeReply`, and the harness drops
- * it.
+ * start or continue mail. A reply goes on the thread from then on. A thread
+ * restored from disk sets no turn mode, so it is answered only once INBOX
+ * mail commits a start or continue. Before that, a reply gets
+ * `TurnAnswersNoMailError` from `composeReply`, and the harness drops it.
  *
  * The callback may be synchronous or async; the reply drain awaits its
  * resolution so an async callback's rejection is observed (and logged)
@@ -103,13 +103,13 @@ export interface MailEnv extends BaseEnv {
 /**
  * Narrowed public surface returned by `createHarness`. `close` is the
  * only direct surface; everything else is a pass-through to the
- * underlying agent. `stream` is exposed so observability consumers can
- * subscribe to the reactor's event stream without having to grab the
- * agent reference.
+ * underlying agent. Mail reaches the agent only through the INBOX, so the
+ * surface has no way to deliver a message. `stream` is exposed so
+ * observability consumers can subscribe to the reactor's event stream
+ * without having to grab the agent reference.
  */
 export interface Harness {
   close(): Promise<void>;
-  deliver(message: InboundMessage): void;
   setSource(source: InferenceSource): void;
   stream: Agent["stream"];
   readonly blobReader: BlobReader;
@@ -168,7 +168,6 @@ export function createWrappedStorageOverrides(
         const loaded = await baseStorage.load(signal);
         if (!isInMemoryStateAuthoritative()) {
           connectorRouter.restore(loaded.connectorState);
-          connectorRouter.answerThread();
         }
         return loaded;
       } finally {
@@ -480,8 +479,8 @@ export async function createHarness<EnvReq extends MailEnv>(
             // turn that answers it: a passthrough that arrived during another
             // sender's turn would take that sender's reply. A reply to
             // passthrough mail therefore goes to the connector thread when
-            // a restore or an earlier start or continue commit set the turn
-            // mode, and to nobody when no thread exists.
+            // an earlier start or continue commit set the turn mode, and to
+            // nobody before that.
             if (stopped) return;
             agent.deliver(message);
             return;
@@ -527,7 +526,6 @@ export async function createHarness<EnvReq extends MailEnv>(
 
     const harness: Harness = {
       close,
-      deliver: (message) => agent.deliver(message),
       setSource: (source) => agent.setSource(source),
       stream: () => agent.stream(),
       blobReader: agent.blobReader,

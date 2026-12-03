@@ -882,7 +882,7 @@ describe("createConnectorRouter", () => {
       expect(router.parkedReplyTargets()).toEqual({});
     });
 
-    test("answerThread() on a restored thread makes the turn answer that thread", () => {
+    test("restore() leaves the turn mode none", () => {
       const router = createConnectorRouter({ ownAddress: AGENT });
       router.restore({
         threadRoot: "<root@example.com>",
@@ -891,18 +891,6 @@ describe("createConnectorRouter", () => {
         cc: [],
         subject: "Hello",
       });
-      expect(router.turnAnswersMail()).toBe(false);
-
-      router.answerThread();
-
-      expect(router.turnAnswersMail()).toBe(true);
-      expect(router.composeReply()).toEqual(THREAD_REPLY);
-    });
-
-    test("answerThread() with no thread leaves the turn mode none", () => {
-      const router = createConnectorRouter({ ownAddress: AGENT });
-
-      router.answerThread();
 
       expect(router.turnAnswersMail()).toBe(false);
       expect(() => router.composeReply()).toThrow(TurnAnswersNoMailError);
