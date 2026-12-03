@@ -144,6 +144,11 @@ export type MailToolWrapper = (
  * router's in-memory snapshot intact rather than blanking it with the
  * pre-commit disk value.
  *
+ * `onLoadSettled` is called when each `load` settles, after its restore and
+ * also when the delegate's load rejects. The harness routes no INBOX mail
+ * before the first call: the reactor loads asynchronously at startup, and a
+ * commit routed before that load sets the bit, which suppresses the restore.
+ *
  * Exported for the regression test in this package; no external
  * consumer should call it. The helper is tightly coupled to the
  * dirty-bit gating semantics that live in this module, and a separate
@@ -155,15 +160,20 @@ export function createWrappedStorageOverrides(
   baseStorage: ContextStore,
   connectorRouter: ReturnType<typeof createConnectorRouter>,
   isInMemoryStateAuthoritative: () => boolean,
+  onLoadSettled: () => void,
 ): Pick<ContextStore, "load" | "writeMetadata"> {
   return {
     async load(signal) {
-      const loaded = await baseStorage.load(signal);
-      if (!isInMemoryStateAuthoritative()) {
-        connectorRouter.restore(loaded.connectorState);
-        connectorRouter.answerThread();
+      try {
+        const loaded = await baseStorage.load(signal);
+        if (!isInMemoryStateAuthoritative()) {
+          connectorRouter.restore(loaded.connectorState);
+          connectorRouter.answerThread();
+        }
+        return loaded;
+      } finally {
+        onLoadSettled();
       }
-      return loaded;
     },
     async writeMetadata(metadata, signal) {
       baseStorage.setConnectorState(connectorRouter.snapshot());
@@ -293,13 +303,20 @@ export async function createHarness<EnvReq extends MailEnv>(
   // any method not named in `overrides` forwards to env.storage with
   // its `this` bound to env.storage. The two overrides intercept
   // load (cold-boot restore) and writeMetadata (flush router snapshot
-  // before delegate). `setConnectorState` is left to the default
+  // before delegate). The INBOX watch routes no mail until the first
+  // load settles: the reactor loads asynchronously at startup, and a
+  // commit routed before that load would set the dirty bit and suppress
+  // the restore. `setConnectorState` is left to the default
   // Proxy fall-through path since the harness adds no behaviour beyond
   // delegation there.
+  const firstLoad = Promise.withResolvers<undefined>();
   const overrides = createWrappedStorageOverrides(
     env.storage,
     connectorRouter,
     () => inMemoryStateAuthoritative,
+    () => {
+      firstLoad.resolve(undefined);
+    },
   );
 
   const wrappedStorage: ContextStore = new Proxy(env.storage, {
@@ -433,6 +450,7 @@ export async function createHarness<EnvReq extends MailEnv>(
             return;
           }
 
+          await firstLoad.promise;
           if (stopped) return;
 
           let decision: RouteDecision;
