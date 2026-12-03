@@ -20,6 +20,8 @@ import {
   defaultDirectorFactory,
   defineAgent,
   defineDirector,
+  defineTool,
+  type BaseEnv,
 } from "@intx/agent";
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { type } from "arktype";
@@ -48,10 +50,14 @@ import {
   createWrappedStorageOverrides,
   defineMailTools,
   MAIL_FETCH_FAILED_FLAG,
+  type Harness,
   type MailEnv,
 } from "./harness";
 import { waitForReactorDone } from "@intx/agent/testing";
 import { waitUntil } from "@intx/types/testing";
+
+type StreamEvent =
+  ReturnType<Harness["stream"]> extends AsyncIterable<infer E> ? E : never;
 
 const SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet",
@@ -149,7 +155,7 @@ function makeMockTransport(): {
       if (message === undefined) {
         throw new Error(`no message for uid ${String(ref.uid)}`);
       }
-      return message;
+      return { ...message, flags: [...flagsOf(ref.uid)] };
     },
     async search(_mailbox: string, query: SearchQuery): Promise<MessageRef[]> {
       // The harness only ever queries by keyword. Any other query shape is a
@@ -498,6 +504,127 @@ describe("createHarness outbound pipeline", () => {
     }
   }
 
+  // Two arrival events for one uid that overlap deliver and answer the
+  // message once: the second comes before the first has marked it seen.
+  test("overlapping arrival events for one message answer it once", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "answer for sam" });
+    inference.scenario.replyOnce("anthropic", { text: "answer for alice" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const harness = await createHarness(
+      emptyDef(),
+      outboundEnv(transport, storage),
+    );
+
+    try {
+      control.enqueue(
+        951,
+        storedMessage(951, {
+          from: "sam@example.com",
+          messageId: "<sam-9@example.com>",
+        }),
+      );
+      control.fireExists(951);
+      control.fireExists(951);
+      // The drain sends replies in order, so once Alice's reply is out, a
+      // second answer to Sam would already have gone out before it.
+      control.enqueue(
+        952,
+        storedMessage(952, {
+          from: "alice@example.com",
+          messageId: "<alice-1@example.com>",
+        }),
+      );
+      control.fireExists(952);
+      await pumpUntil(() =>
+        control
+          .getSent()
+          .some(
+            (message) =>
+              typeof message === "object" &&
+              message !== null &&
+              "to" in message &&
+              message.to === "alice@example.com",
+          ),
+      );
+
+      expect(control.getSent()).toMatchObject([
+        { content: "answer for sam", to: "sam@example.com" },
+        { content: "answer for alice", to: "alice@example.com" },
+      ]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  // A message the router rejects is delivered under a turn with no reply
+  // target: its reply is dropped, and the message stays in the INBOX
+  // marked seen. The drain sends replies in order, so once the next
+  // message's reply is out, the rejected turn's reply was already handled.
+  test("a router-rejected message gets no reply and stays seen", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "dropped answer" });
+    inference.scenario.replyOnce("anthropic", { text: "answer for alice" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const harness = await createHarness(
+      emptyDef(),
+      outboundEnv(transport, storage),
+    );
+    const events: StreamEvent[] = [];
+    const reader = (async () => {
+      for await (const event of harness.stream()) events.push(event);
+    })();
+
+    try {
+      const rejected = storedMessage(901, {
+        from: "alice@example.com",
+        messageId: "<bad-1@example.com>",
+      });
+      control.enqueue(901, {
+        ...rejected,
+        headers: { ...rejected.headers, from: "not an address" },
+      });
+      control.fireExists(901);
+      await pumpUntil(() =>
+        events.some((e) => e.type === "reactor.turn.ended"),
+      );
+
+      // A second arrival event for the rejected uid does not deliver it.
+      control.fireExists(901);
+      control.enqueue(
+        902,
+        storedMessage(902, {
+          from: "alice@example.com",
+          messageId: "<alice-1@example.com>",
+        }),
+      );
+      control.fireExists(902);
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(
+        events.flatMap((e) =>
+          e.type === "connector.reply" ? [e.data.content] : [],
+        ),
+      ).toEqual(["dropped answer", "answer for alice"]);
+      expect(control.getSent()).toEqual([
+        {
+          content: "answer for alice",
+          type: "conversation.message",
+          to: "alice@example.com",
+          cc: [],
+          inReplyTo: "<alice-1@example.com>",
+          references: ["<alice-1@example.com>"],
+        },
+      ]);
+      expect(control.getFetchedUids()).toEqual([901, 901, 902]);
+      expect(control.isPresent(901)).toBe(true);
+      expect(control.getFlags(901)).toContain("\\Seen");
+    } finally {
+      await harness.close();
+      await reader;
+    }
+  });
+
   // The reactor restores the connector thread in its first load, which runs
   // asynchronously at startup. Mail that arrives before that load ends must
   // still route against the restored thread.
@@ -565,31 +692,39 @@ describe("createHarness outbound pipeline", () => {
     }
   });
 
-  // A passthrough commit would point the reply at its sender, but this
-  // harness commits at delivery, so a passthrough that arrives during
-  // another sender's turn would take that turn's reply.
-  test("a passthrough that arrives during a turn does not take the turn's reply", async () => {
+  // Each INBOX message gets its own turn, and the reply target of that turn
+  // is fixed when the message is routed, so mail that arrives before the
+  // agent answers does not redirect the answer.
+  test("each reply goes to the message its turn answers", async () => {
     inference.scenario.replyOnce("anthropic", { text: "first answer" });
     inference.scenario.replyOnce("anthropic", { text: "answer for alice" });
-    inference.scenario.replyOnce("anthropic", { text: "third answer" });
+    inference.scenario.replyOnce("anthropic", { text: "answer for pat" });
+    inference.scenario.replyOnce("anthropic", { text: "answer for sam" });
     const { transport, control } = makeMockTransport();
     const storage = await createIsogitStore(workDir);
-    const harness = await createHarness(
-      emptyDef(),
-      outboundEnv(transport, storage),
-    );
+    const states: (ConnectorThreadState | null)[] = [];
+    const harness = await createHarness(emptyDef(), {
+      ...outboundEnv(transport, storage),
+      onConnectorStateChanged: (state) => {
+        states.push(state);
+      },
+    });
 
     try {
+      // Alice starts the thread and addresses Pat, so Pat is a participant.
       control.enqueue(
         401,
         storedMessage(401, {
           from: "alice@example.com",
           messageId: "<alice-1@example.com>",
+          cc: ["pat@example.com"],
         }),
       );
       control.fireExists(401);
       await pumpUntil(() => control.getSent().length === 1);
 
+      // Alice continues, then Pat continues and Sam, a stranger, writes, all
+      // before the agent answers Alice.
       control.enqueue(
         402,
         storedMessage(402, {
@@ -601,27 +736,270 @@ describe("createHarness outbound pipeline", () => {
       control.enqueue(
         403,
         storedMessage(403, {
-          from: "mallory@example.com",
-          messageId: "<mallory-1@example.com>",
+          from: "pat@example.com",
+          messageId: "<pat-1@example.com>",
+          references: ["<alice-1@example.com>"],
+        }),
+      );
+      control.enqueue(
+        404,
+        storedMessage(404, {
+          from: "sam@example.com",
+          messageId: "<sam-1@example.com>",
         }),
       );
       control.fireExists(402);
       control.fireExists(403);
-      // Mallory's message is delivered before the agent answers Alice, so
-      // a target committed at delivery would take Alice's answer.
-      await pumpUntil(() => control.getSent().length === 2);
+      control.fireExists(404);
+      await pumpUntil(() => control.getSent().length === 4);
 
-      expect(control.getSent()[1]).toMatchObject({
-        content: "answer for alice",
-        to: "alice@example.com",
-        inReplyTo: "<alice-2@example.com>",
-        references: ["<alice-1@example.com>", "<alice-2@example.com>"],
+      expect(control.getSent().slice(1)).toEqual([
+        {
+          content: "answer for alice",
+          type: "conversation.message",
+          to: "alice@example.com",
+          cc: [],
+          inReplyTo: "<alice-2@example.com>",
+          references: ["<alice-1@example.com>", "<alice-2@example.com>"],
+        },
+        {
+          content: "answer for pat",
+          type: "conversation.message",
+          to: "pat@example.com",
+          cc: ["alice@example.com"],
+          inReplyTo: "<pat-1@example.com>",
+          references: ["<alice-1@example.com>", "<pat-1@example.com>"],
+        },
+        {
+          content: "answer for sam",
+          type: "conversation.message",
+          to: "sam@example.com",
+          cc: [],
+          inReplyTo: "<sam-1@example.com>",
+          references: ["<sam-1@example.com>"],
+        },
+      ]);
+      // Pat's message came after Alice's turn was bound, so Alice's late
+      // answer does not become the thread's parent; Pat's answer does.
+      expect(states.at(-1)).toMatchObject({
+        replyTo: "pat@example.com",
+        lastMessageId: "<sent-3@test>",
       });
-      expect(control.getSent()).not.toContainEqual(
-        expect.objectContaining({ to: "mallory@example.com" }),
-      );
+      // Thread mail is consumed; Sam's passthrough stays, marked as read.
+      expect(control.isPresent(402)).toBe(false);
+      expect(control.isPresent(403)).toBe(false);
+      expect(control.isPresent(404)).toBe(true);
+      expect(control.getFlags(404)).toContain("\\Seen");
     } finally {
       await harness.close();
+    }
+  });
+
+  // A restored thread answers only mail that continues it. Mail with no
+  // thread headers is a passthrough: its sender gets a reply of their own,
+  // and the restored thread does not move.
+  test("mail with no thread headers after a restore gets its own reply", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "direct answer" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const restored: ConnectorThreadState = {
+      threadRoot: "<root@example.com>",
+      lastMessageId: "<alice-last@example.com>",
+      replyTo: "alice@example.com",
+      cc: [],
+    };
+    storage.setConnectorState(restored);
+    await storage.writeTurns([]);
+    await storage.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        thinking: 0,
+      },
+    });
+    await storage.commit({ message: "restored thread" });
+    const states: (ConnectorThreadState | null)[] = [];
+    const harness = await createHarness(emptyDef(), {
+      ...outboundEnv(transport, storage),
+      onConnectorStateChanged: (state) => {
+        states.push(state);
+      },
+    });
+
+    try {
+      control.enqueue(
+        601,
+        storedMessage(601, {
+          from: "alice@example.com",
+          messageId: "<direct-1@example.com>",
+        }),
+      );
+      control.fireExists(601);
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()[0]).toEqual({
+        content: "direct answer",
+        type: "conversation.message",
+        to: "alice@example.com",
+        cc: [],
+        inReplyTo: "<direct-1@example.com>",
+        references: ["<direct-1@example.com>"],
+      });
+      expect(states).toEqual([restored]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  // Mail the harness delivered and left in the INBOX is marked `\Seen`, so
+  // an arrival event for it does not deliver and answer it again.
+  test("mail already marked seen is not delivered again", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "answer for sam" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const harness = await createHarness(
+      emptyDef(),
+      outboundEnv(transport, storage),
+    );
+
+    try {
+      control.enqueue(
+        701,
+        storedMessage(701, {
+          from: "sam@example.com",
+          messageId: "<sam-0@example.com>",
+        }),
+      );
+      await transport.setFlags({ uid: 701, mailbox: "INBOX" }, ["\\Seen"]);
+      control.enqueue(
+        702,
+        storedMessage(702, {
+          from: "sam@example.com",
+          messageId: "<sam-1@example.com>",
+        }),
+      );
+      control.fireExists(701);
+      control.fireExists(702);
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()).toHaveLength(1);
+      expect(control.getSent()[0]).toMatchObject({
+        to: "sam@example.com",
+        inReplyTo: "<sam-1@example.com>",
+      });
+    } finally {
+      await harness.close();
+    }
+  });
+
+  // An approval decision that arrives as INBOX mail runs its own turn, which
+  // joins the parked turn it decides. The parked turn's reply goes to the
+  // target bound when its own mail arrived. The decision is thread mail that
+  // came after that turn was bound, so the reply does not move the parent.
+  test("a parked turn answers its own message after an approval arrives by mail", async () => {
+    const chargeTool = defineTool<BaseEnv>({
+      id: "@intx-test/harness/charge_card",
+      definitions: [{ name: "charge_card" }],
+      factory: () => ({
+        definitions: [
+          {
+            name: "charge_card",
+            description: "Charge the card",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+        async run(call) {
+          return { callId: call.id, content: "charged" };
+        },
+      }),
+    });
+    const def = defineAgent({
+      id: "harness-approval-test",
+      systemPrompt: "test",
+      tools: [emptyMailFactory, chargeTool],
+      capabilities: [],
+      inference: {
+        sources: [{ provider: SOURCE.provider, model: SOURCE.model }],
+      },
+    });
+    inference.scenario.replyOnce("anthropic", {
+      toolCalls: [{ callId: "call-charge", name: "charge_card", args: {} }],
+    });
+    inference.scenario.replyOnce("anthropic", { text: "card charged" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const states: (ConnectorThreadState | null)[] = [];
+    const harness = await createHarness(def, {
+      ...outboundEnv(transport, storage),
+      authorize: async (resource) =>
+        resource === "tool:charge_card"
+          ? { effect: "ask", matchingGrants: [], resolvedBy: null }
+          : { effect: "allow", matchingGrants: [], resolvedBy: null },
+      onConnectorStateChanged: (state) => {
+        states.push(state);
+      },
+    });
+    const events: StreamEvent[] = [];
+    const reader = (async () => {
+      for await (const event of harness.stream()) events.push(event);
+    })();
+
+    try {
+      control.enqueue(
+        801,
+        storedMessage(801, {
+          from: "alice@example.com",
+          messageId: "<alice-1@example.com>",
+        }),
+      );
+      control.fireExists(801);
+      await pumpUntil(() =>
+        events.some((e) => e.type === "reactor.gate.blocked"),
+      );
+      const blocked = events.find((e) => e.type === "reactor.gate.blocked");
+      const correlationId =
+        blocked?.type === "reactor.gate.blocked"
+          ? blocked.data.correlationId
+          : undefined;
+      if (correlationId === undefined) {
+        throw new Error("expected a gate with a correlation id");
+      }
+
+      const approval = createInboundMessage({
+        from: "alice@example.com",
+        to: AGENT_ADDRESS,
+        content: JSON.stringify({ outcome: "approved" }),
+        messageId: "<approval-1@example.com>",
+        references: ["<alice-1@example.com>"],
+        correlationId,
+      });
+      control.enqueue(802, {
+        ...approval,
+        ref: { uid: 802, mailbox: "INBOX" },
+      });
+      control.fireExists(802);
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()[0]).toEqual({
+        content: "card charged",
+        type: "conversation.message",
+        to: "alice@example.com",
+        cc: [],
+        inReplyTo: "<alice-1@example.com>",
+        references: ["<alice-1@example.com>"],
+      });
+      expect(states.at(-1)?.lastMessageId).toBe("<approval-1@example.com>");
+      expect(
+        events.flatMap((e) =>
+          e.type === "reactor.turn.ended" ? [e.data.outcome] : [],
+        ),
+      ).toEqual(["joined", "replied"]);
+    } finally {
+      await harness.close();
+      await reader;
     }
   });
 

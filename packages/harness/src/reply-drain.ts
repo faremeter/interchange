@@ -4,23 +4,24 @@
 // outbound reply. Draining that event means: compose the threading
 // headers, send the reply through the transport, then report the send
 // receipt and the References the reply carried, so the caller can make the
-// sent reply the parent of the next one. The caller's `composeReply`
-// decides the recipient: the turn's `passthrough` sender when one is set,
-// otherwise the active connector thread. When it returns no recipient, the
-// drain drops the reply and logs it. A turn in `none` mode makes
-// `composeReply` throw `TurnAnswersNoMailError`, and the drain reports that
-// as a compose failure. The drain composes when the agent emits the reply,
-// not when the turn starts. `sendConnectorReply` sends one reply, and the
-// drain calls it for each event. The harness composition layer
-// (`createHarness`) uses the drain. A caller that sends each reply from its
+// sent reply the parent of the next one. `sendConnectorReply` sends one
+// reply, from the caller's `composeReply`; when that returns no recipient,
+// it drops the reply and logs it. A caller that sends each reply from its
 // own turn, such as the workflow-host step invoker, calls
 // `sendConnectorReply` directly.
 //
-// The loop subscribes an agent event stream and serializes every reply
-// through a single chain: two replies fired in quick succession do not
-// interleave their compose / send / onReplySent sequence -- the second
-// waits for the first's receipt to advance the thread before composing
-// against it. The drain reports each per-reply failure to `onSendFailed`.
+// `driveConnectorReplies` is the harness composition layer's
+// (`createHarness`) loop over the agent event stream. It composes each
+// reply from the reply target the caller bound to the reply's turn when
+// it delivered the message that turn answers, so mail that arrives later
+// does not redirect the reply. A reply that names no turn, or whose turn
+// has no target, is dropped and logged. A turn's end releases its target.
+//
+// The loop serializes every reply and every release through a single
+// chain: two replies fired in quick succession do not interleave their
+// compose / send / onReplySent sequence -- the second waits for the
+// first's receipt before composing -- and a turn's release never overtakes
+// its replies. The drain reports each per-reply failure to `onSendFailed`.
 // A compose or send failure drops the reply and leaves the thread at its
 // pre-send state. A persist failure (`onReplySent` threw) comes after the
 // reply went out. An abnormal stream termination (e.g. an agent
@@ -32,7 +33,7 @@ import type { Agent } from "@intx/agent";
 import { getLogger } from "@intx/log";
 import type { OutboundMessage, SendReceipt } from "@intx/types/runtime";
 
-import type { ConnectorReplyParts } from "./connector-router";
+import type { ConnectorReplyParts, ConnectorRouter } from "./connector-router";
 
 const logger = getLogger(["interchange", "harness", "reply-drain"]);
 
@@ -76,18 +77,30 @@ export interface ConnectorReplySendOpts {
   ) => void | Promise<void>;
 }
 
-export interface ConnectorReplyDrainOpts extends ConnectorReplySendOpts {
+export interface ConnectorReplyDrainOpts {
   /** The agent event stream to drain. Each `connector.reply` sends a reply. */
   stream: AgentEventStream;
   /**
-   * Invoked when `composeReply`, `send`, or `onReplySent` throws for one
-   * reply. The failure names the phase that threw. A reply that failed in
-   * the `persist` phase already went out, and the connector thread holds
-   * whatever `onReplySent` changed before it threw. A reply that failed in
-   * any other phase is dropped, and the connector thread stays at its
-   * pre-send value. The drain awaits the callback (so an async callback's
-   * rejection is observed and logged, not left as an unhandled rejection)
-   * and absorbs any error it raises.
+   * The reply targets bound per turn. The drain composes and records each
+   * reply against the target of the reply's `turnId`, and releases a
+   * turn's target when the turn ends.
+   */
+  turns: Pick<
+    ConnectorRouter,
+    "hasTurn" | "composeTurnReply" | "onTurnReplySent" | "releaseTurn"
+  >;
+  /** Send a composed reply, as `ConnectorReplySendOpts.send` does. */
+  send: ConnectorReplySendOpts["send"];
+  /**
+   * Invoked when composing, sending, or recording one reply throws. A reply
+   * dropped because its turn has no target is logged and not reported
+   * here: nothing failed. The failure names the phase that threw. A reply
+   * that failed in the `persist` phase already went out, and the connector
+   * thread holds whatever `turns.onTurnReplySent` changed before it threw.
+   * A reply that failed in any other phase is dropped, and the connector
+   * thread stays at its pre-send value. The drain awaits the callback (so an
+   * async callback's rejection is observed and logged, not left as an
+   * unhandled rejection) and absorbs any error it raises.
    */
   onSendFailed?: (failure: ReplySendFailure) => void | Promise<void>;
   /**
@@ -210,31 +223,59 @@ export function driveConnectorReplies(
   opts: ConnectorReplyDrainOpts,
 ): ConnectorReplyDrain {
   let stopped = false;
-  // Reply sends are serialized through `replyChain` so two replies fired in
-  // quick succession do not interleave their compose / send / onReplySent
-  // sequence -- the second waits for the first's receipt to advance the
-  // thread before composing its own.
+  const { turns } = opts;
+  // Reply sends and turn releases are serialized through `replyChain`, so
+  // two replies fired in quick succession do not interleave their compose /
+  // send / onReplySent sequence -- the second waits for the first's receipt
+  // to advance the thread before composing its own -- and a turn's release
+  // runs after every reply the turn emitted before it ended.
   let replyChain: Promise<void> = Promise.resolve();
+
+  async function sendTurnReply(turnId: string, content: string) {
+    if (!turns.hasTurn(turnId)) {
+      logger.warn`Dropping connector reply: turn ${turnId} has no reply target`;
+      return;
+    }
+    const settlement = await sendConnectorReply(
+      {
+        composeReply: () => turns.composeTurnReply(turnId),
+        send: opts.send,
+        onReplySent: (receipt, references) => {
+          turns.onTurnReplySent(turnId, receipt, references);
+        },
+      },
+      content,
+    );
+    // Surface a failed reply to `onSendFailed` in addition to the
+    // operator-facing log so programmatic consumers (retries, alerting) can
+    // observe what the log alone hides.
+    if (!settlement.ok && opts.onSendFailed !== undefined) {
+      await invokeAbsorbing(
+        opts.onSendFailed,
+        { phase: settlement.phase, cause: settlement.cause },
+        "onSendFailed",
+      );
+    }
+  }
 
   const done = (async () => {
     try {
       for await (const event of opts.stream) {
         if (stopped) break;
+        if (event.type === "reactor.turn.ended") {
+          const { turnId } = event.data;
+          replyChain = replyChain.then(() => {
+            turns.releaseTurn(turnId);
+          });
+          continue;
+        }
         if (event.type !== "connector.reply") continue;
-        const content = event.data.content;
-        replyChain = replyChain.then(async () => {
-          const settlement = await sendConnectorReply(opts, content);
-          // Surface a failed reply to `onSendFailed` in addition to the
-          // operator-facing log so programmatic consumers (retries,
-          // alerting) can observe what the log alone hides.
-          if (!settlement.ok && opts.onSendFailed !== undefined) {
-            await invokeAbsorbing(
-              opts.onSendFailed,
-              { phase: settlement.phase, cause: settlement.cause },
-              "onSendFailed",
-            );
-          }
-        });
+        const { content, turnId } = event.data;
+        if (turnId === undefined) {
+          logger.warn`Dropping connector reply: it names no turn`;
+          continue;
+        }
+        replyChain = replyChain.then(() => sendTurnReply(turnId, content));
       }
     } catch (cause) {
       // The agent's stream throws on backpressure violations; log and exit.
