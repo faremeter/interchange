@@ -134,6 +134,18 @@ export type SendOptions = {
   turnId?: string;
 };
 
+export type DeliverOptions = {
+  /**
+   * The turn this delivery starts. When omitted, the reactor mints a fresh
+   * id. The reactor stamps the id on the turn's events, among them its
+   * `connector.reply` and its `reactor.turn.ended`. A delivery that resumes
+   * a parked turn ends its own turn `joined`, and the resumed turn's id
+   * carries the reply. A delivery that names a turn that already ended
+   * throws. Naming another live turn is misuse.
+   */
+  turnId?: string;
+};
+
 type QueuedSend = {
   message: InboundMessage;
   inference: PerCallInferenceOptions | undefined;
@@ -243,7 +255,7 @@ export type Agent = {
     opts?: SendOptions,
   ): Promise<SendResult>;
   stream(): AsyncIterable<ReactorEmittedEvent>;
-  deliver(message: InboundMessage): void;
+  deliver(message: InboundMessage, opts?: DeliverOptions): void;
   /**
    * Begin shutdown. The reactor is aborted, the send queue drains with
    * `AgentClosedError`, every active stream iterator terminates, the
@@ -957,9 +969,9 @@ export async function createAgent<EnvReq extends BaseEnv>(
       return consumer.iterator();
     }
 
-    function deliver(message: InboundMessage): void {
+    function deliver(message: InboundMessage, opts?: DeliverOptions): void {
       ensureOpen();
-      reactor.deliver(message);
+      reactor.deliver(message, opts);
     }
 
     function setSource(source: InferenceSource): void {

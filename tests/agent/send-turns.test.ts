@@ -318,6 +318,79 @@ describe("@intx/agent sends settle on their own turn", () => {
     }
   });
 
+  test("a delivery's turn id is stamped on its reply and its end", async () => {
+    const agent = await buildAgent(join(workDir, "ctx"), harness);
+    const events = collect(agent);
+    try {
+      harness.scenario.replyOnce("anthropic", { text: "hello" });
+      agent.deliver(message("D"), { turnId: "turn-d" });
+      await runUntil(harness, () =>
+        events.some((e) => e.type === "reactor.turn.ended"),
+      );
+
+      const stamped = events.flatMap((e) =>
+        e.type === "connector.reply"
+          ? [[e.type, e.data.turnId]]
+          : e.type === "reactor.turn.ended"
+            ? [[e.type, e.data.turnId, e.data.outcome]]
+            : [],
+      );
+      expect(stamped).toEqual([
+        ["connector.reply", "turn-d"],
+        ["reactor.turn.ended", "turn-d", "replied"],
+      ]);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  test("a delivery that names an ended turn throws", async () => {
+    const agent = await buildAgent(join(workDir, "ctx"), harness);
+    try {
+      harness.scenario.replyOnce("anthropic", { text: "hello" });
+      await settled(harness, agent.send(message("S"), { turnId: "turn-s" }));
+
+      expect(() => {
+        agent.deliver(message("D"), { turnId: "turn-s" });
+      }).toThrow(/already ended/);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  test("a delivery during a send replies under its own turn id", async () => {
+    const agent = await buildAgent(join(workDir, "ctx"), harness);
+    const events = collect(agent);
+    try {
+      harness.scenario.replyOnce("anthropic", { text: "S done" });
+      harness.scenario.replyOnce("anthropic", { text: "D done" });
+      const sent = agent.send(message("S"), { turnId: "turn-s" });
+      agent.deliver(message("D"), { turnId: "turn-d" });
+
+      const result = await settled(harness, sent);
+      if (result.type !== "reply") {
+        throw new Error(`expected a reply, got ${result.type}`);
+      }
+      expect(result.reply).toBe("S done");
+      expect(result.turnId).toBe("turn-s");
+
+      await runUntil(harness, () =>
+        events.some(
+          (e) => e.type === "connector.reply" && e.data.turnId === "turn-d",
+        ),
+      );
+      const replies = events.flatMap((e) =>
+        e.type === "connector.reply" ? [[e.data.turnId, e.data.content]] : [],
+      );
+      expect(replies).toEqual([
+        ["turn-s", "S done"],
+        ["turn-d", "D done"],
+      ]);
+    } finally {
+      await agent.close();
+    }
+  });
+
   test.each([
     ["under its own turn id", false],
     ["under the parked turn's id", true],
