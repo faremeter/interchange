@@ -64,6 +64,17 @@
 // parked modes in memory; the caller persists them through
 // `parkedReplyTargets()` and installs them with
 // `restoreParkedReplyTargets()`.
+//
+// A caller that runs several turns at once binds each message to the turn
+// that answers it instead: `bindTurn()` applies the decision and records the
+// turn's reply target, fixed at delivery as a mail client fixes a reply's
+// headers when the reply starts. Later mail does not change a recorded
+// target. A thread target is the thread reply as it stands once the
+// message is applied; a passthrough target is the passthrough reply. A
+// thread turn's sent reply becomes the thread's parent only while no other
+// start or continue has been applied, and no restore, since the turn was
+// bound, so a late reply never moves the parent. A caller uses the
+// turn-mode API or the per-turn API, never both.
 
 import { getLogger } from "@intx/log";
 import { extractAddrSpec, isMessageId } from "@intx/mime";
@@ -150,7 +161,8 @@ export interface ConnectorRouter {
   /**
    * Apply a decision produced by `route()`. For `start` and `continue`,
    * advance the thread state and set the turn mode to `thread`; throws if
-   * the decision was not produced by this router instance.
+   * the decision was not produced by this router instance, or when a start,
+   * continue or restore was applied after `route()` made it.
    *
    * For `passthrough`, leave the thread state unchanged and set the turn
    * mode to `passthrough`, with the passthrough message's sender as the
@@ -230,6 +242,47 @@ export interface ConnectorRouter {
   onReplySent(receipt: SendReceipt, references: readonly string[]): void;
 
   /**
+   * Apply a decision produced by this router's `route()` and record the
+   * reply target of `turnId`, the turn that answers the routed message. A
+   * `start` or `continue` advances the thread state as `commit()` does, and
+   * the target is the thread reply as it stands after the advance. A
+   * `passthrough` leaves the thread state unchanged, and the target is the
+   * passthrough reply, or no address when the message named no sender. The
+   * turn mode is not changed. Throws when the decision was not produced by
+   * this router instance or was already applied, when a start, continue or
+   * restore was applied after `route()` made it, and when `turnId` already
+   * has a target. A caller binds each decision before it routes the next
+   * message.
+   */
+  bindTurn(turnId: string, decision: RouteDecision): void;
+
+  /** Return `true` when `turnId` has a recorded reply target. */
+  hasTurn(turnId: string): boolean;
+
+  /**
+   * Produce the threading headers of a reply of `turnId` from its recorded
+   * target. Returns `null` for a passthrough target with no address. Throws
+   * `TurnAnswersNoMailError` when the turn has no target.
+   */
+  composeTurnReply(turnId: string): ConnectorReplyParts | null;
+
+  /**
+   * Record a sent reply of `turnId`. A thread turn's next reply threads
+   * under this one. The reply becomes the thread's parent, as in
+   * `onReplySent()`, only when no other start or continue and no restore
+   * was applied after the turn was bound. A passthrough reply changes
+   * nothing. Throws `TurnAnswersNoMailError` when the turn has no target.
+   */
+  onTurnReplySent(
+    turnId: string,
+    receipt: SendReceipt,
+    references: readonly string[],
+  ): void;
+
+  /** Drop the recorded reply target of `turnId`, if any. */
+  releaseTurn(turnId: string): void;
+
+  /**
    * Return the current connector state as a serializable snapshot, or
    * `null` when no thread is active. Matches the
    * `ConnectorThreadState | null` shape used by the storage layer.
@@ -250,6 +303,13 @@ type MailTurnMode =
   | { kind: "thread" }
   | { kind: "passthrough"; parts: ConnectorReplyParts | null };
 type TurnMode = { kind: "none" } | MailTurnMode;
+
+// The reply target of a bound turn. A thread target carries the epoch at
+// which it was bound: its reply moves the thread's parent only while the
+// epoch is still current.
+type TurnTarget =
+  | { kind: "thread"; parts: ConnectorReplyParts; epoch: number }
+  | { kind: "passthrough"; parts: ConnectorReplyParts | null };
 
 function statesEqual(
   a: ConnectorThreadState | null,
@@ -340,10 +400,41 @@ export function createConnectorRouter(
   // WeakMap so callers see only `{ kind }` — no path to inspect or
   // mutate the next state, even via type assertions.
   const pendingStates = new WeakMap<RouteDecision, ConnectorThreadState>();
-  const pendingReplyTargets = new WeakMap<RouteDecision, ConnectorReplyParts>();
+  // A passthrough decision with no reply address maps to `null`, so a
+  // decision this router made is told apart from any other.
+  const pendingReplyTargets = new WeakMap<
+    RouteDecision,
+    ConnectorReplyParts | null
+  >();
 
   let turnMode: TurnMode = { kind: "none" };
   const parked = new Map<string, MailTurnMode>();
+
+  // Counts the thread states applied by inbound mail and by restore. A
+  // sent reply does not count, so a bound turn's own replies keep its epoch
+  // current.
+  let epoch = 0;
+  const turnTargets = new Map<string, TurnTarget>();
+  // The epoch at which `route()` made each decision. A decision is made
+  // against the thread state of that epoch, so it applies only while the
+  // epoch is current.
+  const routedAt = new WeakMap<RouteDecision, number>();
+
+  function routed(decision: RouteDecision): RouteDecision {
+    routedAt.set(decision, epoch);
+    return decision;
+  }
+
+  function assertCurrent(
+    decision: RouteDecision,
+    caller: "commit" | "bindTurn",
+  ): void {
+    if (routedAt.get(decision) !== epoch) {
+      throw new Error(
+        `${caller}() called with a decision made before the thread last changed; route the message again`,
+      );
+    }
+  }
 
   function applyState(next: ConnectorThreadState | null): void {
     // The null → X transition is what drives bootstrap on restore() — a
@@ -418,7 +509,9 @@ export function createConnectorRouter(
     message: InboundMessage,
   ): RouteDecision {
     logger.debug`Message ${message.headers.messageId} names no sender, so it has no reply address; routing it as passthrough and leaving the connector thread unadvanced`;
-    return { kind: "passthrough" };
+    const decision: RouteDecision = { kind: "passthrough" };
+    pendingReplyTargets.set(decision, null);
+    return routed(decision);
   }
 
   // A thread opened by a message that named no id holds neither anchor, so
@@ -447,7 +540,7 @@ export function createConnectorRouter(
       };
       const decision: RouteDecision = { kind: "start" };
       pendingStates.set(decision, nextState);
-      return decision;
+      return routed(decision);
     }
 
     if (isContinuation(state, message, speaker)) {
@@ -471,12 +564,12 @@ export function createConnectorRouter(
       };
       const decision: RouteDecision = { kind: "continue" };
       pendingStates.set(decision, nextState);
-      return decision;
+      return routed(decision);
     }
 
     const decision: RouteDecision = { kind: "passthrough" };
     pendingReplyTargets.set(decision, passthroughReplyParts(message, speaker));
-    return decision;
+    return routed(decision);
   }
 
   // Thread the reply under the passthrough message itself. The chain is the
@@ -510,16 +603,82 @@ export function createConnectorRouter(
       return;
     }
 
+    applyThreadDecision(decision, "commit");
+    turnMode = { kind: "thread" };
+  }
+
+  function applyThreadDecision(
+    decision: RouteDecision,
+    caller: "commit" | "bindTurn",
+  ): ConnectorThreadState {
     const nextState = pendingStates.get(decision);
     if (nextState === undefined) {
       throw new Error(
-        "commit() called with a decision from a different router instance",
+        `${caller}() called with a decision this router did not make or already applied`,
       );
     }
-
+    assertCurrent(decision, caller);
     pendingStates.delete(decision);
-    turnMode = { kind: "thread" };
+    epoch += 1;
     applyState(nextState);
+    return nextState;
+  }
+
+  function bindTurn(turnId: string, decision: RouteDecision): void {
+    if (turnTargets.has(turnId)) {
+      throw new Error(`Turn ${turnId} already has a reply target`);
+    }
+    if (decision.kind === "passthrough") {
+      const parts = pendingReplyTargets.get(decision);
+      if (parts === undefined) {
+        throw new Error(
+          "bindTurn() called with a decision this router did not make or already applied",
+        );
+      }
+      assertCurrent(decision, "bindTurn");
+      pendingReplyTargets.delete(decision);
+      turnTargets.set(turnId, { kind: "passthrough", parts });
+      return;
+    }
+    const applied = applyThreadDecision(decision, "bindTurn");
+    turnTargets.set(turnId, {
+      kind: "thread",
+      parts: threadReplyParts(applied),
+      epoch,
+    });
+  }
+
+  function hasTurn(turnId: string): boolean {
+    return turnTargets.has(turnId);
+  }
+
+  function boundTarget(turnId: string): TurnTarget {
+    const target = turnTargets.get(turnId);
+    if (target === undefined) throw new TurnAnswersNoMailError();
+    return target;
+  }
+
+  function composeTurnReply(turnId: string): ConnectorReplyParts | null {
+    const { parts } = boundTarget(turnId);
+    return parts === null ? null : copyParts(parts);
+  }
+
+  function onTurnReplySent(
+    turnId: string,
+    receipt: SendReceipt,
+    references: readonly string[],
+  ): void {
+    const target = boundTarget(turnId);
+    if (target.kind === "passthrough") return;
+    target.parts = {
+      ...target.parts,
+      ...replyParentFields(receipt.messageId, references),
+    };
+    if (target.epoch === epoch) advanceParent(receipt, references);
+  }
+
+  function releaseTurn(turnId: string): void {
+    turnTargets.delete(turnId);
   }
 
   function beginTurn(turn?: { resume?: string }): boolean {
@@ -603,27 +762,38 @@ export function createConnectorRouter(
     if (state === null) {
       throw new NoActiveConnectorThreadError();
     }
+    return threadReplyParts(state);
+  }
 
-    // RFC 5322 3.6.4: `In-Reply-To` is the parent's Message-ID, and the
-    // chain is the parent's References followed by that id. A parent that
-    // named no Message-ID gives no `In-Reply-To`, and the chain is its
-    // References alone. `lastReferences` is absent when the parent had no
-    // References, and in a state persisted before the field existed.
-    // `threadRoot` is not a fallback parent: the RFC threads a reply under
-    // the message it answers, and that message's own chain is what keeps
-    // the reply on the thread.
-    const { lastMessageId } = state;
-    const references = [
-      ...(state.lastReferences ?? []),
-      ...(lastMessageId !== undefined ? [lastMessageId] : []),
-    ];
-
+  // The reply to the most recent message on the thread `s`.
+  function threadReplyParts(s: ConnectorThreadState): ConnectorReplyParts {
     return {
-      to: state.replyTo,
-      cc: [...state.cc],
-      ...(lastMessageId !== undefined ? { inReplyTo: lastMessageId } : {}),
+      to: s.replyTo,
+      cc: [...s.cc],
+      ...replyParentFields(s.lastMessageId, s.lastReferences ?? []),
+      ...(s.subject !== undefined ? { subject: s.subject } : {}),
+    };
+  }
+
+  // RFC 5322 3.6.4: `In-Reply-To` is the parent's Message-ID, and the chain
+  // is the parent's References followed by that id. A parent that named no
+  // Message-ID gives no `In-Reply-To`, and the chain is its References
+  // alone. `lastReferences` is absent when the parent had no References,
+  // and in a state persisted before the field existed. `threadRoot` is not
+  // a fallback parent: the RFC threads a reply under the message it
+  // answers, and that message's own chain is what keeps the reply on the
+  // thread.
+  function replyParentFields(
+    parentId: string | undefined,
+    parentReferences: readonly string[],
+  ): { inReplyTo?: string; references?: string[] } {
+    const references = [
+      ...parentReferences,
+      ...(parentId !== undefined ? [parentId] : []),
+    ];
+    return {
+      ...(parentId !== undefined ? { inReplyTo: parentId } : {}),
       ...(references.length > 0 ? { references } : {}),
-      ...(state.subject !== undefined ? { subject: state.subject } : {}),
     };
   }
 
@@ -635,6 +805,13 @@ export function createConnectorRouter(
       throw new TurnAnswersNoMailError();
     }
     if (turnMode.kind === "passthrough") return;
+    advanceParent(receipt, references);
+  }
+
+  function advanceParent(
+    receipt: SendReceipt,
+    references: readonly string[],
+  ): void {
     if (state === null) {
       throw new NoActiveConnectorThreadError();
     }
@@ -665,6 +842,7 @@ export function createConnectorRouter(
   }
 
   function restore(next: ConnectorThreadState | null): void {
+    epoch += 1;
     applyState(
       next === null
         ? null
@@ -691,6 +869,11 @@ export function createConnectorRouter(
     restoreParkedReplyTargets,
     composeReply,
     onReplySent,
+    bindTurn,
+    hasTurn,
+    composeTurnReply,
+    onTurnReplySent,
+    releaseTurn,
     snapshot,
     restore,
   };
