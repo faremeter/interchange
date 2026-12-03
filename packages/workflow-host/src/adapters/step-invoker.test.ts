@@ -25,12 +25,23 @@ import {
 } from "@intx/harness";
 import { createInboundTurn } from "@intx/inference";
 import {
+  createInMemoryBlobSubstrate,
+  createInMemoryRepoStore,
+  createInMemoryScheduler,
+  createInMemorySignalChannel,
+  createNoopDrainController,
+  createTerminalChildHandle,
+  defineWorkflow,
+  runtimeRun,
+  step,
   StepOutcomeCommitError,
   type AuthorizeContext,
   type StepInvokeRequest,
   type StepInvokeResult,
   type WorkflowAuthorizeFn,
+  type WorkflowRuntimeEnv,
 } from "@intx/workflow";
+import { waitForEvent } from "@intx/workflow/testing";
 import type {
   BlobReader,
   ContextStore,
@@ -2661,5 +2672,153 @@ describe("workflow-host StepInvoker adapter - inbound mail input", () => {
     // The rest of the mail still delivers: the drop is scoped to the one header.
     expect(msg.headers.from).toBe("attacker@evil.test");
     expect(msg.content).toBe('{"outcome":"approved"}');
+  });
+});
+
+// The step runtime's retry contract with the step invoker: a step that times
+// out and is retried sends the reply of the attempt that completes, and the
+// reply the timed-out attempt's agent still produces goes nowhere. The agents
+// are stubs, so this covers the runtime and the invoker, not reply routing in
+// the harness.
+describe("workflow-host StepInvoker adapter - timeout and retry", () => {
+  const allow: WorkflowAuthorizeFn = async () => ({
+    effect: "allow",
+    matchingGrants: [],
+    resolvedBy: null,
+  });
+  const logs = createLogCapture();
+  beforeAll(logs.install);
+  afterAll(logs.restore);
+  beforeEach(logs.reset);
+
+  // The deadline is the runtime's own timer, and the outcome does not
+  // depend on its length. The first attempt's send never settles until the
+  // deadline aborts it. The second attempt starts on the retry's timer and,
+  // with stub agents, a stub conversation and the in-memory runtime,
+  // reaches and settles its agent's send on microtasks alone, so its
+  // deadline, a later timer, cannot fire before the send resolves. That
+  // premise breaks if anything between the second attempt's start and its
+  // send waits on I/O or a timer.
+  const TIMEOUT_MS = 1;
+
+  test("a step that times out and then retries sends exactly one reply", async () => {
+    const sent: OutboundMessage[] = [];
+    let settled = 0;
+    let builds = 0;
+    const timedOut = buildStubAgent();
+    const sendStarted = Promise.withResolvers<undefined>();
+    const agents: Agent[] = [
+      {
+        ...timedOut.agent,
+        send: (content, opts) => {
+          sendStarted.resolve(undefined);
+          return timedOut.agent.send(content, opts);
+        },
+      },
+      buildResultStubAgent(replySendResult("on time")).agent,
+    ];
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      // Each attempt builds its own conversation, as the sidecar does.
+      buildEnv: async () => {
+        builds += 1;
+        return {
+          env: stubBuildEnv(),
+          conversation: stubStepConversation({
+            turnAnswersMail: () => true,
+            composeReply: () => ({ to: "alice@example.com", cc: [] }),
+            send: async (message) => {
+              sent.push(message);
+              return {
+                messageId: `<sent-${String(sent.length)}@example.com>`,
+                status: "delivered",
+              };
+            },
+            onReplySent: async () => undefined,
+            settle: async () => {
+              settled += 1;
+            },
+          }),
+        };
+      },
+      agentFactory: async () => {
+        const agent = agents.shift();
+        if (agent === undefined) throw new Error("unexpected third attempt");
+        return agent;
+      },
+    });
+
+    const def = defineWorkflow({
+      id: "timeout-retry",
+      trigger: { type: "manual" },
+      steps: {
+        s: step({
+          agent: stubDef(),
+          timeout: TIMEOUT_MS,
+          retry: { maxAttempts: 2, initialBackoffMs: 0 },
+          replyByMail: true,
+        }),
+      },
+    });
+    const repoStore = createInMemoryRepoStore();
+    const clock = (): Date => new Date();
+    const env: WorkflowRuntimeEnv = {
+      repoStore,
+      scheduler: createInMemoryScheduler({ repoStore, clock }),
+      signalChannel: createInMemorySignalChannel(),
+      blobs: createInMemoryBlobSubstrate(),
+      directors: createDefaultDirectorRegistry(),
+      authorize: allow,
+      // The timed-out attempt's agent still produces a reply: it resolves
+      // when the deadline aborts the attempt, after the abort won.
+      invokeStep: (req) => {
+        if (req.authzContext.attempt === 1) {
+          req.signal.addEventListener(
+            "abort",
+            () => {
+              timedOut.resolveSend(replySendResult("late"));
+            },
+            { once: true },
+          );
+        }
+        return invoker(req);
+      },
+      spawnChild: async () => createTerminalChildHandle("completed"),
+      clock,
+      newId: (prefix) => `${prefix}-${String(builds)}`,
+      drain: createNoopDrainController(def),
+      hasUpstreamSignalResolver: true,
+    };
+    const runId = "run-timeout-retry";
+
+    const run = runtimeRun(def, env, { runId });
+    await sendStarted.promise;
+
+    const failed = await waitForEvent(
+      repoStore,
+      runId,
+      (e) => e.kind === "StepFailed",
+    );
+    const completed = await waitForEvent(
+      repoStore,
+      runId,
+      (e) => e.kind === "StepCompleted",
+    );
+    await waitForEvent(repoStore, runId, (e) => e.kind === "RunCompleted");
+    await run.complete;
+
+    expect(failed).toMatchObject({ attempt: 1, retriesExhausted: false });
+    expect(completed).toMatchObject({ attempt: 2 });
+    expect(sent.map((message) => message.content)).toEqual(["on time"]);
+    expect(timedOut.events).toContain("close");
+    expect(settled).toBe(1);
+    await logs.waitForRecord("dropping the reply of turn");
+    expect(
+      logs
+        .records()
+        .filter((record) =>
+          record.message.includes("dropping the reply of turn"),
+        ),
+    ).toHaveLength(1);
   });
 });
