@@ -93,8 +93,8 @@ const logger = getLogger(["interchange", "agent"]);
 // want to stamp a meaningful sender for audit purposes. The `to`
 // field is fixed because no in-tree call path makes a routing or
 // audit decision on it: harness-wrapped agents do not surface
-// `agent.send` (the `Harness` shape exposes only deliver/setSource/
-// stream/close/blobReader), and standalone agents have no addressing
+// `agent.send` (the `Harness` shape exposes only setSource/stream/
+// close/blobReader), and standalone agents have no addressing
 // substrate to begin with. Callers that need an addressable inbound
 // message build the `InboundMessage` themselves and pass it to
 // `agent.send(message)` directly, bypassing this synthesis path.
