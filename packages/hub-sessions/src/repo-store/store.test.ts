@@ -5075,7 +5075,13 @@ describe("RepoStore pack receive reads", () => {
     };
   }
 
-  async function sourcePack(id: RepoId): Promise<{
+  // The source starts from a copy of the receiving repository, so its pack
+  // builds on the receiver's initial commit: two repositories made apart
+  // share one only when git dates both to the same second.
+  async function sourcePack(
+    id: RepoId,
+    receivingDir: string,
+  ): Promise<{
     pack: Uint8Array;
     commitSha: string;
   }> {
@@ -5084,6 +5090,9 @@ describe("RepoStore pack receive reads", () => {
       signingKey,
       handlers: { [id.kind]: { ...createTestHandler(), kind: id.kind } },
       authorize: allowAll,
+    });
+    await fs.promises.cp(receivingDir, sourceStore.getRepoDir(id), {
+      recursive: true,
     });
     const { commitSha } = await sourceStore.writeTree(principal, id, REF, {
       files: { "deploy/payload.txt": "payload" },
@@ -5209,7 +5218,6 @@ describe("RepoStore pack receive reads", () => {
   }
 
   test("one receive's validation loads each pack once although its reads pass the cache budget", async () => {
-    const { pack, commitSha } = await sourcePack(repoId);
     // The ref update comes after the validation, which ends with the
     // charge of its reads to the budget.
     let loadsSoFar: () => string[] = () => [];
@@ -5222,6 +5230,7 @@ describe("RepoStore pack receive reads", () => {
         loadsAtRefUpdate = loadsSoFar();
       },
     );
+    const { pack, commitSha } = await sourcePack(repoId, repoDir);
 
     await recordPackLoads(repoDir, async (soFar) => {
       loadsSoFar = soFar;
@@ -5238,12 +5247,12 @@ describe("RepoStore pack receive reads", () => {
   });
 
   test("a receive keeps the cache, so a read after it loads no pack", async () => {
-    const { pack, commitSha } = await sourcePack(repoId);
     const { store, repoDir } = await receivingStore(
       "repo-store-reads-kept-",
       repoId,
       1,
     );
+    const { pack, commitSha } = await sourcePack(repoId, repoDir);
     await store.receivePack(principal, repoId, REF, pack, commitSha, null);
 
     const loads = await countPackLoads(repoDir, () =>
@@ -5253,12 +5262,12 @@ describe("RepoStore pack receive reads", () => {
   });
 
   test("a receive charges its validation reads to the cache budget, so a later read rebuilds the cache", async () => {
-    const { pack, commitSha } = await sourcePack(repoId);
     const { store, repoDir } = await receivingStore(
       "repo-store-reads-charged-",
       repoId,
       READS_OVER_BUDGET,
     );
+    const { pack, commitSha } = await sourcePack(repoId, repoDir);
 
     // The validation loads the pack once and spends more calls than the
     // budget, so the first read after it rebuilds the cache and loads
@@ -5278,12 +5287,12 @@ describe("RepoStore pack receive reads", () => {
   test("a prepared receive keeps the cache, so a read after its commit loads no pack", async () => {
     // prepareReceivePack accepts only the workflow-run kind.
     const runRepoId: RepoId = { kind: "workflow-run", id: "subject" };
-    const { pack, commitSha } = await sourcePack(runRepoId);
     const { store, repoDir } = await receivingStore(
       "repo-store-reads-prepared-kept-",
       runRepoId,
       1,
     );
+    const { pack, commitSha } = await sourcePack(runRepoId, repoDir);
     const prepared = await store.prepareReceivePack(
       principal,
       runRepoId,
