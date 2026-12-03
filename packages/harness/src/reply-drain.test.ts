@@ -1,13 +1,15 @@
 // Unit tests for the connector reply drain. The drain is exercised
-// against a plain async stream and stub compose/send/onReplySent seams --
-// no full agent or transport -- so the contract (one send per
-// connector.reply, correct threading headers, serialized ordering, and a
+// against a plain async stream, a real connector router for the per-turn
+// reply targets, and a stub send -- no full agent or transport -- so the
+// contract (one send per connector.reply, composed from the target of its
+// turn, serialized ordering, a released target at the turn's end, and a
 // surfaced send failure) is asserted in isolation.
 
 import { describe, expect, test } from "bun:test";
 
 import type {
   InferenceEvent,
+  InboundMessage,
   OutboundMessage,
   SendReceipt,
 } from "@intx/types/runtime";
@@ -17,11 +19,30 @@ import { createInboundMessage } from "@intx/mime";
 import {
   createConnectorRouter,
   type ConnectorReplyParts,
+  type ConnectorRouter,
 } from "./connector-router";
 import { driveConnectorReplies, sendConnectorReply } from "./reply-drain";
 
-function replyEvent(seq: number, content: string): InferenceEvent {
-  return { type: "connector.reply", seq, data: { content } };
+const AGENT = "agent@example.com";
+
+function replyEvent(
+  seq: number,
+  content: string,
+  turnId?: string,
+): InferenceEvent {
+  return {
+    type: "connector.reply",
+    seq,
+    data: { content, ...(turnId !== undefined ? { turnId } : {}) },
+  };
+}
+
+function endEvent(seq: number, turnId: string): InferenceEvent {
+  return {
+    type: "reactor.turn.ended",
+    seq,
+    data: { turnId, outcome: "replied" },
+  };
 }
 
 // A non-reply event the drain must ignore. `reactor.start` carries an empty
@@ -42,309 +63,299 @@ async function* streamOf(
   }
 }
 
-describe("driveConnectorReplies", () => {
-  test("sends exactly one threaded reply per connector.reply", async () => {
-    const sent: OutboundMessage[] = [];
-    const receipts: SendReceipt[] = [];
-    const parts: ConnectorReplyParts = {
-      to: "alice@example.com",
-      cc: ["bob@example.com"],
-      inReplyTo: "<parent@interchange>",
-      subject: "Re: hello",
+function mail(opts: {
+  from: string;
+  messageId: string;
+  references?: string[];
+}): InboundMessage {
+  return createInboundMessage({
+    from: opts.from,
+    to: [AGENT],
+    content: "hello",
+    messageId: opts.messageId,
+    ...(opts.references !== undefined ? { references: opts.references } : {}),
+  });
+}
+
+// A router with turn `t1` bound to alice's thread-starting message.
+function routerWithAliceTurn(): ConnectorRouter {
+  const router = createConnectorRouter({ ownAddress: AGENT });
+  router.bindTurn(
+    "t1",
+    router.route(
+      mail({
+        from: "alice@example.com",
+        messageId: "<alice-1@example.com>",
+        references: ["<earlier@example.com>"],
+      }),
+    ),
+  );
+  return router;
+}
+
+// A send that records each message and acks it with `<sent-N@example.com>`.
+function recordingSend(sent: OutboundMessage[]) {
+  return async (message: OutboundMessage): Promise<SendReceipt> => {
+    sent.push(message);
+    return {
+      messageId: `<sent-${String(sent.length)}@example.com>`,
+      status: "delivered",
     };
+  };
+}
+
+describe("driveConnectorReplies", () => {
+  test("sends one reply per connector.reply, composed from its turn's target", async () => {
+    const router = routerWithAliceTurn();
+    const sent: OutboundMessage[] = [];
 
     const drain = driveConnectorReplies({
       stream: streamOf([
         noiseEvent(1),
-        replyEvent(2, "the reply body"),
+        replyEvent(2, "the reply body", "t1"),
         noiseEvent(3),
       ]),
-      composeReply: () => parts,
-      send: async (message) => {
-        sent.push(message);
-        return { messageId: "<child@interchange>", status: "delivered" };
-      },
-      onReplySent: (receipt) => {
-        receipts.push(receipt);
-      },
+      turns: router,
+      send: recordingSend(sent),
     });
-
     await drain.done;
 
-    expect(sent.length).toBe(1);
-    const message = sent[0];
-    expect(message).toBeDefined();
-    expect(message?.type).toBe("conversation.message");
-    expect(message?.content).toBe("the reply body");
-    expect(message?.to).toBe("alice@example.com");
-    expect(message?.cc).toEqual(["bob@example.com"]);
-    expect(message?.inReplyTo).toBe("<parent@interchange>");
-    expect(message?.subject).toBe("Re: hello");
-
-    expect(receipts.length).toBe(1);
-    expect(receipts[0]?.messageId).toBe("<child@interchange>");
-  });
-
-  test("sends the References chain composeReply supplies and reports it with the receipt", async () => {
-    const sent: OutboundMessage[] = [];
-    const reported: (readonly string[])[] = [];
-
-    const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "threaded reply")]),
-      composeReply: () => ({
-        to: "carol@example.com",
+    expect(sent).toEqual([
+      {
+        to: "alice@example.com",
         cc: [],
-        inReplyTo: "<carol@interchange>",
-        references: ["<earlier@interchange>", "<carol@interchange>"],
-      }),
-      send: async (message) => {
-        sent.push(message);
-        return { messageId: "<child@interchange>", status: "delivered" };
+        inReplyTo: "<alice-1@example.com>",
+        references: ["<earlier@example.com>", "<alice-1@example.com>"],
+        content: "the reply body",
+        type: "conversation.message",
       },
-      onReplySent: (_receipt, references) => {
-        reported.push(references);
-      },
-    });
+    ]);
+    expect(router.snapshot()?.lastMessageId).toBe("<sent-1@example.com>");
+  });
 
+  test("a turn's replies go to its own target when other mail arrived after it", async () => {
+    const router = routerWithAliceTurn();
+    router.bindTurn(
+      "t2",
+      router.route(
+        mail({
+          from: "mallory@example.com",
+          messageId: "<mallory-1@example.com>",
+        }),
+      ),
+    );
+    const sent: OutboundMessage[] = [];
+
+    const drain = driveConnectorReplies({
+      stream: streamOf([
+        replyEvent(1, "for alice", "t1"),
+        replyEvent(2, "for mallory", "t2"),
+      ]),
+      turns: router,
+      send: recordingSend(sent),
+    });
     await drain.done;
 
-    expect(sent[0]?.references).toEqual([
-      "<earlier@interchange>",
-      "<carol@interchange>",
-    ]);
-    expect(reported).toEqual([
-      ["<earlier@interchange>", "<carol@interchange>"],
+    expect(sent.map((m) => [m.content, m.to, m.inReplyTo])).toEqual([
+      ["for alice", "alice@example.com", "<alice-1@example.com>"],
+      ["for mallory", "mallory@example.com", "<mallory-1@example.com>"],
     ]);
   });
 
-  test("reports an empty chain for parts that carry no References", async () => {
+  test("a turn's second reply threads under its first", async () => {
+    const router = routerWithAliceTurn();
     const sent: OutboundMessage[] = [];
-    const reported: (readonly string[])[] = [];
 
     const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "no ancestor")]),
-      composeReply: () => ({ to: "alice@example.com", cc: [] }),
-      send: async (message) => {
-        sent.push(message);
-        return { messageId: "<child@interchange>", status: "delivered" };
-      },
-      onReplySent: (_receipt, references) => {
-        reported.push(references);
-      },
+      stream: streamOf([
+        replyEvent(1, "first", "t1"),
+        replyEvent(2, "second", "t1"),
+      ]),
+      turns: router,
+      send: recordingSend(sent),
     });
-
     await drain.done;
 
-    expect(sent[0]?.references).toBeUndefined();
-    expect(reported).toEqual([[]]);
-  });
-
-  test("each thread reply carries the RFC 5322 chain of the message it answers", async () => {
-    // Driven through a real router: the first reply answers the inbound
-    // message, and the second answers the agent's own first reply.
-    const router = createConnectorRouter({ ownAddress: "agent@example.com" });
-    const inbound = createInboundMessage({
-      from: "alice@example.com",
-      to: ["agent@example.com"],
-      content: "hello",
-      messageId: "<inbound@example.com>",
-      references: ["<root@example.com>", "<mid@example.com>"],
-    });
-    router.commit(router.route(inbound));
-
-    const sentIds = ["<sent-1@example.com>", "<sent-2@example.com>"];
-    const sent: OutboundMessage[] = [];
-    const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "first"), replyEvent(2, "second")]),
-      composeReply: () => router.composeReply(),
-      send: async (message) => {
-        const messageId = sentIds[sent.length];
-        if (messageId === undefined) throw new Error("unexpected third send");
-        sent.push(message);
-        return { messageId, status: "delivered" };
-      },
-      onReplySent: (receipt, references) => {
-        router.onReplySent(receipt, references);
-      },
-    });
-
-    await drain.done;
-
-    const inboundChain = [
-      ...(inbound.headers.references ?? []),
-      "<inbound@example.com>",
-    ];
-    expect(sent[0]?.inReplyTo).toBe("<inbound@example.com>");
-    expect(sent[0]?.references).toEqual(inboundChain);
     expect(sent[1]?.inReplyTo).toBe("<sent-1@example.com>");
     expect(sent[1]?.references).toEqual([
-      ...inboundChain,
+      "<earlier@example.com>",
+      "<alice-1@example.com>",
       "<sent-1@example.com>",
     ]);
   });
 
-  test("drops a reply with no recipient without a send or a failure", async () => {
-    let composeCount = 0;
-    let sendCount = 0;
-    let sentCount = 0;
+  test("drops a reply that names no turn or a turn with no target", async () => {
+    const router = routerWithAliceTurn();
+    const sent: OutboundMessage[] = [];
     const failures: unknown[] = [];
 
     const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "no one to answer")]),
-      composeReply: () => {
-        composeCount += 1;
-        return null;
-      },
-      send: async () => {
-        sendCount += 1;
-        return { messageId: "<child@interchange>", status: "delivered" };
-      },
-      onReplySent: () => {
-        sentCount += 1;
-      },
+      stream: streamOf([
+        replyEvent(1, "no turn"),
+        replyEvent(2, "unknown turn", "never-bound"),
+      ]),
+      turns: router,
+      send: recordingSend(sent),
       onSendFailed: (failure) => {
         failures.push(failure);
       },
     });
-
     await drain.done;
 
-    expect(composeCount).toBe(1);
-    expect(sendCount).toBe(0);
-    expect(sentCount).toBe(0);
+    expect(sent).toEqual([]);
+    expect(failures).toEqual([]);
+    expect(router.hasTurn("t1")).toBe(true);
+  });
+
+  test("a turn's end releases its target after the replies it emitted", async () => {
+    const router = routerWithAliceTurn();
+    const sent: OutboundMessage[] = [];
+
+    const drain = driveConnectorReplies({
+      stream: streamOf([
+        replyEvent(1, "before the end", "t1"),
+        endEvent(2, "t1"),
+        replyEvent(3, "after the end", "t1"),
+      ]),
+      turns: router,
+      send: recordingSend(sent),
+    });
+    await drain.done;
+
+    expect(sent.map((m) => m.content)).toEqual(["before the end"]);
+    expect(router.hasTurn("t1")).toBe(false);
+  });
+
+  test("drops a reply whose target has no address without a send or a failure", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT });
+    router.bindTurn(
+      "t1",
+      router.route({
+        ref: { uid: 7, mailbox: "INBOX" },
+        headers: {
+          to: [AGENT],
+          date: new Date().toISOString(),
+          messageId: "<anon@example.com>",
+        },
+        flags: [],
+        content: "x",
+        signatureStatus: "missing",
+      }),
+    );
+    const sent: OutboundMessage[] = [];
+    const failures: unknown[] = [];
+
+    const drain = driveConnectorReplies({
+      stream: streamOf([replyEvent(1, "no one to answer", "t1")]),
+      turns: router,
+      send: recordingSend(sent),
+      onSendFailed: (failure) => {
+        failures.push(failure);
+      },
+    });
+    await drain.done;
+
+    expect(sent).toEqual([]);
     expect(failures).toEqual([]);
   });
 
-  test("serializes replies so each composes against the advanced thread", async () => {
-    // A minimal connector-thread model: `onReplySent` advances the parent id
-    // that the next `composeReply` threads against. If the drain did not
-    // serialize compose -> send -> onReplySent, the second reply would
-    // compose against the pre-advance id.
-    let lastMessageId = "<root@interchange>";
-    let nextChildSeq = 0;
-    const inReplyToSeen: string[] = [];
+  test("serializes replies so each composes after the previous one is recorded", async () => {
+    // If the drain did not serialize compose -> send -> onReplySent, the
+    // second reply would compose before the first's receipt threads it.
+    const router = routerWithAliceTurn();
+    const sent: OutboundMessage[] = [];
 
     const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "first"), replyEvent(2, "second")]),
-      composeReply: () => {
-        inReplyToSeen.push(lastMessageId);
-        return { to: "alice@example.com", cc: [], inReplyTo: lastMessageId };
-      },
-      send: async () => {
-        nextChildSeq += 1;
-        return {
-          messageId: `<child-${String(nextChildSeq)}@interchange>`,
-          status: "delivered",
-        };
-      },
-      onReplySent: (receipt) => {
-        lastMessageId = receipt.messageId;
-      },
+      stream: streamOf([
+        replyEvent(1, "first", "t1"),
+        replyEvent(2, "second", "t1"),
+      ]),
+      turns: router,
+      send: recordingSend(sent),
     });
-
     await drain.done;
 
-    expect(inReplyToSeen).toEqual([
-      "<root@interchange>",
-      "<child-1@interchange>",
+    expect(sent.map((m) => m.inReplyTo)).toEqual([
+      "<alice-1@example.com>",
+      "<sent-1@example.com>",
     ]);
   });
 
   test("surfaces a send failure and leaves the thread unadvanced", async () => {
+    const router = routerWithAliceTurn();
     const sentinel = new Error("outbound bridge rejected the send");
     const failures: unknown[] = [];
-    let onReplySentCalled = false;
 
     const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "will fail")]),
-      composeReply: () => ({
-        to: "alice@example.com",
-        cc: [],
-        inReplyTo: "<parent@interchange>",
-      }),
+      stream: streamOf([replyEvent(1, "will fail", "t1")]),
+      turns: router,
       send: async () => {
         throw sentinel;
-      },
-      onReplySent: () => {
-        onReplySentCalled = true;
       },
       onSendFailed: (failure) => {
         failures.push(failure);
       },
     });
-
     await drain.done;
 
     expect(failures).toEqual([{ phase: "send", cause: sentinel }]);
-    // A failed send must not advance the connector thread.
-    expect(onReplySentCalled).toBe(false);
+    expect(router.snapshot()?.lastMessageId).toBe("<alice-1@example.com>");
   });
 
   test("does not let a send failure reject the done promise", async () => {
     // The drain must keep running past a per-reply failure: `done` resolves,
     // and a later reply still sends. A rejecting `done` would take down the
     // caller that awaits it on teardown.
+    const router = routerWithAliceTurn();
     const sent: OutboundMessage[] = [];
     let failCount = 0;
 
     const drain = driveConnectorReplies({
-      stream: streamOf([replyEvent(1, "boom"), replyEvent(2, "ok")]),
-      composeReply: () => ({
-        to: "alice@example.com",
-        cc: [],
-        inReplyTo: "<parent@interchange>",
-      }),
+      stream: streamOf([
+        replyEvent(1, "boom", "t1"),
+        replyEvent(2, "ok", "t1"),
+      ]),
+      turns: router,
       send: async (message) => {
         if (message.content === "boom") {
           failCount += 1;
           throw new Error("first send fails");
         }
         sent.push(message);
-        return { messageId: "<child@interchange>", status: "delivered" };
+        return { messageId: "<child@example.com>", status: "delivered" };
       },
-      onReplySent: () => undefined,
     });
 
     await expect(drain.done).resolves.toBeUndefined();
     expect(failCount).toBe(1);
-    expect(sent.length).toBe(1);
-    expect(sent[0]?.content).toBe("ok");
+    expect(sent.map((m) => m.content)).toEqual(["ok"]);
   });
 
   test("stop() halts the loop before the next event's reply", async () => {
     // `stop()` is the cooperative early exit a teardown uses before the
     // stream ends on its own. After it is set, the loop breaks at the next
     // event rather than sending its reply.
+    const router = routerWithAliceTurn();
     const sent: OutboundMessage[] = [];
     let stopHandle: (() => void) | null = null;
 
     async function* controlledStream(): AsyncGenerator<InferenceEvent> {
-      yield replyEvent(1, "first");
+      yield replyEvent(1, "first", "t1");
       await Promise.resolve();
       // Stop before the second reply is observed.
       stopHandle?.();
-      yield replyEvent(2, "second");
+      yield replyEvent(2, "second", "t1");
     }
 
     const drain = driveConnectorReplies({
       stream: controlledStream(),
-      composeReply: () => ({
-        to: "alice@example.com",
-        cc: [],
-        inReplyTo: "<parent@interchange>",
-      }),
-      send: async (message) => {
-        sent.push(message);
-        return { messageId: "<child@interchange>", status: "delivered" };
-      },
-      onReplySent: () => undefined,
+      turns: router,
+      send: recordingSend(sent),
     });
     stopHandle = drain.stop;
-
     await drain.done;
 
-    expect(sent.length).toBe(1);
-    expect(sent[0]?.content).toBe("first");
+    expect(sent.map((m) => m.content)).toEqual(["first"]);
   });
 });
 
@@ -359,6 +370,29 @@ describe("sendConnectorReply", () => {
     messageId: "<child@interchange>",
     status: "delivered",
   };
+
+  test("reports an empty chain for parts that carry no References", async () => {
+    const sent: OutboundMessage[] = [];
+    const reported: (readonly string[])[] = [];
+
+    const settlement = await sendConnectorReply(
+      {
+        composeReply: () => ({ to: "alice@example.com", cc: [] }),
+        send: async (message) => {
+          sent.push(message);
+          return RECEIPT;
+        },
+        onReplySent: (_receipt, references) => {
+          reported.push(references);
+        },
+      },
+      "no ancestor",
+    );
+
+    expect(settlement).toEqual({ ok: true, receipt: RECEIPT });
+    expect(sent[0]?.references).toBeUndefined();
+    expect(reported).toEqual([[]]);
+  });
 
   test("sends the reply and reports the receipt and References", async () => {
     const sent: OutboundMessage[] = [];

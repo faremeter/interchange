@@ -55,25 +55,32 @@ const logger = getLogger(["interchange", "harness"]);
  */
 export const MAIL_FETCH_FAILED_FLAG = "$FetchFailed";
 
+const SEEN_FLAG = "\\Seen";
+
 /**
  * Env extension the composition layer requires beyond `BaseEnv`. Tools
  * shipped by this package declare the matching `requires` so
  * `validateEnv` can blame either at the env entry point.
  *
+ * The harness delivers each INBOX message under a turn id of its own and
+ * binds that turn's reply target in the connector router when it routes
+ * the message: the thread reply for start or continue mail, the sender's
+ * own reply for passthrough mail. Each `connector.reply` goes to the target
+ * of its turn, so mail that arrives later does not redirect it. A reply
+ * whose turn has no target -- a message the router rejected, or a turn
+ * resumed after a restart, since the targets live in memory -- is dropped
+ * and logged as a warning. Nothing failed, so `onReplySendFailed` does not
+ * hear of it. A thread restored from disk is answered only by a turn that
+ * thread mail starts.
+ *
  * `onReplySendFailed` is invoked when the reply drain catches a failure
- * from `connectorRouter.composeReply`, `transport.send`, or
- * `connectorRouter.onReplySent` for an outbound `connector.reply`. It
+ * from `connectorRouter.composeTurnReply`, `transport.send`, or
+ * `connectorRouter.onTurnReplySent` for an outbound `connector.reply`. It
  * gets the failed phase and its cause. A `compose` or `send` failure
  * drops the reply, so a retry of that reply is safe. A `persist` failure
  * comes after the send acked: the reply already went out, and a retry
  * sends it a second time. The callback is the only programmatic surface
- * a caller has to observe the failure.
- *
- * The harness sets the router's turn mode to `thread` when it commits
- * start or continue mail. A reply goes on the thread from then on. A thread
- * restored from disk sets no turn mode, so it is answered only once INBOX
- * mail commits a start or continue. Before that, a reply gets
- * `TurnAnswersNoMailError` from `composeReply`, and the harness drops it.
+ * a caller has to observe such a failure.
  *
  * The callback may be synchronous or async; the reply drain awaits its
  * resolution so an async callback's rejection is observed (and logged)
@@ -85,7 +92,8 @@ export const MAIL_FETCH_FAILED_FLAG = "$FetchFailed";
  * drain's per-consumer buffer overruns `streamBufferMax`. After this
  * fires the harness is no longer forwarding `connector.reply` events to
  * the transport: in-process `agent.send()` callers still resolve, but
- * outbound replies are silently dropped until `close()`. Production
+ * outbound replies are silently dropped, and no reply target is released,
+ * until `close()`. Production
  * deployments that need to alert on this failure mode subscribe via
  * this callback; the harness only emits a `logger.warn` otherwise. The
  * callback may be synchronous or async and is awaited the same way
@@ -138,16 +146,17 @@ export type MailToolWrapper = (
  *
  * The `isInMemoryStateAuthoritative` callback is read on every `load`
  * invocation. The harness sets the bit from the router's
- * `onStateChanged` callback so the gate flips on the same tick a
- * commit produces its first state change; subsequent loads (whether
- * driven by reactor recovery, mid-cycle, or anywhere else) leave the
- * router's in-memory snapshot intact rather than blanking it with the
- * pre-commit disk value.
+ * `onStateChanged` callback so the gate flips on the same tick the router
+ * produces its first state change; subsequent loads (whether driven by
+ * reactor recovery, mid-cycle, or anywhere else) leave the router's
+ * in-memory snapshot intact rather than blanking it with a stale disk
+ * value.
  *
  * `onLoadSettled` is called when each `load` settles, after its restore and
  * also when the delegate's load rejects. The harness routes no INBOX mail
  * before the first call: the reactor loads asynchronously at startup, and a
- * commit routed before that load sets the bit, which suppresses the restore.
+ * message bound before that load would set the bit, which suppresses the
+ * restore.
  *
  * Exported for the regression test in this package; no external
  * consumer should call it. The helper is tightly coupled to the
@@ -265,13 +274,15 @@ export async function createHarness<EnvReq extends MailEnv>(
 
   // The wrappedStorage's load() needs to know whether the router's
   // in-memory state is "fresher" than disk. The dirty bit flips on the
-  // first state change emitted by the router (commit() in the watch
-  // loop, onReplySent() after a connector.reply) and never flips back.
-  // Once dirty, the wrappedStorage refuses to restore from disk -- the
-  // router's in-memory state is authoritative.
+  // first state change emitted by the router (the first load's restore of
+  // a thread from disk, bindTurn() of start or continue mail in the watch
+  // loop, or onTurnReplySent() when a turn's sent reply moves the thread
+  // parent) and never flips back. Once dirty,
+  // the wrappedStorage refuses to restore from disk -- the router's
+  // in-memory state is authoritative.
   //
   // The wrappedStorage subscribes to the router's onStateChanged so the
-  // dirty bit is set the same tick commit() runs, even if a
+  // dirty bit is set the same tick bindTurn() runs, even if a
   // contextStore.load() races behind it.
   let inMemoryStateAuthoritative = false;
   const userOnStateChanged = env.onConnectorStateChanged;
@@ -284,18 +295,17 @@ export async function createHarness<EnvReq extends MailEnv>(
   });
 
   // Wrap env.storage. The first load() restores connector state from
-  // disk only if no router commit has happened yet -- once a commit
+  // disk only if no router state change has happened yet -- once one
   // makes the router's state authoritative, subsequent loads return
   // the store's payload unchanged and leave the in-memory state
   // intact.
   //
-  // The router's in-memory state diverges from disk between commit()
+  // The router's in-memory state diverges from disk between bindTurn()
   // (in the watch callback) and the next writeMetadata (at the
   // reactor's per-cycle checkpoint). A load() landing in that window
   // must not clobber the in-memory state with the stale disk value --
-  // doing so makes the harness's outbound connector.reply path drop
-  // replies with NoActiveConnectorThreadError when composeReply() runs
-  // after a mid-cycle reload.
+  // doing so would put the thread back to its pre-delivery state, so the
+  // next message would route against the wrong thread.
   //
   // The wrapper is implemented as a Proxy over env.storage so adding a
   // new method to ContextStore does not require touching the harness:
@@ -304,7 +314,7 @@ export async function createHarness<EnvReq extends MailEnv>(
   // load (cold-boot restore) and writeMetadata (flush router snapshot
   // before delegate). The INBOX watch routes no mail until the first
   // load settles: the reactor loads asynchronously at startup, and a
-  // commit routed before that load would set the dirty bit and suppress
+  // message bound before that load would set the dirty bit and suppress
   // the restore. `setConnectorState` is left to the default
   // Proxy fall-through path since the harness adds no behaviour beyond
   // delegation there.
@@ -357,10 +367,8 @@ export async function createHarness<EnvReq extends MailEnv>(
     // surfacing to `onReplyDrainTerminated`.
     const replyDrain = driveConnectorReplies({
       stream: agent.stream(),
-      composeReply: () => connectorRouter.composeReply(),
+      turns: connectorRouter,
       send: (message) => transport.send(message),
-      onReplySent: (receipt, references) =>
-        connectorRouter.onReplySent(receipt, references),
       ...(env.onReplySendFailed !== undefined
         ? { onSendFailed: env.onReplySendFailed }
         : {}),
@@ -369,16 +377,30 @@ export async function createHarness<EnvReq extends MailEnv>(
         : {}),
     });
 
-    // A failure here is logged and swallowed: the router state is already
-    // committed and `agent.deliver` has accepted the message, so re-raising
-    // would unwind a half-applied delivery. A redelivery shows the director
-    // a duplicate `message.received`.
+    // A failure here is logged and swallowed: the router has already bound
+    // the message's turn and `agent.deliver` has accepted the message, so
+    // re-raising would unwind a half-applied delivery. A redelivery shows the
+    // director a duplicate `message.received`.
     async function consumeFromInbox(ref: MessageRef): Promise<void> {
       try {
         await transport.setFlags(ref, ["\\Deleted"]);
         await transport.expunge("INBOX");
       } catch (cause) {
         logger.warn`Failed to consume message uid=${ref.uid} from INBOX: ${cause}`;
+      }
+    }
+
+    // Mail the harness delivers and leaves in the INBOX is marked `\Seen`,
+    // as an IMAP reader marks what it has read, so a later arrival event
+    // for the same uid does not deliver it, and answer it, a second time. The
+    // watch reads the mark from the fetched message's flags. A
+    // failure is logged and swallowed for the reason `consumeFromInbox`
+    // gives.
+    async function markSeen(ref: MessageRef): Promise<void> {
+      try {
+        await transport.setFlags(ref, [SEEN_FLAG]);
+      } catch (cause) {
+        logger.warn`Failed to mark message uid=${ref.uid} ${SEEN_FLAG} in INBOX: ${cause}`;
       }
     }
 
@@ -411,9 +433,19 @@ export async function createHarness<EnvReq extends MailEnv>(
     // not missed. A refusal rejects inside this try, and the finally
     // closes the agent.
     let stopped = false;
+    // The uids an arrival event is handling now. The `\Seen` mark stops an
+    // arrival event that comes after a message was delivered; this set stops
+    // one that overlaps the event still handling the same uid, before that
+    // event has delivered and marked the message.
+    const handling = new Set<number>();
     const unsubscribe = await transport.watch("INBOX", (event) => {
       if (stopped) return;
       if (event.type !== "exists") return;
+      if (handling.has(event.uid)) {
+        logger.debug`Skipping arrival event for uid=${event.uid}: another arrival event is handling it`;
+        return;
+      }
+      handling.add(event.uid);
 
       const ref = { uid: event.uid, mailbox: "INBOX" };
 
@@ -448,10 +480,18 @@ export async function createHarness<EnvReq extends MailEnv>(
             await markFetchFailed(ref);
             return;
           }
+          if (message.flags.includes(SEEN_FLAG)) {
+            logger.debug`Skipping message uid=${event.uid}: it is already marked ${SEEN_FLAG} (read)`;
+            return;
+          }
 
           await firstLoad.promise;
           if (stopped) return;
 
+          // One turn answers this message. Its id binds the message's reply
+          // target in the router, and the reply drain composes the turn's
+          // replies from that target.
+          const turnId = crypto.randomUUID();
           let decision: RouteDecision;
           try {
             decision = connectorRouter.route(message);
@@ -462,36 +502,34 @@ export async function createHarness<EnvReq extends MailEnv>(
             // decides what the message means and how to respond;
             // dropping it on the floor here would hide messages the
             // operator may want to see. The router's state is *not*
-            // committed for the rejected message, so subsequent replies
-            // compose against the pre-rejection thread state.
-            logger.warn`Connector router rejected message uid=${message.ref.uid} for agent ${env.address}: ${cause instanceof Error ? cause.message : String(cause)}`;
-            if (stopped) return;
-            agent.deliver(message);
+            // advanced and no reply target is bound, so the reply drain
+            // drops a reply of this turn and logs it under the same id.
+            logger.warn`Connector router rejected message uid=${message.ref.uid} for agent ${env.address}; turn ${turnId} has no reply target: ${cause instanceof Error ? cause.message : String(cause)}`;
+            agent.deliver(message, { turnId });
+            await markSeen(message.ref);
             return;
           }
 
+          // `route` and `bindTurn` run with no await between them, so the
+          // decision applies to the state it was made against. A delivery
+          // that throws releases the target, so no record outlives a turn
+          // that never started. The thread state the bind applied stays:
+          // the delivery throws only once the agent has closed, and a closed
+          // harness routes no more mail.
+          connectorRouter.bindTurn(turnId, decision);
+          try {
+            agent.deliver(message, { turnId });
+          } catch (cause) {
+            connectorRouter.releaseTurn(turnId);
+            throw cause;
+          }
+
+          // A passthrough message does not join the thread, so it stays in
+          // the INBOX, marked as read.
           if (decision.kind === "passthrough") {
-            // A passthrough commit only sets the router's turn mode, whose
-            // reply target points the reply at this message's sender. This
-            // harness does not commit it. It routes at delivery, and
-            // `agent.deliver` gives it no hook at the point the reactor takes
-            // the message up, so it cannot bind a per-message target to the
-            // turn that answers it: a passthrough that arrived during another
-            // sender's turn would take that sender's reply. A reply to
-            // passthrough mail therefore goes to the connector thread when
-            // an earlier start or continue commit set the turn mode, and to
-            // nobody before that.
-            if (stopped) return;
-            agent.deliver(message);
+            await markSeen(message.ref);
             return;
           }
-
-          // start or continue: commit router state synchronously before
-          // any await so a concurrent watch callback observes the
-          // updated state.
-          connectorRouter.commit(decision);
-          if (stopped) return;
-          agent.deliver(message);
           await consumeFromInbox(message.ref);
         } catch (cause) {
           // `agent.deliver` throws `AgentClosedError` synchronously when
@@ -508,6 +546,8 @@ export async function createHarness<EnvReq extends MailEnv>(
             return;
           }
           logger.error`INBOX watch failed for uid=${event.uid}: ${cause}`;
+        } finally {
+          handling.delete(event.uid);
         }
       })();
     });

@@ -63,7 +63,8 @@
 // `beginTurn()` of the approval resume takes it back. The router holds the
 // parked modes in memory; the caller persists them through
 // `parkedReplyTargets()` and installs them with
-// `restoreParkedReplyTargets()`.
+// `restoreParkedReplyTargets()`. The workflow host, which runs one turn per
+// step, uses this turn-mode API.
 //
 // A caller that runs several turns at once binds each message to the turn
 // that answers it instead: `bindTurn()` applies the decision and records the
@@ -73,8 +74,9 @@
 // message is applied; a passthrough target is the passthrough reply. A
 // thread turn's sent reply becomes the thread's parent only while no other
 // start or continue has been applied, and no restore, since the turn was
-// bound, so a late reply never moves the parent. A caller uses the
-// turn-mode API or the per-turn API, never both.
+// bound, so a late reply never moves the parent. `createHarness`, which
+// runs a turn for each INBOX message, uses this per-turn API. A caller uses
+// the turn-mode API or the per-turn API, never both.
 
 import { getLogger } from "@intx/log";
 import { extractAddrSpec, isMessageId } from "@intx/mime";
