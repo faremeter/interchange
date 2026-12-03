@@ -32,12 +32,12 @@ import { hexEncode } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import { claimCheckIdentity } from "@intx/hub-sessions";
 import type { RepoId, RepoStore } from "@intx/hub-sessions";
+import { createLogCapture } from "@intx/log/testing";
 import {
   createMemoryFrameStream,
   createMemoryNdjsonStream,
   createMockMailBus,
   createChangeNotifier,
-  createLogCapture,
   sendDefinition,
   waitForUpstreamPayload,
   TEST_DEFINITION_HASH,

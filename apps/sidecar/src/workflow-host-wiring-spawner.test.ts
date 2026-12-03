@@ -25,7 +25,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { createLogCapture } from "@intx/workflow-host/testing";
+import { createLogCapture } from "@intx/log/testing";
 
 import { defaultSubprocessSpawner } from "./workflow-child-spawner";
 

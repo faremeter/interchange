@@ -13,14 +13,12 @@
 // module registry for every file it runs, so a module-level record array
 // would accumulate another file's records and a module-level waiter list
 // would let another file's log line resolve this file's wait.
-// `createChangeNotifier` and `createSupervisorReaper` are factories for the
-// same reason.
 //
 // `configureSync` is process-global, so `install` saves the configuration it
 // replaces and `restore` puts it back. Wire the three lifecycle methods to
 // `beforeAll`, `afterAll`, and `beforeEach`.
 
-import { configureSync, getConfig } from "@intx/log";
+import { configureSync, getConfig } from "../index";
 
 /** One captured record, with its message template already interpolated. */
 export type CapturedLogRecord = {
@@ -72,7 +70,7 @@ export type LogCapture = {
    * such a straggler returns before the awaited work has happened, and the
    * assertion behind it reads pre-barrier state and passes. Where two tests
    * exercise the same path, vary an input the record carries -- see the
-   * crash-reason token in `substrate-write.test.ts`.
+   * crash-reason token in `@intx/workflow-host`'s `substrate-write.test.ts`.
    *
    * A test that triggers fire-and-forget work owes the next test the same
    * courtesy: await that work's own completion record before returning, so

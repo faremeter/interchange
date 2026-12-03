@@ -32,11 +32,6 @@ export {
   type UpstreamFrameSource,
 } from "./upstream-frames";
 export { createChangeNotifier, type ChangeNotifier } from "./change-notifier";
-export {
-  createLogCapture,
-  type CapturedLogRecord,
-  type LogCapture,
-} from "./log-capture";
 export { createStubRepoStore, type StubRepoStoreOpts } from "./stub-repo-store";
 export { sendAuthoritySet } from "./authority";
 export {
