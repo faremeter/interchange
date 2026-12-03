@@ -6,6 +6,7 @@ import {
   ConnectorThreadState as ConnectorThreadStateSchema,
   ParkedReplyTargets,
   type InboundMessage,
+  type SendReceipt,
 } from "@intx/types/runtime";
 
 type ConnectorThreadState = typeof ConnectorThreadStateSchema.infer;
@@ -16,6 +17,7 @@ import {
   TurnAnswersNoMailError,
   type ConnectorReplyParts,
   type ConnectorRouter,
+  type RouteDecision,
 } from "./connector-router";
 
 const AGENT = "agent@example.com";
@@ -964,6 +966,353 @@ describe("createConnectorRouter", () => {
 
       expect(router.turnAnswersMail()).toBe(true);
       expect(router.composeReply()).toEqual(THREAD_REPLY);
+    });
+  });
+
+  describe("per-turn reply targets", () => {
+    const SENT_1: SendReceipt = {
+      messageId: "<sent-1@example.com>",
+      status: "delivered",
+    };
+    const SENT_2: SendReceipt = {
+      messageId: "<sent-2@example.com>",
+      status: "delivered",
+    };
+
+    // The user starts the thread under turn t1 and addresses bob, so bob is
+    // a participant who can continue it.
+    function routerWithThreadTurn(): ConnectorRouter {
+      const router = createConnectorRouter({ ownAddress: AGENT });
+      router.bindTurn(
+        "t1",
+        router.route(startMessage({ cc: ["bob@example.com"] })),
+      );
+      return router;
+    }
+
+    function bobContinues(router: ConnectorRouter, turnId: string): void {
+      router.bindTurn(
+        turnId,
+        router.route(
+          continuationByReferences("<root@example.com>", {
+            from: "bob@example.com",
+            messageId: "<bob-1@example.com>",
+          }),
+        ),
+      );
+    }
+
+    function carolMessage(): InboundMessage {
+      return createInboundMessage({
+        from: "carol@example.com",
+        to: [AGENT],
+        content: "not on the thread",
+        messageId: "<carol-1@example.com>",
+      });
+    }
+
+    const T1_REPLY = {
+      to: "user@example.com",
+      cc: [],
+      inReplyTo: "<root@example.com>",
+      references: ["<root@example.com>"],
+    };
+
+    const T2_REPLY = {
+      to: "bob@example.com",
+      cc: ["user@example.com"],
+      inReplyTo: "<bob-1@example.com>",
+      references: ["<root@example.com>", "<bob-1@example.com>"],
+    };
+
+    test("a later continue does not change a bound thread target", () => {
+      const router = routerWithThreadTurn();
+      bobContinues(router, "t2");
+
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+      expect(router.composeTurnReply("t2")).toEqual(T2_REPLY);
+      expect(router.snapshot()?.replyTo).toBe("bob@example.com");
+    });
+
+    test("binding applies the thread state and leaves the turn mode none", () => {
+      const router = routerWithThreadTurn();
+
+      expect(router.snapshot()?.threadRoot).toBe("<root@example.com>");
+      expect(router.hasTurn("t1")).toBe(true);
+      expect(router.turnAnswersMail()).toBe(false);
+    });
+
+    test("a current turn's reply becomes the parent and its next reply threads under it", () => {
+      const router = routerWithThreadTurn();
+
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+
+      expect(router.snapshot()).toMatchObject({
+        lastMessageId: "<sent-1@example.com>",
+        lastReferences: ["<root@example.com>"],
+      });
+      expect(router.composeTurnReply("t1")).toEqual({
+        ...T1_REPLY,
+        inReplyTo: "<sent-1@example.com>",
+        references: ["<root@example.com>", "<sent-1@example.com>"],
+      });
+
+      router.onTurnReplySent("t1", SENT_2, [
+        "<root@example.com>",
+        "<sent-1@example.com>",
+      ]);
+      expect(router.snapshot()?.lastMessageId).toBe("<sent-2@example.com>");
+    });
+
+    test("a late reply does not move the thread parent", () => {
+      const router = routerWithThreadTurn();
+      bobContinues(router, "t2");
+
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+
+      expect(router.snapshot()?.lastMessageId).toBe("<bob-1@example.com>");
+      expect(router.composeTurnReply("t2")).toEqual(T2_REPLY);
+      // The late turn's next reply still threads under its own first one.
+      expect(router.composeTurnReply("t1")).toEqual({
+        ...T1_REPLY,
+        inReplyTo: "<sent-1@example.com>",
+        references: ["<root@example.com>", "<sent-1@example.com>"],
+      });
+      router.onTurnReplySent("t1", SENT_2, [
+        "<root@example.com>",
+        "<sent-1@example.com>",
+      ]);
+      expect(router.snapshot()?.lastMessageId).toBe("<bob-1@example.com>");
+    });
+
+    test("a reply after a restore does not move the restored parent", () => {
+      const router = routerWithThreadTurn();
+      const restored: ConnectorThreadState = {
+        threadRoot: "<other-root@example.com>",
+        lastMessageId: "<other-last@example.com>",
+        replyTo: "dave@example.com",
+        cc: [],
+      };
+      router.restore(restored);
+
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+
+      expect(router.snapshot()).toEqual(restored);
+    });
+
+    test("a passthrough target is the sender's and leaves the thread alone", () => {
+      const router = routerWithThreadTurn();
+      const thread = router.snapshot();
+      router.bindTurn("t3", router.route(carolMessage()));
+      const carolReply = {
+        to: "carol@example.com",
+        cc: [],
+        inReplyTo: "<carol-1@example.com>",
+        references: ["<carol-1@example.com>"],
+      };
+
+      expect(router.composeTurnReply("t3")).toEqual(carolReply);
+      router.onTurnReplySent("t3", SENT_1, ["<carol-1@example.com>"]);
+      expect(router.composeTurnReply("t3")).toEqual(carolReply);
+      expect(router.snapshot()).toEqual(thread);
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+    });
+
+    test("a passthrough with no sender binds a target with no address", () => {
+      const router = createConnectorRouter({ ownAddress: AGENT });
+      router.bindTurn(
+        "t1",
+        router.route({
+          ref: { uid: 7, mailbox: "INBOX" },
+          headers: {
+            to: [AGENT],
+            date: new Date().toISOString(),
+            messageId: "<anon@example.com>",
+          },
+          flags: [],
+          content: "x",
+          signatureStatus: "missing",
+        }),
+      );
+
+      expect(router.hasTurn("t1")).toBe(true);
+      expect(router.composeTurnReply("t1")).toBeNull();
+    });
+
+    test("a released or unknown turn has no target", () => {
+      const router = routerWithThreadTurn();
+      router.releaseTurn("t1");
+
+      for (const turnId of ["t1", "never-bound"]) {
+        expect(router.hasTurn(turnId)).toBe(false);
+        expect(() => router.composeTurnReply(turnId)).toThrow(
+          TurnAnswersNoMailError,
+        );
+        expect(() => {
+          router.onTurnReplySent(turnId, SENT_1, []);
+        }).toThrow(TurnAnswersNoMailError);
+      }
+    });
+
+    test("binding a decision made before the thread last changed throws", () => {
+      const router = routerWithThreadTurn();
+      const fromBob = router.route(
+        continuationByReferences("<root@example.com>", {
+          from: "bob@example.com",
+          messageId: "<bob-1@example.com>",
+        }),
+      );
+      const fromUser = router.route(
+        continuationByReferences("<root@example.com>", {
+          messageId: "<user-2@example.com>",
+        }),
+      );
+      const fromCarol = router.route(carolMessage());
+      router.bindTurn("t2", fromBob);
+
+      expect(() => {
+        router.bindTurn("t3", fromUser);
+      }).toThrow(/before the thread last changed/);
+      expect(() => {
+        router.bindTurn("t4", fromCarol);
+      }).toThrow(/before the thread last changed/);
+      expect(router.snapshot()?.replyTo).toBe("bob@example.com");
+      expect(router.snapshot()?.cc).toEqual(["user@example.com"]);
+    });
+
+    test("committing a decision made before the thread last changed throws", () => {
+      const router = createConnectorRouter({ ownAddress: AGENT });
+      router.commit(router.route(startMessage({ cc: ["bob@example.com"] })));
+      const fromBob = router.route(
+        continuationByReferences("<root@example.com>", {
+          from: "bob@example.com",
+          messageId: "<bob-1@example.com>",
+        }),
+      );
+      const fromUser = router.route(
+        continuationByReferences("<root@example.com>", {
+          messageId: "<user-2@example.com>",
+        }),
+      );
+      router.commit(fromBob);
+
+      expect(() => {
+        router.commit(fromUser);
+      }).toThrow(/before the thread last changed/);
+      expect(router.snapshot()?.replyTo).toBe("bob@example.com");
+
+      const restored: ConnectorThreadState = {
+        threadRoot: "<other-root@example.com>",
+        lastMessageId: "<other-last@example.com>",
+        replyTo: "dave@example.com",
+        cc: [],
+      };
+      const beforeRestore = router.route(
+        continuationByReferences("<root@example.com>", {
+          from: "bob@example.com",
+          messageId: "<bob-2@example.com>",
+        }),
+      );
+      router.restore(restored);
+      expect(() => {
+        router.commit(beforeRestore);
+      }).toThrow(/before the thread last changed/);
+      expect(router.snapshot()).toEqual(restored);
+    });
+
+    test("binding a turn that already has a target throws and leaves the decision unapplied", () => {
+      const router = routerWithThreadTurn();
+      const decision = router.route(
+        continuationByReferences("<root@example.com>", {
+          from: "bob@example.com",
+          messageId: "<bob-1@example.com>",
+        }),
+      );
+
+      expect(() => {
+        router.bindTurn("t1", decision);
+      }).toThrow(/already has a reply target/);
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+      expect(router.snapshot()?.lastMessageId).toBe("<root@example.com>");
+
+      router.bindTurn("t2", decision);
+      expect(router.composeTurnReply("t2")).toEqual(T2_REPLY);
+    });
+
+    test("a passthrough bind does not make a thread turn's reply late", () => {
+      const router = routerWithThreadTurn();
+      router.bindTurn("t3", router.route(carolMessage()));
+
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+
+      expect(router.snapshot()?.lastMessageId).toBe("<sent-1@example.com>");
+    });
+
+    test("a reply after the thread is cleared leaves no thread", () => {
+      const router = routerWithThreadTurn();
+      router.restore(null);
+
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+
+      expect(router.snapshot()).toBeNull();
+    });
+
+    test("a caller that changes the parts or references it was handed does not change the target", () => {
+      const router = routerWithThreadTurn();
+      const composed = router.composeTurnReply("t1");
+      composed?.cc.push("eve@example.com");
+      composed?.references?.push("<eve@example.com>");
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+
+      const references = ["<root@example.com>"];
+      router.onTurnReplySent("t1", SENT_1, references);
+      references.push("<eve@example.com>");
+
+      expect(router.composeTurnReply("t1")?.references).toEqual([
+        "<root@example.com>",
+        "<sent-1@example.com>",
+      ]);
+      expect(router.snapshot()?.lastReferences).toEqual(["<root@example.com>"]);
+    });
+
+    test("binding a decision this router did not make, or already applied, throws", () => {
+      const router = routerWithThreadTurn();
+      const other = createConnectorRouter({ ownAddress: AGENT });
+      const foreignStart = other.route(startMessage());
+      const foreignPassthrough: RouteDecision = { kind: "passthrough" };
+
+      expect(() => {
+        router.bindTurn("t2", foreignStart);
+      }).toThrow(/did not make or already applied/);
+      expect(() => {
+        router.bindTurn("t2", foreignPassthrough);
+      }).toThrow(/did not make or already applied/);
+
+      const passthrough = router.route(carolMessage());
+      router.bindTurn("t2", passthrough);
+      expect(() => {
+        router.bindTurn("t3", passthrough);
+      }).toThrow(/did not make or already applied/);
+      expect(router.hasTurn("t3")).toBe(false);
+
+      const committed = router.route(
+        continuationByReferences("<root@example.com>"),
+      );
+      router.commit(committed);
+      expect(() => {
+        router.bindTurn("t4", committed);
+      }).toThrow(/did not make or already applied/);
+
+      const bound = router.route(
+        continuationByReferences("<root@example.com>", {
+          messageId: "<user-2@example.com>",
+        }),
+      );
+      router.bindTurn("t5", bound);
+      expect(() => {
+        router.bindTurn("t6", bound);
+      }).toThrow(/did not make or already applied/);
+      expect(router.hasTurn("t6")).toBe(false);
     });
   });
 
