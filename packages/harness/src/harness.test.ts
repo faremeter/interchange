@@ -46,6 +46,7 @@ import type {
 
 import { createConnectorRouter } from "./connector-router";
 import {
+  bindAndDeliver,
   createHarness,
   createWrappedStorageOverrides,
   defineMailTools,
@@ -1036,6 +1037,64 @@ describe("createHarness outbound pipeline", () => {
         await harness.close();
       }
     });
+  });
+});
+
+describe("bindAndDeliver", () => {
+  function startDecision(router: ReturnType<typeof createConnectorRouter>) {
+    return router.route(
+      createInboundMessage({
+        from: "alice@example.com",
+        to: AGENT_ADDRESS,
+        content: "hello",
+        messageId: "<alice-1@example.com>",
+      }),
+    );
+  }
+  const message = createInboundMessage({
+    from: "alice@example.com",
+    to: AGENT_ADDRESS,
+    content: "hello",
+  });
+
+  test("delivers the message under the bound turn", () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const delivered: (string | undefined)[] = [];
+
+    bindAndDeliver(
+      router,
+      {
+        deliver: (_message, opts) => {
+          delivered.push(opts?.turnId);
+        },
+      },
+      message,
+      startDecision(router),
+      "t1",
+    );
+
+    expect(delivered).toEqual(["t1"]);
+    expect(router.hasTurn("t1")).toBe(true);
+  });
+
+  test("a delivery that throws releases the turn's target and rethrows", () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const closed = new Error("agent closed");
+
+    expect(() => {
+      bindAndDeliver(
+        router,
+        {
+          deliver: () => {
+            throw closed;
+          },
+        },
+        message,
+        startDecision(router),
+        "t1",
+      );
+    }).toThrow(closed);
+    expect(router.hasTurn("t1")).toBe(false);
   });
 });
 
