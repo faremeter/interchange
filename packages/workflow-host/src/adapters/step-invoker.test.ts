@@ -1755,6 +1755,100 @@ describe("workflow-host StepInvoker adapter - reply", () => {
     expect(stub.events).toContain("close");
     expect(settled).toBe(0);
   });
+
+  test("an aborted turn whose reply resolves late warns and sends no mail", async () => {
+    const stub = buildStubAgent();
+    const sendStarted = Promise.withResolvers<undefined>();
+    const agent: Agent = {
+      ...stub.agent,
+      send: (content, opts) => {
+        sendStarted.resolve(undefined);
+        return stub.agent.send(content, opts);
+      },
+    };
+    const sent: OutboundMessage[] = [];
+    let settled = 0;
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      buildEnv: async () => ({
+        env: stubBuildEnv(),
+        conversation: stubStepConversation({
+          turnAnswersMail: () => true,
+          composeReply: () => ({ to: ALICE.from, cc: [] }),
+          send: async (message) => {
+            sent.push(message);
+            return { messageId: "<sent@example.com>", status: "delivered" };
+          },
+          settle: async () => {
+            settled += 1;
+          },
+        }),
+      }),
+      agentFactory: async () => agent,
+    });
+    const controller = new AbortController();
+
+    const pending = invoker(
+      buildRequest({
+        input: inboundMail(ALICE),
+        replyByMail: true,
+        signal: controller.signal,
+      }),
+    );
+    await sendStarted.promise;
+    // The reply resolves in the same tick as the abort, so it lands after
+    // the abort won and before the cleanup close rejects the held send.
+    controller.abort();
+    stub.resolveSend(replySendResult("late reply"));
+
+    await expect(pending).rejects.toThrow(/aborted/);
+    await logs.waitForRecord("dropping the reply of turn turn-test");
+    expect(sent).toEqual([]);
+    expect(stub.events).toContain("close");
+    expect(settled).toBe(0);
+  });
+
+  test("an abort after the turn replied does not warn of a dropped reply", async () => {
+    const { agent } = buildResultStubAgent(replySendResult("on time"));
+    const sent: OutboundMessage[] = [];
+    const controller = new AbortController();
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      buildEnv: async () => ({
+        env: stubBuildEnv(),
+        conversation: stubStepConversation({
+          turnAnswersMail: () => true,
+          // The send already resolved when the reply is composed, so the
+          // abort fired here comes after the turn replied.
+          composeReply: () => {
+            controller.abort();
+            return { to: ALICE.from, cc: [] };
+          },
+          send: async (message) => {
+            sent.push(message);
+            return { messageId: "<sent@example.com>", status: "delivered" };
+          },
+          onReplySent: async () => undefined,
+        }),
+      }),
+      agentFactory: async () => agent,
+    });
+
+    await invoker(
+      buildRequest({
+        input: inboundMail(ALICE),
+        replyByMail: true,
+        signal: controller.signal,
+      }),
+    ).catch(() => undefined);
+
+    expect(sent.map((message) => message.content)).toEqual(["on time"]);
+    expect(
+      logs
+        .records()
+        .filter((record) => record.message.includes("dropping the reply")),
+    ).toEqual([]);
+  });
 });
 
 describe("workflow-host StepInvoker adapter - resume send path", () => {

@@ -447,7 +447,9 @@ async function buildStepAgent(
  * abort attribution is the `DOMException` rejected here, and close tears the
  * agent down. A pre-send abort (the signal already aborted when the
  * executor runs) and a mid-send abort reject with the abort error so the
- * step's abort attribution wins regardless of which side settles first.
+ * step's abort attribution wins regardless of which side settles first. A
+ * reply that resolves after the abort won is dropped with a warning that
+ * names its turn: it is not the step's result, and no mail sends it.
  */
 async function sendWithAbort(
   agent: Agent,
@@ -478,6 +480,8 @@ async function sendWithAbort(
     await cfg.seedInbound(mailInbound);
   }
   let abortListener: (() => void) | null = null;
+  // Set when the abort rejects the send while the send is in flight.
+  let abortedFirst = false;
   try {
     return await new Promise<SendResult>((resolve, reject) => {
       // Re-check after the (async) message build: a mid-build abort must not
@@ -492,6 +496,7 @@ async function sendWithAbort(
         // aborts the reactor and the in-flight `agent.send` rejects
         // shortly after; reject here so the abort attribution wins
         // regardless of which side settles first.
+        abortedFirst = true;
         reject(abortError(req.signal));
       };
       abortListener = onAbort;
@@ -499,9 +504,21 @@ async function sendWithAbort(
       const sendOpts: SendOptions = {
         ...(req.inference !== undefined ? { inference: req.inference } : {}),
       };
-      agent.send(message, sendOpts).then(resolve, (cause: unknown) => {
-        reject(cause instanceof Error ? cause : new Error(String(cause)));
-      });
+      agent.send(message, sendOpts).then(
+        (result) => {
+          // A reply that resolves here means the reactor committed the reply
+          // turn, but the step already rejected: the reply is not the step's
+          // result, and a step that replies by mail does not send it. The
+          // warning is the only trace of that turn's answer.
+          if (abortedFirst && result.type === "reply") {
+            logger.warn`step invoker: ${describeStep(req)}: dropping the reply of turn ${result.turnId}: the step was aborted before its reply settled`;
+          }
+          resolve(result);
+        },
+        (cause: unknown) => {
+          reject(cause instanceof Error ? cause : new Error(String(cause)));
+        },
+      );
     });
   } finally {
     if (abortListener !== null) {
