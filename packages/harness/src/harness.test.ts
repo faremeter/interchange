@@ -8,7 +8,15 @@
 // rotation, env-validation field-by-field blame) are exercised by the
 // agent package's own tests.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +37,9 @@ import {
   setupHarness as setupInferenceHarness,
   type Harness as InferenceTestHarness,
 } from "@intx/inference-testing";
+import { createEd25519Crypto, generateKeyPair } from "@intx/crypto";
+import { createLogCapture } from "@intx/log/testing";
+import { createInMemoryTransport } from "@intx/mail-memory";
 import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type {
@@ -399,6 +410,10 @@ describe("createHarness", () => {
 describe("createHarness outbound pipeline", () => {
   let workDir: string;
   let inference: InferenceTestHarness;
+  const logs = createLogCapture();
+  beforeAll(logs.install);
+  afterAll(logs.restore);
+  beforeEach(logs.reset);
 
   beforeEach(() => {
     workDir = mkdtempSync(join(tmpdir(), "harness-outbound-"));
@@ -558,6 +573,100 @@ describe("createHarness outbound pipeline", () => {
     }
   });
 
+  // The same flow on the in-memory mail transport rather than the mock: the
+  // transport's own fetch carries the `\\Seen` mark the harness set. A copy
+  // of the read message back into the INBOX keeps its flags and arrives as a
+  // new uid, and the harness does not answer it again.
+  test("a passthrough sender on the in-memory transport gets one reply", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "answer for alice" });
+    inference.scenario.replyOnce("anthropic", { text: "answer for sam" });
+    inference.scenario.replyOnce("anthropic", { text: "second answer" });
+    const mail = createInMemoryTransport();
+    for (const address of [
+      AGENT_ADDRESS,
+      "alice@example.com",
+      "sam@example.com",
+    ]) {
+      mail.register(address, createEd25519Crypto(await generateKeyPair()));
+    }
+    const agentTransport = mail.getTransportFor(AGENT_ADDRESS);
+    const alice = mail.getTransportFor("alice@example.com");
+    const sam = mail.getTransportFor("sam@example.com");
+    const storage = await createIsogitStore(workDir);
+    const harness = await createHarness(
+      emptyDef(),
+      outboundEnv(agentTransport, storage),
+    );
+    async function inboxOf(transport: MessageTransport) {
+      const refs = await transport.search("INBOX", {});
+      return Promise.all(refs.map((ref) => transport.fetchFull(ref)));
+    }
+    async function pumpUntilInbox(
+      transport: MessageTransport,
+      count: number,
+    ): Promise<InboundMessage[]> {
+      let messages = await inboxOf(transport);
+      while (messages.length < count) {
+        await inference.run();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        messages = await inboxOf(transport);
+      }
+      return messages;
+    }
+
+    try {
+      await alice.send({
+        to: AGENT_ADDRESS,
+        type: "conversation.message",
+        content: "start",
+        subject: "Thread",
+      });
+      const [aliceReply] = await pumpUntilInbox(alice, 1);
+      await sam.send({
+        to: AGENT_ADDRESS,
+        type: "conversation.message",
+        content: "side question",
+        subject: "Side",
+      });
+      const [samReply] = await pumpUntilInbox(sam, 1);
+
+      const seen = await agentTransport.search("INBOX", {
+        hasFlags: ["\\Seen"],
+      });
+      expect(seen).toHaveLength(1);
+      const [samMessage] = await inboxOf(agentTransport);
+      expect(samReply?.headers.inReplyTo).toBe(samMessage?.headers.messageId);
+
+      const [seenRef] = seen;
+      if (seenRef === undefined) throw new Error("no seen message");
+      await agentTransport.copy(seenRef, "Archive");
+      const [archived] = await agentTransport.search("Archive", {});
+      if (archived === undefined) throw new Error("no archived message");
+      await agentTransport.copy(archived, "INBOX");
+
+      // The drain sends replies in order, so once Alice's second reply is
+      // out, a second answer to Sam would already have gone out before it.
+      await alice.send({
+        to: AGENT_ADDRESS,
+        type: "conversation.message",
+        content: "more",
+        ...(aliceReply?.headers.messageId !== undefined
+          ? {
+              inReplyTo: aliceReply.headers.messageId,
+              references: [aliceReply.headers.messageId],
+            }
+          : {}),
+      });
+      await pumpUntilInbox(alice, 2);
+
+      expect((await inboxOf(sam)).map((m) => m.content)).toEqual([
+        "answer for sam",
+      ]);
+    } finally {
+      await harness.close();
+    }
+  });
+
   // A message the router rejects is delivered under a turn with no reply
   // target: its reply is dropped, and the message stays in the INBOX
   // marked seen. The drain sends replies in order, so once the next
@@ -620,6 +729,16 @@ describe("createHarness outbound pipeline", () => {
       expect(control.getFetchedUids()).toEqual([901, 901, 902]);
       expect(control.isPresent(901)).toBe(true);
       expect(control.getFlags(901)).toContain("\\Seen");
+      const rejection = await logs.waitForRecord(
+        "Connector router rejected message uid=901",
+      );
+      const turnId = /turn (\S+) has no reply target/.exec(
+        rejection.message,
+      )?.[1];
+      expect(turnId).toBeDefined();
+      await logs.waitForRecord(
+        `Dropping connector reply: turn ${String(turnId)} has no reply target`,
+      );
     } finally {
       await harness.close();
       await reader;

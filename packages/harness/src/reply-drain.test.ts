@@ -5,7 +5,14 @@
 // turn, serialized ordering, a released target at the turn's end, and a
 // surfaced send failure) is asserted in isolation.
 
-import { describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 
 import type {
   InferenceEvent,
@@ -14,6 +21,7 @@ import type {
   SendReceipt,
 } from "@intx/types/runtime";
 
+import { createLogCapture } from "@intx/log/testing";
 import { createInboundMessage } from "@intx/mime";
 
 import {
@@ -105,6 +113,11 @@ function recordingSend(sent: OutboundMessage[]) {
 }
 
 describe("driveConnectorReplies", () => {
+  const logs = createLogCapture();
+  beforeAll(logs.install);
+  afterAll(logs.restore);
+  beforeEach(logs.reset);
+
   test("sends one reply per connector.reply, composed from its turn's target", async () => {
     const router = routerWithAliceTurn();
     const sent: OutboundMessage[] = [];
@@ -205,6 +218,10 @@ describe("driveConnectorReplies", () => {
     expect(sent).toEqual([]);
     expect(failures).toEqual([]);
     expect(router.hasTurn("t1")).toBe(true);
+    await logs.waitForRecord("Dropping connector reply: it names no turn");
+    await logs.waitForRecord(
+      "Dropping connector reply: turn never-bound has no reply target",
+    );
   });
 
   test("a turn's end releases its target after the replies it emitted", async () => {
