@@ -28,13 +28,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { type } from "arktype";
+
 import {
   definePlugin,
   defineTool,
   type BaseEnv,
   type ToolBundle,
 } from "@intx/agent";
-import { createDefaultDirectorRegistry } from "@intx/agent";
+import {
+  createDefaultDirectorRegistry,
+  createDirectorRegistry,
+  defineDirector,
+} from "@intx/agent";
+import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { noopAuditStore } from "@intx/agent/testing";
 import type { HostCredentialCapability } from "@intx/types";
@@ -423,6 +430,61 @@ describe("createToolBearingAgentFactory plugin/LSP lifecycle", () => {
     // failure.
     await agent.close();
     expect(disposeCalls).toBe(1);
+  });
+});
+
+describe("createToolBearingAgentFactory agent surface", () => {
+  test("deliver() passes the turn id to the agent", async () => {
+    // The director waits on every event, so the delivery starts its turn
+    // and never calls a model.
+    const waiting = defineDirector({
+      id: "@intx-test/step-tools/waiting",
+      configSchema: type({}),
+      factory: () => ({
+        decide: async (_event, _state, caps) => caps.wait(),
+      }),
+    });
+    const env = await buildStepEnv();
+    env.directors = createDirectorRegistry({
+      factories: [waiting.factory],
+      defaultId: waiting.factory.id,
+    });
+    attachStepTools(env, { factories: [], pluginFactories: [] });
+
+    const agent = await createToolBearingAgentFactory()(
+      {
+        id: "agent-deliver-turn",
+        systemPrompt: "deliver turn test",
+        toolFactories: [],
+        capabilities: [],
+        inference: {
+          sources: [{ provider: "anthropic", model: "mock-model" }],
+        },
+      },
+      { ...env },
+    );
+    try {
+      const stream = agent.stream();
+      agent.deliver(
+        createInboundMessage({
+          from: "user@local",
+          to: "agent@local",
+          content: "hello",
+          interchangeType: "conversation.message",
+        }),
+        { turnId: "turn-wrapped" },
+      );
+      let started: string | undefined;
+      for await (const event of stream) {
+        if (event.type === "reactor.turn.started") {
+          started = event.data.turnId;
+          break;
+        }
+      }
+      expect(started).toBe("turn-wrapped");
+    } finally {
+      await agent.close();
+    }
   });
 });
 

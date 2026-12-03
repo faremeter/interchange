@@ -81,6 +81,7 @@ export {
 } from "./source";
 export {
   type Agent,
+  type DeliverOptions,
   type SendOptions,
   type SendResult,
   AgentClosedError,

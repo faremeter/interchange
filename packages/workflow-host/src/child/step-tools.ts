@@ -445,7 +445,7 @@ function wrapAgentClose(agent: Agent, teardown: () => Promise<void>): Agent {
     ...agent,
     send: (content, opts) => agent.send(content, opts),
     stream: () => agent.stream(),
-    deliver: (message) => agent.deliver(message),
+    deliver: (message, opts) => agent.deliver(message, opts),
     setSource: (source) => agent.setSource(source),
     history: () => agent.history(),
     checkpoints: (limit) => agent.checkpoints(limit),
