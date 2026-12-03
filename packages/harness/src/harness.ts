@@ -33,7 +33,11 @@ import type {
   MessageTransport,
 } from "@intx/types/runtime";
 
-import { createConnectorRouter, type RouteDecision } from "./connector-router";
+import {
+  createConnectorRouter,
+  type ConnectorRouter,
+  type RouteDecision,
+} from "./connector-router";
 import { driveConnectorReplies, type ReplySendFailure } from "./reply-drain";
 
 const logger = getLogger(["interchange", "harness"]);
@@ -121,6 +125,33 @@ export interface Harness {
   setSource(source: InferenceSource): void;
   stream: Agent["stream"];
   readonly blobReader: BlobReader;
+}
+
+/**
+ * Bind `message`'s reply target to `turnId` in the connector router, then
+ * deliver the message to the agent under that turn. A delivery that throws
+ * releases the target, so no record outlives a turn that never started, and
+ * the throw reaches the caller. The thread state the bind applied stays:
+ * the delivery throws only once the agent has closed, and a closed harness
+ * routes no more mail.
+ *
+ * Exported for the regression test in this package; no external consumer
+ * should call it.
+ */
+export function bindAndDeliver(
+  router: Pick<ConnectorRouter, "bindTurn" | "releaseTurn">,
+  agent: Pick<Agent, "deliver">,
+  message: InboundMessage,
+  decision: RouteDecision,
+  turnId: string,
+): void {
+  router.bindTurn(turnId, decision);
+  try {
+    agent.deliver(message, { turnId });
+  } catch (cause) {
+    router.releaseTurn(turnId);
+    throw cause;
+  }
 }
 
 /**
@@ -511,18 +542,8 @@ export async function createHarness<EnvReq extends MailEnv>(
           }
 
           // `route` and `bindTurn` run with no await between them, so the
-          // decision applies to the state it was made against. A delivery
-          // that throws releases the target, so no record outlives a turn
-          // that never started. The thread state the bind applied stays:
-          // the delivery throws only once the agent has closed, and a closed
-          // harness routes no more mail.
-          connectorRouter.bindTurn(turnId, decision);
-          try {
-            agent.deliver(message, { turnId });
-          } catch (cause) {
-            connectorRouter.releaseTurn(turnId);
-            throw cause;
-          }
+          // decision applies to the state it was made against.
+          bindAndDeliver(connectorRouter, agent, message, decision, turnId);
 
           // A passthrough message does not join the thread, so it stays in
           // the INBOX, marked as read.
