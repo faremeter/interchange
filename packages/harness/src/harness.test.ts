@@ -498,6 +498,73 @@ describe("createHarness outbound pipeline", () => {
     }
   }
 
+  // The reactor restores the connector thread in its first load, which runs
+  // asynchronously at startup. Mail that arrives before that load ends must
+  // still route against the restored thread.
+  test("a continuation that arrives at startup continues the restored thread", async () => {
+    inference.scenario.replyOnce("anthropic", { text: "answer for alice" });
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    storage.setConnectorState({
+      threadRoot: "<root@example.com>",
+      lastMessageId: "<alice-last@example.com>",
+      replyTo: "alice@example.com",
+      cc: [],
+    });
+    await storage.writeTurns([]);
+    await storage.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        thinking: 0,
+      },
+    });
+    await storage.commit({ message: "restored thread" });
+
+    const states: (ConnectorThreadState | null)[] = [];
+    const harness = await createHarness(emptyDef(), {
+      ...outboundEnv(transport, storage),
+      onConnectorStateChanged: (state) => {
+        states.push(state);
+      },
+    });
+
+    try {
+      control.enqueue(
+        501,
+        storedMessage(501, {
+          from: "alice@example.com",
+          messageId: "<alice-2@example.com>",
+          references: ["<root@example.com>", "<alice-last@example.com>"],
+        }),
+      );
+      control.fireExists(501);
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()[0]).toMatchObject({
+        content: "answer for alice",
+        to: "alice@example.com",
+        inReplyTo: "<alice-2@example.com>",
+        references: [
+          "<root@example.com>",
+          "<alice-last@example.com>",
+          "<alice-2@example.com>",
+        ],
+      });
+      expect(control.isPresent(501)).toBe(false);
+      expect(states.at(-1)).toMatchObject({
+        threadRoot: "<root@example.com>",
+        replyTo: "alice@example.com",
+        lastMessageId: "<sent-1@test>",
+      });
+    } finally {
+      await harness.close();
+    }
+  });
+
   // A passthrough commit would point the reply at its sender, but this
   // harness commits at delivery, so a passthrough that arrives during
   // another sender's turn would take that turn's reply.
@@ -730,6 +797,7 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
       storage,
       router,
       () => false,
+      () => undefined,
     );
     expect(router.snapshot()).toBeNull();
     await overrides.load();
@@ -746,7 +814,12 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
     // override must NOT call restore() with the disk's stale payload.
     const bit = true;
     const { storage } = makeStubStorage(stateFromDisk);
-    const overrides = createWrappedStorageOverrides(storage, router, () => bit);
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => bit,
+      () => undefined,
+    );
     await overrides.load();
     expect(router.snapshot()).toEqual(stateFromRouter);
   });
@@ -761,7 +834,12 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
     const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
     let bit = false;
     const { storage, loadCount } = makeStubStorage(stateFromDisk);
-    const overrides = createWrappedStorageOverrides(storage, router, () => bit);
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => bit,
+      () => undefined,
+    );
 
     // First load: bit unset, restore from disk.
     await overrides.load();
@@ -780,6 +858,39 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
     expect(loadCount()).toBe(2);
   });
 
+  test("reports a settled load after its restore", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const { storage } = makeStubStorage(stateFromDisk);
+    const seen: unknown[] = [];
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => false,
+      () => {
+        seen.push(router.snapshot());
+      },
+    );
+    await overrides.load();
+    expect(seen).toEqual([stateFromDisk]);
+  });
+
+  test("reports a settled load when the delegate's load rejects", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const { storage } = makeStubStorage(stateFromDisk);
+    storage.load = () => Promise.reject(new Error("load failed"));
+    let settled = 0;
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => false,
+      () => {
+        settled += 1;
+      },
+    );
+    await expect(overrides.load()).rejects.toThrow("load failed");
+    expect(settled).toBe(1);
+  });
+
   test("writeMetadata flushes the router's current snapshot through setConnectorState", async () => {
     // Independent of the gating, the writeMetadata override has to
     // forward the router's snapshot into the delegate store's
@@ -791,6 +902,7 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
       storage,
       router,
       () => true,
+      () => undefined,
     );
     await overrides.writeMetadata({
       pendingOperations: [],

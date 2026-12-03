@@ -178,7 +178,7 @@ The thread reply builds its `References` from the exact message it answers, as R
 
 Mail a hub user sends to a run carries no threading headers (`packages/hub-api/src/workflow-run-trigger.ts`).
 
-The bootstrap restore happens **only on the first `wrappedStore.load()`**. Subsequent loads return the store's payload but do not restore from disk; once the router emits its first state change, the harness flips an `inMemoryStateAuthoritative` bit and refuses to clobber in-memory state with a stale disk value. This closes a race where the reactor's startup `load()` lands on the same microtask boundary as the watch callback's `commit()`: without the dirty bit, the second load would reset the router's freshly committed thread state to disk's null and the next `connector.reply` would fail to compose.
+The bootstrap restore happens **only on the first `wrappedStore.load()`**. Subsequent loads return the store's payload but do not restore from disk; once the router emits its first state change, the harness flips an `inMemoryStateAuthoritative` bit and refuses to clobber in-memory state with a stale disk value. This closes a race where the reactor's startup `load()` lands on the same microtask boundary as the watch callback's `commit()`: without the dirty bit, the second load would reset the router's freshly committed thread state to disk's null and the next `connector.reply` would fail to compose. The INBOX watch also routes no mail until the first load settles. The reactor loads asynchronously at startup, and mail routed before that load would commit against no thread and set the dirty bit, so the restore would never run.
 
 ## Registration and Reconnection
 
