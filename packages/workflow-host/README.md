@@ -432,6 +432,8 @@ directly with mock streams and an in-memory substrate.
 ```ts
 runWorkflowChild(opts: {
   env: SpawnTimeEnv;             // parsed via parseSpawnTimeEnv
+  definition: WorkflowDefinition; // evaluated from closure, verified
+  closure: WorkflowClosure;      // the workflow's code closure
   controlReader: NdjsonReader;   // supervisor -> child
   controlWriter: NdjsonWriter;   // child -> supervisor
   eventWriter: FrameWriter;      // child -> supervisor (InferenceEvents)
@@ -513,7 +515,8 @@ The contract is intentionally narrow:
 2. **The host owns the substrate factory.** A `SubstrateFactory`
    is a callback that receives the typed `SubstrateFactoryEnv`
    struct -- the parsed `SpawnTimeEnv` (IPC trust anchors +
-   deployment ids) plus a narrowed `substrateConfig` record carrying
+   deployment ids), the verified `definition`, the code `closure` it
+   was evaluated from, plus a narrowed `substrateConfig` record carrying
    only the keys the host listed in
    `RunWorkflowChildFromProcessEnvOpts.substrateConfigKeys`. The
    factory returns `RunWorkflowChildBindings`: substrate `RepoStore`,

@@ -116,9 +116,9 @@ function rejectPush(
  *
  * The push validates STRUCTURE only. It never imports or evaluates the entry
  * module -- that runs author code and is the sidecar's sandboxed job. The
- * entry-path check (`canonicalEntryPath`) is a string check; the
- * realpath-based symlink half runs at load time against the materialized
- * directory, which the hub does not have here.
+ * entry-path check is the loader's own (`canonicalEntryPath`); the closure's
+ * symlink check runs at load time against the materialized directory, which
+ * the hub does not have here.
  */
 async function validateWorkflowCodebasePush(
   repoId: RepoId,

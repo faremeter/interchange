@@ -99,6 +99,7 @@ import {
   type RunWorkflowChildBindings,
   type StepBuild,
 } from "@intx/workflow-host";
+import { openNodeWorkflowClosure } from "@intx/workflow-host/node";
 import { stepPlaceKey } from "@intx/types/step-place";
 
 import {
@@ -295,7 +296,9 @@ async function materializeClosure(
     `export const workflow = ${JSON.stringify(ONE_STEP_WORKFLOW_DEFINITION)};\n`,
     "utf8",
   );
-  const live = await loadWorkflowDefinitionFromClosure({ packageDir });
+  const live = await loadWorkflowDefinitionFromClosure({
+    closure: await openNodeWorkflowClosure(packageDir),
+  });
   return {
     approvedHash: await computeLiveDefinitionHash(live),
     definition: live,
@@ -642,10 +645,11 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
             },
           ],
         },
-      }).then(() =>
+      }).then(async () =>
         runWorkflowChild({
           env,
           definition,
+          closure: await openNodeWorkflowClosure(env.closurePackageDir),
           controlReader: supervisorToChild.reader,
           controlWriter: childToSupervisor.writer,
           eventWriter: eventStream.writer,

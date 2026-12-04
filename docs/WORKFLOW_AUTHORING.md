@@ -96,15 +96,20 @@ Where it lives today: the same two loaders, plus
 
 **4.** The five `interchange.*` fields each name a module -- `tools`,
 `workflow`, `directors`, `loops` and `actions` -- and all five may name the
-SAME module. The Hub checks the path at push in a single-package
-workflow's `workflow`, `directors`, `loops` and `actions` fields, refusing
-one that leaves its package, ends in `/`, `.` or `..`, or holds NUL, `?` or
-`\`; every other package's fields, such as a monorepo member's or a
-dependency's, are checked only at load. Every deployed loop fixture points
-`workflow`, `loops` and `actions` at one bundled entry. Every field is
-optional, and an omission is not caught at deployment: per entry 3, an
-absent `loops` or `actions` fails closed only when a ref is resolved, and
-an absent `directors` falls back to the built-in registry.
+SAME module. Each is a relative path to a file inside its package whose
+name holds no NUL, `?` or `\`, and the loader refuses any other. The Hub
+checks the path itself at push in a single-package workflow's `workflow`,
+`directors`, `loops` and `actions` fields, refusing one that leaves its
+package, ends in `/`, `.` or `..`, or holds one of those characters;
+that it names a file, and every other package's fields, such as a monorepo
+member's or a dependency's, are checked only at load. The deploy probe
+resolves the workflow package's `directors`, `loops` and `actions` entries
+without evaluating them, so one that names no file inside the package fails
+the probe rather than a later boot, even when the definition never reaches
+it. Every deployed loop
+fixture points `workflow`, `loops` and `actions` at one bundled entry. Every field is optional, and an omission is not caught at deployment:
+per entry 3, an absent `loops` or `actions` fails closed only when a ref is
+resolved, and an absent `directors` falls back to the built-in registry.
 
 Where it lives today: `PackageJSON` and `canonicalEntryPath`,
 `packages/types/src/package-json.ts`, with the push check in

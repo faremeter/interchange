@@ -10,6 +10,12 @@ export {
   type LoadWorkflowPluginsFromClosureArgs,
 } from "./workflow-definition-loader";
 export {
+  UnreadableClosureDependencyError,
+  type ClosureEntry,
+  type ClosurePackage,
+  type WorkflowClosure,
+} from "./workflow-closure";
+export {
   createWorkflowRunRepoStore,
   type WorkflowRunRepoStoreOpts,
 } from "./adapters/repo-store";

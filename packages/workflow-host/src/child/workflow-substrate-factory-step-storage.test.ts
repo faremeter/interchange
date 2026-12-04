@@ -82,6 +82,7 @@ import {
   type StorageRuntime,
 } from "@intx/storage-isogit/node";
 import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
+import { unusedWorkflowClosure } from "@intx/workflow-host/testing";
 
 import {
   createSidecarStepBuildEnv,
@@ -190,7 +191,7 @@ function buildDeps(opts: {
     mailboxAddress: `${TOP_LEVEL_RUN_ID}@example.com`,
     outboundMailBridge: opts.outboundMailBridge ?? stubOutboundMailBridge(),
     adapters: createBuiltinRegistry(),
-    closurePackageDir: "/unused-closure",
+    closure: unusedWorkflowClosure(),
     directors: createDefaultDirectorRegistry(),
     mailSigner: opts.mailSigner ?? unavailableMailSigner,
     inbound: stubInbound(),

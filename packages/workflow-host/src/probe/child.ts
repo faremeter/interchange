@@ -12,7 +12,10 @@ import {
   loadWorkflowDefinitionFromClosure,
   loadWorkflowDirectorRegistryFromClosure,
   loadWorkflowPluginToolDefinitionsFromClosure,
+  resolveWorkflowModuleEntries,
 } from "../workflow-definition-loader";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import type { WorkflowClosure } from "../workflow-closure";
 import { parseProbeChildEnv } from "./env";
 import { enrichProbeError } from "./errors";
 import type { ProbeResultPayload, WalkCapabilities } from "./protocol";
@@ -54,7 +57,10 @@ export async function runWorkflowProbeChildFromProcessEnv(
 
   let payload: ProbeResultPayload;
   try {
-    payload = await computeProbePayload(packageDir, walkCapabilities);
+    payload = await computeProbePayload(
+      await openNodeWorkflowClosure(packageDir),
+      walkCapabilities,
+    );
   } catch (err) {
     payload = { ok: false, error: enrichProbeError(err) };
   }
@@ -66,10 +72,14 @@ export async function runWorkflowProbeChildFromProcessEnv(
 }
 
 async function computeProbePayload(
-  packageDir: string,
+  closure: WorkflowClosure,
   walkCapabilities: WalkCapabilities,
 ): Promise<ProbeResultPayload> {
-  const definition = await loadWorkflowDefinitionFromClosure({ packageDir });
+  const definition = await loadWorkflowDefinitionFromClosure({ closure });
+  // A child opens the loops and actions modules only at boot, after the
+  // operator approved this probe's result, and its own directors module only
+  // when the definition names one of its directors.
+  await resolveWorkflowModuleEntries({ closure });
   // Load the static tool `definitions` each declared plugin package
   // contributes from the SAME closure, so the walk emits `tool:<name>`
   // grants for plugin-contributed tools (Tier-2 governance). A plugin
@@ -80,7 +90,7 @@ async function computeProbePayload(
   // declarations, so a plugin whose tools change gets a new wire hash.
   const pluginToolDefinitions =
     await loadWorkflowPluginToolDefinitionsFromClosure({
-      packageDir,
+      closure,
       plugins: collectDeclaredPluginNames(definition),
     });
   const projection = projectLiveToInert(definition, pluginToolDefinitions);
@@ -90,7 +100,7 @@ async function computeProbePayload(
   // resolves. Built-ins-only when no referenced director id resolves to a
   // package shipping `interchange.directors`.
   const directors = await loadWorkflowDirectorRegistryFromClosure({
-    packageDir,
+    closure,
     definition,
   });
   const walk = walkCapabilities(definition, directors, pluginToolDefinitions);

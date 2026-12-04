@@ -10,6 +10,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./node": {
+      "intx-src": "./src/node.ts",
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
     "./testing": {
       "intx-src": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",

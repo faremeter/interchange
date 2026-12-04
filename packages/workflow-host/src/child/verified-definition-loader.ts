@@ -27,15 +27,14 @@ import {
   loadWorkflowDefinitionFromClosure,
   projectWorkflowDefinitionFromClosure,
 } from "../workflow-definition-loader";
+import type { WorkflowClosure } from "../workflow-closure";
 
 export interface LoadVerifiedWorkflowDefinitionFromClosureOpts {
   /**
-   * Sidecar-local directory of the materialized workflow-definition closure:
-   * the package dir holding `package.json` (with `interchange.workflow`) and
-   * its laid-out `node_modules/`. The sidecar computes this when it applies
-   * the frozen closure and threads it through the child's spawn env.
+   * The materialized workflow-definition closure the sidecar applied for
+   * this deployment.
    */
-  packageDir: string;
+  closure: WorkflowClosure;
   /**
    * Hub-approved wire hash the re-verify must match. Sourced from the hub
    * authority (`SpawnTimeEnv.definitionHash`). The recompute projects the
@@ -43,12 +42,6 @@ export interface LoadVerifiedWorkflowDefinitionFromClosureOpts {
    * that differs throws.
    */
   approvedHash: string;
-  /**
-   * Test seam for the dynamic imports of the workflow entry and of each
-   * declared plugin's tools module. Production omits it and both are
-   * imported natively.
-   */
-  importModule?: (importUrl: string) => Promise<unknown>;
 }
 
 /** A closure's evaluated definition and the inert projection it verified. */
@@ -70,22 +63,16 @@ export async function loadVerifiedWorkflowDefinitionFromClosure(
   opts: LoadVerifiedWorkflowDefinitionFromClosureOpts,
 ): Promise<VerifiedWorkflowDefinition> {
   const definition = await loadWorkflowDefinitionFromClosure({
-    packageDir: opts.packageDir,
-    ...(opts.importModule !== undefined
-      ? { importModule: opts.importModule }
-      : {}),
+    closure: opts.closure,
   });
   const projection = await projectWorkflowDefinitionFromClosure({
-    packageDir: opts.packageDir,
+    closure: opts.closure,
     definition,
-    ...(opts.importModule !== undefined
-      ? { importModule: opts.importModule }
-      : {}),
   });
   const recomputed = await computeWireDefinitionHash(projection);
   if (recomputed !== opts.approvedHash) {
     throw new Error(
-      `workflow-host verified-definition loader: recomputed wire hash ${recomputed} for the source-ref closure at ${opts.packageDir} does not match the approved hash ${opts.approvedHash}; refusing to run a definition that no longer projects to the hub-approved content`,
+      `workflow-host verified-definition loader: recomputed wire hash ${recomputed} for the source-ref closure at ${opts.closure.root.location} does not match the approved hash ${opts.approvedHash}; refusing to run a definition that no longer projects to the hub-approved content`,
     );
   }
   return { definition, projection };

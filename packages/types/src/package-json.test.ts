@@ -5,6 +5,7 @@ import {
   PackageJSON,
   ToolCredentialDeclarationArray,
   canonicalEntryPath,
+  isLegalPackageName,
   isContainedEntryPath,
 } from "./package-json";
 
@@ -207,5 +208,28 @@ describe("canonicalEntryPath", () => {
     expect(canonicalEntryPath("dist/")).toBeUndefined();
     expect(canonicalEntryPath("dist/.")).toBeUndefined();
     expect(canonicalEntryPath("a/b/..")).toBeUndefined();
+  });
+});
+
+describe("isLegalPackageName", () => {
+  test.each(["pkg", "@scope/pkg", "hello~world", "foo..bar"])(
+    "accepts %p",
+    (name) => {
+      expect(isLegalPackageName(name)).toBe(true);
+    },
+  );
+
+  test.each([
+    "/10.0.0.5:8443/admin",
+    "//host/pkg",
+    "../pkg",
+    "a/b",
+    "@scope",
+    "@scope/a/b",
+    ".",
+    "..",
+    "x".repeat(215),
+  ])("refuses %p", (name) => {
+    expect(isLegalPackageName(name)).toBe(false);
   });
 });
