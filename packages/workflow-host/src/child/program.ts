@@ -1,6 +1,8 @@
 // @intx/workflow-host/child -- the child process entry and substrate factory.
 //
 // Boots the workflow child from its process environment and builds its substrate.
+// The host supplies the storage runtime; createNodeSidecarSubstrateFactory
+// supplies Node's.
 // The package barrel does not load this entry.
 
 export {
@@ -13,5 +15,6 @@ export type {
   SidecarBootSubstrateEnv,
 } from "./substrate-factory";
 export type { StepToolRuntime } from "./step-tools";
+export { createNodeSidecarSubstrateFactory } from "./node-substrate-factory";
 
 export { runWorkflowChildFromProcessEnv } from "./from-process-env";

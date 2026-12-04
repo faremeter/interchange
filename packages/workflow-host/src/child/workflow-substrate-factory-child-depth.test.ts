@@ -52,13 +52,16 @@ import {
   type WorkflowEvent,
   unavailableMailSigner,
 } from "@intx/workflow";
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 
 import { createSnapshotGrantsReader } from "./credentials-backed-authorize";
 import {
   createSidecarRunChild,
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -258,6 +261,7 @@ describe("createSidecarRunChild spawn-depth ceiling", () => {
     ]);
 
     const runChild = createSidecarRunChild({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       substrate,
       cleanupRunStorage: async () => undefined,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
@@ -346,6 +350,7 @@ describe("createSidecarRunChild root grants at depth", () => {
     invokeStep: SidecarChildStepInvoker,
   ) {
     return createSidecarRunChild({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       substrate,
       cleanupRunStorage: async () => undefined,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
@@ -480,6 +485,7 @@ describe("createSidecarRunChild per-rung cap", () => {
     // declares nothing; every other rung declares the resource. The cap drops
     // an allow whose resource is undeclared.
     const runChild = createSidecarRunChild({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       substrate,
       cleanupRunStorage: async () => undefined,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,

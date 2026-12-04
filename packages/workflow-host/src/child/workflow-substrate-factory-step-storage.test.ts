@@ -77,6 +77,11 @@ import {
   type WorkflowAuthorizeFn,
 } from "@intx/workflow";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import {
+  createIsogitStorage,
+  type StorageRuntime,
+} from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 
 import {
   createSidecarStepBuildEnv,
@@ -168,11 +173,13 @@ function stubInbound(): SupervisorBackedTransportInbound {
 function buildDeps(opts: {
   dataDir: string;
   substrate: RepoStore;
+  runtime?: StorageRuntime;
   mailSigner?: MailSigner;
   outboundMailBridge?: ChildOutboundMailBridge;
   signer?: (payload: string) => Promise<string>;
 }): SidecarStepBuildEnvDeps {
   return {
+    isogit: createIsogitStorage(opts.runtime ?? createNodeStorageRuntime()),
     dataDir: opts.dataDir,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     substrate: opts.substrate,
@@ -238,6 +245,28 @@ async function makeTempDir(): Promise<string> {
 }
 
 describe("createSidecarStepBuildEnv per-step scratch keying", () => {
+  test("keeps the step store in the runtime and the workspace on the host", async () => {
+    const dataDir = await makeTempDir();
+    const runtimeRoot = await makeTempDir();
+    const buildEnv = createSidecarStepBuildEnv(
+      buildDeps({
+        dataDir,
+        substrate: await createSubstrate(dataDir),
+        runtime: createRootedStorageRuntime(runtimeRoot),
+      }),
+    );
+
+    const { env } = await buildEnv(requestForRun("run-1"), stepSourcesFor());
+
+    const storeDir = path.dirname(env.workdir);
+    expect(env.workdir.startsWith(dataDir)).toBe(true);
+    expect((await fs.stat(env.workdir)).isDirectory()).toBe(true);
+    expect(
+      (await fs.stat(path.join(runtimeRoot, storeDir, ".git"))).isDirectory(),
+    ).toBe(true);
+    await expect(fs.stat(path.join(storeDir, ".git"))).rejects.toThrow();
+  });
+
   test("keys a distinct per-run workdir under that run's subtree", async () => {
     const dataDir = await makeTempDir();
     const buildEnv = createSidecarStepBuildEnv(
@@ -441,6 +470,7 @@ async function seedStore(
   pendingOperations: PendingOperation[],
 ): Promise<void> {
   const store = await createDurableConversationStore({
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     localStoreDir: await makeTempDir(),
     signer,
     substrate,

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+
 import type { SubstrateFactoryEnv } from "./from-process-env";
 import {
   createSidecarSubstrateFactory,
@@ -29,6 +31,7 @@ function substrateConfig(
 async function decodedPublicKey(publicKey: string): Promise<Uint8Array> {
   let received: Uint8Array | undefined;
   const factory = createSidecarSubstrateFactory({
+    runtime: createNodeStorageRuntime(),
     createBareRepoStore: ({ signingKey }) => {
       received = signingKey.publicKey;
       throw new Error(STOP_AFTER_DECODE);
@@ -57,6 +60,7 @@ describe("sidecar substrate factory signing key", () => {
   test("rejects a key with a non-hex character in a byte pair", async () => {
     let reachedBareStore = false;
     const factory = createSidecarSubstrateFactory({
+      runtime: createNodeStorageRuntime(),
       createBareRepoStore: () => {
         reachedBareStore = true;
         throw new Error(STOP_AFTER_DECODE);

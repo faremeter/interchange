@@ -29,6 +29,7 @@ import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import {
   createIsogitStore,
   createNodeStorageRuntime,
+  createIsogitStorage,
 } from "@intx/storage-isogit/node";
 import { signalName } from "@intx/types/signals";
 import { stepPlaceKey, type StepPlace } from "@intx/types/step-place";
@@ -172,6 +173,7 @@ async function parkStep(
   stepPath: readonly string[] = ["s"],
 ): Promise<void> {
   const store = await createDurableConversationStore({
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     localStoreDir: await makeTempDir(),
     signer: testSigner,
     substrate,
@@ -198,6 +200,7 @@ describe("readParkedApprovalSnapshot", () => {
     const dataDir = await makeTempDir();
     return {
       dataDir,
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,
@@ -323,6 +326,7 @@ describe("readParkedApprovalSnapshot", () => {
       for (const event of log) await runtimeRepoStore.append(RUN_ID, event);
       const hooks = createParkedApprovalHooks({
         dataDir: at.dataDir,
+        isogit: at.isogit,
         substrate: at.substrate,
         workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
         ...COMMITTED_READS,
@@ -373,6 +377,7 @@ describe("readParkedPendingOperations", () => {
     const dataDir = await makeTempDir();
     return {
       dataDir,
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,
@@ -490,6 +495,7 @@ describe("readParkedPendingOperations", () => {
     localStoreDir = stepStorageRoot(at),
   ): Promise<void> {
     const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir,
       signer: testSigner,
       substrate: at.substrate,
@@ -585,6 +591,7 @@ describe("readParkedPendingOperations", () => {
       await makeTempDir(),
     );
     const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir: stepStorageRoot(at),
       signer: testSigner,
       substrate: at.substrate,
@@ -889,6 +896,7 @@ describe("createParkedApprovalHooks", () => {
     const dataDir = await makeTempDir();
     const substrate = await createSubstrate(dataDir);
     const hooks = createParkedApprovalHooks({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       dataDir,
       substrate,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
@@ -1008,6 +1016,7 @@ describe("createParkedApprovalHooks", () => {
     const body = bodies[0]?.definition;
     if (body === undefined) throw new Error("the inline body was not lifted");
     const hooks = createParkedApprovalHooks({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       dataDir,
       substrate,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
@@ -1137,6 +1146,7 @@ describe("createParkedApprovalHooks at a place too long to hold state", () => {
     const substrate = await createSubstrate(dataDir);
     const hooks = createParkedApprovalHooks({
       dataDir,
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       substrate,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,

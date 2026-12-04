@@ -370,8 +370,8 @@ export interface RunWorkflowChildBindings {
   /** Grant evaluator wired against the host's grant-rule grammar. */
   evaluateGrants: GrantEvaluator;
   /**
-   * Reclaim the local-disk scratch a spawned run produced once the run
-   * has reached its terminal status. The host owns the on-disk layout
+   * Reclaim the step scratch a spawned run produced once the run has
+   * reached its terminal status. The host owns the layout
    * (`<dataDir>/workflow-step-state/<repoId>/runs/<runId>/`), so the
    * teardown lives next to the path construction in the substrate
    * factory (`createRunStorageCleanup`). The top-level loop's iteration
