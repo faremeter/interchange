@@ -117,6 +117,41 @@ describe("normalizeRuntime", () => {
   });
 });
 
+describe("syncRemovedPath", () => {
+  test("syncs the nearest surviving ancestor of a removed path", async () => {
+    const dir = await tempDir();
+    const synced: string[] = [];
+    const node = createNodeStorageRuntime();
+    const runtime = normalizeRuntime({
+      ...node,
+      sync: async (target) => {
+        await fs.promises.stat(target);
+        synced.push(target);
+      },
+    });
+
+    await runtime.syncRemovedPath(path.join(dir, "removed", "tree", "file"));
+
+    expect(synced).toEqual([dir]);
+  });
+
+  test("propagates a directory sync failure other than a missing directory", async () => {
+    const runtime = normalizeRuntime({
+      ...runtimeWith(fs),
+      sync: () =>
+        Promise.reject(Object.assign(new Error("io"), { code: "EIO" })),
+    });
+
+    await expect(runtime.syncRemovedPath("/repo/file")).rejects.toThrow("io");
+  });
+
+  test("does nothing on a runtime without sync", async () => {
+    const runtime = normalizeRuntime(runtimeWith(fs));
+
+    await runtime.syncRemovedPath("/missing/tree/file");
+  });
+});
+
 test("storage flushes after completed mutation boundaries", async () => {
   const dir = await tempDir();
   let flushes = 0;

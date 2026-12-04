@@ -30,6 +30,7 @@ type StorageRuntime = {
   fs: FsClient;
   rename(oldPath: string, newPath: string): Promise<void>;
   path: {
+    dirname(filepath: string): string;
     join(...parts: string[]): string;
     relative(from: string, to: string): string;
     resolve(filepath: string): string;
@@ -71,6 +72,13 @@ this process has synced covers the 65536 repositories used most recently; a
 repository past that has every object directory and ref synced again at its
 next write. A warning
 reports the drops while they go on, at most once a minute.
+
+A runtime's `sync` rejects with an `ENOENT` error when nothing is at `path`.
+The normalized runtime's `syncRemovedPath` relies on that to make a removal
+durable: it syncs the nearest directory that survived the removal, and does
+nothing on a runtime without `sync`. A parent directory to sync comes from
+`path.dirname`, which keeps `..` so the runtime finds the parent the way it
+found the file, even through a symlink.
 
 Audit and error record paths are append-only. Repeating a byte-identical
 record is an idempotent retry, including after an uncertain persistence
