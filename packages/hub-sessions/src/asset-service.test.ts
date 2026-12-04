@@ -598,7 +598,7 @@ describe("AssetService", () => {
       expect(dirErr.reason).toBe("not_found");
     });
 
-    test("readAssetBlob propagates a storage read error instead of not_found", async () => {
+    test("readAssetBlob and listAssetBlobs read refs durably and propagate storage errors", async () => {
       const asset = await service.createAsset({
         tenantId: "tnt_1",
         kind: "skill",
@@ -611,6 +611,31 @@ describe("AssetService", () => {
         tree: VALID_SKILL_TREE,
         principal: HUB,
       });
+
+      const resolveOpts: ({ durable?: boolean } | undefined)[] = [];
+      const trackingStore: RepoStore = {
+        ...repoStore,
+        resolveRef: (principal, repoId, ref, opts) => {
+          resolveOpts.push(opts);
+          return repoStore.resolveRef(principal, repoId, ref, opts);
+        },
+      };
+      const trackedService = createAssetService({
+        db: dbFixture.db,
+        repoStore: trackingStore,
+      });
+
+      dbFixture.nextFindFirstAssetId(asset.id);
+      await trackedService.readAssetBlob({
+        assetId: asset.id,
+        path: "greet/SKILL.md",
+      });
+      dbFixture.nextFindFirstAssetId(asset.id);
+      await trackedService.listAssetBlobs({
+        assetId: asset.id,
+        dir: "greet",
+      });
+      expect(resolveOpts).toEqual([{ durable: true }, { durable: true }]);
 
       // A storage read error during blob lookup must propagate rather than
       // turning into AssetServiceError("not_found"). Only the `greet` tree's

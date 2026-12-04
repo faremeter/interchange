@@ -2676,9 +2676,9 @@ export function createSidecarRouter(
     }[] = [];
     const refTips = new Map<string, WorkflowRunRefTips>();
     // `welcome` tells the sidecar where the history of each incarnation the
-    // Hub keeps stands, so the sidecar sends each branch from there. One
-    // whose tips cannot be read gets none, and the sidecar sends its whole
-    // history again.
+    // Hub keeps stands, so the sidecar sends each branch from there. Durable
+    // reads are unnecessary here because a crash that loses an unsynced tip
+    // also drops this connection, and one whose tips cannot be read gets none.
     async function readKeptTips(address: string): Promise<WorkflowRunRefTips> {
       if (lookups.readWorkflowRunRefTips === undefined) return {};
       try {

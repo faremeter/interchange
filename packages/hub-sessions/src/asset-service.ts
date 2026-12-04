@@ -363,19 +363,15 @@ export function createAssetService(deps: {
     ref: string,
     label: string,
   ): Promise<{ dir: string; treeOid: string }> {
-    const dir = repoStore.getRepoDir({ kind: asset.kind, id: asset.id });
-    let commitSha: string;
-    try {
-      commitSha = await git.resolveRef({
-        fs: repoStore.directoryReads.gitFs,
-        dir,
-        ref,
-      });
-    } catch (cause) {
+    const repoId = { kind: asset.kind, id: asset.id };
+    const dir = repoStore.getRepoDir(repoId);
+    const commitSha = await repoStore.resolveRef({ kind: "hub" }, repoId, ref, {
+      durable: true,
+    });
+    if (commitSha === null) {
       throw new AssetServiceError(
         "not_found",
         `${label}: asset ${asset.id} ref ${ref} not resolvable`,
-        cause,
       );
     }
     const { commit } = await git.readCommit({

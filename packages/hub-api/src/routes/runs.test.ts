@@ -369,11 +369,11 @@ function createMockEventCollectors(
 // Run-event log fixtures
 //
 // The turns/events routes read the durable, git-backed run-event log through
-// the workflow-run reader, which consults only `RepoStore.getRepoDir` and
-// `RepoStore.directoryReads`. These helpers seed a temp git repo with a run's
-// committed events and a RepoStore stub that points the reader at it; every
-// other RepoStore method throws so a read path that drifts onto an unwired
-// method fails loudly.
+// the workflow-run reader, which consults only `RepoStore.getRepoDir`,
+// `RepoStore.directoryReads` and a durable `RepoStore.resolveRef` of the tip.
+// These helpers seed a temp git repo with a run's committed events and a
+// RepoStore stub that points the reader at it; every other RepoStore method
+// throws so a read path that drifts onto an unwired method fails loudly.
 // ---------------------------------------------------------------------------
 
 async function seedRunEventsRepo(
@@ -422,7 +422,12 @@ function createReaderRepoStore(dir: string): RepoStore {
     packedTip: () => {
       throw new Error("runs route test: RepoStore method not wired");
     },
-    resolveRef: unused,
+    resolveRef: async (_principal, _repoId, ref, opts) => {
+      if (opts?.durable !== true) {
+        throw new Error("runs route test: the reader must read tips durably");
+      }
+      return git.resolveRef({ fs, dir, ref });
+    },
     listRefs: unused,
     resolveHead: unused,
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),

@@ -59,6 +59,7 @@ export async function restoreWorkflowRunToAllocation(args: {
       principal,
       repoId,
       ref,
+      { durable: true },
     );
     args.signal?.throwIfAborted();
     if (tip === null) continue;
@@ -67,6 +68,7 @@ export async function restoreWorkflowRunToAllocation(args: {
       principal,
       repoId,
       ref,
+      { commitSha: tip, retain: false },
     );
     args.signal?.throwIfAborted();
     await allocationRouter.sendWorkflowRunPackToAllocation(

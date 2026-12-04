@@ -980,7 +980,11 @@ export function createWorkflowRunPackPushingRepoStore(
     if (pushes) blockedAddresses.delete(agentAddress);
     const tips: WorkflowRunRefTips = {};
     for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
-      const tip = await underlying.resolveRef(principal, repoId, ref);
+      // The Hub stops a worker whose tips match its own, so a tip a crash
+      // could take back must not be reported.
+      const tip = await underlying.resolveRef(principal, repoId, ref, {
+        durable: true,
+      });
       tips[ref] = tip;
       if (pushes && tip !== null) schedulePush(incarnation, repoId, ref);
     }

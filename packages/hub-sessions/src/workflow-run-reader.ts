@@ -2,7 +2,7 @@ import git from "isomorphic-git";
 import { hasCode } from "@intx/types/has-code";
 
 import type { RepoId } from "./repo-store/types";
-import type { RepoStore } from "./repo-store/types";
+import type { RefReadOpts, RepoStore } from "./repo-store/types";
 import {
   requireEventSeq,
   WORKFLOW_RUN_EVENTS_DIR,
@@ -31,8 +31,9 @@ export type WorkflowRunEvent = {
  *
  * The reader is read-only: it composes `RepoStore.getRepoDir` (a pure
  * path computation) with direct `isomorphic-git` tree/blob reads, and
- * `readLatestRunEvents` resolves its tip as the Hub through
- * `RepoStore.resolveRef`. It writes no Git data, so it carries no
+ * `listRunIds`, `readRunEvents`, and `readLatestRunEvents` resolve ref tips
+ * durably as the Hub through `RepoStore.resolveRef` (a 40-hex commit id is
+ * read directly). It writes no Git data, so it carries no
  * authorize gate of its own; callers gate access at their own boundary
  * (the REST routes use a `workflow-run:<runId>` grant check). The
  * durable tip read can sync the repository on disk, once for one an
@@ -54,7 +55,8 @@ export interface WorkflowRunReader {
    * has not yet committed any events or the repo/ref has not been
    * created. A blob that parses but is missing a string `type`
    * discriminator is a substrate-invariant violation and throws rather
-   * than being silently dropped.
+   * than being silently dropped. A commit id in place of `ref` pins the
+   * read to that commit.
    */
   readRunEvents(
     repoId: RepoId,
@@ -78,8 +80,16 @@ export interface WorkflowRunReader {
     tip: string | null;
     events: Map<string, WorkflowRunEvent | null>;
   }>;
-  /** Recheck the ref after taking the allocation lock. */
-  resolveRefTip(repoId: RepoId, ref: string): Promise<string | null>;
+  /**
+   * Recheck the ref after taking the allocation lock. A `durable` read
+   * resolves the tip as `RepoStore.resolveRef` does, so call it before
+   * taking a database lock.
+   */
+  resolveRefTip(
+    repoId: RepoId,
+    ref: string,
+    opts?: RefReadOpts,
+  ): Promise<string | null>;
   /**
    * Whether the repository exists on disk, separating a repository whose ref
    * was never written from one that is missing entirely.
@@ -127,10 +137,23 @@ export function createWorkflowRunReader(
     }
   }
 
+  async function resolveTargetDurably(
+    repoId: RepoId,
+    dir: string,
+    ref: string,
+  ): Promise<string | null> {
+    if (/^[0-9a-f]{40}$/i.test(ref)) {
+      return resolveRefOrNull(dir, ref);
+    }
+    return repoStore.resolveRef({ kind: "hub" }, repoId, ref, {
+      durable: true,
+    });
+  }
+
   async function listRunIds(repoId: RepoId, ref: string): Promise<string[]> {
     const dir = repoDirOrNull(repoId);
     if (dir === null) return [];
-    const oid = await resolveRefOrNull(dir, ref);
+    const oid = await resolveTargetDurably(repoId, dir, ref);
     if (oid === null) return [];
     let tree: Awaited<ReturnType<typeof git.readTree>>;
     try {
@@ -156,7 +179,7 @@ export function createWorkflowRunReader(
   ): Promise<WorkflowRunEvent[]> {
     const dir = repoDirOrNull(repoId);
     if (dir === null) return [];
-    const oid = await resolveRefOrNull(dir, ref);
+    const oid = await resolveTargetDurably(repoId, dir, ref);
     if (oid === null) return [];
     const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
     let runTree: Awaited<ReturnType<typeof git.readTree>>;
@@ -254,9 +277,14 @@ export function createWorkflowRunReader(
   async function resolveRefTip(
     repoId: RepoId,
     ref: string,
+    opts?: RefReadOpts,
   ): Promise<string | null> {
     const dir = repoDirOrNull(repoId);
-    return dir === null ? null : resolveRefOrNull(dir, ref);
+    if (dir === null) return null;
+    if (opts?.durable === true) {
+      return repoStore.resolveRef({ kind: "hub" }, repoId, ref, opts);
+    }
+    return resolveRefOrNull(dir, ref);
   }
 
   async function hasRepository(repoId: RepoId): Promise<boolean> {
