@@ -602,10 +602,11 @@ export function createMultistepCredentialsRouter(): MultistepCredentialsRouter {
  * from a backup, so the next pack starts from there.
  *
  * Failure surfacing: a failed push latches its error on the
- * per-(repoId, ref) slot's `lastError` field. The next call to
- * `writeTreePreservingPrefix` on that (repoId, ref) re-throws the
+ * per-(repoId, ref) slot's `lastError` field and stays due. The next call
+ * to `writeTreePreservingPrefix` on that (repoId, ref) re-throws the
  * latched error before doing its own work, keeping failures loud
- * rather than swallowed by the fire-and-forget pipeline. The
+ * rather than swallowed by the fire-and-forget pipeline; a re-routed
+ * address or a later write ships the push. The
  * defensive-coding rule says errors must surface; this is how they
  * surface from a coalescing writer.
  *
@@ -640,8 +641,9 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
    * Resolves once no push is in flight and no follow-up push is
    * pending; rejects if the most recent push failed (the same
    * latched error the next `writeTreePreservingPrefix` call would
-   * surface), or if the pipeline stopped with a push still due, because
-   * no connection could carry it or the deployment was undeployed first.
+   * surface), or if the pipeline stopped with a push still due: the last
+   * push failed and another caller took its error, no connection could
+   * carry it, or the deployment was undeployed first.
    */
   flushWorkflowRunPushes: (repoId: RepoId, ref: string) => Promise<void>;
   /**
@@ -811,6 +813,15 @@ export function createWorkflowRunPackPushingRepoStore(
           logger.warn`workflow-run pack push failed for deployment ${repoId.id} (${slot.agentAddress}): ${msg}`;
           slot.lastError =
             cause instanceof Error ? cause : new Error(String(cause));
+          // A write that landed during the failed push gets its own attempt.
+          // With none, the push stays due whether or not a caller takes the
+          // error, for a re-routed address or a later write to ship, since
+          // the next write throws the error instead of writing. The loop
+          // stops rather than retry at once.
+          if (!slot.dirty) {
+            slot.dirty = true;
+            break;
+          }
         }
       }
       slot.inFlight = null;
@@ -947,13 +958,14 @@ export function createWorkflowRunPackPushingRepoStore(
         `workflow-run pushes for ${repoId.id} ${ref} did not drain: ${slot.agentAddress} generation ${String(slot.generation)} was undeployed first`,
       );
     }
-    // The loop stopped, or never started, with a push still due, because the
-    // Hub does not route the address on the current connection or the
-    // connection carrying the push closed. A `welcome` that routes the address,
-    // or a stop report after a `welcome` gave its tips, ships it; until then
+    // The loop stopped, or never started, with a push still due: the last
+    // push failed and another caller took its error, the Hub does not route
+    // the address on the current connection, or the connection carrying the
+    // push closed. A `welcome` that routes the address, a stop report after
+    // a `welcome` gave its tips, or the next write ships it; until then
     // nothing drains.
     throw new Error(
-      `workflow-run pushes for ${repoId.id} ${ref} did not drain: the Hub does not route ${slot.agentAddress} on a connection yet`,
+      `workflow-run pushes for ${repoId.id} ${ref} did not drain: a push of ${slot.agentAddress} is still due, after a failed push or while the Hub does not route it on a connection`,
     );
   }
 
