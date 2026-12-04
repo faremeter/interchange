@@ -84,6 +84,11 @@ import {
   createSidecarDeployRouter,
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
+import {
+  createNodeDeploymentClosureStore,
+  removeTree,
+  type NodeDeploymentClosureStoreConfig,
+} from "@intx/workflow-host/deploy/node";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import {
   createNodeStorageRuntime,
@@ -277,9 +282,11 @@ const APPROVED_WIRE_HASH = await computeWireDefinitionHash(PROJECTION);
  * dependency on both the deploy and the restore path, for the child to
  * evaluate.
  */
-const stubApplyFrozenWorkflowClosure: NonNullable<
-  Parameters<typeof createSidecarDeployRouter>[0]["applyFrozenWorkflowClosure"]
-> = (applyArgs) =>
+const stubApplyFrozenWorkflowClosure: NodeDeploymentClosureStoreConfig<
+  { os: string; cpu: string },
+  ReadonlyMap<string, never>,
+  object
+>["applyFrozenWorkflowClosure"] = (applyArgs) =>
   Promise.resolve({
     packageDir: path.join(applyArgs.instanceDir, "package"),
   });
@@ -299,16 +306,9 @@ function deployHostBindings() {
   return {
     deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds,
-    sourceAssetGitDir: (gitDirRoot: string, assetId: string) =>
-      path.join(gitDirRoot, assetId),
-    readRegistries: () => new Map(),
-    resolveHostPlatform: () => ({ os: "linux", cpu: "arm64" }),
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    materializeWorkflowAssets: () => Promise.resolve(undefined),
-    maxInlineAssetPayloadBytes: 32 * 1024 * 1024,
-    closureCacheMaxBytes: 1_000_000,
-    registryMaxTarballBytes: 1_000_000,
     multistepBinaryPath: "/fake/bin/workflow-child",
+    removeChildState: removeTree,
   };
 }
 
@@ -350,15 +350,23 @@ async function buildRouter(args: {
     multistepSubstrateEnv: {
       SIDECAR_DATA_DIR: args.dataDir,
     },
-    // Source-ref is the only deploy lineage: the router derives each
-    // deployment's runnable definition by materializing the pin's closure
-    // through this dependency, on both the deploy and the restore path. The stub
-    // returns a valid single-step `step-1` live definition (its step carries an
-    // agent so it survives `projectLiveToInert`) whose id is keyed to the
-    // deployment id, so each of the N deployments materializes a distinct,
-    // deterministic definition on both deploy and restore.
-    createWorkflowCache: () => ({}),
-    applyFrozenWorkflowClosure: stubApplyFrozenWorkflowClosure,
+    // Source-ref is the only deploy lineage: the router materializes each
+    // deployment's pinned closure through this store, on both the deploy and
+    // the restore path. Its apply is the stub above; every other closure
+    // dependency is a stand-in.
+    closureStore: createNodeDeploymentClosureStore({
+      dataDir: args.dataDir,
+      createWorkflowCache: () => ({}),
+      applyFrozenWorkflowClosure: stubApplyFrozenWorkflowClosure,
+      closureCacheMaxBytes: 1_000_000,
+      registryMaxTarballBytes: 1_000_000,
+      readRegistries: () => new Map<string, never>(),
+      resolveHostPlatform: () => ({ os: "linux", cpu: "arm64" }),
+      materializeWorkflowAssets: () => Promise.resolve(undefined),
+      maxInlineAssetPayloadBytes: 32 * 1024 * 1024,
+      sourceAssetGitDir: (gitDirRoot, assetId) =>
+        path.join(gitDirRoot, assetId),
+    }),
   });
 }
 

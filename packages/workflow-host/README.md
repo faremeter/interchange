@@ -103,11 +103,14 @@ Nothing this entry imports is a Node or Bun module, so it bundles for a
 browser; `tests/workflow/local-runtime-browser-bundle.test.ts` checks that.
 Some code it reaches uses the `Buffer` global at run time (MIME header
 encoding in `@intx/mime`), so a browser caller installs one, as
-`@intx/storage-isogit/browser` does. `/probe/child/core` and `/child/core`
-load no Node module either: they take the host's pieces injected. The
-package root and the other subpaths are Node-only by design: the
+`@intx/storage-isogit/browser` does. `/probe`, `/probe/child/core`,
+`/child/core` and `/deploy` load no Node module either: they take the host's
+pieces injected. `/child/core` and `/deploy` read the `Buffer` global too,
+through isomorphic-git and `@intx/mime`, so a host without one installs it
+the same way.
+The package root and the other subpaths are Node-only by design: the
 supervisor spawns processes, and the Node child wrappers, the substrate
-adapters and the deploy program read and write the filesystem.
+adapters and `/deploy/node` read and write the filesystem.
 
 ## Supervisor
 
@@ -416,9 +419,16 @@ bindings against its own infrastructure. The in-tree sidecar's
 supervisor and deploy router live in this package
 (`src/deploy/workflow-host-wiring.ts`). The host entry passes the Bun
 spawners from `apps/sidecar/src/workflow-child-spawner.ts` and
-`apps/sidecar/src/workflow-probe-spawner.ts`, and the dispatch diagnostics
-from `@intx/workflow-host/deploy/node`. The child binary closes the
-factory in `apps/sidecar/src/workflow-child-bindings.ts`.
+`apps/sidecar/src/workflow-probe-spawner.ts`, and from
+`@intx/workflow-host/deploy/node` the deployment closure store over its data
+dir, the child-state remover and the dispatch diagnostics.
+`@intx/workflow-host/deploy` itself loads no Node module, so another host
+passes its own. Such a host creates its data dir in the runtime it passes,
+and makes it durable, before the router restores: the boot inventory reads
+a missing data dir as a misconfiguration and fails, rather than as a first
+boot, and the run records sync only what they create under it. The
+child binary closes the factory in
+`apps/sidecar/src/workflow-child-bindings.ts`.
 
 ## Child Entry
 
@@ -591,8 +601,8 @@ child id its spawner reported. It boots one child per JavaScript realm:
 the workflow runtime counts the work in flight in module state, so two
 children in one realm would hold each other's quiet checks.
 `tests/workflow/node-free-graph.test.ts`
-keeps that entry, `/probe/child/core` and `/probe` free of Node modules
-and globals outside a short reviewed list.
+keeps that entry, `/probe/child/core`, `/probe` and `/deploy` free of Node
+modules and globals outside a short reviewed list.
 
 ### Scheduler adapter
 

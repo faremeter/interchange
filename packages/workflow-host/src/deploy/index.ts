@@ -1,15 +1,16 @@
 // @intx/workflow-host/deploy -- the sidecar deploy program.
 //
 // Stages a workflow deployment onto a supervised workflow-process child.
-// The process that boots this program supplies closure apply, asset
-// delivery, registry and platform resolution, repo-id derivation, and the
-// child spawner and binary. The workflow child does not load this entry.
+// The process that boots this program supplies the closure store, repo-id
+// derivation, and the child spawner and binary; a Node sidecar takes its
+// implementations from `@intx/workflow-host/deploy/node`. The workflow child
+// does not load this entry.
 export {
   createSidecarDeployRouter,
   createSidecarWorkflowSupervisor,
-  resolveDeploymentAssetMounts,
   type SidecarDeployRouter,
 } from "./workflow-host-wiring";
+export type { DeploymentClosureStore } from "./deployment-closure-store";
 export type { DispatchDiagnostics } from "../supervisor/types";
 export {
   createDeploymentAddressRegistry,

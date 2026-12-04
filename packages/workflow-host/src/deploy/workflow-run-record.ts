@@ -129,7 +129,7 @@ export const WorkflowRunRecord = type({
   // The hub-approved wire hash the restored child re-verifies the evaluated
   // closure against.
   approvedWireHash: "string > 0",
-  // The source-ref pin a restore re-runs `applyFrozenWorkflowClosure` with:
+  // The source-ref pin a restore re-materializes the closure from:
   // `source` names the registry the definition package is published to (its
   // token is resolved from the sidecar's env at apply time, so no secret is
   // persisted here) and `closure` is the frozen dependency tree (concrete

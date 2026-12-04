@@ -114,6 +114,7 @@ import {
   readStagedRunGrants,
   stageRunGrants,
 } from "../adapters/repo-store";
+import { removeTree } from "../deploy/remove-tree";
 import {
   createInMemorySpawnChild,
   createInMemorySpawnSuspendableChild,
@@ -575,7 +576,8 @@ function runStepStorageRoot(args: {
 
 /**
  * Reclaim a run's local storage, its `runStepStorageRoot` subtree: the
- * workspaces on the host and the stores in `runtime`, which hands the
+ * workspaces on the host, where a tool can leave a directory without write
+ * permission, and the stores in `runtime`, which hands the
  * removal to its storage before this resolves, or a restart brings back the
  * finished run's stores. The
  * callers are the `createSpawnedRunCleanup` teardowns. A spawned run's handle
@@ -614,9 +616,7 @@ export function createRunStorageCleanup(args: {
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`workflow-step-state cleanup ${where} failed for runId=${runId}: ${message}`;
     };
-    await fs.promises
-      .rm(root, { recursive: true, force: true })
-      .catch(report("on the host"));
+    await removeTree(root).catch(report("on the host"));
     await runtime.fs
       .remove(root, { recursive: true, force: true })
       .then(() => flushRuntime(runtime))

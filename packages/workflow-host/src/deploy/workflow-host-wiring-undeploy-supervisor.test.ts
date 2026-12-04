@@ -54,6 +54,8 @@ import {
   type LocalRepoStore,
 } from "@intx/hub-sessions/substrate";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
+import { createTestClosureStore } from "./closure-store.test-helpers";
+import { removeTree } from "./remove-tree";
 import {
   createMultistepDrainRouter,
   createMultistepMailRouter,
@@ -102,26 +104,15 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
+    removeChildState: removeTree,
     deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
-    sourceAssetGitDir: (gitDirRoot: string, assetId: string) =>
-      path.join(gitDirRoot, assetId),
-    readRegistries: () => new Map(),
-    resolveHostPlatform: () => ({ os: "linux", cpu: "arm64" }),
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    materializeWorkflowAssets: () => Promise.resolve(undefined),
-    maxInlineAssetPayloadBytes: 32 * 1024 * 1024,
-    closureCacheMaxBytes: 1_000_000,
-    registryMaxTarballBytes: 1_000_000,
     multistepBinaryPath: "/fake/bin/workflow-child",
     multistepSubprocessSpawner: (): never => {
       throw new Error("workflow child spawner was not provided");
-    },
-    createWorkflowCache: () => ({}),
-    applyFrozenWorkflowClosure: (): never => {
-      throw new Error("frozen closure apply was not provided");
     },
   };
 }
@@ -290,10 +281,11 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
         // Source-ref is the only deploy lineage: the router materializes the
         // pin's closure through this dependency for the child, which reports the
         // single-step `step-1` definition.
-        applyFrozenWorkflowClosure: (applyArgs) =>
+        closureStore: createTestClosureStore(dataDir, (applyArgs) =>
           Promise.resolve({
             packageDir: path.join(applyArgs.instanceDir, "package"),
           }),
+        ),
         multistepMailRouter: mailRouter,
         multistepSignalRouter: signalRouter,
         multistepDrainRouter: drainRouter,
