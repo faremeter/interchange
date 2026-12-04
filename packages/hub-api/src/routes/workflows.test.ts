@@ -82,6 +82,8 @@ import {
 } from "@intx/hub-sessions";
 import { formatRunAddress } from "@intx/types/agent-address";
 import type { GetSession } from "../session";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const TENANT_ID = "tnt_test";
 const PRINCIPAL_ID = "prn_test";
@@ -820,6 +822,7 @@ function createStubRepoStore(
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: (repoId) => {
       const dir = repoDirById?.get(repoId.id);
       if (dir === undefined) {

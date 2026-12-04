@@ -67,6 +67,7 @@
         "@intx/hub-api": "workspace:*",
         "@intx/hub-sessions": "workspace:*",
         "@intx/log": "workspace:*",
+        "@intx/storage-isogit": "workspace:*",
         "@intx/types": "workspace:*",
         "hono": "catalog:",
       },

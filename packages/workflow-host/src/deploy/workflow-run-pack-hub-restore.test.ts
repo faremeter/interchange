@@ -23,6 +23,7 @@ import {
   createWorkflowRunPackPushingRepoStore,
 } from "./workflow-run-pack-client";
 import { createWorkflowRunPackRestorer } from "./workflow-run-pack-restore";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const SENDER = "sender@workflow.test";
 const EVENTS = "refs/heads/events";
@@ -35,8 +36,13 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
   try {
     const hubDir = path.join(root, "hub");
     const hubKey = await generateKeyPair();
-    let hub = createAgentRepoStore({ dataDir: hubDir, signingKey: hubKey });
+    let hub = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir: hubDir,
+      signingKey: hubKey,
+    });
     const sidecar = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: path.join(root, "sidecar"),
       signingKey: await generateKeyPair(),
     });
@@ -116,7 +122,11 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
     pusher.markAddressUnroutable(agentAddress);
     await fs.rm(hubDir, { recursive: true });
     await fs.cp(backupDir, hubDir, { recursive: true });
-    hub = createAgentRepoStore({ dataDir: hubDir, signingKey: hubKey });
+    hub = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir: hubDir,
+      signingKey: hubKey,
+    });
     expect(await tip(hub)).toBe(backedUp);
 
     pusher.adoptHubRefTips(

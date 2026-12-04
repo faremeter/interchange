@@ -43,35 +43,40 @@ type StorageRuntime = {
 The storage layer derives its other filesystem operations from `FsClient`,
 including recursive directory creation and removal, existence checks, and
 UTF-8 text reads. `rename` remains explicit because packs, loose objects, refs
-and new repositories are published by an atomic rename. Persistent backends
-can implement `flush` to make completed mutations durable before the API call
-resolves. A backend whose writes reach the disk only once a file or directory
-is synced, such as a POSIX filesystem, must implement `sync` to make one path's
-contents or entries durable. A pack publish, `writeRefDurably`,
-`createDurableObjectWrites` and `initRepo` sync each file before they rename it
-into place and each directory after an entry lands in it; the agent store's
-own commits rely on `flush` alone. `initRepo` syncs the directories up to
-and including its `durableRoot`, and the one that holds `durableRoot`, which
-need not be readable, only when it makes `durableRoot`. A caller whose other
-writes can make `durableRoot` first calls `makeDurableRoot` before them,
-which makes a `durableRoot` that does not exist yet and syncs it with the
-directory that holds it. A pack publish and
+and new repositories are published by an atomic rename. A backend that
+buffers writes, such as the browser one, implements `flush` to hand them to its
+storage at each completed mutation boundary. A flush that fails must keep the
+writes it did not hand over, so the next one that succeeds hands them over:
+the store takes what it reads as held once such a flush returns. A runtime
+is the identity of its storage: what this package records about a storage,
+such as which paths it has synced, it keeps per runtime object, so every
+store over one storage must get the same runtime. `createNodeStorageRuntime`
+returns the same one each time. A backend whose writes reach the disk only once
+a file or directory is synced, such as a POSIX filesystem, must implement
+`sync` to make one path's contents or entries durable. A pack publish,
+`writeRefDurably`, `createDurableObjectWrites` and `initRepo` sync each file
+before they rename it into place and each directory after an entry lands in it;
+the agent store's own commits rely on `flush` alone. `initRepo` syncs the
+directories up to and including its `durableRoot`, and the one that holds
+`durableRoot`, which need not be readable, only when it makes `durableRoot`. A
+caller whose other writes can make `durableRoot` first calls `makeDurableRoot`
+before them, which makes a `durableRoot` that does not exist yet and syncs it
+with the directory that holds it. A pack publish and
 `createDurableObjectWrites` also sync an object they keep because the
 repository holds it already, its loose file or the pack and index that hold it,
 since a writer that did not sync can have left it, unless the caller names it
 as on disk. A runtime without `sync` skips those steps. The Node runtime from
 `/node` implements it with `FileHandle.sync()`, which Node makes an
 `F_FULLFSYNC` on macOS but Bun makes a plain `fsync` there, one that does not
-flush the drive's cache; on Linux both reach the disk.
-`syncObjectsAndRefs` syncs what a repository already holds, skipping what this
-process has synced since; a caller runs it before it answers from a ref that
-an earlier process or a failed write may have left unsynced. It syncs directory
-entries and ref files, not object contents, so a repository that a store which
-did not sync wrote needs `syncRepositoryDurably` once first. The record of what
-this process has synced covers the 65536 repositories used most recently; a
-repository past that has every object directory and ref synced again at its
-next write. A warning
-reports the drops while they go on, at most once a minute.
+flush the drive's cache; on Linux both reach the disk. `syncObjectsAndRefs`
+syncs what a repository already holds, skipping what this process has synced
+since; a caller runs it before it answers from a ref that an earlier process or
+a failed write may have left unsynced. It syncs directory entries and ref
+files, not object contents, so a repository that a store which did not sync
+wrote needs `syncRepositoryDurably` once first. The record of what this process
+has synced covers the 65536 repositories used most recently; a repository past
+that has every object directory and ref synced again at its next write. A
+warning reports the drops while they go on, at most once a minute.
 
 A runtime's `sync` rejects with an `ENOENT` error when nothing is at `path`.
 The normalized runtime's `syncRemovedPath` relies on that to make a removal
@@ -115,6 +120,11 @@ new owner. IndexedDB is the storage medium, not a restart-persistence
 guarantee. Use absolute repository paths; relative browser paths resolve from
 `/`. Applications that require restart persistence must inject a durable
 runtime through the package root and own that runtime's recovery guarantees.
+
+Tests use `createRootedStorageRuntime(root)` from
+`@intx/storage-isogit/testing`, a runtime that keeps its paths under `root` on
+the host disk, to check that a consumer reaches its repositories only through
+the runtime.
 
 The pack-send and pack-receive helpers (`createDeployPack`,
 `createNegotiatedPack`, `stagePack`) produce

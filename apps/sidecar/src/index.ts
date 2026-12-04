@@ -33,6 +33,7 @@ import {
 import { inertFlatNamespaceStepIds } from "@intx/workflow-deploy";
 
 import { loadAdapterRegistry } from "@intx/inference/providers";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import {
   parseReconnectDelayMs,
@@ -300,6 +301,7 @@ const sidecarSigningKey = await loadOrMintSidecarKeypair(SIDECAR_SIGNING_DIR);
 // workflow-run write fires the pack push hook before its Promise
 // resolves.
 const agentRepoStore = createAgentRepoStore({
+  runtime: createNodeStorageRuntime(),
   dataDir,
   signingKey: sidecarSigningKey,
 });

@@ -11,6 +11,11 @@ import {
   createSidecarEmitter,
   type SidecarEventEmitter,
 } from "./ws/sidecar-events";
+import { createRepoDirectoryReads } from "./repo-store/directory-reads";
+import {
+  createIsogitStorage,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 
 // ---------------------------------------------------------------------------
 // Fixtures and mocks
@@ -116,6 +121,9 @@ function unusedRepoStore(): LocalRepoStore {
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
+    normalizedRuntime: createIsogitStorage(createNodeStorageRuntime())
+      .normalizedRuntime,
     getRepoDir: () => {
       throw new Error("mock AgentRepoStore.repoStore is not wired");
     },

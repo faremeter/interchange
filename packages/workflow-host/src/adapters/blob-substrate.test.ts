@@ -15,6 +15,7 @@ import type {
 } from "@intx/hub-sessions";
 
 import { createWorkflowRunBlobSubstrate } from "./blob-substrate";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -69,6 +70,7 @@ async function makeAdapter(
   const dataDir = await makeTempDir("blob-substrate-adapter-");
   const repoId: RepoId = { kind: "skill", id: anchorRunId };
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { skill: permissiveHandler },

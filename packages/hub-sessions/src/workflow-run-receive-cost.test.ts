@@ -34,6 +34,7 @@ import {
   createPackFixture,
   type PackFixture,
 } from "./workflow-run-kind.test-helpers";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/events";
 const HUB: Principal = { kind: "hub" };
@@ -167,6 +168,7 @@ async function freshStore(): Promise<{
   repoId: RepoId;
 }> {
   const store = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: await makeTempDir("wfr-cost-tgt-"),
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

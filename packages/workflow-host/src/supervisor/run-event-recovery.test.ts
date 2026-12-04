@@ -18,6 +18,7 @@ import type {
 
 import { compactRunEvents } from "./run-event-compaction";
 import { recoverInterruptedCompactions } from "./run-event-recovery";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // The sweep's harness is a deliberate local mirror of the helpers in
 // run-event-compaction.test.ts. The sweep operates over MULTIPLE runs, so it
@@ -55,6 +56,7 @@ async function setup(anchorRunId: string) {
   const dataDir = await makeTempDir("recover-");
   const repoId: RepoId = { kind: "workflow-run", id: anchorRunId };
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

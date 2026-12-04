@@ -140,6 +140,7 @@ import {
 } from "../hub-agent/lib/deploy-flow-env";
 import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 // A single-agent run id: `run_` + a hex-shaped local part, mirroring
@@ -541,6 +542,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // restore does, so the post-resume history it returns is the real
       // conversation, not a re-derivation.
       const sidecarSubstrate = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: env.sidecar.dataDir,
         signingKey: await generateKeyPair(),
       }).repoStore;

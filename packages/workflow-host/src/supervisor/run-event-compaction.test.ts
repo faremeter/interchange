@@ -18,6 +18,7 @@ import type {
 } from "@intx/hub-sessions";
 
 import { compactRunEvents } from "./run-event-compaction";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const allowAll: AuthorizeFn = () => ({ allowed: true });
@@ -49,6 +50,7 @@ async function setup(anchorRunId: string) {
   const dataDir = await makeTempDir("compact-");
   const repoId: RepoId = { kind: "workflow-run", id: anchorRunId };
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

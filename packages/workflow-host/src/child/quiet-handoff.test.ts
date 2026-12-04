@@ -76,6 +76,7 @@ import {
 } from "../seams/signal-channel";
 
 import { createProxyWorkflowRunRepoStore } from "./proxy-repo-store";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const AT = "2026-01-01T00:00:00.000Z";
@@ -160,6 +161,7 @@ async function childStack(
   const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dataDir);
   const bare = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { skill: permissiveHandler(prefix) },

@@ -37,7 +37,10 @@ import {
   type SidecarRouter,
   type ValidatePushResult,
 } from "@intx/hub-sessions";
-import { collectReachableObjects } from "@intx/storage-isogit/node";
+import {
+  collectReachableObjects,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 
 import { createApp } from "../app";
 import type { GetSession } from "../session";
@@ -229,6 +232,7 @@ async function createWiredSubstrate(): Promise<{
     return { allowed: false, reason: `no authorize for ${repoId.kind}` };
   };
   const repoStore = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: {
@@ -656,6 +660,7 @@ async function buildWorkflowPack(
   const signer = async (payload: string) =>
     createSSHSignature(payload, signingKey.privateKey, signingKey.publicKey);
   const source = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: sourceDataDir,
     signingKey,
     handlers: { workflow: permissiveWorkflowHandler },

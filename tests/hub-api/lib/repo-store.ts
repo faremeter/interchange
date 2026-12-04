@@ -15,6 +15,7 @@ import {
   type RepoStore,
 } from "@intx/hub-sessions";
 import type { KeyPair } from "@intx/types/key-pair";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 export type CreateTestRepoStoreArgs = {
   dataDir: string;
@@ -40,6 +41,7 @@ export function createTestRepoStore({
     return { allowed: false, reason: `no authorize for ${repoId.kind}` };
   };
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: {

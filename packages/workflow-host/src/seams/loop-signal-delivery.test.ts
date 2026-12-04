@@ -53,6 +53,7 @@ import {
   createWorkflowHostSignalChannel,
   type SignalChannelHandle,
 } from "./signal-channel";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const PAYLOAD = { done: true };
@@ -184,6 +185,7 @@ async function runLoopDelivery(args: {
 }> {
   const dataDir = await makeTempDir(args.prefix);
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { skill: permissiveHandler(args.prefix) },

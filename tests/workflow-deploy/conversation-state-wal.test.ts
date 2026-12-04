@@ -49,6 +49,7 @@ import {
   type DurableConversationLifetime,
   type DurableConversationStore,
 } from "@intx/workflow-host";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const WORKFLOW_RUN_REF = "refs/heads/main";
 const RUN_ID = "run_durability";
@@ -115,6 +116,7 @@ async function makeHarness(): Promise<Harness> {
     id: "durability-unit",
   };
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: baseDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
@@ -166,6 +168,7 @@ function readCommitted(h: Harness) {
  */
 function unvalidatedSubstrate(h: Harness): RepoStore {
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: h.baseDir,
     signingKey: h.signingKey,
     handlers: {

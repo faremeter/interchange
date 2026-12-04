@@ -2,6 +2,8 @@ import { describe, test, expect } from "bun:test";
 import type { Principal, RepoId, RepoStore } from "@intx/hub-sessions";
 
 import { handleReceivePack } from "./receive-pack";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REPO_ID: RepoId = { kind: "skill", id: "test" };
 const ZERO_OID = "0".repeat(40);
@@ -121,6 +123,7 @@ function createStubStore(stub: ReceivePackStub): {
     resolveHead: async () => {
       throw new Error("resolveHead: not used in this test");
     },
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: () => {
       throw new Error("getRepoDir: not used in this test");
     },

@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
-import { createDeployPack } from "@intx/storage-isogit/node";
+import {
+  createDeployPack,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import { createAgentRepoStore } from "./agent-repo";
 import { applyWorkflowRunPack } from "./agent-repo.test-helpers";
 import type { WorkflowRunSupervisorPrincipal } from "./workflow-run-kind";
@@ -35,7 +38,11 @@ afterAll(async () => {
 describe("AgentRepoStore", () => {
   test("prepareWorkflowRunPack and commit index a workflow-run genesis pack and update the ref", async () => {
     const dataDir = await makeTempDir("agent-repo-wfr-");
-    const store = createAgentRepoStore({ dataDir, signingKey });
+    const store = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+    });
 
     // Construct a workflow-run pack carrying a `.gitignore`-only
     // genesis tree (the workflow-run kind handler explicitly accepts
@@ -157,7 +164,11 @@ describe("AgentRepoStore", () => {
 
     test("an older pack that lands after a newer one does not move the ref back", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-stale-");
-      const store = createAgentRepoStore({ dataDir, signingKey });
+      const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-stale" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const line = await sourceLine(3);
@@ -187,7 +198,11 @@ describe("AgentRepoStore", () => {
 
     test("a re-push of the current tip writes no object", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-same-");
-      const store = createAgentRepoStore({ dataDir, signingKey });
+      const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-same" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const line = await sourceLine(2);
@@ -210,7 +225,11 @@ describe("AgentRepoStore", () => {
       // new line replaces the hub's copy; a later push of the old line
       // is not one the ref holds, so it replaces the copy again.
       const dataDir = await makeTempDir("agent-repo-wfr-replaced-");
-      const store = createAgentRepoStore({ dataDir, signingKey });
+      const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-replaced" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const oldLine = await sourceLine(1);
@@ -237,7 +256,11 @@ describe("AgentRepoStore", () => {
 
     test("a held tip the store holds whole is answered at prepare, with nothing left staged", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-held-prepare-");
-      const store = createAgentRepoStore({ dataDir, signingKey });
+      const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-held" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const line = await sourceLine(3);
@@ -271,7 +294,11 @@ describe("AgentRepoStore", () => {
 
     test("a held tip is answered at commit when another receive reached it first", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-held-commit-");
-      const store = createAgentRepoStore({ dataDir, signingKey });
+      const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-raced" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const line = await sourceLine(3);
@@ -306,14 +333,22 @@ describe("AgentRepoStore", () => {
       if (first === undefined || last === undefined) throw new Error("line");
 
       await applyWorkflowRunPack(
-        createAgentRepoStore({ dataDir, signingKey }),
+        createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
+          dataDir,
+          signingKey,
+        }),
         repoId,
         await line.packAt(last),
         wfrRef,
         last,
       );
       const runs = await applyWorkflowRunPack(
-        createAgentRepoStore({ dataDir, signingKey }),
+        createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
+          dataDir,
+          signingKey,
+        }),
         repoId,
         await line.packAt(first),
         wfrRef,
@@ -328,7 +363,11 @@ describe("AgentRepoStore", () => {
 
     test("a one-call receive with its expected old tip still moves the ref to an older tip", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-no-opt-in-");
-      const store = createAgentRepoStore({ dataDir, signingKey });
+      const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-plain" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const line = await sourceLine(3);
@@ -359,7 +398,11 @@ describe("AgentRepoStore", () => {
 
   test("prepareWorkflowRunPack rejects packs whose repoId.kind is not workflow-run", async () => {
     const dataDir = await makeTempDir("agent-repo-wfr-wrong-kind-");
-    const store = createAgentRepoStore({ dataDir, signingKey });
+    const store = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+    });
 
     const sourceDir = await makeTempDir("wfr-wrong-kind-source-");
     await git.init({ fs, dir: sourceDir, defaultBranch: "main" });
@@ -388,7 +431,11 @@ describe("AgentRepoStore", () => {
 
   test("rejects agent IDs with path traversal characters", () => {
     const dataDir = "/tmp/never-created";
-    const store = createAgentRepoStore({ dataDir, signingKey });
+    const store = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+    });
 
     expect(() =>
       store.repoStore.getRepoDir({ kind: "workflow-run", id: "../../evil" }),

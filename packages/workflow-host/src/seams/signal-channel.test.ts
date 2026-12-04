@@ -19,6 +19,7 @@ import { commitBuffered, dropChain, reloadState } from "@intx/workflow/runtime";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import { createWorkflowHostSignalChannel } from "./signal-channel";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -97,6 +98,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-live-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: permissiveHandler("workflow-runs-live") },
@@ -141,6 +143,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-resume-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: permissiveHandler("workflow-runs-resume") },
@@ -191,6 +194,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-abort-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: permissiveHandler("workflow-runs-abort") },
@@ -242,6 +246,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-isolated-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -294,6 +299,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-relive-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: permissiveHandler("workflow-runs-relive") },
@@ -370,6 +376,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-fifo-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: permissiveHandler("workflow-runs-fifo") },
@@ -436,6 +443,7 @@ describe("workflow-host signal channel", () => {
     async () => {
       const dataDir = await makeTempDir("sigchan-dedup-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: permissiveHandler("workflow-runs-dedup") },
@@ -478,6 +486,7 @@ describe("workflow-host signal channel", () => {
   test("deliver flushes a buffered event before taking the next sequence", async () => {
     const dataDir = await makeTempDir("sigchan-buffered-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissiveHandler("workflow-runs-buffered") },
@@ -528,6 +537,7 @@ describe("workflow-host signal channel", () => {
   test("an empty buffer delivers at the durable tip and wakes a waiting awaiter", async () => {
     const dataDir = await makeTempDir("sigchan-empty-buffer-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -573,6 +583,7 @@ describe("workflow-host signal channel", () => {
   test("a delivery after a terminal event leaves the log unchanged", async () => {
     const dataDir = await makeTempDir("sigchan-terminal-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissiveHandler("workflow-runs-terminal") },
@@ -615,6 +626,7 @@ describe("workflow-host signal channel", () => {
   test("land says a live log holds a repeated signal, and a log that ended took none", async () => {
     const dataDir = await makeTempDir("sigchan-land-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissiveHandler("workflow-runs-land") },
@@ -669,6 +681,7 @@ describe("workflow-host signal channel", () => {
   test("peek reads the name queue and the matching correlation separately", async () => {
     const dataDir = await makeTempDir("sigchan-peek-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissiveHandler("workflow-runs-peek") },
@@ -790,6 +803,7 @@ describe("workflow-host signal channel", () => {
   test("a live name waiter and a live correlated waiter do not share a delivery", async () => {
     const dataDir = await makeTempDir("sigchan-slots-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissiveHandler("workflow-runs-slots") },
@@ -835,6 +849,7 @@ describe("workflow-host signal channel", () => {
   test("a name delivery does not resolve a correlated waiter that is already subscribed", async () => {
     const dataDir = await makeTempDir("sigchan-name-skip-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -885,6 +900,7 @@ describe("workflow-host signal channel", () => {
   // A channel over a fresh store, with nothing delivered.
   async function idleChannel(runId: string) {
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("sigchan-wake-"),
       signingKey,
       handlers: { skill: permissiveHandler("workflow-runs-wake") },
