@@ -144,46 +144,56 @@ export class AssetServiceError extends Error {
 }
 
 /**
- * Reject malformed `dir` arguments at the `listAssetBlobs` boundary
- * before any tree walk begins. The empty string is the documented
- * "list the root" form; anything else must be a relative path with
- * no leading slash, no trailing slash, no `..` segment, and no empty
- * segments (no `//`). This mirrors the same rules that
- * `validatePreservePrefix` in the repo-store enforces on `preservePrefix`
- * arguments, surfaced here as a path-violation error so the caller
- * sees a structured rejection instead of a confusing "no directory
- * at /tarballs/" miss when an absolute or `..`-bearing input slips
- * past upstream validation.
+ * Validate and split a relative asset path at the `readAssetBlob` and
+ * `listAssetBlobs` boundaries before any tree walk begins. `listAssetBlobs`
+ * accepts `""` for the tree root; anything else must be a relative path with
+ * no leading slash, no trailing slash, no empty segment (`//`), and no `.`
+ * or `..` segment.
  */
-function assertWellFormedListDir(dir: string): void {
-  if (dir === "") return;
-  if (dir === "/" || dir.startsWith("/")) {
+function parseAssetRelativePath(
+  rawPath: string,
+  opts: {
+    label: "readAssetBlob" | "listAssetBlobs";
+    field: "path" | "dir";
+    allowEmpty: boolean;
+  },
+): string[] {
+  const { label, field, allowEmpty } = opts;
+  if (rawPath === "") {
+    if (allowEmpty) return [];
     throw new AssetServiceError(
       "path_violation",
-      `listAssetBlobs: dir must be a relative path or "" for root; got ${JSON.stringify(dir)}`,
+      `${label}: ${field} must be a non-empty relative path; got ${JSON.stringify(rawPath)}`,
     );
   }
-  if (dir.endsWith("/")) {
+  if (rawPath.startsWith("/")) {
     throw new AssetServiceError(
       "path_violation",
-      `listAssetBlobs: dir must not end with a trailing slash; got ${JSON.stringify(dir)}`,
+      `${label}: ${field} must be a relative path${allowEmpty ? ' or "" for root' : ""}; got ${JSON.stringify(rawPath)}`,
     );
   }
-  const segments = dir.split("/");
+  if (rawPath.endsWith("/")) {
+    throw new AssetServiceError(
+      "path_violation",
+      `${label}: ${field} must not end with a trailing slash; got ${JSON.stringify(rawPath)}`,
+    );
+  }
+  const segments = rawPath.split("/");
   for (const segment of segments) {
     if (segment === "") {
       throw new AssetServiceError(
         "path_violation",
-        `listAssetBlobs: dir contains an empty segment ("//"): ${JSON.stringify(dir)}`,
+        `${label}: ${field} contains an empty segment ("//"): ${JSON.stringify(rawPath)}`,
       );
     }
-    if (segment === "..") {
+    if (segment === "." || segment === "..") {
       throw new AssetServiceError(
         "path_violation",
-        `listAssetBlobs: dir contains a ".." segment: ${JSON.stringify(dir)}`,
+        `${label}: ${field} contains a ${JSON.stringify(segment)} segment: ${JSON.stringify(rawPath)}`,
       );
     }
   }
+  return segments;
 }
 
 function rowToAsset(row: typeof assetTable.$inferSelect): Asset {
@@ -376,9 +386,41 @@ export function createAssetService(deps: {
     return { dir, treeOid: commit.tree };
   }
 
+  // Walk trees by oid rather than passing `filepath` to `git.readBlob`:
+  // isomorphic-git reports an absent path and a missing git object with the
+  // same NotFoundError, and storage read errors must propagate instead of
+  // mapping to `not_found`.
+  async function lookupTreeEntry(
+    dir: string,
+    rootTreeOid: string,
+    segments: readonly string[],
+  ): Promise<{ type: "blob" | "tree" | "commit"; oid: string } | null> {
+    let currentOid = rootTreeOid;
+    for (let i = 0; i < segments.length; i++) {
+      const { tree } = await git.readTree({
+        fs: repoStore.directoryReads.gitFs,
+        dir,
+        oid: currentOid,
+      });
+      const entry = tree.find((e) => e.path === segments[i]);
+      if (entry === undefined) return null;
+      if (i === segments.length - 1) {
+        return { type: entry.type, oid: entry.oid };
+      }
+      if (entry.type !== "tree") return null;
+      currentOid = entry.oid;
+    }
+    return null;
+  }
+
   async function readAssetBlob(
     params: ReadAssetBlobParams,
   ): Promise<Uint8Array> {
+    const segments = parseAssetRelativePath(params.path, {
+      label: "readAssetBlob",
+      field: "path",
+      allowEmpty: false,
+    });
     const ref = params.ref ?? DEFAULT_ASSET_REF;
     const asset = await resolveAssetRowOrThrow(params.assetId, "readAssetBlob");
     const { dir, treeOid } = await resolveCommitTreeOid(
@@ -386,27 +428,29 @@ export function createAssetService(deps: {
       ref,
       "readAssetBlob",
     );
-    try {
-      const { blob } = await git.readBlob({
-        fs: repoStore.directoryReads.gitFs,
-        dir,
-        oid: treeOid,
-        filepath: params.path,
-      });
-      return blob;
-    } catch (cause) {
+    const entry = await lookupTreeEntry(dir, treeOid, segments);
+    if (entry === null || entry.type !== "blob") {
       throw new AssetServiceError(
         "not_found",
         `readAssetBlob: asset ${params.assetId} has no blob at ${JSON.stringify(params.path)} on ref ${ref}`,
-        cause,
       );
     }
+    const { blob } = await git.readBlob({
+      fs: repoStore.directoryReads.gitFs,
+      dir,
+      oid: entry.oid,
+    });
+    return blob;
   }
 
   async function listAssetBlobs(
     params: ListAssetBlobsParams,
   ): Promise<string[]> {
-    assertWellFormedListDir(params.dir);
+    const segments = parseAssetRelativePath(params.dir, {
+      label: "listAssetBlobs",
+      field: "dir",
+      allowEmpty: true,
+    });
     const ref = params.ref ?? DEFAULT_ASSET_REF;
     const asset = await resolveAssetRowOrThrow(
       params.assetId,
@@ -417,34 +461,21 @@ export function createAssetService(deps: {
       ref,
       "listAssetBlobs",
     );
-    if (params.dir === "") {
-      const { tree } = await git.readTree({
-        fs: repoStore.directoryReads.gitFs,
-        dir,
-        oid: treeOid,
-      });
-      return tree.filter((e) => e.type === "blob").map((e) => e.path);
-    }
-    let currentOid = treeOid;
-    for (const segment of params.dir.split("/")) {
-      const { tree } = await git.readTree({
-        fs: repoStore.directoryReads.gitFs,
-        dir,
-        oid: currentOid,
-      });
-      const entry = tree.find((e) => e.path === segment);
-      if (entry === undefined || entry.type !== "tree") {
+    let targetTreeOid = treeOid;
+    if (segments.length > 0) {
+      const entry = await lookupTreeEntry(dir, treeOid, segments);
+      if (entry === null || entry.type !== "tree") {
         throw new AssetServiceError(
           "not_found",
           `listAssetBlobs: asset ${params.assetId} has no directory at ${JSON.stringify(params.dir)} on ref ${ref}`,
         );
       }
-      currentOid = entry.oid;
+      targetTreeOid = entry.oid;
     }
     const { tree } = await git.readTree({
       fs: repoStore.directoryReads.gitFs,
       dir,
-      oid: currentOid,
+      oid: targetTreeOid,
     });
     return tree.filter((e) => e.type === "blob").map((e) => e.path);
   }
