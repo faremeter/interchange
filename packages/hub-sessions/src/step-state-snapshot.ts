@@ -21,8 +21,8 @@ const HUB_PRINCIPAL = { kind: "hub" } as const;
 
 /**
  * Export an agent step's state as last committed to the Hub's copy of a
- * deployment's workflow-run history. `runId` is the deployment's top-level
- * run. A step that has no state of its own yet exports the seed its
+ * deployment's workflow-run history, read as storage holds it, since the
+ * export leaves the store. `runId` is the deployment's top-level run. A step that has no state of its own yet exports the seed its
  * deployment imported for it. Pending operations and parked reply targets
  * are left out, since their correlation ids only mean something inside the
  * run that registered them.
@@ -40,6 +40,7 @@ export async function readStepStateSnapshot(args: {
     HUB_PRINCIPAL,
     args.repoId,
     WORKFLOW_RUN_REF,
+    { durable: true },
   );
   if (reads === null) return null;
   const label = `${args.repoId.id} run ${args.runId} step ${args.stepId}`;

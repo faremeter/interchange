@@ -2,7 +2,7 @@ import git from "isomorphic-git";
 import { hasCode } from "@intx/types/has-code";
 
 import type { RepoId } from "./repo-store/types";
-import type { RepoStore } from "./repo-store/types";
+import type { RefReadOpts, RepoStore } from "./repo-store/types";
 import {
   requireEventSeq,
   WORKFLOW_RUN_EVENTS_DIR,
@@ -56,7 +56,8 @@ export interface WorkflowRunReader {
    * has not yet committed any events or the repo/ref has not been
    * created. A blob that parses but is missing a string `type`
    * discriminator is a substrate-invariant violation and throws rather
-   * than being silently dropped.
+   * than being silently dropped. A commit id in place of `ref` pins the
+   * read to that commit.
    */
   readRunEvents(
     repoId: RepoId,
@@ -80,8 +81,16 @@ export interface WorkflowRunReader {
     tip: string | null;
     events: Map<string, WorkflowRunEvent | null>;
   }>;
-  /** Recheck the ref after taking the allocation lock. */
-  resolveRefTip(repoId: RepoId, ref: string): Promise<string | null>;
+  /**
+   * Recheck the ref after taking the allocation lock. A `durable` read
+   * resolves the tip as `RepoStore.resolveRef` does, so call it before
+   * taking a database lock.
+   */
+  resolveRefTip(
+    repoId: RepoId,
+    ref: string,
+    opts?: RefReadOpts,
+  ): Promise<string | null>;
   /**
    * Whether the repository exists on disk, separating a repository whose ref
    * was never written from one that is missing entirely.
@@ -92,7 +101,8 @@ export interface WorkflowRunReader {
 export function createWorkflowRunReader(
   repoStore: RepoStore,
 ): WorkflowRunReader {
-  // Read at each call: a store can be handed over before it holds reads.
+  // Read lazily so minimal test stubs that do not exercise git reads do not
+  // fail at construction.
   const gitFs = () => repoStore.directoryReads.gitFs;
   function repoDirOrNull(repoId: RepoId): string | null {
     try {
@@ -256,9 +266,14 @@ export function createWorkflowRunReader(
   async function resolveRefTip(
     repoId: RepoId,
     ref: string,
+    opts?: RefReadOpts,
   ): Promise<string | null> {
     const dir = repoDirOrNull(repoId);
-    return dir === null ? null : resolveRefOrNull(dir, ref);
+    if (dir === null) return null;
+    if (opts?.durable === true) {
+      return repoStore.resolveRef({ kind: "hub" }, repoId, ref, opts);
+    }
+    return resolveRefOrNull(dir, ref);
   }
 
   async function hasRepository(repoId: RepoId): Promise<boolean> {

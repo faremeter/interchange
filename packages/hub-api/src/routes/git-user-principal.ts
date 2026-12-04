@@ -89,16 +89,18 @@ export function buildUserPrincipal(args: {
 // Substrate adapters: bridge the substrate's RepoStore to the narrow
 // per-handler contracts that advertise-refs and upload-pack expose.
 
+// Git clients take an advertised tip as one the Hub has, so the refs are
+// read as storage holds them.
 export function makeRefSource(
   repoStore: RepoStore,
   principal: UserPrincipal,
 ): RefSource {
   return {
     async listRefs(_p, repoId): Promise<RefEntry[]> {
-      return repoStore.listRefs(principal, repoId);
+      return repoStore.listRefs(principal, repoId, { durable: true });
     },
     async resolveHead(_p, repoId) {
-      return repoStore.resolveHead(principal, repoId);
+      return repoStore.resolveHead(principal, repoId, { durable: true });
     },
   };
 }
@@ -112,7 +114,7 @@ export function makeUploadPackStore(
       return repoStore.directoryReads;
     },
     async listRefs(_p, repoId): Promise<RefEntry[]> {
-      return repoStore.listRefs(principal, repoId);
+      return repoStore.listRefs(principal, repoId, { durable: true });
     },
     async getRepoDir(_p, repoId): Promise<string> {
       return repoStore.getRepoDir(repoId);

@@ -39,8 +39,11 @@ function deriveWorkflowRunRepoId(agentAddress: string): string {
 
 type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
 
+// `durableTips` are the tips storage holds, where they differ from the
+// visible `refTips`, as after a write whose flush failed.
 function createRecordingUnderlyingRepoStore(
   refTips: Record<string, string | null> = {},
+  durableTips: Record<string, string | null> = refTips,
 ): {
   store: StoreWithRuntime;
   preserveCalls: {
@@ -83,13 +86,13 @@ function createRecordingUnderlyingRepoStore(
         newlyTerminalRuns: [],
       };
     },
-    async resolveRef(_principal, _repoId, ref) {
+    async resolveRef(_principal, _repoId, ref, opts) {
       // The client's empty-delta guard compares the current ref tip against
       // the last commit it acked. Return a fixed tip distinct from the
       // `createPack` sha so the guard never short-circuits these tests: the
       // client acks `stub-pack-sha`, so a tip of `stub-tip-sha` always has
       // un-shipped work.
-      const tip = refTips[ref];
+      const tip = (opts?.durable === true ? durableTips : refTips)[ref];
       return tip === undefined ? "stub-tip-sha" : tip;
     },
     async createPack(principal, repoId, ref) {
@@ -1324,11 +1327,11 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     expect(pushCount).toBe(2);
   });
 
-  test("reportWorkflowRunRefTips reports every ref's tip and pushes the refs that exist", async () => {
-    const { store } = createRecordingUnderlyingRepoStore({
-      "refs/heads/main": "main-tip",
-      "refs/heads/events": null,
-    });
+  test("reportWorkflowRunRefTips reports every ref's tip storage holds and pushes the refs that exist", async () => {
+    const { store } = createRecordingUnderlyingRepoStore(
+      { "refs/heads/main": "unflushed-tip", "refs/heads/events": null },
+      { "refs/heads/main": "main-tip", "refs/heads/events": null },
+    );
     const pushed: {
       agentAddress: string;
       generation: number;

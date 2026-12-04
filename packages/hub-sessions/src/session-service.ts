@@ -1182,6 +1182,7 @@ export function createSessionService(
               HUB_PRINCIPAL,
               repoId,
               DEFAULT_ASSET_REF,
+              { durable: true },
             );
       const committed =
         assetCommitSha === null
@@ -1190,6 +1191,7 @@ export function createSessionService(
               HUB_PRINCIPAL,
               repoId,
               assetCommitSha,
+              { durable: true },
             );
       if (committed === null || assetCommitSha === null) {
         throw new Error(
@@ -1297,6 +1299,7 @@ export function createSessionService(
       HUB_PRINCIPAL,
       { kind: repoKind, id: source.assetId },
       DEFAULT_ASSET_REF,
+      { durable: true },
     );
     if (tip === null) {
       throw new Error(

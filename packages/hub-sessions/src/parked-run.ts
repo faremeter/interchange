@@ -75,11 +75,15 @@ async function classifyAnchor(
   if (steps === undefined) {
     return { verdict: "unknown", reason: "anchor has no frozen projection" };
   }
-  const events = await deps.runReader.readRunEvents(
-    repoId,
-    WORKFLOW_RUN_REF,
-    anchorRunId,
-  );
+  // A park reported here replaces the deployment, which a restart must not
+  // undo, so every log is read at one tip storage holds.
+  const tip = await deps.runReader.resolveRefTip(repoId, WORKFLOW_RUN_REF, {
+    durable: true,
+  });
+  if (tip === null) {
+    return { verdict: "not-parked", reason: "committed log is empty" };
+  }
+  const events = await deps.runReader.readRunEvents(repoId, tip, anchorRunId);
   if (events.length === 0) {
     return { verdict: "not-parked", reason: "committed log is empty" };
   }
@@ -117,6 +121,7 @@ async function classifyAnchor(
       const judged = await judgeLoop({
         deps,
         repoId,
+        tip,
         anchorRunId,
         stepId,
         raw,
@@ -130,6 +135,7 @@ async function classifyAnchor(
       const judged = await judgeOnTrigger({
         deps,
         repoId,
+        tip,
         stepId,
         raw,
         state,
@@ -161,6 +167,7 @@ async function judgeLoop(args: {
     readonly runReader: WorkflowRunReader;
   };
   repoId: ReturnType<typeof workflowRunRepoIdForAddress>;
+  tip: string;
   anchorRunId: string;
   stepId: string;
   raw: unknown;
@@ -199,6 +206,7 @@ async function judgeLoop(args: {
   const childLog = await readChild(
     args.deps.runReader,
     args.repoId,
+    args.tip,
     childRunId,
   );
   const childState = resumeFromLog(childRunId, childLog);
@@ -222,6 +230,7 @@ async function judgeLoop(args: {
 async function judgeOnTrigger(args: {
   deps: { readonly runReader: WorkflowRunReader };
   repoId: ReturnType<typeof workflowRunRepoIdForAddress>;
+  tip: string;
   stepId: string;
   raw: unknown;
   state: ReturnType<typeof resumeFromLog>;
@@ -244,7 +253,7 @@ async function judgeOnTrigger(args: {
     state: args.state,
     log: args.log,
     loadChild: (childRunId) =>
-      readChild(args.deps.runReader, args.repoId, childRunId).catch(
+      readChild(args.deps.runReader, args.repoId, args.tip, childRunId).catch(
         (cause: unknown) => {
           readFailure = cause;
           throw cause;
@@ -267,7 +276,12 @@ async function judgeOnTrigger(args: {
     return { park: reattach.kind === "parked" };
   const loaded = resumeFromLog(
     reattach.childRunId,
-    await readChild(args.deps.runReader, args.repoId, reattach.childRunId),
+    await readChild(
+      args.deps.runReader,
+      args.repoId,
+      args.tip,
+      reattach.childRunId,
+    ),
   );
   return finishReattach(
     reattach,
@@ -304,16 +318,15 @@ function stop(verdict: ParkedRunVerdict, reason: string): Judge {
   return { verdict: "stop", classification: { verdict, reason } };
 }
 
+// `tip` is the commit the anchor's log was read at, so every log the
+// classifier judges comes from one persisted history.
 async function readChild(
   runReader: WorkflowRunReader,
   repoId: ReturnType<typeof workflowRunRepoIdForAddress>,
+  tip: string,
   childRunId: string,
 ): Promise<WorkflowEvent[]> {
-  const events = await runReader.readRunEvents(
-    repoId,
-    WORKFLOW_RUN_REF,
-    childRunId,
-  );
+  const events = await runReader.readRunEvents(repoId, tip, childRunId);
   return events.map(toWorkflowEvent);
 }
 

@@ -301,6 +301,53 @@ function unusedRepoStore(): LocalRepoStore {
   };
 }
 
+describe("installAndApproveWorkflowSource", () => {
+  test("pins a tarball asset to the commit storage holds, not the visible tip", async () => {
+    const asked: { commitSha: string; durable: boolean }[] = [];
+    const stopped = new Error("stop once the pin is read");
+    const agentRepoStore: AgentRepoStore = {
+      ...createMockRepoStore(),
+      repoStore: {
+        ...unusedRepoStore(),
+        resolveRef: async (_principal, _repoId, _ref, opts) =>
+          opts?.durable === true ? "durable-sha" : "visible-sha",
+        openCommittedReadsAtCommit: async (
+          _principal,
+          _repoId,
+          commitSha,
+          opts,
+        ) => {
+          asked.push({ commitSha, durable: opts?.durable === true });
+          throw stopped;
+        },
+      },
+    };
+    const service = createSessionService({
+      loadRunCredentials: async () => null,
+      sidecarRouter: createMockRouter(),
+      agentRepoStore,
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: the pin is read before the db is touched
+      db: {} as unknown as DB["db"],
+    });
+
+    await expect(
+      service.installAndApproveWorkflowSource({
+        tenantId: "tenant-1",
+        source: {
+          kind: "asset",
+          assetId: "asset-tarball",
+          package: { format: "tarball" },
+        },
+        entry: "workflow.js",
+        pin: "wf@1.0.0",
+        definitionAssetId: "asset-tarball",
+        getProbeTarget: () => Promise.reject(new Error("no probe here")),
+      }),
+    ).rejects.toBe(stopped);
+    expect(asked).toEqual([{ commitSha: "durable-sha", durable: true }]);
+  });
+});
+
 const AGENT_ADDRESS = "agent-1@test.local";
 describe("SessionService", () => {
   let router: ReturnType<typeof createMockRouter>;

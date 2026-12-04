@@ -25,6 +25,8 @@ type Buffering = {
   failFlushAfterRef?: Error;
   // Fails each move of a ref into place.
   failRefMove?: Error;
+  // Fails the next flush, once.
+  failNextFlush?: Error;
 };
 
 // A runtime that, like the browser runtime, persists writes only on flush
@@ -59,6 +61,11 @@ function bufferingRuntime(state: Buffering): StorageRuntime {
     },
     flush: () => {
       state.log.push("flush");
+      const next = state.failNextFlush;
+      if (next !== undefined) {
+        delete state.failNextFlush;
+        return Promise.reject(next);
+      }
       const failure = refMoved ? state.failFlushAfterRef : undefined;
       refMoved = false;
       if (failure === undefined) return Promise.resolve();
@@ -204,6 +211,90 @@ describe("repo store on a runtime that buffers writes", () => {
     });
     expect(state.log[0]).toBe("flush");
   });
+
+  const MAIN = "refs/heads/main";
+  const durable = { durable: true } as const;
+  // Each read says whether it saw `tip`, the commit a write moved the ref
+  // to before its flush failed.
+  test.each<[string, (store: LocalRepoStore, tip: string) => Promise<boolean>]>(
+    [
+      [
+        "a ref read",
+        async (store, tip) =>
+          (await store.resolveRef(principal, repoId, MAIN, durable)) === tip,
+      ],
+      [
+        "committed reads of a ref",
+        async (store) => {
+          const reads = await store.openCommittedReads(
+            principal,
+            repoId,
+            MAIN,
+            durable,
+          );
+          const entry = (await reads?.listDir(""))?.find(
+            (e) => e.name === "a.txt",
+          );
+          if (reads === null || entry === undefined) return false;
+          const blob = await reads.readBlobByOid(entry.oid);
+          return new TextDecoder().decode(blob) === "two";
+        },
+      ],
+      [
+        "committed reads of a commit",
+        async (store, tip) =>
+          (await store.openCommittedReadsAtCommit(
+            principal,
+            repoId,
+            tip,
+            durable,
+          )) !== null,
+      ],
+      [
+        "a ref listing",
+        async (store, tip) =>
+          (await store.listRefs(principal, repoId, durable)).some(
+            (e) => e.name === MAIN && e.sha === tip,
+          ),
+      ],
+      [
+        "a HEAD read",
+        async (store, tip) =>
+          (await store.resolveHead(principal, repoId, durable))?.sha === tip,
+      ],
+    ],
+  )(
+    "%s that is durable flushes what a write whose flush failed left, and fails when its own flush does",
+    async (_read, read) => {
+      const state: Buffering = { log: [] };
+      const store = await storeOn(bufferingRuntime(state));
+      await store.writeTree(principal, repoId, MAIN, {
+        files: { "a.txt": "one" },
+        message: "Add a",
+      });
+      state.failFlushAfterRef = new Error("flush failed");
+      const failed = await store
+        .writeTree(principal, repoId, MAIN, {
+          files: { "a.txt": "two" },
+          message: "Change a",
+        })
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      if (!(failed instanceof WriteNotDurableError)) {
+        throw new Error(`expected WriteNotDurableError, got ${String(failed)}`);
+      }
+      const tip = failed.result.commitSha;
+
+      state.failNextFlush = new Error("the read's flush failed");
+      await expect(read(store, tip)).rejects.toThrow("the read's flush failed");
+
+      state.log.length = 0;
+      expect(await read(store, tip)).toBe(true);
+      expect(state.log).toContain("flush");
+    },
+  );
 
   test("a ref move that fails throws its own error and tells no one", async () => {
     const state: Buffering = { log: [] };

@@ -183,12 +183,15 @@ export type InitRepoOpts = {
 };
 
 /**
- * How `resolveRef` and `openCommittedReads` read a ref. Pass `durable`
- * before recording in SQL what the ref names: a failed ref write or a
- * stopped process can leave a ref that a crash rolls back. The ref is then
- * read under the repo lock once what the repo's failed or earlier writes
- * left unsynced is synced, and once its whole git dir is, for a repo an
- * older store wrote, so the caller must hold no database lock.
+ * How `resolveRef`, `openCommittedReads`, `listRefs` and `resolveHead` read
+ * a ref, and `openCommittedReadsAtCommit` a commit. Pass `durable` before
+ * recording in SQL what the read names, deciding on it something a restart
+ * must not undo, or handing it outside the store: a failed ref write or a
+ * stopped process can leave a ref that a crash rolls back. The read then
+ * runs under the repo lock once what the repo's failed or earlier writes
+ * left unsynced is synced and flushed, and once its whole git dir is, for
+ * a repo an older store wrote, so the caller must hold no database lock. A
+ * failed sync or flush throws.
  */
 export type RefReadOpts = {
   readonly durable?: boolean;
@@ -604,7 +607,11 @@ export interface RepoStore {
    * the on-disk repo does not yet exist (the bookkeeping primitive
    * `initRepo` has never been called), the result is the empty list.
    */
-  listRefs(principal: Principal, repoId: RepoId): Promise<RefEntry[]>;
+  listRefs(
+    principal: Principal,
+    repoId: RepoId,
+    opts?: RefReadOpts,
+  ): Promise<RefEntry[]>;
   /**
    * Resolve HEAD into the ref it symbolically points at plus the SHA
    * that ref currently resolves to. The principal is gated under the
@@ -621,6 +628,7 @@ export interface RepoStore {
   resolveHead(
     principal: Principal,
     repoId: RepoId,
+    opts?: RefReadOpts,
   ): Promise<{ symbolicTarget: string; sha: string } | null>;
   /**
    * Synchronously return the directory backing the repo, as a path in
@@ -680,6 +688,7 @@ export interface RepoStore {
     principal: Principal,
     repoId: RepoId,
     commitSha: string,
+    opts?: RefReadOpts,
   ): Promise<CommittedReads | null>;
   /**
    * Tail a ref's commit log. Returns an async iterator that emits
