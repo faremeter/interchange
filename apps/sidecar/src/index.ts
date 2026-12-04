@@ -67,7 +67,11 @@ import {
   WORKFLOW_RUN_RECORD_FILENAME,
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
-import { nodeDispatchDiagnostics } from "@intx/workflow-host/deploy/node";
+import {
+  createNodeDeploymentClosureStore,
+  nodeDispatchDiagnostics,
+  removeTree,
+} from "@intx/workflow-host/deploy/node";
 import { createWorkflowProbeExecutor } from "@intx/workflow-host/probe";
 import type { SidecarBootSubstrateEnv } from "@intx/workflow-host/child";
 
@@ -635,20 +639,24 @@ const orchestrator = createSidecarOrchestrator({
       multistepSubstrateEnv,
       multistepSubprocessSpawner: defaultSubprocessSpawner,
       multistepBinaryPath: SIDECAR_WORKFLOW_CHILD_BINARY,
-      createWorkflowCache: createTarballCache,
-      applyFrozenWorkflowClosure,
-      closureCacheMaxBytes: cacheMaxBytes,
-      registryMaxTarballBytes,
-      readRegistries,
-      resolveHostPlatform,
+      closureStore: createNodeDeploymentClosureStore({
+        dataDir,
+        createWorkflowCache: createTarballCache,
+        applyFrozenWorkflowClosure,
+        closureCacheMaxBytes: cacheMaxBytes,
+        registryMaxTarballBytes,
+        readRegistries,
+        resolveHostPlatform,
+        materializeWorkflowAssets,
+        maxInlineAssetPayloadBytes: MAX_INLINE_ASSET_PAYLOAD_BYTES,
+        sourceAssetGitDir,
+      }),
       resolveInboundMailPolicy,
-      materializeWorkflowAssets,
-      maxInlineAssetPayloadBytes: MAX_INLINE_ASSET_PAYLOAD_BYTES,
       inertFlatNamespaceStepIds,
-      sourceAssetGitDir,
       publishWorkflowInferenceEvent,
       publishWorkflowSuspension,
       publishWorkflowSuspensionRelease,
+      removeChildState: removeTree,
       ...(onDispatchTiming !== undefined ? { onDispatchTiming } : {}),
       ...(onDispatchLegTiming !== undefined ? { onDispatchLegTiming } : {}),
       dispatchDiagnostics:
