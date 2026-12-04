@@ -250,10 +250,14 @@ export const HelloFrame = type({
         ctx.mustBe("a list that names each address once"),
     ),
   // The rotatable (non-run) sender addresses this sidecar holds cached keys
-  // for. The hub re-resolves each current key and re-pushes it on a
+  // for, plus those whose cached key failed to load or whose removal is not
+  // yet durable. The hub re-resolves each current key and re-pushes it on a
   // `sender.key.refresh`, so a user-principal rotation that landed while the
-  // sidecar was disconnected reaches its cache. Omitted when empty, and the
-  // hub treats absence as "nothing to refresh".
+  // sidecar was disconnected reaches its cache, and evicts a sender whose
+  // principal is gone. The order matters: the hub reconciles only the first
+  // `MAX_RESYNC_SENDER_ADDRESSES`, so the sidecar lists the load faults and
+  // pending removals, which need the repair, ahead of the cached keys. Omitted
+  // when empty, and the hub treats absence as "nothing to refresh".
   "cachedSenderAddresses?": type("string")
     .array()
     .atMostLength(MAX_CACHED_SENDER_ADDRESSES_FRAME),

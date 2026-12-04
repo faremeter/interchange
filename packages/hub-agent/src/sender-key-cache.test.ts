@@ -3,6 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { hexEncode } from "@intx/types";
+import {
+  createNodeStorageRuntime,
+  syncPathDurable,
+} from "@intx/storage-isogit/node";
 
 import { createSenderKeyCache } from "./sender-key-cache";
 
@@ -21,22 +25,6 @@ afterEach(async () => {
   );
 });
 
-// A plain durable write is enough for the cache's own logic; the atomicity and
-// fsync of the production primitive are orthogonal to what these tests assert.
-async function writeFileDurable(
-  filePath: string,
-  contents: string,
-): Promise<void> {
-  await fs.writeFile(filePath, contents);
-}
-
-// The durable-removal counterpart; `force` makes it idempotent like the
-// production `removeFileAtomicDurable`. Its atomicity/fsync are orthogonal to
-// what these tests assert.
-async function removeFileDurable(filePath: string): Promise<void> {
-  await fs.rm(filePath, { force: true });
-}
-
 function makeKey(seed: number): Uint8Array {
   const key = new Uint8Array(32);
   for (let i = 0; i < 32; i++) key[i] = (seed + i) & 0xff;
@@ -49,9 +37,8 @@ describe("SenderKeyCache", () => {
   test("caches a key and reads it back keyed on the full address", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
 
     const address = "run_abc@tenant.example.com";
@@ -62,12 +49,29 @@ describe("SenderKeyCache", () => {
     expect(cache.get("run_abc")).toBeUndefined();
   });
 
+  test("writes each key file readable only by its owner, with no temp left behind", async () => {
+    const dataDir = await tempDir();
+    const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+    });
+
+    await cache.put("usr_alice@tenant.example", makeKey(7));
+    await cache.put("usr_alice@tenant.example", makeKey(7));
+
+    const files = await fs.readdir(senderKeysDir(dataDir));
+    expect(files).toHaveLength(1);
+    const stat = await fs.stat(
+      path.join(senderKeysDir(dataDir), files[0] ?? ""),
+    );
+    expect(stat.mode & 0o777).toBe(0o600);
+  });
+
   test("returns undefined for an unknown sender", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(cache.get("nobody@example.com")).toBeUndefined();
   });
@@ -75,17 +79,15 @@ describe("SenderKeyCache", () => {
   test("survives a restart by loading the keyring from disk", async () => {
     const dataDir = await tempDir();
     const first = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await first.put("alice@a.example", makeKey(5));
     await first.put("bob@b.example", makeKey(9));
 
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(restarted.get("alice@a.example")).toEqual(makeKey(5));
     expect(restarted.get("bob@b.example")).toEqual(makeKey(9));
@@ -96,9 +98,8 @@ describe("SenderKeyCache", () => {
     // the AgentKeyStore sanitize scheme; the injective hex filename must not.
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await cache.put("a.b@c.example", makeKey(1));
     await cache.put("a_b@c.example", makeKey(2));
@@ -110,9 +111,8 @@ describe("SenderKeyCache", () => {
     expect(files).toHaveLength(2);
 
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(restarted.get("a.b@c.example")).toEqual(makeKey(1));
     expect(restarted.get("a_b@c.example")).toEqual(makeKey(2));
@@ -121,18 +121,16 @@ describe("SenderKeyCache", () => {
   test("the latest write for an address wins", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await cache.put("rotator@example.com", makeKey(4));
     await cache.put("rotator@example.com", makeKey(8));
 
     expect(cache.get("rotator@example.com")).toEqual(makeKey(8));
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(restarted.get("rotator@example.com")).toEqual(makeKey(8));
   });
@@ -140,9 +138,8 @@ describe("SenderKeyCache", () => {
   test("refuses reads for a corrupt file's address without dropping the other keys", async () => {
     const dataDir = await tempDir();
     const good = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await good.put("good@example.com", makeKey(6));
 
@@ -154,9 +151,8 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, "leftover.tmp.123.abcd"), "junk");
 
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(restarted.get("good@example.com")).toEqual(makeKey(6));
     // Returning undefined here would be indistinguishable from a sender the
@@ -182,9 +178,8 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, notAnAddress), "{ not json");
 
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(cache.rotatableAddresses()).toEqual([]);
     expect(cache.get("notanaddress")).toBeUndefined();
@@ -195,9 +190,8 @@ describe("SenderKeyCache", () => {
     // the filename, but the key is short, so nothing can verify against it.
     const dataDir = await tempDir();
     await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     const dir = senderKeysDir(dataDir);
     await fs.mkdir(dir, { recursive: true });
@@ -211,9 +205,8 @@ describe("SenderKeyCache", () => {
     );
 
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(() => restarted.get("short@example.com")).toThrow(/failed to load/);
   });
@@ -221,9 +214,8 @@ describe("SenderKeyCache", () => {
   test("refuses reads for a file whose envelope address does not match its filename", async () => {
     const dataDir = await tempDir();
     await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     const dir = senderKeysDir(dataDir);
     await fs.mkdir(dir, { recursive: true });
@@ -239,9 +231,8 @@ describe("SenderKeyCache", () => {
     );
 
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     // The fault is attributed to the filename, which is the address a reader
     // would ask for. B's own entry lives under its own filename, so B is simply
@@ -258,9 +249,8 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, name), "{ not json");
 
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     // `addresses()` answers "which senders can this cache verify"; a faulted
     // address cannot. `rotatableAddresses()` answers a different question --
@@ -268,6 +258,25 @@ describe("SenderKeyCache", () => {
     // most, because re-pushing its key is what repairs the file.
     expect(cache.addresses()).toEqual([]);
     expect(cache.rotatableAddresses()).toEqual(["corrupt@example.com"]);
+  });
+
+  test("a load fault is reported ahead of the cached keys", async () => {
+    const dataDir = await tempDir();
+    const dir = senderKeysDir(dataDir);
+    await fs.mkdir(dir, { recursive: true });
+    const name = hexEncode(new TextEncoder().encode("corrupt@example.com"));
+    await fs.writeFile(path.join(dir, name), "{ not json");
+    const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+    });
+
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+
+    expect(cache.rotatableAddresses()).toEqual([
+      "corrupt@example.com",
+      "usr_alice@tenant.example",
+    ]);
   });
 
   test("a run sender's load fault is not reported for the reconnect re-resolve", async () => {
@@ -278,9 +287,8 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, name), "{ not json");
 
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     // The hub skips a reported run address whatever the sidecar sends, so
     // reporting one would be inert. A run sender's key is re-pushed on its next
@@ -299,9 +307,8 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, name), "{ not json");
 
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(() => cache.get("corrupt@example.com")).toThrow(/failed to load/);
 
@@ -312,9 +319,8 @@ describe("SenderKeyCache", () => {
     expect(cache.get("corrupt@example.com")).toEqual(makeKey(11));
     expect(cache.rotatableAddresses()).toEqual(["corrupt@example.com"]);
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(restarted.get("corrupt@example.com")).toEqual(makeKey(11));
   });
@@ -327,9 +333,8 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, name), "{ not json");
 
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     // The other repair the hub can drive: the sender's principal was deleted, so
     // there is no key to re-push and the corrupt file must simply go.
@@ -348,11 +353,16 @@ describe("SenderKeyCache", () => {
     await fs.writeFile(path.join(dir, name), "{ not json");
 
     const cache = await createSenderKeyCache({
-      dataDir,
-      writeFileDurable,
-      removeFileDurable: async () => {
-        throw new Error("unlink failed");
+      runtime: {
+        ...createNodeStorageRuntime(),
+        fs: {
+          promises: {
+            ...fs,
+            unlink: () => Promise.reject(new Error("unlink failed")),
+          },
+        },
       },
+      dataDir,
     });
     // Symmetric with a held key: the fault is cleared only after the removal
     // lands, so a failed removal leaves the corrupt file on disk AND the refusal
@@ -366,9 +376,8 @@ describe("SenderKeyCache", () => {
   test("rejects a wrong-length key at put", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await expect(
       cache.put("short@example.com", new Uint8Array(16)),
@@ -379,9 +388,8 @@ describe("SenderKeyCache", () => {
   test("reports exactly the addresses it holds a key for", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await cache.put("alice@a.example", makeKey(5));
     await cache.put("bob@b.example", makeKey(9));
@@ -395,9 +403,8 @@ describe("SenderKeyCache", () => {
   test("reports only rotatable (non-run) addresses for the reconnect report", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await cache.put("usr_alice@tenant.example", makeKey(5));
     await cache.put("run_job1@tenant.example", makeKey(9));
@@ -418,9 +425,8 @@ describe("SenderKeyCache", () => {
     // No keyring dir exists yet, so loadFromDisk finds nothing: the cold-start
     // path the reconnect reporter hits before any key has been cached.
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(cache.addresses()).toEqual([]);
   });
@@ -428,9 +434,8 @@ describe("SenderKeyCache", () => {
   test("returns a snapshot a later put does not retroactively mutate", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await cache.put("alice@a.example", makeKey(5));
 
@@ -443,11 +448,11 @@ describe("SenderKeyCache", () => {
   test("a failed durable write leaves no in-memory entry", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
-      dataDir,
-      writeFileDurable: async () => {
-        throw new Error("disk full");
+      runtime: {
+        ...createNodeStorageRuntime(),
+        writeFileDurable: () => Promise.reject(new Error("disk full")),
       },
-      removeFileDurable,
+      dataDir,
     });
     await expect(cache.put("faulty@example.com", makeKey(7))).rejects.toThrow(
       "disk full",
@@ -460,9 +465,8 @@ describe("SenderKeyCache", () => {
   test("evict durably removes a cached key from memory and disk", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     await cache.put("usr_alice@tenant.example", makeKey(5));
     await cache.put("usr_bob@tenant.example", makeKey(9));
@@ -477,9 +481,8 @@ describe("SenderKeyCache", () => {
 
     // A restart does not resurrect the evicted key.
     const restarted = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     expect(restarted.get("usr_alice@tenant.example")).toBeUndefined();
     expect(restarted.get("usr_bob@tenant.example")).toEqual(makeKey(9));
@@ -488,9 +491,8 @@ describe("SenderKeyCache", () => {
   test("evict is a no-op for an address the cache does not hold", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     // Idempotent: removing an absent address neither throws nor disturbs others.
     await cache.put("usr_bob@tenant.example", makeKey(9));
@@ -501,11 +503,16 @@ describe("SenderKeyCache", () => {
   test("a failed durable removal keeps the key in memory", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
-      dataDir,
-      writeFileDurable,
-      removeFileDurable: async () => {
-        throw new Error("unlink failed");
+      runtime: {
+        ...createNodeStorageRuntime(),
+        fs: {
+          promises: {
+            ...fs,
+            unlink: () => Promise.reject(new Error("unlink failed")),
+          },
+        },
       },
+      dataDir,
     });
     await cache.put("usr_alice@tenant.example", makeKey(5));
 
@@ -516,5 +523,180 @@ describe("SenderKeyCache", () => {
       "unlink failed",
     );
     expect(cache.get("usr_alice@tenant.example")).toEqual(makeKey(5));
+  });
+
+  // A runtime whose directory syncs fail once `failing` is set.
+  function failingDirectorySyncs(): {
+    runtime: ReturnType<typeof createNodeStorageRuntime>;
+    fail: () => void;
+    recover: () => void;
+  } {
+    const node = createNodeStorageRuntime();
+    let failing = false;
+    return {
+      runtime: {
+        ...node,
+        sync: async (target) => {
+          if (failing && (await fs.stat(target)).isDirectory()) {
+            throw new Error("directory sync failed");
+          }
+          await syncPathDurable(target);
+        },
+      },
+      fail: () => {
+        failing = true;
+      },
+      recover: () => {
+        failing = false;
+      },
+    };
+  }
+
+  test("a rotation that replaced the key file but could not sync it serves the new key", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+
+    await expect(
+      cache.put("usr_alice@tenant.example", makeKey(6)),
+    ).rejects.toThrow("directory sync failed");
+
+    expect(cache.get("usr_alice@tenant.example")).toEqual(makeKey(6));
+  });
+
+  test("an eviction that removed the key file but could not sync it drops the key", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+
+    expect(cache.get("usr_alice@tenant.example")).toBeUndefined();
+    expect(cache.addresses()).toEqual([]);
+  });
+
+  test("an eviction whose removal failed after the key file left view drops the key", async () => {
+    const dataDir = await tempDir();
+    const cache = await createSenderKeyCache({
+      runtime: {
+        ...createNodeStorageRuntime(),
+        fs: {
+          promises: {
+            ...fs,
+            unlink: async (target: string) => {
+              await fs.unlink(target);
+              throw new Error("body delete failed");
+            },
+          },
+        },
+      },
+      dataDir,
+    });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "body delete failed",
+    );
+
+    expect(cache.get("usr_alice@tenant.example")).toBeUndefined();
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+    await cache.evict("usr_alice@tenant.example");
+    expect(cache.rotatableAddresses()).toEqual([]);
+  });
+
+  test("an eviction that could not sync stays reported until a retry lands", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail, recover } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+
+    recover();
+    await cache.evict("usr_alice@tenant.example");
+    expect(cache.rotatableAddresses()).toEqual([]);
+  });
+
+  test("an eviction that could not sync is reported ahead of the cached keys", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    await cache.put("usr_bob@tenant.example", makeKey(6));
+    fail();
+
+    await expect(cache.evict("usr_bob@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+
+    expect(cache.rotatableAddresses()).toEqual([
+      "usr_bob@tenant.example",
+      "usr_alice@tenant.example",
+    ]);
+  });
+
+  test("syncs the data dir once, before the first key goes into the keyring", async () => {
+    const dataDir = await tempDir();
+    const node = createNodeStorageRuntime();
+    const synced: string[] = [];
+    const cache = await createSenderKeyCache({
+      runtime: {
+        ...node,
+        sync: async (target) => {
+          await syncPathDurable(target);
+          synced.push(target);
+        },
+      },
+      dataDir,
+    });
+
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    await cache.put("usr_bob@tenant.example", makeKey(6));
+
+    expect(synced.filter((target) => target === dataDir)).toHaveLength(1);
+    expect(synced[0]).toBe(dataDir);
+  });
+
+  test("an eviction of an address it does not hold touches nothing", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+
+    await cache.evict("usr_ghost@tenant.example");
+
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+  });
+
+  test("a key pushed after an eviction that could not sync ends the retry", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail, recover } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+    recover();
+
+    await cache.put("usr_alice@tenant.example", makeKey(6));
+
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+    expect(cache.get("usr_alice@tenant.example")).toEqual(makeKey(6));
   });
 });

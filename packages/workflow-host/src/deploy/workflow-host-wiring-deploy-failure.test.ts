@@ -39,8 +39,14 @@ import {
 } from "@intx/workflow-host/testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
-import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import {
+  createNodeStorageRuntime,
+  normalizeRuntime,
+} from "@intx/storage-isogit/node";
+import {
+  createRepoDirectoryReads,
+  type LocalRepoStore,
+} from "@intx/hub-sessions/substrate";
 import {
   createDeploymentAddressRegistry,
   createMultistepDrainRouter,
@@ -211,6 +217,8 @@ function makeRouterDeps() {
   return { registry, mailRouter, signalRouter, drainRouter, transport };
 }
 
+type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
+
 describe("deploy-failure registry leak", () => {
   test("multi-step deploy: spawn-time failure leaves registry clean", async () => {
     const { registry, mailRouter, signalRouter, drainRouter, transport } =
@@ -226,7 +234,8 @@ describe("deploy-failure registry leak", () => {
 
     // A minimal RepoStore that honors `getRepoDir` + `writeTree`, so the
     // SPAWNER failure is the one this test exercises.
-    const repoStoreStub: Partial<RepoStore> = {
+    const repoStoreStub: Partial<StoreWithRuntime> = {
+      normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
       directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir(repoId: RepoId): string {
         return pathJoin(tmpDir, repoId.kind, repoId.id);
@@ -252,7 +261,7 @@ describe("deploy-failure registry leak", () => {
       keyStore,
       transport,
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only getRepoDir + writeTree are exercised before the spawn-time failure
-      repoStore: repoStoreStub as RepoStore,
+      repoStore: repoStoreStub as StoreWithRuntime,
       signingKeySeed: new Uint8Array(32),
       credentialCipher: createNoopCredentialCipher(),
       createAgentCrypto: createEd25519Crypto,
@@ -349,7 +358,8 @@ describe("deploy-failure registry leak", () => {
 
     const tmpDir = mkdtempSync(pathJoin(tmpdir(), "single-step-unwind-"));
 
-    const repoStoreStub: Partial<RepoStore> = {
+    const repoStoreStub: Partial<StoreWithRuntime> = {
+      normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
       directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
       getRepoDir(repoId: RepoId): string {
         return pathJoin(tmpDir, repoId.kind, repoId.id);
@@ -375,7 +385,7 @@ describe("deploy-failure registry leak", () => {
       keyStore,
       transport,
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only getRepoDir + writeTree are exercised before the spawn-time failure
-      repoStore: repoStoreStub as RepoStore,
+      repoStore: repoStoreStub as StoreWithRuntime,
       signingKeySeed: new Uint8Array(32),
       credentialCipher: createNoopCredentialCipher(),
       createAgentCrypto: createEd25519Crypto,
@@ -462,10 +472,10 @@ describe("deploy-failure registry leak", () => {
       >[0]["sessions"],
       keyStore: stubKeyStore(),
       transport,
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- undeploy never touches the repo store
-      repoStore: {} as Parameters<
-        typeof createSidecarDeployRouter
-      >[0]["repoStore"],
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- undeploy reaches only the store's runtime
+      repoStore: {
+        normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
+      } as Parameters<typeof createSidecarDeployRouter>[0]["repoStore"],
       signingKeySeed: new Uint8Array(32),
       credentialCipher: createNoopCredentialCipher(),
       createAgentCrypto: createEd25519Crypto,

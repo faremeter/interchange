@@ -1,7 +1,7 @@
 import { createNodeStorageRuntime } from "./node-runtime";
 import { normalizeRuntime } from "./runtime";
 
-export { syncPathDurable } from "./node-runtime";
+export { syncPathDurable, writeFileSynced } from "./node-runtime";
 
 const runtime = normalizeRuntime(createNodeStorageRuntime());
 

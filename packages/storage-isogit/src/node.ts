@@ -15,7 +15,11 @@ import { IsogitStore as RuntimeIsogitStore } from "./store";
 import { assertPackInflationWithinBounds } from "./pack-inflation-guard";
 import type { PackMaterializationLimits } from "./materialization-limits";
 export { createNodeStorageRuntime } from "./node-runtime";
-export { syncPathDurable, syncRemovedPathDurable } from "./node-durability";
+export {
+  syncPathDurable,
+  syncRemovedPathDurable,
+  writeFileSynced,
+} from "./node-durability";
 export { countLooseObjects, gitBytes } from "./node-metrics";
 
 export {
@@ -30,7 +34,14 @@ export {
   type InitRepoOpts,
   type StoragePath,
   type StorageRuntime,
+  type StorageFileSystem,
   type NormalizedStorageRuntime,
+  normalizeRuntime,
+  removeFileAtomicDurable,
+  writeFileAtomicDurable,
+  UncertainFileRemovalError,
+  UncertainFileReplacementError,
+  type AtomicWriteOptions,
   DEFAULT_PACK_MATERIALIZATION_LIMITS,
   type PackMaterializationLimits,
   HUB_REF_NAMESPACE,

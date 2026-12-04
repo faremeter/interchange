@@ -20,11 +20,16 @@ import {
 } from "@intx/types/wire-definition-hash";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
 import { createInMemoryTransport } from "@intx/mail-memory";
+import type { StorageRuntime } from "@intx/storage-isogit";
 import {
   syncRemovedPathDurable,
   createNodeStorageRuntime,
+  normalizeRuntime,
 } from "@intx/storage-isogit/node";
-import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import {
+  createRepoDirectoryReads,
+  type LocalRepoStore,
+} from "@intx/hub-sessions/substrate";
 import type { RepoId, RepoStore } from "@intx/hub-sessions";
 import {
   ControlPayload,
@@ -104,6 +109,8 @@ const resolvedInboundMailPolicy = {
   missing: "reject",
   unknown: "reject",
 } as const;
+
+const recordRuntime = normalizeRuntime(createNodeStorageRuntime());
 
 function deployHostBindings() {
   return {
@@ -441,6 +448,8 @@ function downstreamPayloadType(line: string): string | undefined {
   return validated.envelope.payload.type;
 }
 
+type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
+
 /**
  * Build a stub RepoStore whose `getRepoDir` resolves under the supplied
  * tempBase.
@@ -450,11 +459,13 @@ function downstreamPayloadType(line: string): string | undefined {
 function createSpawnTestRepoStore(
   tempBase: string,
   treeWrites: string[],
-  historyTip?: string | null,
-): RepoStore {
+  historyTip: string | null | undefined,
+  runtime: StorageRuntime,
+): StoreWithRuntime {
   // The stub keeps no history, so a committed read sees what `writeTree` wrote.
   const written = createStubRepoStore(tempBase);
-  const stub: Partial<RepoStore> = {
+  const stub: Partial<StoreWithRuntime> = {
+    normalizedRuntime: normalizeRuntime(runtime),
     openCommittedReads: (principal, repoId, ref) =>
       written.openCommittedReads(principal, repoId, ref),
     ...(historyTip !== undefined
@@ -501,7 +512,7 @@ function createSpawnTestRepoStore(
     },
   };
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; only getRepoDir, directoryReads, the substrate writes and writeTree are exercised
-  return new Proxy(stub as RepoStore, {
+  return new Proxy(stub as StoreWithRuntime, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (value !== undefined) return value;
@@ -867,6 +878,7 @@ describe("validateWorkflowProjection", () => {
 describe("createSidecarDeployRouter multi-step branch", () => {
   async function buildMultistepFixture(opts: {
     spawner: SubprocessSpawner;
+    storageRuntime?: StorageRuntime;
     publishWorkflowInferenceEvent?: (
       address: string,
       generation: number,
@@ -960,6 +972,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       tempBase,
       treeWrites,
       opts.historyTip,
+      opts.storageRuntime ?? createNodeStorageRuntime(),
     );
     // The deploy router's source-ref branch materializes the pinned closure
     // under `${SIDECAR_DATA_DIR}/workflow-definition-closures/<id>/` before
@@ -1980,7 +1993,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         expect(deleteAttempts).toBe(1);
         expect(router.incarnations()).toHaveLength(deletionFails ? 1 : 0);
         expect(
-          await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()),
+          await scanWorkflowRunRecords(
+            recordRuntime,
+            dataDir,
+            createNoopCredentialCipher(),
+          ),
         ).toHaveLength(deletionFails ? 1 : 0);
       } finally {
         openSpy.mockRestore();
@@ -3001,6 +3018,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       throw new Error("the frame's definition is not registered");
     }
     await markWorkflowRunRecordInStandby(
+      recordRuntime,
       dataDir,
       deriveWorkflowRunRepoId(head),
       { parked: [], tip: HISTORY_TIP, definition },
@@ -3582,6 +3600,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       },
     };
     await writeWorkflowRunRecord(
+      recordRuntime,
       dataDir,
       anchorRunId,
       record,
@@ -3992,6 +4011,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       },
     };
     await writeWorkflowRunRecord(
+      recordRuntime,
       dataDir,
       deploymentId,
       record,
@@ -4183,8 +4203,13 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       retention: "refused",
     });
     expect(
-      (await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()))[0]
-        ?.record,
+      (
+        await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          createNoopCredentialCipher(),
+        )
+      )[0]?.record,
     ).toMatchObject({
       state: "stopped",
       retention: "refused",
@@ -4213,8 +4238,13 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       retention: "kept",
     });
     expect(
-      (await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()))[0]
-        ?.record,
+      (
+        await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          createNoopCredentialCipher(),
+        )
+      )[0]?.record,
     ).toMatchObject({ state: "stopped", retention: "kept" });
     await expect(
       router.deploy(singleStepFrame(first, "wf-kept")),
@@ -4315,6 +4345,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       "refused",
     ]);
     const records = await scanWorkflowRunRecords(
+      recordRuntime,
       dataDir,
       createNoopCredentialCipher(),
     );
@@ -4368,6 +4399,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       { address: head, generation: 1, state: "tearing-down" },
     ]);
     const records = await scanWorkflowRunRecords(
+      recordRuntime,
       dataDir,
       createNoopCredentialCipher(),
     );
@@ -4425,6 +4457,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       spy.mockRestore();
     }
     const records = await scanWorkflowRunRecords(
+      recordRuntime,
       dataDir,
       createNoopCredentialCipher(),
     );
@@ -4512,7 +4545,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       await removing;
       expect(router.incarnations()).toEqual([]);
       expect(
-        await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()),
+        await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          createNoopCredentialCipher(),
+        ),
       ).toEqual([]);
     } finally {
       failSync.resolve(undefined);
@@ -4632,7 +4669,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       expect(next.spawnCount()).toBe(0);
       expect(restarted.incarnations()).toEqual([]);
       expect(
-        await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()),
+        await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          createNoopCredentialCipher(),
+        ),
       ).toHaveLength(2);
     },
   );
@@ -4706,8 +4747,9 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       } as const;
       if (router.undeploy === undefined) throw new Error("Expected undeploy");
       try {
+        // A sync failure after the rename reports the record as replaced.
         await expect(router.undeploy(frame)).rejects.toThrow(
-          `marking its record failed: ${error.message}`,
+          new RegExp(`marking its record failed: (.*: )?${error.message}$`),
         );
         expect(stopped).toBe(true);
         expect(isRegistered(transport, head)).toBe(false);
@@ -4784,7 +4826,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         { address: head, generation: 1, state: "tearing-down" },
       ]);
       expect(
-        await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()),
+        await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          createNoopCredentialCipher(),
+        ),
       ).toHaveLength(1);
       await expect(
         router.deploy(singleStepFrame("run_next@example.com", "wf-sync")),
@@ -4807,7 +4853,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await restarted.undeploy(frame);
     expect(restarted.incarnations()).toEqual([]);
     expect(
-      await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher()),
+      await scanWorkflowRunRecords(
+        recordRuntime,
+        dataDir,
+        createNoopCredentialCipher(),
+      ),
     ).toEqual([]);
   });
 
@@ -4963,7 +5013,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       });
       expect(
         (
-          await scanWorkflowRunRecords(dataDir, createNoopCredentialCipher())
+          await scanWorkflowRunRecords(
+            recordRuntime,
+            dataDir,
+            createNoopCredentialCipher(),
+          )
         ).filter(({ record }) => record.retention === "kept"),
       ).toHaveLength(1);
     },
@@ -5029,6 +5083,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
           true,
         );
         const records = await scanWorkflowRunRecords(
+          recordRuntime,
           dataDir,
           createNoopCredentialCipher(),
         );
@@ -5100,13 +5155,23 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       await first.driveReadyFor(index);
       await deployed;
     }
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(stoppedHead), {
-      state: "stopped",
-      error: "The child ended itself",
-    });
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(tearingHead), {
-      state: "tearing-down",
-    });
+    await markWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      deriveWorkflowRunRepoId(stoppedHead),
+      {
+        state: "stopped",
+        error: "The child ended itself",
+      },
+    );
+    await markWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      deriveWorkflowRunRepoId(tearingHead),
+      {
+        state: "tearing-down",
+      },
+    );
 
     const reports: unknown[] = [];
     const second = makeReadyDrivingSpawner(12100);
@@ -5162,11 +5227,16 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       await first.driveReadyFor(0);
       await deployed;
       const error = "The child ended itself";
-      await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-        state: "stopped",
-        error,
-        retention,
-      });
+      await markWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        deriveWorkflowRunRepoId(head),
+        {
+          state: "stopped",
+          error,
+          retention,
+        },
+      );
       let reads = 0;
       const { router: restarted } = await buildMultistepFixture({
         spawner: makeReadyDrivingSpawner(19100).spawner,
@@ -5198,10 +5268,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const deployed = routerA.deploy(singleStepFrame(head, "wf-long-error"));
     await first.driveReadyFor(0);
     await deployed;
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-      state: "stopped",
-      error: "x".repeat(MAX_DEPLOYMENT_ERROR_LENGTH + 100),
-    });
+    await markWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      deriveWorkflowRunRepoId(head),
+      {
+        state: "stopped",
+        error: "x".repeat(MAX_DEPLOYMENT_ERROR_LENGTH + 100),
+      },
+    );
 
     const reports: DeploymentStoppedFrame[] = [];
     const { router: routerB } = await buildMultistepFixture({
@@ -5240,10 +5315,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await deployed;
     // The bound falls between the two code units of the emoji.
     const kept = "x".repeat(MAX_DEPLOYMENT_ERROR_LENGTH - 4);
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-      state: "stopped",
-      error: `${kept}\u{1F600}${"x".repeat(100)}`,
-    });
+    await markWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      deriveWorkflowRunRepoId(head),
+      {
+        state: "stopped",
+        error: `${kept}\u{1F600}${"x".repeat(100)}`,
+      },
+    );
 
     const { router: routerB } = await buildMultistepFixture({
       spawner: makeReadyDrivingSpawner(12260).spawner,
@@ -5334,10 +5414,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       }
 
       for (const head of [removed, kept]) {
-        await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-          state: "stopped",
-          error: "test workflow stopped",
-        });
+        await markWorkflowRunRecord(
+          recordRuntime,
+          dataDir,
+          deriveWorkflowRunRepoId(head),
+          {
+            state: "stopped",
+            error: "test workflow stopped",
+          },
+        );
       }
 
       const tips = Promise.withResolvers<typeof STOPPED_TIPS>();
@@ -5468,10 +5553,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const deployed = routerA.deploy(singleStepFrame(head, "wf-no-tips"));
     await first.driveReadyFor(0);
     await deployed;
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-      state: "stopped",
-      error: "test workflow stopped",
-    });
+    await markWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      deriveWorkflowRunRepoId(head),
+      {
+        state: "stopped",
+        error: "test workflow stopped",
+      },
+    );
 
     const reports: unknown[] = [];
     const second = makeReadyDrivingSpawner(12800);
@@ -5885,6 +5975,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         },
       };
       await writeWorkflowRunRecord(
+        recordRuntime,
         dataDir,
         wrongDir,
         record,
@@ -6300,6 +6391,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   // The credential ids the run record restores for `addr`, sorted.
   async function sealedCredentialIds(dataDir: string, addr: string) {
     const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
       dataDir,
       createNoopCredentialCipher(),
     );

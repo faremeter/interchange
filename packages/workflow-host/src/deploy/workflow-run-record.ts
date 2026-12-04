@@ -21,13 +21,17 @@
 // holds the definition the child verified, since restoring a standby starts
 // no child to report it.
 
-import { mkdir, readdir, readFile } from "node:fs/promises";
-import { dirname, join as pathJoin, resolve } from "node:path";
-
 import { type } from "arktype";
 
 import { getLogger } from "@intx/log";
-import { syncPathDurable } from "@intx/storage-isogit/node";
+import {
+  flushRuntime,
+  removeFileAtomicDurable,
+  syncPath,
+  writeFileAtomicDurable,
+  type NormalizedStorageRuntime,
+} from "@intx/storage-isogit";
+import { hasCode } from "@intx/types/has-code";
 import {
   credentialAad,
   type CredentialCipher,
@@ -41,22 +45,13 @@ import {
 } from "@intx/types/sidecar";
 
 import { RecordedStandby } from "../supervisor/recorded-standby";
-import {
-  removeFileAtomicDurable,
-  writeFileAtomicDurable,
-} from "./atomic-write";
 
 const logger = getLogger(["interchange", "sidecar", "workflow-run-record"]);
 
 export const WORKFLOW_RUN_RECORD_FILENAME = "deployment.json";
 
-/** True for a `node:fs` rejection whose `code` is `ENOENT`. */
 function isENOENT(cause: unknown): boolean {
-  return (
-    cause instanceof Error &&
-    "code" in cause &&
-    (cause as { code: unknown }).code === "ENOENT"
-  );
+  return hasCode(cause) && cause.code === "ENOENT";
 }
 
 // The base fields every run record carries, spread into the full schema below.
@@ -149,8 +144,12 @@ export const WorkflowRunRecord = type({
 );
 export type WorkflowRunRecord = typeof WorkflowRunRecord.infer;
 
-function recordPath(dataDir: string, runId: string): string {
-  return pathJoin(
+function recordPath(
+  runtime: NormalizedStorageRuntime,
+  dataDir: string,
+  runId: string,
+): string {
+  return runtime.path.join(
     dataDir,
     "workflow-runs",
     runId,
@@ -160,20 +159,36 @@ function recordPath(dataDir: string, runId: string): string {
 
 // Source updates, lifecycle marks and deletion share the record's read/write
 // boundary. Atomic rename alone cannot protect a read-modify-write from a
-// concurrent writer. Different deployments keep independent queues.
-const recordOperations = new Map<string, Promise<void>>();
+// concurrent writer. Different runtimes and deployments keep independent queues.
+const recordOperationsByRuntime = new WeakMap<
+  NormalizedStorageRuntime,
+  Map<string, Promise<void>>
+>();
+
+function recordOperationsFor(
+  runtime: NormalizedStorageRuntime,
+): Map<string, Promise<void>> {
+  let ops = recordOperationsByRuntime.get(runtime);
+  if (ops === undefined) {
+    ops = new Map();
+    recordOperationsByRuntime.set(runtime, ops);
+  }
+  return ops;
+}
 
 /**
  * Serialize an operation with this process's mutations of a deployment record.
- * The callback receives the record's absolute path and must not acquire the
- * same record queue again.
+ * The callback receives the record's absolute path in `runtime` and must not
+ * acquire the same record queue again.
  */
 export async function withWorkflowRunRecord<T>(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   runId: string,
   operation: (path: string) => Promise<T>,
 ): Promise<T> {
-  const path = resolve(recordPath(dataDir, runId));
+  const recordOperations = recordOperationsFor(runtime);
+  const path = runtime.path.resolve(recordPath(runtime, dataDir, runId));
   const previous = recordOperations.get(path) ?? Promise.resolve();
   const result = previous.then(() => operation(path));
   const tail = result.then(
@@ -231,13 +246,14 @@ async function transformDeliveryMaterials(
  * clear.
  */
 export async function writeWorkflowRunRecord(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   runId: string,
   record: WorkflowRunRecord,
   cipher: CredentialCipher,
 ): Promise<void> {
-  return withWorkflowRunRecord(dataDir, runId, async (path) => {
-    await mkdir(dirname(path), { recursive: true });
+  return withWorkflowRunRecord(runtime, dataDir, runId, async (path) => {
+    await runtime.fs.mkdir(runtime.path.dirname(path), { recursive: true });
     const sealed: WorkflowRunRecord = {
       ...record,
       version: 2,
@@ -257,24 +273,28 @@ export async function writeWorkflowRunRecord(
     // ciphertext, but the record still names each source's provider/baseURL and
     // the deployment's identity, so it stays off a shared host's world-readable
     // set, matching the private-key writes elsewhere on the sidecar.
-    await writeFileAtomicDurable(path, JSON.stringify(sealed, null, 2), {
-      mode: 0o600,
-      requireDirectorySync: true,
-    });
+    await writeFileAtomicDurable(
+      runtime,
+      path,
+      JSON.stringify(sealed, null, 2),
+      { mode: 0o600 },
+    );
     // Sync the containing links too: syncing the run directory alone does
     // not persist its creation inside workflow-runs or that directory's link.
-    await syncPathDurable(pathJoin(dataDir, "workflow-runs"));
-    await syncPathDurable(dataDir);
+    await syncPath(runtime, runtime.path.join(dataDir, "workflow-runs"));
+    await syncPath(runtime, dataDir);
+    await flushRuntime(runtime);
   });
 }
 
 async function readWorkflowRunRecord(
+  runtime: NormalizedStorageRuntime,
   path: string,
   runId: string,
 ): Promise<WorkflowRunRecord | null> {
   let raw: string;
   try {
-    raw = await readFile(path, "utf8");
+    raw = await runtime.fs.readTextFile(path);
   } catch (cause) {
     if (isENOENT(cause)) return null;
     throw cause;
@@ -303,14 +323,15 @@ async function readWorkflowRunRecord(
  * becomes version 2 with every secret sealed.
  */
 export async function updateWorkflowRunRecordCredentials(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   runId: string,
   generation: number,
   credentials: CredentialDelivery,
   cipher: CredentialCipher,
 ): Promise<void> {
-  return withWorkflowRunRecord(dataDir, runId, async (path) => {
-    const record = await readWorkflowRunRecord(path, runId);
+  return withWorkflowRunRecord(runtime, dataDir, runId, async (path) => {
+    const record = await readWorkflowRunRecord(runtime, path, runId);
     if (record === null) {
       throw new Error(
         `Cannot update credentials for ${runId}: its deployment record is missing or invalid`,
@@ -330,10 +351,12 @@ export async function updateWorkflowRunRecordCredentials(
         (secret, aad) => cipher.encrypt(secret, aad),
       ),
     };
-    await writeFileAtomicDurable(path, JSON.stringify(sealed, null, 2), {
-      mode: 0o600,
-      requireDirectorySync: true,
-    });
+    await writeFileAtomicDurable(
+      runtime,
+      path,
+      JSON.stringify(sealed, null, 2),
+      { mode: 0o600 },
+    );
   });
 }
 
@@ -345,6 +368,7 @@ export async function updateWorkflowRunRecordCredentials(
  * mark, and refusing it would fail the undeploy that removes it.
  */
 export async function markWorkflowRunRecord(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   runId: string,
   mark: {
@@ -353,11 +377,12 @@ export async function markWorkflowRunRecord(
     readonly retention?: DeploymentRetention;
   },
 ): Promise<boolean> {
-  return withWorkflowRunRecord(dataDir, runId, async (path) => {
-    const checked = await readWorkflowRunRecord(path, runId);
+  return withWorkflowRunRecord(runtime, dataDir, runId, async (path) => {
+    const checked = await readWorkflowRunRecord(runtime, path, runId);
     if (checked === null) return false;
     const { error: _replaced, ...record } = checked;
     await writeFileAtomicDurable(
+      runtime,
       path,
       JSON.stringify(
         {
@@ -371,7 +396,7 @@ export async function markWorkflowRunRecord(
         null,
         2,
       ),
-      { mode: 0o600, requireDirectorySync: true },
+      { mode: 0o600 },
     );
     return true;
   });
@@ -382,22 +407,24 @@ export async function markWorkflowRunRecord(
  * Returns false when the boot scan would not accept the run's record.
  */
 export async function markWorkflowRunRecordInStandby(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   runId: string,
   standby: RecordedStandby | null,
 ): Promise<boolean> {
-  return withWorkflowRunRecord(dataDir, runId, async (path) => {
-    const checked = await readWorkflowRunRecord(path, runId);
+  return withWorkflowRunRecord(runtime, dataDir, runId, async (path) => {
+    const checked = await readWorkflowRunRecord(runtime, path, runId);
     if (checked === null) return false;
     const { standby: _replaced, ...record } = checked;
     await writeFileAtomicDurable(
+      runtime,
       path,
       JSON.stringify(
         standby === null ? record : { ...record, standby },
         null,
         2,
       ),
-      { mode: 0o600, requireDirectorySync: true },
+      { mode: 0o600 },
     );
     return true;
   });
@@ -410,11 +437,12 @@ export async function markWorkflowRunRecordInStandby(
  * must be durable before the caller releases the deployment's reservation.
  */
 export async function deleteWorkflowRunRecord(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   runId: string,
 ): Promise<void> {
-  return withWorkflowRunRecord(dataDir, runId, async (path) => {
-    await removeFileAtomicDurable(path, { requireDirectorySync: true });
+  return withWorkflowRunRecord(runtime, dataDir, runId, async (path) => {
+    await removeFileAtomicDurable(runtime, path);
   });
 }
 
@@ -441,34 +469,38 @@ export interface ScannedWorkflowRun {
  * against the record's own address before trusting it.
  */
 export async function scanWorkflowRunRecords(
+  runtime: NormalizedStorageRuntime,
   dataDir: string,
   cipher: CredentialCipher,
 ): Promise<ScannedWorkflowRun[]> {
-  const runsDir = pathJoin(dataDir, "workflow-runs");
-  let entries;
+  const runsDir = runtime.path.join(dataDir, "workflow-runs");
+  let names: string[];
   try {
-    entries = await readdir(runsDir, { withFileTypes: true });
+    names = await runtime.fs.readdir(runsDir);
   } catch (cause) {
     if (isENOENT(cause)) {
-      await syncPathDurable(dataDir);
+      await syncPath(runtime, dataDir);
+      await flushRuntime(runtime);
       return [];
     }
     throw cause;
   }
 
   const scanned: ScannedWorkflowRun[] = [];
-  for (const entry of entries.sort((a, b) =>
-    a.name.localeCompare(b.name, "en"),
-  )) {
-    if (!entry.isDirectory()) continue;
-    const runId = entry.name;
-    const path = recordPath(dataDir, runId);
+  for (const runId of names.sort((a, b) => a.localeCompare(b, "en"))) {
+    // A run lives in a directory; a symlink or a stray file is not one.
+    if (
+      !(await runtime.fs.lstat(runtime.path.join(runsDir, runId))).isDirectory()
+    ) {
+      continue;
+    }
+    const path = recordPath(runtime, dataDir, runId);
     // This also commits an absent record's unlink before the scan skips it.
-    await syncPathDurable(dirname(path));
+    await syncPath(runtime, runtime.path.dirname(path));
 
     let raw: string;
     try {
-      raw = await readFile(path, "utf8");
+      raw = await runtime.fs.readTextFile(path);
     } catch (cause) {
       // A run directory with no record: a crash between mkdir and the record
       // write, or a run whose record was already reclaimed. Nothing to
@@ -521,7 +553,8 @@ export async function scanWorkflowRunRecords(
     }
     scanned.push({ runId, record: restored });
   }
-  await syncPathDurable(runsDir);
-  await syncPathDurable(dataDir);
+  await syncPath(runtime, runsDir);
+  await syncPath(runtime, dataDir);
+  await flushRuntime(runtime);
   return scanned;
 }

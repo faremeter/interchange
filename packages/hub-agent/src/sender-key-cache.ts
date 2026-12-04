@@ -37,10 +37,17 @@
 // `rotatableAddresses` reports it for the reconnect re-resolve so the hub's
 // re-push replaces the unreadable file.
 
-import fsp from "node:fs/promises";
-import path from "node:path";
 import { type } from "arktype";
 import { getLogger } from "@intx/log";
+import {
+  normalizeRuntime,
+  syncPath,
+  removeFileAtomicDurable,
+  UncertainFileRemovalError,
+  UncertainFileReplacementError,
+  writeFileAtomicDurable,
+  type StorageRuntime,
+} from "@intx/storage-isogit";
 import { hasCode } from "@intx/types/has-code";
 import { hexDecode, hexEncode } from "@intx/types/hex";
 import { isRunAddress, parseAddress } from "@intx/types/agent-address";
@@ -78,22 +85,14 @@ export function isSenderPublicKeyHex(hex: string): boolean {
 }
 
 export type SenderKeyCacheDeps = {
+  /**
+   * Filesystem the keyring lives in; `dataDir` is a path in it. Writes and
+   * removals are atomic and durable so the cache is at least as durable as
+   * the run-grants write it gates: a removal a power loss resurrects would
+   * re-stale the cache with a key the hub revoked.
+   */
+  runtime: StorageRuntime;
   dataDir: string;
-  /**
-   * Durably persist `contents` at `path` (atomic replace + fsync). Injected
-   * so the cache's write is at least as durable as the run-grants write it
-   * gates, without this package depending on the sidecar app that owns the
-   * durable-write primitive.
-   */
-  writeFileDurable: (path: string, contents: string) => Promise<void>;
-  /**
-   * Durably remove the file at `path` (unlink + parent-dir fsync). Injected
-   * from the same durable-primitive owner as `writeFileDurable`. A raw unlink
-   * can be resurrected by a power loss, re-staling the cache with a key the hub
-   * revoked -- the exact failure eviction exists to prevent -- so the removal
-   * must be as durable as the write it reverses.
-   */
-  removeFileDurable: (path: string) => Promise<void>;
 };
 
 export type SenderKeyCache = {
@@ -126,7 +125,11 @@ export type SenderKeyCache = {
    * on restart. A no-op for an address the cache does not hold. A successful
    * removal also clears any load fault recorded for `address`, and for the same
    * disk-first reason: the fault outlives a failed removal, because the file
-   * that caused it is still there.
+   * that caused it is still there. A removal that took the file but could not
+   * sync its directory drops the key and keeps the address in
+   * `rotatableAddresses`, so the next reconnect reports it to the hub, whose
+   * evict retries the sync. A power loss before that retry can bring the file
+   * back.
    */
   evict(address: string): Promise<void>;
   /**
@@ -141,16 +144,20 @@ export type SenderKeyCache = {
   addresses(): string[];
   /**
    * The cached addresses the hub should re-resolve on reconnect, minus run
-   * addresses. Two kinds qualify: an address the cache holds a key for, because
-   * a user sender's hub principal key can rotate while the sidecar is
-   * disconnected; and an address whose on-disk entry failed to load, because the
-   * hub's re-push is what replaces the file the cache cannot read. Run addresses
-   * are excluded in both cases -- a run sender's key changes only when its
-   * sidecar is replaced, the hub skips a reported run address whatever this
-   * returns, and a run sender's next grants barrier re-pushes its current key
-   * with its mail, which repairs a faulted file through `put` and carries a
-   * replacement sidecar's key. This is a work-saving filter, not
-   * a trust boundary -- the hub resolves every reported address on its own.
+   * addresses. Three kinds qualify: an address the cache holds a key for,
+   * because a user sender's hub principal key can rotate while the sidecar is
+   * disconnected; an address whose on-disk entry failed to load, because the
+   * hub's re-push is what replaces the file the cache cannot read; and an
+   * address whose removal is not yet durable, because the hub's evict is what
+   * retries it. The last two are repairs the cache is owed, and the hub
+   * reconciles only a bounded prefix of what a sidecar reports, so they come
+   * first. Run addresses are excluded in every case -- a run sender's key
+   * changes only when its sidecar is replaced, the hub skips a reported run
+   * address whatever this returns, and a run sender's next grants barrier
+   * re-pushes its current key with its mail, which repairs a faulted file
+   * through `put` and carries a replacement sidecar's key. This is a
+   * work-saving filter, not a trust boundary -- the hub resolves every
+   * reported address on its own.
    */
   rotatableAddresses(): string[];
 };
@@ -158,15 +165,27 @@ export type SenderKeyCache = {
 export async function createSenderKeyCache(
   deps: SenderKeyCacheDeps,
 ): Promise<SenderKeyCache> {
-  const { dataDir, writeFileDurable, removeFileDurable } = deps;
+  const { dataDir } = deps;
+  const runtime = normalizeRuntime(deps.runtime);
+  const { fs, path } = runtime;
   const dir = path.join(dataDir, SENDER_KEYS_DIR_NAME);
   const keys = new Map<string, Uint8Array>();
   // Addresses whose on-disk entry failed to load, mapped to the reason. Disjoint
   // from `keys`: a failed load stores no key, and `put` and `evict` clear the
-  // fault for the address they touch after their disk work lands, so no address
-  // is ever in both. `rotatableAddresses` relies on that to concatenate this
-  // map's keys onto `addresses()` without deduplicating them.
+  // fault for the address they touch once its file is replaced or removed,
+  // even when the directory sync after it fails, so no address is ever in
+  // both. `rotatableAddresses` relies on that to concatenate this
+  // map's keys with `addresses()` without deduplicating them.
   const loadFaults = new Map<string, string>();
+  // Addresses whose file an evict removed without syncing its directory.
+  // Disjoint from `keys` and `loadFaults` for the same reason: only that
+  // evict adds one, after dropping the address from both, and `put` and a
+  // later evict that lands take it out.
+  const unsyncedRemovals = new Set<string>();
+  // Whether the keyring directory's entry in the data dir is in storage. An
+  // earlier run may have made the directory and stopped before syncing it,
+  // so each process syncs it once, before the first key goes in.
+  let keyringDirSynced = false;
 
   function keyPath(address: string): string {
     return path.join(dir, hexEncode(new TextEncoder().encode(address)));
@@ -175,7 +194,7 @@ export async function createSenderKeyCache(
   async function loadFromDisk(): Promise<void> {
     let entries: string[];
     try {
-      entries = await fsp.readdir(dir);
+      entries = await fs.readdir(dir);
     } catch (err: unknown) {
       // A fresh sidecar has no keyring dir yet; that is an empty cache, not a
       // fault. Any other failure (EACCES, EIO, ...) must surface rather than
@@ -192,7 +211,7 @@ export async function createSenderKeyCache(
   async function loadEntry(
     entry: string,
   ): Promise<{ address: string; publicKey: Uint8Array } | null> {
-    // A crashed atomic write can leave a `<name>.tmp.<pid>.<rand>` file; its
+    // A crashed atomic write can leave a `<name>.tmp.<rand>` file; its
     // name is not valid hex, so decoding the filename rejects it below. A
     // corrupt or mismatched file does not fail the whole load -- one bad entry
     // must not deny the sidecar its other keys -- but it is not simply dropped
@@ -200,7 +219,7 @@ export async function createSenderKeyCache(
     let filenameAddress: string | null = null;
     try {
       filenameAddress = new TextDecoder().decode(hexDecode(entry));
-      const raw = await fsp.readFile(path.join(dir, entry), "utf8");
+      const raw = await fs.readTextFile(path.join(dir, entry));
       const parsed = StoredSenderKey(JSON.parse(raw));
       if (parsed instanceof type.errors) {
         throw new Error(`envelope invalid: ${parsed.summary}`);
@@ -253,8 +272,10 @@ export async function createSenderKeyCache(
     return [...keys.keys()];
   }
 
+  // Unsynced removals and load faults lead the list so potentially revoked or
+  // unreadable keys are reconciled ahead of ordinary cached keys if capped.
   function rotatableAddresses(): string[] {
-    return [...addresses(), ...loadFaults.keys()].filter(
+    return [...unsyncedRemovals, ...loadFaults.keys(), ...addresses()].filter(
       (address) => !isRunAddress(address),
     );
   }
@@ -269,16 +290,54 @@ export async function createSenderKeyCache(
       address,
       publicKey: hexEncode(publicKey),
     });
-    await fsp.mkdir(dir, { recursive: true });
-    await writeFileDurable(keyPath(address), contents);
+    await fs.mkdir(dir, { recursive: true });
+    if (!keyringDirSynced) {
+      await syncPath(runtime, dataDir);
+      keyringDirSynced = true;
+    }
+    // Memory follows the file: a write that replaced it but could not sync
+    // its directory still serves the new key while it reports the failure.
+    try {
+      await writeFileAtomicDurable(runtime, keyPath(address), contents, {
+        mode: 0o600,
+      });
+    } catch (cause) {
+      if (cause instanceof UncertainFileReplacementError) {
+        keys.set(address, publicKey);
+        loadFaults.delete(address);
+        unsyncedRemovals.delete(address);
+      }
+      throw cause;
+    }
     keys.set(address, publicKey);
     loadFaults.delete(address);
+    unsyncedRemovals.delete(address);
   }
 
   async function evict(address: string): Promise<void> {
-    await removeFileDurable(keyPath(address));
+    // Every file the cache could hold belongs to an address in one of these,
+    // so any other address has none to remove.
+    if (
+      !keys.has(address) &&
+      !loadFaults.has(address) &&
+      !unsyncedRemovals.has(address)
+    )
+      return;
+    // Memory follows the file: a removal that took the file but did not make
+    // that durable drops the key too, so no revoked key stays in use.
+    try {
+      await removeFileAtomicDurable(runtime, keyPath(address));
+    } catch (cause) {
+      if (cause instanceof UncertainFileRemovalError) {
+        keys.delete(address);
+        loadFaults.delete(address);
+        unsyncedRemovals.add(address);
+      }
+      throw cause;
+    }
     keys.delete(address);
     loadFaults.delete(address);
+    unsyncedRemovals.delete(address);
   }
 
   await loadFromDisk();

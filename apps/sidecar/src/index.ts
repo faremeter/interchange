@@ -5,6 +5,7 @@ import { createInMemoryTransport } from "@intx/mail-memory";
 import {
   createEd25519Crypto,
   createEnvKeyCredentialCipher,
+  derivePublicKeyBytes,
   generateKeyPair,
 } from "@intx/crypto";
 import {
@@ -67,8 +68,6 @@ import {
   createWorkflowRunPackPushingRepoStore,
   createWorkflowRunPackRestorer,
   WORKFLOW_RUN_RECORD_FILENAME,
-  removeFileAtomicDurable,
-  writeFileAtomicDurable,
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
 import { nodeDispatchDiagnostics } from "@intx/workflow-host/deploy/node";
@@ -99,7 +98,16 @@ function requireEnv(name: string): string {
   return value;
 }
 
-const dataDir = requireEnv("SIDECAR_DATA_DIR");
+// The repo store, the sender-key cache and the orchestrator's key stores all
+// keep their state in this one runtime.
+const storageRuntime = createNodeStorageRuntime();
+const configuredDataDir = requireEnv("SIDECAR_DATA_DIR");
+// Resolved, an empty path would name the working directory.
+if (configuredDataDir === "") {
+  throw new Error("SIDECAR_DATA_DIR is empty; set it to the data directory");
+}
+// Every use of the data dir, the children's env included, takes this path.
+const dataDir = path.resolve(configuredDataDir);
 await makeDurableRoot(dataDir);
 
 // The sidecar seals its at-rest credential material (run-record apiKeys, and
@@ -304,7 +312,7 @@ const sidecarSigningKey = await loadOrMintSidecarKeypair(SIDECAR_SIGNING_DIR);
 // workflow-run write fires the pack push hook before its Promise
 // resolves.
 const agentRepoStore = createAgentRepoStore({
-  runtime: createNodeStorageRuntime(),
+  runtime: storageRuntime,
   dataDir,
   signingKey: sidecarSigningKey,
 });
@@ -313,14 +321,10 @@ const agentRepoStore = createAgentRepoStore({
 // are authorized to receive mail from. The hub-link writes each key the hub
 // co-delivers on a `run.grants` frame; the recipient's inbound-mail verify
 // reads it back. The keyring is loaded here at boot so a restart keeps every
-// previously-cached key. The durable-write primitive is injected so the cache
-// write is atomic and fsynced -- at least as durable as the run-grants write it
-// gates -- while the cache itself stays in @intx/hub-agent.
+// previously-cached key.
 const senderKeyCache = await createSenderKeyCache({
+  runtime: storageRuntime,
   dataDir,
-  writeFileDurable: (filePath, contents) =>
-    writeFileAtomicDurable(filePath, contents, { mode: 0o600 }),
-  removeFileDurable: (filePath) => removeFileAtomicDurable(filePath),
 });
 
 // The read side of the same cache: the inbound signature verify resolves a
@@ -537,6 +541,7 @@ const linkRouting = createWorkflowRunLinkRouting({
 });
 
 const orchestrator = createSidecarOrchestrator({
+  runtime: storageRuntime,
   hubURL: hubWsUrl,
   capacity,
   sidecarId,
@@ -545,6 +550,7 @@ const orchestrator = createSidecarOrchestrator({
   transport,
   cryptoOps: {
     generateKeyPair,
+    derivePublicKey: derivePublicKeyBytes,
   },
   resolveSenderCrypto,
   lookupInboundMailPolicy,

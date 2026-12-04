@@ -16,11 +16,27 @@ export async function syncPathDurable(path: string): Promise<void> {
   }
 }
 
+/** Write a file and fsync it through the handle that wrote it. */
+export async function writeFileSynced(
+  path: string,
+  data: string | Uint8Array,
+  options: { mode: number },
+): Promise<void> {
+  const handle = await fs.promises.open(path, "w", options.mode);
+  try {
+    await handle.writeFile(data);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 const nodeRuntime: StorageRuntime = {
   fs,
   path,
   rename: (oldPath, newPath) => fs.promises.rename(oldPath, newPath),
   sync: syncPathDurable,
+  writeFileDurable: writeFileSynced,
 };
 
 /**

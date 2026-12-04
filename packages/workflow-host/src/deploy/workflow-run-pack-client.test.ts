@@ -7,8 +7,14 @@ import { RefNotDurableError } from "@intx/storage-isogit";
 import { waitUntil } from "@intx/types/testing";
 import type { InboundDelivery } from "@intx/types/message-id";
 import { inboundDelivery } from "@intx/workflow-host/testing";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
-import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import {
+  createNodeStorageRuntime,
+  normalizeRuntime,
+} from "@intx/storage-isogit/node";
+import {
+  createRepoDirectoryReads,
+  type LocalRepoStore,
+} from "@intx/hub-sessions/substrate";
 import {
   createDeploymentAddressRegistry,
   createMultistepDrainRouter,
@@ -31,10 +37,12 @@ function deriveWorkflowRunRepoId(agentAddress: string): string {
   return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
 }
 
+type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
+
 function createRecordingUnderlyingRepoStore(
   refTips: Record<string, string | null> = {},
 ): {
-  store: RepoStore;
+  store: StoreWithRuntime;
   preserveCalls: {
     principal: { kind: string };
     repoId: RepoId;
@@ -61,7 +69,8 @@ function createRecordingUnderlyingRepoStore(
   }[] = [];
   const forgottenTips: { repoId: RepoId; ref: string }[] = [];
   const cursors = new Map<string, string | null>();
-  const stub: Partial<RepoStore> = {
+  const stub: Partial<StoreWithRuntime> = {
+    normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(_repoId: RepoId): string {
       return "/tmp/unused";
@@ -104,7 +113,7 @@ function createRecordingUnderlyingRepoStore(
     },
   };
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- in-test stub; the unused RepoStore methods are guarded by the Proxy below
-  const store = new Proxy(stub as RepoStore, {
+  const store = new Proxy(stub as StoreWithRuntime, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (value !== undefined) return value;

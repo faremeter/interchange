@@ -722,10 +722,12 @@ export type HubLinkConfig = {
   getIncarnations?: () => HostedIncarnation[];
   capacity: SidecarCapacity;
   /**
-   * Returns the rotatable (non-run) sender addresses this sidecar holds cached
-   * keys for. Read at each (re)connect and reported on the hello frame so the
-   * Hub re-resolves and re-pushes each key, catching a rotation that landed
-   * while the sidecar was disconnected.
+   * Returns the rotatable (non-run) sender addresses the Hub should resolve
+   * again: those this sidecar holds cached keys for, those whose cached key
+   * failed to load, and those whose removal is not yet durable. Read at each
+   * (re)connect and reported on the hello frame so the Hub re-pushes or
+   * evicts each key, catching a rotation that landed while the sidecar was
+   * disconnected.
    *
    * Optional with an empty default, UNLIKE the required `cacheSenderKey`: this
    * is a report-path reader whose empty result is a legitimate steady state (no
@@ -1751,10 +1753,11 @@ export function createHubLink(config: HubLinkConfig): HubLink {
     // touches no run, so unlike `run.grants` a fault here has no run to poison.
     // Swallow it after logging at ERROR -- there is no reply channel and the
     // link must never wedge. A malformed key (bad hex, wrong length) is simply
-    // dropped. A transient cache-write fault is louder than it looks: the
-    // sidecar keeps the STALE key and verifies this sender's mail against it
-    // until the next reconnect re-pushes, so this push is best-effort, not
-    // delivery-guaranteed.
+    // dropped. A transient cache-write fault that leaves the old file in place
+    // is louder than it looks: the sidecar keeps the STALE key and verifies
+    // this sender's mail against it until the next reconnect re-pushes, so
+    // this push is best-effort, not delivery-guaranteed. One that replaced
+    // the file but could not sync it already serves the new key.
     //
     // Awaited on the sender-key lane, NOT detached the way the `mail.inbound`
     // durable write is: the keys `run.grants` frames carry are cached on the
@@ -1776,8 +1779,11 @@ export function createHubLink(config: HubLinkConfig): HubLink {
     // cross-run, no reply channel, awaited on the sender-key lane so it orders
     // deterministically against refresh and grants writes for the same
     // address. A fault swallowed after logging at ERROR keeps the STALE
-    // key cached until the next reconnect re-evicts -- the evict is best-effort,
-    // not delivery-guaranteed, exactly like the refresh it complements.
+    // key cached until the next reconnect re-evicts when the removal left the
+    // file in place; one that removed it but could not sync it has already
+    // dropped the key, and the next reconnect's evict retries the sync. The
+    // evict is best-effort, not delivery-guaranteed,
+    // exactly like the refresh it complements.
     try {
       await evictSenderKey(frame.address);
     } catch (err) {
