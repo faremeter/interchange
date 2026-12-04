@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
-import { collectReachableObjects } from "@intx/storage-isogit/node";
+import {
+  collectReachableObjects,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import type { KeyPair } from "@intx/types/key-pair";
 import { waitUntil } from "@intx/types/testing";
 import { createRepoStore, type LocalRepoStore } from "./store";
@@ -234,6 +237,7 @@ describe("RepoStore", () => {
     async function fixture() {
       const dataDir = await makeTempDir("repo-store-definition-namespace-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { workflow: workflowKindHandler },
@@ -369,6 +373,7 @@ describe("RepoStore", () => {
     async function fixture() {
       const dataDir = await makeTempDir("repo-store-pinned-guards-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -455,6 +460,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-pinned-definition-");
     const handler = { ...createTestHandler(), kind: "workflow" as const };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { workflow: handler },
@@ -507,6 +513,7 @@ describe("RepoStore", () => {
     expect(retainedPack.commitSha).toBe(first.commitSha);
     const receiverDir = await makeTempDir("repo-store-pinned-receiver-");
     const receiver = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: receiverDir,
       signingKey,
       handlers: { workflow: handler },
@@ -533,6 +540,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-init-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -556,6 +564,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-write-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -593,6 +602,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-remove-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -620,10 +630,35 @@ describe("RepoStore", () => {
     ).rejects.toThrow();
   });
 
+  test("removeRepo takes a runtime's bare ENOENT for a repository already gone", async () => {
+    const dataDir = await makeTempDir("repo-store-remove-bare-");
+    const handler = createTestHandler();
+    const dir = path.join(dataDir, handler.directoryPrefix, repoId.id);
+    const promises = {
+      ...fs.promises,
+      readdir: (target: string) =>
+        target === dir
+          ? Promise.reject({ code: "ENOENT" })
+          : fs.promises.readdir(target),
+    };
+    const store = createRepoStore({
+      runtime: { ...createNodeStorageRuntime(), fs: { promises } },
+      dataDir,
+      signingKey,
+      handlers: { skill: handler },
+      authorize: allowAll,
+    });
+
+    await store.removeRepo(repoId, { last: "record.json" });
+
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
   test("removeRepo removes the entry named last after every other one", async () => {
     const dataDir = await makeTempDir("repo-store-remove-last-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -638,26 +673,41 @@ describe("RepoStore", () => {
     const entries = fs.readdirSync(dir);
     expect(entries.length).toBeGreaterThan(1);
 
+    // Each entry is gone once the walk unlinks it or removes its directory.
     const removed: string[] = [];
-    const rm = fs.promises.rm.bind(fs.promises);
-    const spy = spyOn(fs.promises, "rm").mockImplementation(
-      async (target, options) => {
-        removed.push(String(target));
-        return rm(target, options);
+    const record = (target: unknown) => {
+      const removedPath = String(target);
+      if (removedPath === dir || path.dirname(removedPath) === dir) {
+        removed.push(removedPath);
+      }
+    };
+    const unlink = fs.promises.unlink.bind(fs.promises);
+    const rmdir = fs.promises.rmdir.bind(fs.promises);
+    const unlinkSpy = spyOn(fs.promises, "unlink").mockImplementation(
+      async (target) => {
+        await unlink(target);
+        record(target);
+      },
+    );
+    const rmdirSpy = spyOn(fs.promises, "rmdir").mockImplementation(
+      async (target) => {
+        await rmdir(target);
+        record(target);
       },
     );
     try {
       await store.removeRepo(repoId, { last: "record.json" });
     } finally {
-      spy.mockRestore();
+      unlinkSpy.mockRestore();
+      rmdirSpy.mockRestore();
     }
 
     expect(fs.existsSync(dir)).toBe(false);
-    const record = removed.indexOf(path.join(dir, "record.json"));
-    expect(record).toBe(removed.length - 2);
+    const recordAt = removed.indexOf(path.join(dir, "record.json"));
+    expect(recordAt).toBe(removed.length - 2);
     expect(removed.at(-1)).toBe(dir);
     for (const entry of entries.filter((name) => name !== "record.json")) {
-      expect(removed.indexOf(path.join(dir, entry))).toBeLessThan(record);
+      expect(removed.indexOf(path.join(dir, entry))).toBeLessThan(recordAt);
     }
   });
 
@@ -667,6 +717,7 @@ describe("RepoStore", () => {
       const dataDir = await makeTempDir("repo-store-remove-sync-");
       const handler = createTestHandler();
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: handler },
@@ -718,6 +769,7 @@ describe("RepoStore", () => {
       const dataDir = await makeTempDir("repo-store-remove-cache-");
       const handler = createTestHandler();
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: handler },
@@ -784,6 +836,7 @@ describe("RepoStore", () => {
     // other tests.
     const raceRepoId: RepoId = { kind: "skill", id: "seed-window" };
     const before = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -799,6 +852,7 @@ describe("RepoStore", () => {
     const hold = gate();
     let holding = false;
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -872,6 +926,7 @@ describe("RepoStore", () => {
     // other tests.
     const raceRepoId: RepoId = { kind: "skill", id: "seed-race" };
     const before = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -885,6 +940,7 @@ describe("RepoStore", () => {
     // A new store over the same data, as after a restart, has no seq
     // cached, so the subscriber below seeds one.
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -940,6 +996,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-keep-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -973,6 +1030,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-torn-write-");
     const handler = createTestHandler();
     const config = {
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1005,6 +1063,7 @@ describe("RepoStore", () => {
       const dataDir = await makeTempDir("repo-store-torn-history-");
       const handler = createTestHandler();
       const config = {
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: handler },
@@ -1049,6 +1108,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-advance-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1085,6 +1145,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-new-ref-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1113,6 +1174,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-new-ref-no-root-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1145,6 +1207,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-clear-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1192,6 +1255,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-clear-first-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1231,6 +1295,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-clear-absent-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1267,6 +1332,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-path-invalid-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1337,6 +1403,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-additive-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1372,6 +1439,7 @@ describe("RepoStore", () => {
 
   test("writeTreePreservingPrefix rejects a merge that returns a file outside its prefix", async () => {
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-preserve-scope-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -1418,6 +1486,7 @@ describe("RepoStore", () => {
   test("a prefix write scopes the handler to its prefix and a plain write to the whole tree", async () => {
     const seen: (string[] | undefined)[] = [];
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-prefix-scope-"),
       signingKey,
       handlers: {
@@ -1454,6 +1523,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-ref-switch-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -1521,6 +1591,7 @@ describe("RepoStore", () => {
       const baseDataDir = await makeTempDir("repo-store-ref-switch-base-");
       const baseHandler = createTestHandler();
       const baseStore = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: baseDataDir,
         signingKey,
         handlers: { skill: baseHandler },
@@ -1556,6 +1627,7 @@ describe("RepoStore", () => {
     const sourceDataDir = await makeTempDir("repo-store-pack-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -1576,6 +1648,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const acceptStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: acceptDir,
       signingKey,
       handlers: { skill: acceptHandler },
@@ -1599,6 +1672,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => false,
     });
     const rejectStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: rejectDir,
       signingKey,
       handlers: { skill: rejectHandler },
@@ -1612,6 +1686,7 @@ describe("RepoStore", () => {
 
   test("receivePack scopes a commit that changes only a run's step state to those step directories", async () => {
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-steps-source-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -1635,6 +1710,7 @@ describe("RepoStore", () => {
       },
     };
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-steps-target-"),
       signingKey,
       handlers: { skill: recordingHandler },
@@ -1695,6 +1771,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-mode-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -1713,6 +1790,7 @@ describe("RepoStore", () => {
       },
     };
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-mode-target-"),
       signingKey,
       handlers: { skill: recordingHandler },
@@ -1883,6 +1961,7 @@ describe("RepoStore", () => {
 
     const storeDir = await makeTempDir(`${prefix}-store-`);
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: storeDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -1976,6 +2055,7 @@ describe("RepoStore", () => {
 
     const storeDir = await makeTempDir("nested-symlink-store-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: storeDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -2050,6 +2130,7 @@ describe("RepoStore", () => {
 
     const storeDir = await makeTempDir("repeated-name-store-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: storeDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -2122,6 +2203,7 @@ describe("RepoStore", () => {
       const c1 = await commit(root1, []);
 
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("checked-admission-store-"),
         signingKey,
         handlers: { skill: createTestHandler() },
@@ -2325,6 +2407,7 @@ describe("RepoStore", () => {
 
     const storeDir = await makeTempDir("legit-push-store-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: storeDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -2339,6 +2422,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-rt-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2355,6 +2439,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -2377,6 +2462,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-resolve-missing-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -2395,6 +2481,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-authz-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2424,6 +2511,7 @@ describe("RepoStore", () => {
     };
     const denyHandler = createTestHandler({ allowTopLevelPaths: () => true });
     const denyStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: denyDir,
       signingKey,
       handlers: { skill: denyHandler },
@@ -2472,6 +2560,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const partialStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: partialDir,
       signingKey,
       handlers: { skill: partialHandler },
@@ -2514,6 +2603,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-fail-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2530,6 +2620,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => false,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -2551,6 +2642,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => false,
     });
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -2585,6 +2677,7 @@ describe("RepoStore", () => {
       onRefUpdatedCalls: [],
     };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -2660,6 +2753,7 @@ describe("RepoStore", () => {
       onRefUpdatedCalls: [],
     };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -2738,6 +2832,7 @@ describe("RepoStore", () => {
       onRefUpdatedCalls: [],
     };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -2760,6 +2855,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-bypass-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2776,6 +2872,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => false,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -2791,6 +2888,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-cas-fresh-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2807,6 +2905,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -2836,6 +2935,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-cas-stale-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2869,6 +2969,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -2902,6 +3003,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-oldsha-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -2935,6 +3037,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -2968,6 +3071,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-serial-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -3018,6 +3122,7 @@ describe("RepoStore", () => {
       onRefUpdatedCalls: [],
     };
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: slowHandler },
@@ -3066,6 +3171,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-parallel-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -3120,6 +3226,7 @@ describe("RepoStore", () => {
       onRefUpdatedCalls: [],
     };
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: trackingHandler },
@@ -3145,6 +3252,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-dir-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3159,6 +3267,7 @@ describe("RepoStore", () => {
     const dataDir = path.join(os.tmpdir(), "repo-store-dir-unsafe-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3174,6 +3283,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-list-genesis-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3201,6 +3311,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-list-sort-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3243,6 +3354,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-list-empty-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3262,6 +3374,7 @@ describe("RepoStore", () => {
     };
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3278,6 +3391,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-init-gitignore-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3299,6 +3413,7 @@ describe("RepoStore", () => {
     const sourceDir = await makeTempDir("repo-store-release-source-");
     const sourceHandler = createTestHandler();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -3328,6 +3443,7 @@ describe("RepoStore", () => {
       onRefUpdatedCalls: [],
     };
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: flakyHandler },
@@ -3356,6 +3472,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-replay-0-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3403,6 +3520,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-replay-n-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3449,6 +3567,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-head-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3484,6 +3603,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-abort-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3514,6 +3634,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-overrun-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3573,6 +3694,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-multi-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3623,6 +3745,7 @@ describe("RepoStore", () => {
 
   test("live seqs count from the oldest commit of a history that ends in a missing parent", async () => {
     const source = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-dangling-src-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -3640,6 +3763,7 @@ describe("RepoStore", () => {
     // parent.
     const { pack } = await source.createPack(principal, repoId, REF);
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-dangling-tgt-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -3680,6 +3804,7 @@ describe("RepoStore", () => {
 
   test("live seqs advance across received tips whose parents are missing", async () => {
     const source = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-gap-src-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -3693,6 +3818,7 @@ describe("RepoStore", () => {
     await write("v1");
     const { commitSha: first } = await write("v2");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-gap-tgt-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -3743,6 +3869,7 @@ describe("RepoStore", () => {
 
   test("a replay subscriber on a history that ends in a missing parent seeds its seq outside the lock", async () => {
     const source = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-dangling-replay-src-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -3762,6 +3889,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-dangling-replay-tgt-");
     const target = () =>
       createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: { skill: createTestHandler() },
@@ -3829,6 +3957,7 @@ describe("RepoStore", () => {
   test("a subscriber after updates with no subscriber seeds its seq outside the lock", async () => {
     const dataDir = await makeTempDir("repo-store-forget-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -3908,6 +4037,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-sub-deny-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -3938,6 +4068,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { skill: sourceHandler },
@@ -4004,6 +4135,7 @@ describe("RepoStore", () => {
       allowTopLevelPaths: () => true,
     });
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { skill: targetHandler },
@@ -4077,6 +4209,7 @@ describe("RepoStore", () => {
 
     const sourceDir = await makeTempDir("repo-store-dangling-source-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -4125,6 +4258,7 @@ describe("RepoStore", () => {
     const targetDir = await makeTempDir("repo-store-dangling-target-");
     const targetHandler = permissiveWorkflowRun();
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDir,
       signingKey,
       handlers: { "workflow-run": targetHandler },
@@ -4163,6 +4297,7 @@ describe("RepoStore", () => {
     // second commit that the first does not reach.
     async function setUp() {
       const sourceStore = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("repo-store-omit-source-"),
         signingKey,
         handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -4194,6 +4329,7 @@ describe("RepoStore", () => {
       // it. An older store, which synced nothing, ran only between two.
       const restartTarget = () =>
         createRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: targetDataDir,
           signingKey,
           handlers: { "workflow-run": targetHandler },
@@ -4532,6 +4668,7 @@ describe("RepoStore", () => {
 
     test("a durable ref read of a repository an older store wrote syncs the directories that hold it", async () => {
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("repo-store-older-holders-"),
         signingKey,
         handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -4599,6 +4736,7 @@ describe("RepoStore", () => {
     // A crash leaves these before the next process touches the repository.
     test("the first write of a repository that only takes writes removes what crashed writes left", async () => {
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("repo-store-write-only-"),
         signingKey,
         handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -4736,6 +4874,7 @@ describe("RepoStore", () => {
       const OTHER = "refs/heads/other";
       const store = async (prefix: string) => {
         const created = createRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir(prefix),
           signingKey,
           handlers: { skill: createTestHandler() },
@@ -4822,6 +4961,7 @@ describe("RepoStore", () => {
       const targetDataDir = await makeTempDir("repo-store-two-refs-target-");
       const open = (dataDir: string) =>
         createRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir,
           signingKey,
           handlers: { skill: createTestHandler() },
@@ -5522,6 +5662,7 @@ describe("RepoStore", () => {
       { tearPack }: { tearPack: boolean },
     ) {
       const target = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("repo-store-damaged-pack-"),
         signingKey,
         handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -6056,6 +6197,7 @@ describe("RepoStore", () => {
     // the first push alone.
     async function setUp() {
       const source = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("repo-store-lost-source-"),
         signingKey,
         handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -6064,6 +6206,7 @@ describe("RepoStore", () => {
       const targetDataDir = await makeTempDir("repo-store-lost-target-");
       const openTarget = () =>
         createRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: targetDataDir,
           signingKey,
           handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -6237,6 +6380,7 @@ describe("RepoStore", () => {
 
     const sourceDir = await makeTempDir("repo-store-ack-tip-source-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDir,
       signingKey,
       handlers: { "workflow-run": makePermissiveWorkflowRunHandler() },
@@ -6277,6 +6421,7 @@ describe("RepoStore", () => {
     const rebuildTargetDir = await makeTempDir("repo-store-ack-tip-rebuild-");
     const rebuildTargetHandler = makePermissiveWorkflowRunHandler();
     const rebuildTargetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: rebuildTargetDir,
       signingKey,
       handlers: { "workflow-run": rebuildTargetHandler },
@@ -6335,6 +6480,7 @@ describe("RepoStore", () => {
     });
     const newStore = async (prefix: string) =>
       createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir(prefix),
         signingKey,
         handlers: { "workflow-run": permissiveWorkflowRun() },
@@ -6527,6 +6673,7 @@ describe("RepoStore", () => {
 
     async function workflowRunStore(prefix: string): Promise<LocalRepoStore> {
       return createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir(prefix),
         signingKey,
         handlers: {
@@ -6632,6 +6779,7 @@ describe("RepoStore", () => {
     });
     const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-forget-tip-source-"),
       signingKey,
       handlers: { "workflow-run": handler() },
@@ -6657,6 +6805,7 @@ describe("RepoStore", () => {
     // A receiver that never saw the first commit accepts the pack, so the
     // pack starts at the root rather than at the forgotten tip.
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-forget-tip-target-"),
       signingKey,
       handlers: { "workflow-run": handler() },
@@ -6686,6 +6835,7 @@ describe("RepoStore", () => {
     });
     const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-foreign-tip-source-"),
       signingKey,
       handlers: { "workflow-run": handler() },
@@ -6706,6 +6856,7 @@ describe("RepoStore", () => {
     const { pack } = await sourceStore.createPack(principal, wfRepoId, REF);
 
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-foreign-tip-target-"),
       signingKey,
       handlers: { "workflow-run": handler() },
@@ -6729,6 +6880,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-reads-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6764,6 +6916,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-vs-worktree-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6798,6 +6951,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-null-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6819,6 +6973,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-unreadable-ref-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6865,6 +7020,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-unreadable-repo-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6903,6 +7059,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-ref-directory-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6940,6 +7097,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-empty-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6960,6 +7118,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-root-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -6985,6 +7144,7 @@ describe("RepoStore", () => {
         ? { allowed: false, reason: "no committed reads" }
         : { allowed: true };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -7005,6 +7165,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-at-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -7036,6 +7197,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-at-null-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -7061,6 +7223,7 @@ describe("RepoStore", () => {
     const dataDir = await makeTempDir("repo-store-committed-at-bad-");
     const handler = createTestHandler();
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -7080,6 +7243,7 @@ describe("RepoStore", () => {
         ? { allowed: false, reason: "no committed reads" }
         : { allowed: true };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: handler },
@@ -7134,6 +7298,7 @@ describe("RepoStore pack receive reads", () => {
     commitSha: string;
   }> {
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-reads-source-"),
       signingKey,
       handlers: { [id.kind]: { ...createTestHandler(), kind: id.kind } },
@@ -7158,6 +7323,7 @@ describe("RepoStore pack receive reads", () => {
   ): Promise<{ store: ReturnType<typeof createRepoStore>; repoDir: string }> {
     const dataDir = await makeTempDir(prefix);
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { [id.kind]: readingHandler(id.kind, count, onRefUpdated) },
@@ -7362,6 +7528,7 @@ describe("RepoStore pack receive reads", () => {
 
   test("a rejected receive still charges its reads to the budget", async () => {
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-reads-rejected-source-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -7382,6 +7549,7 @@ describe("RepoStore pack receive reads", () => {
     let accept = true;
     const dataDir = await makeTempDir("repo-store-reads-rejected-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -7497,6 +7665,7 @@ describe("RepoStore pack receive reads", () => {
 
     let validated = 0;
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-reads-memo-tgt-"),
       signingKey,
       handlers: {
@@ -7549,6 +7718,7 @@ describe("RepoStore pack receive reads", () => {
       files[`wide/f${String(i)}.txt`] = `body ${String(i)}`;
     }
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-reads-wide-source-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -7562,6 +7732,7 @@ describe("RepoStore pack receive reads", () => {
 
     let read = 0;
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-reads-wide-target-"),
       signingKey,
       handlers: {
@@ -7631,6 +7802,7 @@ describe("RepoStore pack receive reads", () => {
 
     const written = new Map<string, Listing>();
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-listing-source-"),
       signingKey,
       handlers: { skill: listingHandler(written) },
@@ -7648,6 +7820,7 @@ describe("RepoStore pack receive reads", () => {
 
     const received = new Map<string, Listing>();
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-listing-target-"),
       signingKey,
       handlers: { skill: listingHandler(received) },
@@ -7709,6 +7882,7 @@ describe("RepoStore prepared pack receive", () => {
   }> {
     const dataDir = await makeTempDir("repo-store-prepared-source-");
     const source = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -7797,6 +7971,7 @@ describe("RepoStore prepared pack receive", () => {
   }> {
     const dataDir = await makeTempDir("repo-store-prepared-target-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": handler },
@@ -7937,6 +8112,7 @@ describe("RepoStore prepared pack receive", () => {
   test("a pack that stays a pack is moved into place at prepare, so commit syncs only the ref", async () => {
     const dataDir = await makeTempDir("repo-store-prepared-large-");
     const source = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -8197,6 +8373,7 @@ describe("RepoStore prepared pack receive", () => {
     const copiedDataDir = await makeTempDir("repo-store-prepared-copy-");
     await fs.promises.cp(dataDir, copiedDataDir, { recursive: true });
     const copied = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: copiedDataDir,
       signingKey,
       handlers: { "workflow-run": handler },
@@ -8403,16 +8580,16 @@ describe("RepoStore prepared pack receive", () => {
     const lstatSpy = spyOn(fs.promises, "lstat");
     let heldFrom: number | null = null;
     let heldTo: number | null = null;
-    const rm = fs.promises.rm.bind(fs.promises);
-    const rmSpy = spyOn(fs.promises, "rm").mockImplementation(
-      async (target, options) => {
+    const rmdir = fs.promises.rmdir.bind(fs.promises);
+    const rmdirSpy = spyOn(fs.promises, "rmdir").mockImplementation(
+      async (target) => {
         if (target === repoDir) {
           heldFrom = lstatSpy.mock.calls.length;
           markReached();
           await released;
           heldTo = lstatSpy.mock.calls.length;
         }
-        return rm(target, options);
+        return rmdir(target);
       },
     );
     return {
@@ -8425,7 +8602,7 @@ describe("RepoStore prepared pack receive", () => {
           .some(([target]) => String(target).startsWith(stagingRoot)),
       restore: () => {
         releaseRemoval();
-        rmSpy.mockRestore();
+        rmdirSpy.mockRestore();
         lstatSpy.mockRestore();
       },
     };
@@ -8684,6 +8861,7 @@ describe("RepoStore prepared pack receive", () => {
     // cached. The commit step of a prepared receive holds the lock and
     // moves the ref; with no subscriber it reads no commit.
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": runsHandler() },
@@ -8853,6 +9031,7 @@ describe("RepoStore prepared pack receive", () => {
     // kind that allows it.
     const stateId: RepoId = { kind: "skill", id: "subject" };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-replaced-line-"),
       signingKey,
       handlers: { skill: createTestHandler() },
@@ -8953,6 +9132,7 @@ describe("RepoStore prepared pack receive", () => {
     const validated: string[] = [];
     let hold: ReturnType<typeof gate> | null = null;
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -9448,6 +9628,7 @@ describe("RepoStore prepared pack receive", () => {
     if (tip === undefined) throw new Error("line");
     const skillRepoId: RepoId = { kind: "skill", id: "subject" };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-prepared-kind-"),
       signingKey,
       handlers: { skill: { ...runsHandler(), kind: "skill" } },

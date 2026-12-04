@@ -112,6 +112,7 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { formatRunAddress } from "@intx/types/agent-address";
 
 import { bundleWorkflowEntry } from "./bundle-workflow-entry";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 /** What a sidecar presents to the hub, plus the key it seals data with. */
 export type SidecarCredentials = {
@@ -972,6 +973,7 @@ export async function startHub(
 
   const hubSigningKey = await generateKeyPair();
   const agentRepoStore = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: hubDataDir,
     signingKey: hubSigningKey,
   });

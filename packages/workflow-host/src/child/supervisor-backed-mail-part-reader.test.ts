@@ -46,6 +46,7 @@ import type {
   MailboxCallSuccess,
 } from "./mailbox-call-bridge";
 import { createSupervisorBackedMailPartReader } from "./supervisor-backed-mail-part-reader";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const RUN_ID = "run-1";
@@ -216,6 +217,7 @@ describe("createSupervisorBackedMailPartReader", () => {
     };
     const principal: Principal = principalShape;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },

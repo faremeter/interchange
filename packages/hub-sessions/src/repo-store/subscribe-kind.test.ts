@@ -19,6 +19,7 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "./types";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -79,6 +80,7 @@ describe("subscribeKind", () => {
   test("yields a committed TimerFired event when kinds includes TimerFired", async () => {
     const dataDir = await makeTempDir("subscribe-kind-timer-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -120,6 +122,7 @@ describe("subscribeKind", () => {
   test("a SignalReceived commit is filtered out when kinds is TimerFired", async () => {
     const dataDir = await makeTempDir("subscribe-kind-signal-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -153,6 +156,7 @@ describe("subscribeKind", () => {
   test("only emits blobs added by each ref-update, not the full tree on every commit", async () => {
     const dataDir = await makeTempDir("subscribe-kind-diff-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -218,6 +222,7 @@ describe("subscribeKind added-blob handling", () => {
   test("sorts added blobs across runs by run then seq", async () => {
     const dataDir = await makeTempDir("subscribe-kind-sort-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -260,6 +265,7 @@ describe("subscribeKind added-blob handling", () => {
   test("throws on an illegal event filename", async () => {
     const dataDir = await makeTempDir("subscribe-kind-badname-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -287,6 +293,7 @@ describe("subscribeKind added-blob handling", () => {
   test("throws on an unparseable added blob", async () => {
     const dataDir = await makeTempDir("subscribe-kind-badjson-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -309,6 +316,7 @@ describe("subscribeKind added-blob handling", () => {
   test("throws on an added blob missing its type", async () => {
     const dataDir = await makeTempDir("subscribe-kind-notype-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: createPermissiveHandler() },
@@ -388,6 +396,7 @@ async function readsAfter(
   commits: Files[],
 ): Promise<{ newReads: CommittedReads; oldReads: CommittedReads | null }> {
   const store = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: await makeTempDir(prefix),
     signingKey,
     handlers: { skill: createPermissiveHandler() },

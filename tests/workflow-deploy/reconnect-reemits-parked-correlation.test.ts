@@ -134,6 +134,7 @@ import {
 } from "../hub-agent/lib/deploy-flow-env";
 import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 // A top-level `run_<hex>` deploy run identity (not a per-step derived
@@ -586,6 +587,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // outlive the parked turn, so the re-registration below can only read
       // this committed state.
       const sidecarSubstrate = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: env.sidecar.dataDir,
         signingKey: await generateKeyPair(),
       }).repoStore;

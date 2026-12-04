@@ -26,7 +26,10 @@ import {
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
-import { createIsogitStore } from "@intx/storage-isogit/node";
+import {
+  createIsogitStore,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import { signalName } from "@intx/types/signals";
 import { stepPlaceKey, type StepPlace } from "@intx/types/step-place";
 import {
@@ -138,6 +141,7 @@ async function makeTempDir(): Promise<string> {
  */
 async function createSubstrate(dataDir: string): Promise<RepoStore> {
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: path.join(dataDir, "substrate"),
     signingKey: await generateKeyPair(),
     handlers: { "workflow-run": workflowRunKindHandler },

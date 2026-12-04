@@ -19,6 +19,7 @@ import { whenDelivered } from "@intx/workflow/testing";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import { createWorkflowHostScheduler } from "./scheduler";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -222,6 +223,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-oneshot-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -281,6 +283,7 @@ describe("workflow-host scheduler", () => {
   test("reports when the earliest queued timer fires, whatever order they were queued in", async () => {
     const dataDir = await makeTempDir("scheduler-earliest-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -317,6 +320,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-recovery-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -375,6 +379,7 @@ describe("workflow-host scheduler", () => {
       // full ledger.
       const dataDir = await makeTempDir("scheduler-recovery-committed-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -437,6 +442,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-recovery-compacted-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -487,6 +493,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-recovery-badjson-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -523,6 +530,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-recovery-badname-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -569,6 +577,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-cron-skip-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -621,6 +630,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-stop-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -674,6 +684,7 @@ describe("workflow-host scheduler", () => {
     async () => {
       const dataDir = await makeTempDir("scheduler-live-ingest-");
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -757,6 +768,7 @@ describe("workflow-host scheduler against workflowRunKindHandler", () => {
       const dataDir = await makeTempDir("scheduler-workflow-run-");
       const hubPrincipal: Principal = { kind: "hub" };
       const store = createRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey,
         handlers: {
@@ -856,6 +868,7 @@ describe("workflow-host scheduler", () => {
   test("a buffered event is flushed before TimerFired takes the next sequence", async () => {
     const dataDir = await makeTempDir("scheduler-buffered-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -922,6 +935,7 @@ describe("workflow-host scheduler", () => {
   test("a commit that fails once the scheduler stopped is not reported, since the next child queues its timer again", async () => {
     const dataDir = await makeTempDir("scheduler-stopped-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -973,6 +987,7 @@ describe("workflow-host scheduler", () => {
   test("an empty buffer appends TimerFired at the next durable sequence", async () => {
     const dataDir = await makeTempDir("scheduler-empty-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -1027,6 +1042,7 @@ describe("workflow-host scheduler", () => {
   test("a timer that already fired does not append a second TimerFired", async () => {
     const dataDir = await makeTempDir("scheduler-fired-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -1081,6 +1097,7 @@ describe("workflow-host scheduler", () => {
   test("a terminal log is left unchanged when a queued timer fires", async () => {
     const dataDir = await makeTempDir("scheduler-terminal-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {
@@ -1182,6 +1199,7 @@ describe("workflow-host scheduler recovery", () => {
   test.each(cases)("%s", async (_name, events, queued) => {
     const dataDir = await makeTempDir("scheduler-recovery-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: {

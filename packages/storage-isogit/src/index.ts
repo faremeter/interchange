@@ -43,7 +43,13 @@ export type { StagedPack } from "./pack-receive";
 export type { IncludeShaPredicate } from "./pack-send";
 export type { DurableMirrorReads, ParkedReplyTargetBuffer };
 export type { InitRepoOpts } from "./init";
-export type { StoragePath, StorageRuntime } from "./runtime";
+export type {
+  FileSystemStat,
+  StoragePath,
+  StorageRuntime,
+  NormalizedStorageRuntime,
+} from "./runtime";
+export { flushRuntime, readOnlyFsClient, syncPath } from "./runtime";
 export { writeTreeToDisk } from "./write-tree";
 export { indexPackIntoGitDir } from "./index-pack";
 export { HUB_REF_NAMESPACE } from "./hub-refs";
@@ -125,3 +131,5 @@ export function createIsogitStorage(runtime: StorageRuntime) {
     indexPackIntoGitDir: bindRepoDir(normalizedRuntime, indexPackIntoGitDir),
   };
 }
+
+export type IsogitStorage = ReturnType<typeof createIsogitStorage>;

@@ -1,4 +1,5 @@
 import { createSSHSignature } from "@intx/crypto";
+import type { StorageRuntime } from "@intx/storage-isogit";
 
 import { createRepoStore } from "./repo-store";
 import type {
@@ -73,10 +74,12 @@ export type AgentRepoStore = {
  * it.
  */
 export function createAgentRepoStore(config: {
+  /** Filesystem the repositories live in; see `CreateRepoStoreConfig`. */
+  runtime: StorageRuntime;
   dataDir: string;
   signingKey: { privateKey: Uint8Array; publicKey: Uint8Array };
 }): AgentRepoStore {
-  const { dataDir, signingKey } = config;
+  const { runtime, dataDir, signingKey } = config;
 
   const authorize: AuthorizeFn = (principal, incomingRepoId, ref, action) => {
     switch (incomingRepoId.kind) {
@@ -108,6 +111,7 @@ export function createAgentRepoStore(config: {
     createSSHSignature(payload, signingKey.privateKey, signingKey.publicKey);
 
   const store = createRepoStore({
+    runtime,
     dataDir,
     signingKey,
     handlers: {

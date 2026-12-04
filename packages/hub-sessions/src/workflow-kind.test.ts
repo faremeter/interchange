@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
-import { collectReachableObjects } from "@intx/storage-isogit/node";
+import {
+  collectReachableObjects,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import type { KeyPair } from "@intx/types/key-pair";
 import {
   workflowKindHandler,
@@ -377,6 +380,7 @@ describe("workflow per-commit pack walk", () => {
   test("rejects a multi-commit pack whose second commit commits node_modules", async () => {
     const sourceDataDir = await makeTempDir("workflow-percommit-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { workflow: permissiveHandler },
@@ -431,6 +435,7 @@ describe("workflow per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("workflow-percommit-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { workflow: workflowKindHandler },
@@ -451,6 +456,7 @@ describe("workflow per-commit pack walk", () => {
   test("the same violation at the tip of a single-commit pack also rejects", async () => {
     const sourceDataDir = await makeTempDir("workflow-tiponly-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { workflow: permissiveHandler },
@@ -473,6 +479,7 @@ describe("workflow per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("workflow-tiponly-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { workflow: workflowKindHandler },

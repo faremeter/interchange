@@ -1014,6 +1014,7 @@ export function createWorkflowRunPackPushingRepoStore(
     listRefs: underlying.listRefs.bind(underlying),
     resolveHead: underlying.resolveHead.bind(underlying),
     getRepoDir: underlying.getRepoDir.bind(underlying),
+    directoryReads: underlying.directoryReads,
     openCommittedReads: underlying.openCommittedReads.bind(underlying),
     openCommittedReadsAtCommit:
       underlying.openCommittedReadsAtCommit.bind(underlying),

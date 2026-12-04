@@ -15,6 +15,7 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "./types";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 async function makeTempDir(prefix: string): Promise<string> {
@@ -65,6 +66,7 @@ describe("subscribeKind replay over a sealed run", () => {
   test("from seq 0 still emits every event after compaction drops events/", async () => {
     const dataDir = await makeTempDir("sealed-replay-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissive() },

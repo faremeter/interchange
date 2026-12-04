@@ -69,6 +69,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // A run posts a message it signed to ANOTHER run through the run mail route.
 // The hub relays the bytes it verified under the sender's address and
@@ -454,6 +455,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         );
         dataDirs.push(dataDir);
         const { repoStore } = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir,
           signingKey: await generateKeyPair(),
         });

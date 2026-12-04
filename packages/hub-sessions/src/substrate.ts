@@ -128,5 +128,8 @@ export type {
   WriteResult,
   InitRepoOpts,
   NewlyTerminalRun,
+  RepoDirectoryReads,
 } from "./repo-store/types";
+export type { LocalRepoStore } from "./repo-store/store";
 export { isPlainPathSegment, WriteNotDurableError } from "./repo-store/types";
+export { createRepoDirectoryReads } from "./repo-store/directory-reads";

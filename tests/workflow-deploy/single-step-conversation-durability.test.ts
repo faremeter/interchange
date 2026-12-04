@@ -100,6 +100,7 @@ import {
   type StepBuild,
 } from "@intx/workflow-host";
 import { stepPlaceKey } from "@intx/types/step-place";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const DEPLOYMENT_ID = "run_durability-deployment";
 const STEP_ID = "step-1";
@@ -443,6 +444,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     };
 
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: baseDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },

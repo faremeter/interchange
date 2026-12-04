@@ -15,12 +15,14 @@ import {
   readWorkflowRunRefTips,
   restoreWorkflowRunToAllocation,
 } from "./workflow-run-restore";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 test("sends the Hub's main and events refs sequentially to the exact allocation", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-wfr-restore-"));
   try {
     const signingKey = await generateKeyPair();
     const agentRepoStore = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: root,
       signingKey,
     });
@@ -101,6 +103,7 @@ test("does not send anything for a prepared deployment with no prior run refs", 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-wfr-empty-"));
   try {
     const agentRepoStore = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: root,
       signingKey: await generateKeyPair(),
     });

@@ -34,6 +34,7 @@ import {
   type Principal,
   type RepoId,
 } from "@intx/hub-sessions";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/events";
 const HUB: Principal = { kind: "hub" };
@@ -202,6 +203,7 @@ describe("B3a substrate-walk microbench", () => {
   test("the validatePush stage slope drops to ~0 under scoping", async () => {
     const dataDir = await makeTempDir("b3a-bench-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -428,6 +430,7 @@ describe("P2 consumed/-retention microbench", () => {
   }> {
     const dataDir = await makeTempDir(`p2-${label}-`);
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },

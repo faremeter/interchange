@@ -75,6 +75,7 @@ import {
   createWorkflowRunRepoStore,
   discoverInFlightRuns,
 } from "@intx/workflow-host";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const allowAll: AuthorizeFn = () => ({ allowed: true });
@@ -114,6 +115,7 @@ afterAll(async () => {
 async function makeSubstrate(repoId: RepoId) {
   const dataDir = await makeTempDir("run-event-batching-");
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

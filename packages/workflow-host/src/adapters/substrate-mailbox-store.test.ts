@@ -35,6 +35,7 @@ import {
   createSubstrateMailboxStore,
   MAILBOX_INBOX_PREFIX,
 } from "./substrate-mailbox-store";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const tempDirs: string[] = [];
@@ -76,6 +77,7 @@ async function makeTempDir(): Promise<string> {
 
 function makeStore(dataDir: string): RepoStore {
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": permissiveHandler },

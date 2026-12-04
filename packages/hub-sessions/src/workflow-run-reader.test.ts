@@ -6,6 +6,8 @@ import git from "isomorphic-git";
 
 import { createWorkflowRunReader } from "./workflow-run-reader";
 import type { RepoId, RepoStore } from "./repo-store/types";
+import { createRepoDirectoryReads } from "./repo-store/directory-reads";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const REPO_ID: RepoId = { kind: "workflow-run", id: "run_test" };
@@ -50,6 +52,7 @@ function repoStoreFor(
     },
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: (repoId) => {
       const dir = dirById.get(repoId.id);
       if (dir === undefined) {

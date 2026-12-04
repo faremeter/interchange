@@ -25,6 +25,8 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import { seedAsset, seedPrincipal, seedTenants } from "@intx/test-harness/seed";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // Exercises GET /workflows/deployments against a real migrated schema. The list
 // enumerates each deployment's anchor run -- the workflow_run whose id equals
@@ -136,6 +138,7 @@ function createStubRepoStore(): RepoStore {
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: () => notImpl("getRepoDir"),
     openCommittedReads: unused,
     openCommittedReadsAtCommit: unused,

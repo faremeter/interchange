@@ -1,4 +1,10 @@
 import { type } from "arktype";
+import type { FsClient } from "isomorphic-git";
+import type {
+  FileSystemStat,
+  StoragePath,
+  IsogitStorage,
+} from "@intx/storage-isogit";
 import { RefNotDurableError } from "@intx/storage-isogit";
 import { RepoAction as RepoActionSchema } from "@intx/types/repo";
 import type { RepoKind, RepoId, RepoAction } from "@intx/types/repo";
@@ -617,15 +623,22 @@ export interface RepoStore {
     repoId: RepoId,
   ): Promise<{ symbolicTarget: string; sha: string } | null>;
   /**
-   * Synchronously return the on-disk directory backing the repo.
-   * The path is the result of composing the substrate's `dataDir`,
-   * the kind handler's `directoryPrefix`, and the validated
-   * `repoId.id`. This carries no authorize gate: it is a pure path
-   * computation. Consumers of the path (the smart-HTTP wire
+   * Synchronously return the directory backing the repo, as a path in
+   * the store's runtime. The path is the result of composing the
+   * substrate's `dataDir`, the kind handler's `directoryPrefix`, and the
+   * validated `repoId.id`. This carries no authorize gate: it is a pure
+   * path computation. Consumers of the path (the smart-HTTP wire
    * handlers) remain authorize-gated through the substrate methods
    * they reach into for ref-listing and pack negotiation.
    */
   getRepoDir(repoId: RepoId): string;
+  /**
+   * Read-only access to the store's runtime, for the directories
+   * `getRepoDir` names. It does not check that a path is one of them. A
+   * consumer reads a repository directory through this, never through a
+   * filesystem of its own.
+   */
+  readonly directoryReads: RepoDirectoryReads;
   /**
    * Open cache-backed reads of the committed tree at `ref`'s tip. The
    * ref is resolved once, at call time, and every read the returned
@@ -831,3 +844,18 @@ export class RepoRemovedDuringReceiveError extends Error {
     this.repoId = repoId;
   }
 }
+
+/**
+ * Reads of a store's repository directories. `gitFs` is an isomorphic-git
+ * client that rejects every write.
+ */
+export type RepoDirectoryReads = {
+  readonly path: StoragePath;
+  readonly gitFs: FsClient;
+  readFile(filepath: string): Promise<Uint8Array>;
+  readTextFile(filepath: string): Promise<string>;
+  readdir(filepath: string): Promise<string[]>;
+  stat(filepath: string): Promise<FileSystemStat>;
+  collectReachableObjects: IsogitStorage["collectReachableObjects"];
+  createNegotiatedPack: IsogitStorage["createNegotiatedPack"];
+};
