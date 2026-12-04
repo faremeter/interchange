@@ -457,3 +457,27 @@ describe("advertise functions pass principal and repoId through to RefSource", (
     expect(seen).toEqual([{ principal, repoId: REPO_ID }]);
   });
 });
+
+describe("advertise functions read the refs before the response starts", () => {
+  test.each([
+    ["listRefs", advertiseUploadPack],
+    ["resolveHead", advertiseReceivePack],
+  ] as const)(
+    "a failing %s rejects instead of returning a stream",
+    async (failing, advertise) => {
+      const refSource: RefSource = {
+        listRefs: async () => {
+          if (failing === "listRefs") throw new Error("flush failed");
+          return [];
+        },
+        resolveHead: async () => {
+          if (failing === "resolveHead") throw new Error("flush failed");
+          return null;
+        },
+      };
+      await expect(
+        advertise(refSource, principalWith("**"), REPO_ID),
+      ).rejects.toThrow("flush failed");
+    },
+  );
+});

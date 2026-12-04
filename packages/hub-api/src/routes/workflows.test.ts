@@ -71,6 +71,7 @@ import {
   type AssetService,
   type EventCollectorRegistry,
   type MailSendAuthorizer,
+  type RepoId,
   type RepoStore,
   type SessionService,
   type SidecarRouter,
@@ -803,6 +804,15 @@ function createStubRepoStore(
 ): RepoStore {
   const unused = () =>
     Promise.reject(new Error("stub repoStore is not wired in workflow tests"));
+  const repoDirFor = (repoId: RepoId): string => {
+    const dir = repoDirById?.get(repoId.id);
+    if (dir === undefined) {
+      throw new Error(
+        `stub repoStore has no dir for ${repoId.id} in workflow tests`,
+      );
+    }
+    return dir;
+  };
   return {
     initRepo: unused,
     writeTree: unused,
@@ -819,19 +829,16 @@ function createStubRepoStore(
     packedTip: () => {
       throw new Error("stub repoStore is not wired in workflow tests");
     },
-    resolveRef: unused,
+    resolveRef: async (_principal, repoId, ref, opts) => {
+      if (opts?.durable !== true) {
+        throw new Error("stub repoStore expects durable tip reads");
+      }
+      return git.resolveRef({ fs, dir: repoDirFor(repoId), ref });
+    },
     listRefs: unused,
     resolveHead: unused,
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
-    getRepoDir: (repoId) => {
-      const dir = repoDirById?.get(repoId.id);
-      if (dir === undefined) {
-        throw new Error(
-          `stub repoStore has no dir for ${repoId.id} in workflow tests`,
-        );
-      }
-      return dir;
-    },
+    getRepoDir: repoDirFor,
     openCommittedReads: async (_principal, _repoId, ref) => {
       readRefs.push(ref);
       const lifecycle =

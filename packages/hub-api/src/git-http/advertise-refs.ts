@@ -165,13 +165,20 @@ async function writeAdvertisement(
   await writeFlush(writer);
 }
 
-function advertiseStream(
+// The refs are read before the stream exists, so a failed read fails the
+// request rather than cutting short an advertisement already sent as a 200.
+async function advertiseStream(
   refSource: RefSource,
   principal: AdvertisePrincipal,
   repoId: RepoId,
   service: Service,
   capabilities: string,
-): ReadableStream<Uint8Array> {
+): Promise<ReadableStream<Uint8Array>> {
+  const [allRefs, head] = await Promise.all([
+    refSource.listRefs(principal, repoId),
+    refSource.resolveHead(principal, repoId),
+  ]);
+  const refs = filterAndSort(allRefs, principal.tokenClaims.refPattern);
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       const sink = new WritableStream<Uint8Array>({
@@ -181,11 +188,6 @@ function advertiseStream(
       });
       const writer = sink.getWriter();
       try {
-        const [allRefs, head] = await Promise.all([
-          refSource.listRefs(principal, repoId),
-          refSource.resolveHead(principal, repoId),
-        ]);
-        const refs = filterAndSort(allRefs, principal.tokenClaims.refPattern);
         await writeAdvertisement(writer, service, capabilities, refs, head);
         await writer.close();
         controller.close();

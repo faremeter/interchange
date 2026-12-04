@@ -10,6 +10,11 @@ import { createAgentRepoStore } from "./agent-repo";
 import { enqueueInbox } from "./workflow-run-kind";
 import { WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-layout";
 import type { Principal, RepoId } from "./repo-store";
+import {
+  bufferingRuntime,
+  type Buffering,
+} from "./repo-store/buffering-runtime.test-helpers";
+import { WriteNotDurableError } from "./repo-store/types";
 import type { SidecarAllocationRouter } from "./ws/sidecar-handler";
 import {
   readWorkflowRunRefTips,
@@ -154,3 +159,72 @@ test.each([true, false])(
     });
   },
 );
+
+test("restore ships a tip a write could not flush only once its own read flushes it", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "hub-wfr-durable-"));
+  try {
+    const state: Buffering = { log: [] };
+    const agentRepoStore = createAgentRepoStore({
+      runtime: bufferingRuntime(state),
+      dataDir: root,
+      signingKey: await generateKeyPair(),
+    });
+    const agentAddress = "run_hub_unflushed@workflow.test";
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
+    const principal: Principal = { kind: "hub" };
+    await agentRepoStore.repoStore.writeTree(
+      principal,
+      repoId,
+      "refs/heads/main",
+      {
+        files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
+        message: "Initialize workflow run",
+      },
+    );
+    state.failFlushAfterRef = new Error("flush failed");
+    const failed = await agentRepoStore.repoStore
+      .writeTree(principal, repoId, "refs/heads/main", {
+        files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "unflushed\n" },
+        message: "Unflushed write",
+      })
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+    if (!(failed instanceof WriteNotDurableError)) {
+      throw new Error(`expected WriteNotDurableError, got ${String(failed)}`);
+    }
+
+    const shipped: string[] = [];
+    const allocationRouter: Pick<
+      SidecarAllocationRouter,
+      "sendWorkflowRunPackToAllocation"
+    > = {
+      async sendWorkflowRunPackToAllocation(
+        _target,
+        _address,
+        _pack,
+        ref,
+        sha,
+      ) {
+        shipped.push(`${ref}@${sha}`);
+      },
+    };
+    const restore = () =>
+      restoreWorkflowRunToAllocation({
+        agentRepoStore,
+        allocationRouter,
+        allocationTarget: { allocationId: "alloc-unflushed", generation: 1 },
+        agentAddress,
+      });
+
+    state.failNextFlush = new Error("the read's flush failed");
+    await expect(restore()).rejects.toThrow("the read's flush failed");
+    expect(shipped).toEqual([]);
+
+    await restore();
+    expect(shipped).toEqual([`refs/heads/main@${failed.result.commitSha}`]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

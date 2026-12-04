@@ -6660,6 +6660,67 @@ describe("RepoStore", () => {
     });
   });
 
+  describe("pinned workflow-run packs", () => {
+    const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
+    const hub: Principal = { kind: "hub" };
+    const newStore = async (prefix: string) =>
+      createRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir: await makeTempDir(prefix),
+        signingKey,
+        handlers: {
+          "workflow-run": { ...createTestHandler(), kind: "workflow-run" },
+        },
+        authorize: allowAll,
+      });
+
+    test("ship the pinned commit, not a tip a later write moved to", async () => {
+      const store = await newStore("repo-store-pinned-source-");
+      const { commitSha: pinned } = await store.writeTree(hub, wfRepoId, REF, {
+        files: { "runs/r1/events/0.json": "zero" },
+        message: "first",
+      });
+      await store.writeTree(hub, wfRepoId, REF, {
+        files: { "runs/r1/events/1.json": "one" },
+        message: "second",
+      });
+
+      const packed = await store.createPack(hub, wfRepoId, REF, {
+        commitSha: pinned,
+        retain: false,
+      });
+      expect(packed.commitSha).toBe(pinned);
+
+      const target = await newStore("repo-store-pinned-target-");
+      await target.initRepo(wfRepoId);
+      await target.receivePack(hub, wfRepoId, REF, packed.pack, pinned, null);
+      expect(await target.resolveRef(hub, wfRepoId, REF)).toBe(pinned);
+    });
+
+    test("refuse a non-Hub principal, retain, or a malformed commit id", async () => {
+      const store = await newStore("repo-store-pinned-refused-");
+      const { commitSha } = await store.writeTree(hub, wfRepoId, REF, {
+        files: { "runs/r1/events/0.json": "zero" },
+        message: "first",
+      });
+      await expect(
+        store.createPack(principal, wfRepoId, REF, {
+          commitSha,
+          retain: false,
+        }),
+      ).rejects.toThrow("Pinned workflow-run packs require Hub access");
+      await expect(
+        store.createPack(hub, wfRepoId, REF, { commitSha, retain: true }),
+      ).rejects.toThrow("Pinned workflow-run packs require Hub access");
+      await expect(
+        store.createPack(hub, wfRepoId, REF, {
+          commitSha: "HEAD",
+          retain: false,
+        }),
+      ).rejects.toThrow("Invalid pinned workflow-run commit");
+    });
+  });
+
   describe("a workflow-run pack must build on the ref's tip", () => {
     const wfRepoId: RepoId = { kind: "workflow-run", id: "subject" };
 

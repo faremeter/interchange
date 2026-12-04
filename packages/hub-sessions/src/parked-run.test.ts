@@ -17,8 +17,8 @@ const ANCHOR = "run-anchor";
 const ADDRESS = "run_anchor@workers.example";
 const AT = "2026-10-01T00:00:00.000Z";
 
-// The reader only consults `getRepoDir` and `directoryReads`. Every other
-// method rejects so a drift onto a write path fails loudly.
+// The reader only consults `getRepoDir`, `directoryReads`, and `resolveRef`.
+// Every other method rejects so a drift onto a write path fails loudly.
 function repoStoreFor(root: string): RepoStore {
   const unused = () =>
     Promise.reject(new Error("parked-run test: method not wired"));
@@ -38,7 +38,20 @@ function repoStoreFor(root: string): RepoStore {
     packedTip: () => {
       throw new Error("parked-run test: method not wired");
     },
-    resolveRef: unused,
+    // The repository lives on the local disk, so the tip on disk is the one
+    // storage holds.
+    resolveRef: async (_principal, repoId, ref) => {
+      try {
+        return await git.resolveRef({
+          fs,
+          dir: path.join(root, repoId.id),
+          ref,
+        });
+      } catch (cause) {
+        if (cause instanceof git.Errors.NotFoundError) return null;
+        throw cause;
+      }
+    },
     listRefs: unused,
     resolveHead: unused,
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
@@ -54,14 +67,14 @@ function repoStoreFor(root: string): RepoStore {
 async function commitFiles(
   dir: string,
   files: Record<string, string>,
-): Promise<void> {
+): Promise<string> {
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(dir, rel);
     await fs.promises.mkdir(path.dirname(full), { recursive: true });
     await fs.promises.writeFile(full, content);
     await git.add({ fs, dir, filepath: rel });
   }
-  await git.commit({
+  return git.commit({
     fs,
     dir,
     message: "seed run events",
@@ -778,6 +791,9 @@ describe("createParkedRunClassifier", () => {
   });
 
   test("a reader failure is unknown", async () => {
+    await commitFiles(dir, {
+      ...eventFiles(ANCHOR, [runStarted(ANCHOR), stepStarted("hold")]),
+    });
     const reader = createWorkflowRunReader(repoStoreFor(root));
     const classifyThrown = createParkedRunClassifier({
       runReader: {
@@ -795,6 +811,61 @@ describe("createParkedRunClassifier", () => {
     expect(verdict).toEqual({
       verdict: "unknown",
       reason: "disk unreadable",
+    });
+  });
+
+  test("a durable tip read that fails is unknown", async () => {
+    await commitFiles(dir, {
+      ...eventFiles(ANCHOR, [
+        runStarted(ANCHOR),
+        stepStarted("hold"),
+        { type: "SignalAwaited", stepId: "hold", signalName: "go" },
+      ]),
+    });
+    const reader = createWorkflowRunReader(repoStoreFor(root));
+
+    const verdict = await createParkedRunClassifier({
+      runReader: {
+        ...reader,
+        resolveRefTip: () => Promise.reject(new Error("flush failed")),
+      },
+      addressForAnchor: async () => ADDRESS,
+      projectionForAnchor: async () => ({
+        steps: { hold: { kind: "awaitSignal" } },
+      }),
+    })({ anchorRunId: ANCHOR });
+
+    expect(verdict).toEqual({ verdict: "unknown", reason: "flush failed" });
+  });
+
+  test("the log is judged at the tip storage holds, not the one readers see", async () => {
+    const durable = await commitFiles(dir, { "placeholder.txt": "seed" });
+    await commitFiles(dir, {
+      ...eventFiles(ANCHOR, [
+        runStarted(ANCHOR),
+        stepStarted("hold"),
+        { type: "SignalAwaited", stepId: "hold", signalName: "go" },
+      ]),
+    });
+    const reader = createWorkflowRunReader(repoStoreFor(root));
+
+    const verdict = await createParkedRunClassifier({
+      runReader: {
+        ...reader,
+        resolveRefTip: async (repoId, ref, opts) =>
+          opts?.durable === true
+            ? durable
+            : reader.resolveRefTip(repoId, ref, opts),
+      },
+      addressForAnchor: async () => ADDRESS,
+      projectionForAnchor: async () => ({
+        steps: { hold: { kind: "awaitSignal" } },
+      }),
+    })({ anchorRunId: ANCHOR });
+
+    expect(verdict).toEqual({
+      verdict: "not-parked",
+      reason: "committed log is empty",
     });
   });
 

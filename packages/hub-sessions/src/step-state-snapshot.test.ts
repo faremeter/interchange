@@ -213,6 +213,31 @@ describe("readStepStateSnapshot", () => {
     expect((await read(store))?.mailboxUidNext).toBe(2 ** 31 + 1);
   });
 
+  test("reads committed state durably before exporting a snapshot", async () => {
+    const store = await createStore();
+    await commit(
+      store,
+      stateFiles(workflowRunStepStatePrefix(RUN_ID, STEP_ID)),
+    );
+
+    const seenOpts: ({ durable?: boolean } | undefined)[] = [];
+    const tracked: Pick<RepoStore, "openCommittedReads"> = {
+      openCommittedReads: (principal, repoId, ref, opts) => {
+        seenOpts.push(opts);
+        return store.openCommittedReads(principal, repoId, ref, opts);
+      },
+    };
+
+    const snapshot = await readStepStateSnapshot({
+      repoStore: tracked,
+      repoId: REPO_ID,
+      runId: RUN_ID,
+      stepId: STEP_ID,
+    });
+    expect(snapshot).not.toBeNull();
+    expect(seenOpts).toEqual([{ durable: true }]);
+  });
+
   test("refuses a seed that is not a valid snapshot", () => {
     expect(() => parseStepStateSeed("not json", "seed.json")).toThrow(
       /seed\.json is not valid JSON/,

@@ -992,11 +992,19 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   async function listRefs(
     principal: Principal,
     repoId: RepoId,
+    opts?: RefReadOpts,
   ): Promise<RefEntry[]> {
     gateAccess(principal, repoId, "*", "resolveRef");
+    if (opts?.durable === true) return readDurably(repoId, [], refEntries);
     const dir = repoDir(repoId);
     if (!(await repoHasGitDir(dir))) return [];
+    return refEntries(dir, (ref) => resolveRefSha(dir, ref));
+  }
 
+  async function refEntries(
+    dir: string,
+    resolve: (ref: string) => Promise<string | null>,
+  ): Promise<RefEntry[]> {
     const [branches, tags] = await Promise.all([
       git.listBranches({ fs, dir }),
       git.listTags({ fs, dir }),
@@ -1009,7 +1017,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
     const entries: RefEntry[] = [];
     for (const name of names) {
-      const sha = await resolveRefSha(dir, name);
+      const sha = await resolve(name);
       if (sha !== null) entries.push({ name, sha });
     }
     return entries;
@@ -1018,15 +1026,23 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   async function resolveHead(
     principal: Principal,
     repoId: RepoId,
+    opts?: RefReadOpts,
   ): Promise<{ symbolicTarget: string; sha: string } | null> {
     gateAccess(principal, repoId, "*", "resolveRef");
+    if (opts?.durable === true) return readDurably(repoId, null, headOf);
     const dir = repoDir(repoId);
     if (!(await repoHasGitDir(dir))) return null;
+    return headOf(dir, (ref) => resolveRefSha(dir, ref));
+  }
 
+  async function headOf(
+    dir: string,
+    resolve: (ref: string) => Promise<string | null>,
+  ): Promise<{ symbolicTarget: string; sha: string } | null> {
     const symbolicTarget = await git.currentBranch({ fs, dir, fullname: true });
     if (symbolicTarget === undefined) return null;
 
-    const sha = await resolveRefSha(dir, symbolicTarget);
+    const sha = await resolve(symbolicTarget);
     if (sha === null) return null;
 
     return { symbolicTarget, sha };
@@ -3236,7 +3252,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     pinned?: { commitSha: string; retain: boolean },
   ): Promise<{ pack: Uint8Array; commitSha: string; ref: string }> {
     gateAccess(principal, repoId, ref, "createPack");
-    if (pinned !== undefined) {
+    if (pinned !== undefined && repoId.kind !== "workflow-run") {
       if (
         principal.kind !== "hub" ||
         (repoId.kind !== "workflow" && repoId.kind !== "package-registry")
@@ -3276,8 +3292,21 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // at the substrate boundary so the kind handler stays receive-side
     // only.
     if (repoId.kind === "workflow-run") {
+      if (pinned !== undefined) {
+        if (principal.kind !== "hub" || pinned.retain) {
+          throw new Error(
+            "Pinned workflow-run packs require Hub access without retain",
+          );
+        }
+        if (!/^[a-f0-9]{40}$/.test(pinned.commitSha)) {
+          throw new Error("Invalid pinned workflow-run commit");
+        }
+      }
       const dir = repoDir(repoId);
-      const commitSha = await git.resolveRef({ fs, dir, ref });
+      const commitSha =
+        pinned !== undefined
+          ? pinned.commitSha
+          : await git.resolveRef({ fs, dir, ref });
       const stopAt = packedTip(repoId, ref);
       const oids = await collectChainObjects(dir, commitSha, stopAt);
       const result = await git.packObjects({
@@ -3404,24 +3433,35 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return resolveRefSha(repoDir(repoId), ref);
   }
 
+  function resolveDurably(repoId: RepoId, ref: string): Promise<string | null> {
+    return readDurably(repoId, null, (_dir, resolve) => resolve(ref));
+  }
+
   // Under the repo lock, a write has either synced what it wrote or marked
   // it unsynced, such as a repair that failed to sync its object, and those
-  // are synced before the read. A tip the store does not vouch for gets
-  // the whole sync first, and, as a write does, the directories that hold
-  // it are synced.
-  async function resolveDurably(
+  // are synced and flushed before the read returns. A tip `resolve` reads
+  // that the store does not vouch for gets the whole sync first, and, as a
+  // write does, the directories that hold it are synced.
+  function readDurably<T>(
     repoId: RepoId,
-    ref: string,
-  ): Promise<string | null> {
+    missing: T,
+    read: (
+      dir: string,
+      resolve: (ref: string) => Promise<string | null>,
+    ) => Promise<T>,
+  ): Promise<T> {
     const dir = repoDir(repoId);
     return withRepoLock(repoId, async () => {
-      if (!(await repoHasGitDir(dir))) return null;
+      if (!(await repoHasGitDir(dir))) return missing;
       await storageInitRepo(dir, storageOptsFor(repoId, undefined));
       await removeLeftoversOnce(repoId, dir);
-      const tip = await resolveRefSha(dir, ref);
-      if (tip !== null) await syncUnlessVouched(repoId, dir, ref, tip);
+      const value = await read(dir, async (ref) => {
+        const tip = await resolveRefSha(dir, ref);
+        if (tip !== null) await syncUnlessVouched(repoId, dir, ref, tip);
+        return tip;
+      });
       await syncObjectsAndRefs(dir);
-      return tip;
+      return value;
     });
   }
 
@@ -3472,6 +3512,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     principal: Principal,
     repoId: RepoId,
     commitSha: string,
+    opts?: RefReadOpts,
   ): Promise<CommittedReads | null> {
     // No single ref to gate on; use the same `"*"`/`resolveRef` bulk-read
     // gate that `listRefs` and `resolveHead` use.
@@ -3480,18 +3521,30 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       throw new Error(`commit_sha_invalid: ${commitSha}`);
     }
     const dir = repoDir(repoId);
-    if (!(await repoHasGitDir(dir))) return null;
-    // Confirm the commit object is present so a pruned commit reads as a
-    // clean `null` rather than a lazy throw on the first tree walk.
-    const present = await git
+    const present =
+      opts?.durable === true
+        ? await readDurably(repoId, false, async () => {
+            if (!(await holdsCommit(dir, commitSha))) return false;
+            // No ref vouches for a bare commit, so an older store's
+            // unsynced objects are synced as for a tip with no vouch.
+            await syncWholeOnce(dir);
+            return true;
+          })
+        : (await repoHasGitDir(dir)) && (await holdsCommit(dir, commitSha));
+    if (!present) return null;
+    return committedReadsAt(dir, commitSha);
+  }
+
+  // Whether the repo holds the commit object, so a pruned commit reads as a
+  // clean `null` rather than a lazy throw on the first tree walk.
+  function holdsCommit(dir: string, commitSha: string): Promise<boolean> {
+    return git
       .readCommit({ fs, dir, cache: cacheFor(dir), oid: commitSha })
       .then(() => true)
       .catch((err: unknown) => {
         if (hasCode(err) && err.code === "NotFoundError") return false;
         throw err;
       });
-    if (!present) return null;
-    return committedReadsAt(dir, commitSha);
   }
 
   function subscribe(

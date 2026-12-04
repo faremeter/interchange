@@ -359,4 +359,26 @@ describe("WorkflowRunReader", () => {
       await reader.listRunIds({ kind: "workflow-run", id: "nope" }, REF),
     ).toEqual([]);
   });
+
+  test("listRunIds and readRunEvents resolve ref tips durably, and read commit shas directly", async () => {
+    await commitFiles(dir, {
+      "runs/run-1/events/0.json": JSON.stringify({ type: "RunStarted" }),
+    });
+    const commitSha = await git.resolveRef({ fs, dir, ref: REF });
+    const tipReads: boolean[] = [];
+    const trackedReader = createWorkflowRunReader(
+      repoStoreFor(new Map([[REPO_ID.id, dir]]), tipReads),
+    );
+
+    expect(await trackedReader.listRunIds(REPO_ID, REF)).toEqual(["run-1"]);
+    expect(await trackedReader.readRunEvents(REPO_ID, REF, "run-1")).toEqual([
+      { seq: 0, type: "RunStarted", body: { type: "RunStarted" } },
+    ]);
+    expect(tipReads).toEqual([true, true]);
+
+    expect(
+      await trackedReader.readRunEvents(REPO_ID, commitSha, "run-1"),
+    ).toEqual([{ seq: 0, type: "RunStarted", body: { type: "RunStarted" } }]);
+    expect(tipReads).toEqual([true, true]);
+  });
 });
