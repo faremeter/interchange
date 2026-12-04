@@ -14,6 +14,7 @@ import {
   readCommittedFile,
   WORKFLOW_RUN_REF,
   workflowRunGrantsPath,
+  WriteNotDurableError,
   type LocalRepoStore,
   type Principal,
   type RepoId,
@@ -126,6 +127,9 @@ const GRANTS_WRITE_PRINCIPAL: Principal = { kind: "hub" };
  * Grants the run already has committed are not written again. The Hub sends
  * them on every reconnect, and a write that changes nothing still moves the
  * ref, which a restart reads as history written after a standby began.
+ *
+ * A write whose ref landed but could not be made durable has landed once a
+ * durable read finds its grants, and fails otherwise.
  */
 async function writeRunGrants(args: {
   repoStore: RepoStore;
@@ -136,26 +140,59 @@ async function writeRunGrants(args: {
   const repoId: RepoId = { kind: "workflow-run", id: args.anchorRunId };
   const grantsPath = workflowRunGrantsPath(args.runId);
   const contents = JSON.stringify({ grants: args.grants }, null, 2);
-  const committed = await args.repoStore.openCommittedReads(
-    GRANTS_WRITE_PRINCIPAL,
-    repoId,
-    WORKFLOW_RUN_REF,
-  );
-  if (
-    committed !== null &&
-    (await readCommittedFile(committed, grantsPath)) === contents
-  ) {
+  // Only skip the write when we can prove both the durable committed tree
+  // and the working-tree file (which `readRunGrants` reads) already match.
+  // A failed durable check falls through to `writeTree` rather than aborting.
+  const alreadyDurableAndCurrent = await args.repoStore
+    .openCommittedReads(GRANTS_WRITE_PRINCIPAL, repoId, WORKFLOW_RUN_REF, {
+      durable: true,
+    })
+    .then(async (committed) => {
+      if (
+        committed === null ||
+        (await readCommittedFile(committed, grantsPath)) !== contents
+      ) {
+        return false;
+      }
+      const reads = args.repoStore.directoryReads;
+      const workingPath = reads.path.join(
+        args.repoStore.getRepoDir(repoId),
+        grantsPath,
+      );
+      const workingTree = await reads
+        .readTextFile(workingPath)
+        .catch(() => null);
+      return workingTree === contents;
+    })
+    .catch(() => false);
+  if (alreadyDurableAndCurrent) {
     return;
   }
-  await args.repoStore.writeTree(
-    GRANTS_WRITE_PRINCIPAL,
-    repoId,
-    WORKFLOW_RUN_REF,
-    {
-      files: { [grantsPath]: contents },
-      message: `Write run grants for ${args.runId}`,
-    },
-  );
+  try {
+    await args.repoStore.writeTree(
+      GRANTS_WRITE_PRINCIPAL,
+      repoId,
+      WORKFLOW_RUN_REF,
+      {
+        files: { [grantsPath]: contents },
+        message: `Write run grants for ${args.runId}`,
+      },
+    );
+  } catch (cause) {
+    if (!(cause instanceof WriteNotDurableError)) throw cause;
+    // A confirm that fails too leaves the write's own failure to report.
+    const held = await args.repoStore
+      .openCommittedReads(GRANTS_WRITE_PRINCIPAL, repoId, WORKFLOW_RUN_REF, {
+        durable: true,
+      })
+      .then(
+        async (reads) =>
+          reads !== null &&
+          (await readCommittedFile(reads, grantsPath)) === contents,
+      )
+      .catch(() => false);
+    if (!held) throw cause;
+  }
 }
 
 export type AssembleRunCredentialsSnapshotOpts = {
@@ -312,8 +349,8 @@ export type CreateSidecarWorkflowSupervisorOpts = {
   }) => void;
   /**
    * Predicate consulted at the `onRunStart` grants barrier: returns `true`
-   * for a runId whose `run.grants` write was attempted and FAILED, so the
-   * per-run grants file the run needs never landed. The barrier fails such a
+   * for a runId whose latest `run.grants` write was attempted and FAILED, so
+   * the per-run grants file the run needs is not known to have landed. The barrier fails such a
    * run loudly rather than starting it under-authorized. This is a
    * fast-fail with a precise cause: an absent grants file already fails the
    * barrier closed on its own (every run birth path writes the file before
@@ -1569,11 +1606,12 @@ export function createSidecarDeployRouter(deps: {
         CLOSURE_REF: spec.closureRef,
       };
 
-      // RunIds whose `run.grants` write was attempted and failed. The grants
-      // handler below records a runId here on a write failure; the grants
-      // barrier reads it through `isRunPoisoned` and fails the run rather than
-      // starting it without its grants. Scoped to this deployment's supervisor;
-      // a run that never had a `run.grants` frame is never added.
+      // RunIds whose latest `run.grants` write failed. The grants handler
+      // below records a runId here on a write failure and drops it when a
+      // later frame for the run lands; the grants barrier reads it through
+      // `isRunPoisoned` and fails the run rather than starting it without its
+      // grants. Scoped to this deployment's supervisor; a run that never had a
+      // `run.grants` frame is never added.
       const poisonedRunIds = new Set<string>();
 
       const wired = createSidecarWorkflowSupervisor({
@@ -1841,6 +1879,9 @@ export function createSidecarDeployRouter(deps: {
           poisonedRunIds.add(args.runId);
           throw cause;
         }
+        // The Hub sends a run's grants again on every reconnect, so a write
+        // that failed once is not the run's last word.
+        poisonedRunIds.delete(args.runId);
         // The per-run file now carries the (possibly overlaid) floor. Refresh a
         // live child so a standing ("always") approval resolved while the run
         // is running but not parked -- with no signal to piggyback the
