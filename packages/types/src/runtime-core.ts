@@ -2322,6 +2322,55 @@ export const ParkedReplyTargets = type({
 export type ParkedReplyTargets = typeof ParkedReplyTargets.infer;
 
 /**
+ * The reply target of an agent turn, kept while the turn can still reply.
+ * A `thread` target answers the connector thread: `parts` is the thread
+ * reply as it stood when the turn's message was applied, updated by each
+ * reply the turn sent. `current` is `true` when no other start, continue
+ * or restore was applied after that message, so the turn's next reply
+ * still becomes the thread's parent. A `passthrough` target answers a
+ * passthrough message: `parts` is `null` when that message had no sender
+ * address, and the turn then sends no reply.
+ */
+export const TurnReplyTarget = type({
+  "+": "reject",
+  kind: "'thread'",
+  parts: ConnectorReplyParts,
+  current: "boolean",
+}).or({
+  "+": "reject",
+  kind: "'passthrough'",
+  parts: ConnectorReplyParts.or("null"),
+});
+export type TurnReplyTarget = typeof TurnReplyTarget.infer;
+
+/** Turn reply targets, keyed by turn id. */
+export const TurnReplyTargets = type({
+  "[string]": TurnReplyTarget,
+});
+export type TurnReplyTargets = typeof TurnReplyTargets.infer;
+
+/**
+ * Persists the reply targets of an agent's turns across a restart. Kept off
+ * `ContextStore` because only a caller that binds a reply target to each
+ * turn uses it.
+ */
+export interface TurnReplyTargetStore {
+  /**
+   * Buffer the turn reply targets for the next `writeMetadata`, the same
+   * way `setConnectorState` buffers the connector state. The buffer does
+   * not start from the persisted targets: a `writeMetadata` with nothing
+   * buffered writes none.
+   */
+  setTurnReplyTargets(targets: TurnReplyTargets): void;
+
+  /**
+   * Read the turn reply targets from the metadata that `load` reads.
+   * Returns none when the metadata holds none.
+   */
+  loadTurnReplyTargets(signal?: AbortSignal): Promise<TurnReplyTargets>;
+}
+
+/**
  * The context store interface. Implementations back the store with git
  * (filesystem, in-memory, or virtual) depending on the execution environment.
  * The reactor accepts any implementation that satisfies this interface.

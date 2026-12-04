@@ -1,4 +1,8 @@
-import type { AuditStore, ContextStore } from "@intx/types/runtime";
+import type {
+  AuditStore,
+  ContextStore,
+  TurnReplyTargetStore,
+} from "@intx/types/runtime";
 
 import {
   createIsogitStorage,
@@ -90,7 +94,11 @@ export async function createIsogitStore(
   dir: string,
   signer?: CommitSigner,
 ): Promise<
-  ContextStore & AuditStore & DurableMirrorReads & ParkedReplyTargetBuffer
+  ContextStore &
+    AuditStore &
+    DurableMirrorReads &
+    ParkedReplyTargetBuffer &
+    TurnReplyTargetStore
 > {
   return storage.createIsogitStore(dir, signer);
 }
