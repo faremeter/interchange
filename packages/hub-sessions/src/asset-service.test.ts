@@ -10,6 +10,7 @@ import type { KeyPair } from "@intx/types/key-pair";
 import type { StorageRuntime } from "@intx/storage-isogit";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
+import git from "isomorphic-git";
 
 import {
   AssetServiceError,
@@ -582,6 +583,94 @@ describe("AssetService", () => {
       expect(err).toBeInstanceOf(AssetServiceError);
       if (!(err instanceof AssetServiceError)) throw new Error("unreachable");
       expect(err.reason).toBe("not_found");
+
+      dbFixture.nextFindFirstAssetId(asset.id);
+      const dirErr = await service
+        .readAssetBlob({
+          assetId: asset.id,
+          path: "greet",
+        })
+        .catch((e: unknown) => e);
+      expect(dirErr).toBeInstanceOf(AssetServiceError);
+      if (!(dirErr instanceof AssetServiceError)) {
+        throw new Error("unreachable");
+      }
+      expect(dirErr.reason).toBe("not_found");
+    });
+
+    test("readAssetBlob propagates a storage read error instead of not_found", async () => {
+      const asset = await service.createAsset({
+        tenantId: "tnt_1",
+        kind: "skill",
+        name: "greet",
+      });
+      dbFixture.nextFindFirstAssetId(asset.id);
+      await service.populateAsset({
+        assetId: asset.id,
+        ref: "refs/heads/main",
+        tree: VALID_SKILL_TREE,
+        principal: HUB,
+      });
+
+      // A storage read error during blob lookup must propagate rather than
+      // turning into AssetServiceError("not_found"). Only the `greet` tree's
+      // read fails: a failed commit read propagates on any lookup.
+      const ioError = Object.assign(new Error("storage read failed"), {
+        code: "EIO",
+      });
+      const gitFs = repoStore.directoryReads.gitFs;
+      if (!("promises" in gitFs)) {
+        throw new Error("expected a promise-based FsClient");
+      }
+      const repoId = { kind: "skill", id: asset.id } as const;
+      const repoDir = repoStore.getRepoDir(repoId);
+      const tip = await repoStore.resolveRef(HUB, repoId, "refs/heads/main");
+      if (tip === null) throw new Error("asset ref missing");
+      const { commit } = await git.readCommit({
+        fs: gitFs,
+        dir: repoDir,
+        oid: tip,
+      });
+      const { tree } = await git.readTree({
+        fs: gitFs,
+        dir: repoDir,
+        oid: commit.tree,
+      });
+      const greetOid = tree.find((entry) => entry.path === "greet")?.oid;
+      if (greetOid === undefined) throw new Error("greet tree missing");
+      const greetObject = `/objects/${greetOid.slice(0, 2)}/${greetOid.slice(2)}`;
+      const origReadFile = gitFs.promises.readFile.bind(gitFs.promises);
+      const failingReadStore: RepoStore = {
+        ...repoStore,
+        directoryReads: {
+          ...repoStore.directoryReads,
+          gitFs: {
+            promises: {
+              ...gitFs.promises,
+              readFile: async (...args: Parameters<typeof origReadFile>) => {
+                if (
+                  typeof args[0] === "string" &&
+                  args[0].endsWith(greetObject)
+                ) {
+                  throw ioError;
+                }
+                return origReadFile(...args);
+              },
+            },
+          },
+        },
+      };
+      const failingService = createAssetService({
+        db: dbFixture.db,
+        repoStore: failingReadStore,
+      });
+      dbFixture.nextFindFirstAssetId(asset.id);
+      await expect(
+        failingService.readAssetBlob({
+          assetId: asset.id,
+          path: "greet/SKILL.md",
+        }),
+      ).rejects.toBe(ioError);
     });
 
     test("listAssetBlobs throws not_found on a non-directory path", async () => {
@@ -624,10 +713,28 @@ describe("AssetService", () => {
         principal: HUB,
       });
 
-      const malformedDirs = ["/", "/tarballs", "tarballs/", "a//b", "a/../b"];
+      const malformedDirs = [
+        "/",
+        "/tarballs",
+        "tarballs/",
+        "a//b",
+        "a/./b",
+        "a/../b",
+      ];
       for (const dir of malformedDirs) {
         const err = await service
           .listAssetBlobs({ assetId: asset.id, dir })
+          .catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(AssetServiceError);
+        if (!(err instanceof AssetServiceError)) {
+          throw new Error("unreachable");
+        }
+        expect(err.reason).toBe("path_violation");
+      }
+
+      for (const blobPath of ["", ...malformedDirs]) {
+        const err = await service
+          .readAssetBlob({ assetId: asset.id, path: blobPath })
           .catch((e: unknown) => e);
         expect(err).toBeInstanceOf(AssetServiceError);
         if (!(err instanceof AssetServiceError)) {
