@@ -120,6 +120,10 @@ export function createPendingRequestCore<Value, Meta = undefined>(
       const promise = new Promise<Value>((resolve, reject) => {
         pending.set(requestId, { meta, resolve, reject });
       });
+      // Nothing awaits the promise while the request's send is in flight, and
+      // `cancelAll` can reject it then; a caller that awaits it later still
+      // gets the rejection.
+      void promise.catch(() => undefined);
       return { requestId, promise };
     },
     discard(requestId: string): void {
