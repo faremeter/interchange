@@ -49,6 +49,25 @@ export function join(...parts: string[]): string {
   return normalize(parts.join("/"));
 }
 
+/**
+ * `filepath` without its last segment. Unlike `normalize`, it keeps `..` and
+ * `.` segments, so a filesystem that follows a symlink before `..` finds the
+ * same directory it found for `filepath`. The parent of `/` is `/`, and of a
+ * single relative segment is `.`.
+ */
+export function dirname(filepath: string): string {
+  const trimmed = filepath.replace(/\/+$/, "");
+  if (trimmed === "") {
+    return filepath.startsWith("/") ? "/" : ".";
+  }
+  const slash = trimmed.lastIndexOf("/");
+  if (slash === -1) {
+    return ".";
+  }
+  const parent = trimmed.slice(0, slash).replace(/\/+$/, "");
+  return parent === "" ? "/" : parent;
+}
+
 /** The relative path from `from` to `to`, both resolved first. */
 export function relative(from: string, to: string): string {
   const fromSegments = resolve(from).split("/").filter(Boolean);
