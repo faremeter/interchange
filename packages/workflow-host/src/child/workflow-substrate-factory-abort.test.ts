@@ -54,6 +54,7 @@ import {
   createNodeStorageRuntime,
   createIsogitStorage,
 } from "@intx/storage-isogit/node";
+import { unusedWorkflowClosure } from "@intx/workflow-host/testing";
 
 import {
   createSidecarRunChild,
@@ -250,7 +251,7 @@ function sharedDeps(
     collectDeclaredCredentialConsumers: () => new Set<string>(),
     filterGrantsToDeclaredResources: (parentGrants: readonly unknown[]) =>
       parentGrants,
-    closurePackageDir: "/unused-closure",
+    closure: unusedWorkflowClosure(),
     directors: createDefaultDirectorRegistry(),
     mailSigner: unavailableMailSigner,
   };

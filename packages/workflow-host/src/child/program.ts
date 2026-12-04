@@ -18,3 +18,9 @@ export type { StepToolRuntime } from "./step-tools";
 export { createNodeSidecarSubstrateFactory } from "./node-substrate-factory";
 
 export { runWorkflowChildFromProcessEnv } from "./from-process-env";
+export {
+  UnreadableClosureDependencyError,
+  type ClosureEntry,
+  type ClosurePackage,
+  type WorkflowClosure,
+} from "../workflow-closure";

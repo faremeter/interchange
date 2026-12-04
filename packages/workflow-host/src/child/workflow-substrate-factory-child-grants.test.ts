@@ -55,6 +55,7 @@ import {
   createNodeStorageRuntime,
   createIsogitStorage,
 } from "@intx/storage-isogit/node";
+import { unusedWorkflowClosure } from "@intx/workflow-host/testing";
 
 import { createSnapshotGrantsReader } from "./credentials-backed-authorize";
 import {
@@ -272,7 +273,7 @@ function makeRunChild(
     collectDeclaredCredentialConsumers:
       grantCap.collectDeclaredCredentialConsumers,
     filterGrantsToDeclaredResources: grantCap.filterGrantsToDeclaredResources,
-    closurePackageDir: "/unused-closure",
+    closure: unusedWorkflowClosure(),
     directors: createDefaultDirectorRegistry(),
     mailSigner: unavailableMailSigner,
   });

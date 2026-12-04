@@ -7,6 +7,7 @@ import { describe, test, expect } from "bun:test";
 import { type } from "arktype";
 import { hashDefinition } from "@intx/workflow";
 import { loadWorkflowDefinitionFromClosure } from "@intx/workflow-host";
+import { openNodeWorkflowClosure } from "@intx/workflow-host/node";
 import { PackageJSON } from "@intx/types/package-json";
 
 import {
@@ -96,7 +97,9 @@ describe("workflow fixture", () => {
       for (const [name, content] of Object.entries(tree.files)) {
         await writeFile(join(packageDir, name), content, "utf-8");
       }
-      const loaded = await loadWorkflowDefinitionFromClosure({ packageDir });
+      const loaded = await loadWorkflowDefinitionFromClosure({
+        closure: await openNodeWorkflowClosure(packageDir),
+      });
       const expected = buildWorkflowFixture();
       expect(loaded.id).toBe(expected.id);
       expect(loaded.stepOrder).toEqual(expected.stepOrder);

@@ -56,12 +56,10 @@ import {
 } from "../ipc/index";
 import { createSidecarActionCredentialsFactory } from "./action-credentials";
 import type { ChildMailComposeBridge } from "./mail-compose-bridge";
-import {
-  parseSpawnTimeEnv,
-  runWorkflowChild,
-  runWorkflowChildFromProcessEnv,
-} from "./index";
+import { parseSpawnTimeEnv, runWorkflowChildFromProcessEnv } from "./index";
 import { loadVerifiedWorkflowDefinitionFromClosure } from "./verified-definition-loader";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import { runChildAt } from "./run-child.test-helpers";
 
 const REF = "refs/heads/main";
 
@@ -154,7 +152,9 @@ async function materializeFixtureClosure(
     id,
     moduleSource ?? liveFixtureModule(id, suffix),
   );
-  const live = await loadWorkflowDefinitionFromClosure({ packageDir });
+  const live = await loadWorkflowDefinitionFromClosure({
+    closure: await openNodeWorkflowClosure(packageDir),
+  });
   const approvedHash = await computeLiveDefinitionHash(live);
   return { packageDir, approvedHash };
 }
@@ -448,7 +448,9 @@ export async function resolveToken(input, ctx) {
 `,
     "utf8",
   );
-  const live = await loadWorkflowDefinitionFromClosure({ packageDir });
+  const live = await loadWorkflowDefinitionFromClosure({
+    closure: await openNodeWorkflowClosure(packageDir),
+  });
   return { packageDir, approvedHash: await computeLiveDefinitionHash(live) };
 }
 
@@ -553,7 +555,9 @@ export async function notify(input, ctx) {
 `,
     "utf8",
   );
-  const live = await loadWorkflowDefinitionFromClosure({ packageDir });
+  const live = await loadWorkflowDefinitionFromClosure({
+    closure: await openNodeWorkflowClosure(packageDir),
+  });
   return { packageDir, approvedHash: await computeLiveDefinitionHash(live) };
 }
 
@@ -746,7 +750,7 @@ describe("source-ref run child", () => {
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: env.closurePackageDir,
+      closure: await openNodeWorkflowClosure(env.closurePackageDir),
       approvedHash: env.definitionHash,
     });
     const bindings = buildBindings(baseDir, runId);
@@ -759,7 +763,7 @@ describe("source-ref run child", () => {
 
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -972,13 +976,13 @@ describe("source-ref run child", () => {
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: env.closurePackageDir,
+      closure: await openNodeWorkflowClosure(env.closurePackageDir),
       approvedHash: env.definitionHash,
     });
     const bindings = buildBindings(baseDir);
 
     await expect(
-      runWorkflowChild({
+      runChildAt({
         env,
         definition,
         controlReader: supervisorToChild.reader,
@@ -1021,7 +1025,7 @@ describe("source-ref run child", () => {
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: env.closurePackageDir,
+      closure: await openNodeWorkflowClosure(env.closurePackageDir),
       approvedHash: env.definitionHash,
     });
     const bindings = buildBindings(baseDir);
@@ -1034,7 +1038,7 @@ describe("source-ref run child", () => {
 
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1082,7 +1086,7 @@ describe("source-ref run child", () => {
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: env.closurePackageDir,
+      closure: await openNodeWorkflowClosure(env.closurePackageDir),
       approvedHash: env.definitionHash,
     });
     const bindings: RunWorkflowChildBindings = {
@@ -1107,7 +1111,7 @@ describe("source-ref run child", () => {
       supervisorSender,
       credentialedActionAuthority(consumer),
     );
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1172,7 +1176,7 @@ describe("source-ref run child", () => {
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: env.closurePackageDir,
+      closure: await openNodeWorkflowClosure(env.closurePackageDir),
       approvedHash: env.definitionHash,
     });
     const composed: string[] = [];
@@ -1197,7 +1201,7 @@ describe("source-ref run child", () => {
     });
 
     await sendAuthoritySet(supervisorSender, mailActionAuthority());
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1269,7 +1273,7 @@ describe("source-ref run child", () => {
       }),
     );
     const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: env.closurePackageDir,
+      closure: await openNodeWorkflowClosure(env.closurePackageDir),
       approvedHash: env.definitionHash,
     });
     const bindings: RunWorkflowChildBindings = {
@@ -1289,7 +1293,7 @@ describe("source-ref run child", () => {
       channelId,
       writer: supervisorToChild.writer,
     });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: control.reader,
