@@ -17,6 +17,7 @@ import { createRepoStore } from "./repo-store";
 import type { AuthorizeFn, Principal, RepoStore } from "./repo-store";
 import { skillKindHandler, skillAuthorize } from "./skill-kind";
 import { workflowKindHandler, workflowAuthorize } from "./workflow-kind";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // ---------------------------------------------------------------------------
 // DB stub
@@ -168,6 +169,7 @@ async function createSkillRepoStore(): Promise<RepoStore> {
     return skillAuthorize(principal, repoId, ref, action);
   };
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { skill: skillKindHandler, workflow: workflowKindHandler },

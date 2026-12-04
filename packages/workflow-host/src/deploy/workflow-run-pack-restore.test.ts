@@ -16,6 +16,7 @@ import { deriveDeliveryKey } from "@intx/types/message-id";
 
 import { createWorkflowRunPackClient } from "./workflow-run-pack-client";
 import { createWorkflowRunPackRestorer } from "./workflow-run-pack-restore";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const SENDER = "sender@workflow.test";
 
@@ -29,10 +30,12 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
     const sourceKey = await generateKeyPair();
     const targetKey = await generateKeyPair();
     const source = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: path.join(root, "hub"),
       signingKey: sourceKey,
     });
     const target = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: path.join(root, "sidecar"),
       signingKey: targetKey,
     });
@@ -172,10 +175,12 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
 
 async function seededDeployment(root: string) {
   const hub = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: path.join(root, "hub"),
     signingKey: await generateKeyPair(),
   });
   const sidecar = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: path.join(root, "sidecar"),
     signingKey: await generateKeyPair(),
   });

@@ -58,6 +58,7 @@ import {
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
 import { singleStepAgentEntry } from "./fixtures/single-step-agent";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_single-step-real-agent-1";
@@ -250,6 +251,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // dependency) and assert the agent's turn is durably committed.
       const durableConversation = await readStepState({
         substrate: createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: env.sidecar.dataDir,
           signingKey: await generateKeyPair(),
         }).repoStore,

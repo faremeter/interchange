@@ -5,7 +5,10 @@ import nodeFs, { promises as fsp } from "node:fs";
 import * as tar from "tar";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
-import { collectReachableObjects } from "@intx/storage-isogit/node";
+import {
+  collectReachableObjects,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import type { KeyPair } from "@intx/types/runtime";
 
 import {
@@ -395,6 +398,7 @@ describe("package-registry per-commit pack walk", () => {
   test("rejects a multi-commit pack whose second commit adds a disallowed top-level path", async () => {
     const sourceDataDir = await makeTempDir("pkg-reg-percommit-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { "package-registry": permissiveHandler },
@@ -460,6 +464,7 @@ describe("package-registry per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("pkg-reg-percommit-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { "package-registry": packageRegistryKindHandler },
@@ -491,6 +496,7 @@ describe("package-registry per-commit pack walk", () => {
   test("the same violation at the tip of a single-commit pack also rejects", async () => {
     const sourceDataDir = await makeTempDir("pkg-reg-tiponly-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { "package-registry": permissiveHandler },
@@ -531,6 +537,7 @@ describe("package-registry per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("pkg-reg-tiponly-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { "package-registry": packageRegistryKindHandler },
@@ -561,6 +568,7 @@ describe("package-registry per-commit pack walk", () => {
     // the test guards the accept, not the gate.
     const sourceDataDir = await makeTempDir("pkg-reg-notarballs-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { "package-registry": permissiveHandler },
@@ -590,6 +598,7 @@ describe("package-registry per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("pkg-reg-notarballs-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { "package-registry": packageRegistryKindHandler },

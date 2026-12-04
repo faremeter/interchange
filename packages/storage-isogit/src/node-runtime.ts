@@ -16,11 +16,18 @@ export async function syncPathDurable(path: string): Promise<void> {
   }
 }
 
+const nodeRuntime: StorageRuntime = {
+  fs,
+  path,
+  rename: (oldPath, newPath) => fs.promises.rename(oldPath, newPath),
+  sync: syncPathDurable,
+};
+
+/**
+ * The runtime of the Node filesystem. Every call returns the same one, so
+ * every store over the Node filesystem shares what the storage layer
+ * records about it, such as which paths it has synced.
+ */
 export function createNodeStorageRuntime(): StorageRuntime {
-  return {
-    fs,
-    path,
-    rename: (oldPath, newPath) => fs.promises.rename(oldPath, newPath),
-    sync: syncPathDurable,
-  };
+  return nodeRuntime;
 }

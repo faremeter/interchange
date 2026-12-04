@@ -84,6 +84,7 @@ import {
 } from "@intx/workflow-deploy";
 
 import { seedInferenceCredentials } from "../hub-agent/lib/deploy-flow-env";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const TENANT_ID = "tnt_anchor_before_frame";
 const DEFINITION_ID = "def_anchor_before_frame";
@@ -211,7 +212,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
       );
       tempDirs.push(dataDir);
       const agentRepoStore: AgentRepoStore = {
-        ...createAgentRepoStore({ dataDir, signingKey }),
+        ...createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
+          dataDir,
+          signingKey,
+        }),
         // A prepared pack, not an already_applied one, so the receive takes
         // the allocation lock and runs its locked rechecks.
         prepareWorkflowRunPack: async () => ({
@@ -520,7 +525,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         db: h.db,
         sidecarRouter: router,
         sidecarAllocationRouter: router,
-        agentRepoStore: createAgentRepoStore({ dataDir, signingKey }),
+        agentRepoStore: createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
+          dataDir,
+          signingKey,
+        }),
       });
       const approved = await makeApproveBundle();
       approved.approval.approvedSurface = createApprovalSet([

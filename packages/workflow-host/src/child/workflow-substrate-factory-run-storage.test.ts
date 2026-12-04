@@ -59,6 +59,7 @@ import {
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
 import { createSpawnedRunCleanup } from "./spawned-run-cleanup";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -203,6 +204,7 @@ const evaluateGrantsAdapter: Parameters<
 
 async function makeSubstrate(): Promise<ReturnType<typeof createRepoStore>> {
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: await makeTempDir("run-storage-repo-"),
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

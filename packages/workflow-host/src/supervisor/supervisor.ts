@@ -5132,6 +5132,9 @@ export function createWorkflowSupervisor(
       await replayGate;
       if (cohortAbort.signal.aborted) return;
     }
+    // Belongs to this loop, so a recycled child's loop starts without the
+    // failures of the one it replaced.
+    let loopFailures = 0;
     while (!cohortAbort.signal.aborted) {
       // Capture the wake BEFORE the dispatch iteration (capture-before-check,
       // same discipline as the park-generation latch). `wakeDispatch` resolves
@@ -5155,6 +5158,7 @@ export function createWorkflowSupervisor(
         continue;
       }
       let dispatched: boolean;
+      let failed = false;
       dispatching = cohortAbort;
       try {
         dispatched = await dispatchOne(sender, cohortAbort, broadcaster);
@@ -5167,8 +5171,10 @@ export function createWorkflowSupervisor(
         }
         // A failure deep inside the substrate is one the operator
         // must see. The loop continues -- a transient failure should
-        // not wedge the deployment -- and mail no run took is tried again
-        // after a wait, so it does not busy-spin against a persistent fault.
+        // not wedge the deployment -- and tries again after a growing
+        // wait, so mail a failed dequeue left in the inbox is not stranded
+        // and a persistent fault is not busy-spun against.
+        failed = true;
         dispatched = false;
       } finally {
         if (dispatching === cohortAbort) dispatching = null;
@@ -5183,8 +5189,31 @@ export function createWorkflowSupervisor(
         }
         noteStandbyProgress();
       }
+      loopFailures = failed ? loopFailures + 1 : 0;
       if (dispatched || unsettledMail.size > 0) continue;
       if (cohortAbort.signal.aborted) return;
+      if (failed) {
+        // Mail that arrives during the wait ends it early, as it wakes an
+        // idle loop. A wake from before the wait, such as a respawn's, does
+        // not: the retry takes that mail anyway.
+        const early = dispatchWake.promise;
+        const pause = waitDeadline(
+          readySetTimer,
+          Math.min(
+            DISPATCH_SETTLE_BACKOFF_MAX_MS,
+            dispatchRetryBackoffMs * 2 ** (loopFailures - 1),
+          ),
+        );
+        try {
+          await raceAbort(
+            cohortAbort.signal,
+            Promise.race([pause.promise, early]),
+          );
+        } finally {
+          readyClearTimer(pause.handle);
+        }
+        continue;
+      }
       bindings.onDispatchIdle?.();
       await raceAbort(cohortAbort.signal, wake);
     }

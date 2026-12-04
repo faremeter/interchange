@@ -104,6 +104,7 @@ import {
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
 import { actionStepEntry } from "./fixtures/action-step";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // The tenant domain must equal the fixture's deploy domain so the route's
 // derived address (`<anchorRunId>@<tenant.domain>`) matches the
@@ -200,6 +201,7 @@ async function createWorkflowRepoStore(): Promise<RepoStore> {
     return { allowed: false, reason: `no authorize for ${repoId.kind}` };
   };
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: {

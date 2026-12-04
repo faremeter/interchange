@@ -654,7 +654,9 @@ export interface WorkflowSupervisorBindings {
   respawnBackoffInitialMs?: number;
   /**
    * Wait (ms) before the first new try of a mail whose dispatch failed before
-   * any run took it. Each further try waits four times as long. Absent,
+   * any run took it. Each further try waits four times as long. A dispatch
+   * that fails with no mail to put back waits this long too before the loop
+   * tries again, doubling up to 30s. Absent,
    * `DEFAULT_DISPATCH_RETRY_BACKOFF_MS` (1s) applies.
    */
   dispatchRetryBackoffMs?: number;

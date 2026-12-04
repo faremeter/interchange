@@ -38,6 +38,8 @@ import {
   seedWorkflowRun,
   seedWorkflowRunLaunchSpec,
 } from "@intx/test-harness/seed";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // The HTTP trigger route stages a run's first grants under the deployment's
 // anchor lock. A delegator change that holds that lock and commits while the
@@ -103,6 +105,7 @@ function stubRepoStore(): RepoStore {
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: () => notImpl("getRepoDir"),
     openCommittedReads: async () => null,
     openCommittedReadsAtCommit: unused,

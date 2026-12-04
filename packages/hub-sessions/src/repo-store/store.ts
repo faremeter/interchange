@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import git, {
   type CommitObject,
   type FsClient,
@@ -7,29 +5,20 @@ import git, {
 } from "isomorphic-git";
 import { createSSHSignature } from "@intx/crypto";
 import {
-  initRepo as storageInitRepo,
-  createDeployPack,
-  createDurableObjectWrites,
-  createObjectPresence,
-  holdSyncRecord,
+  createIsogitStorage,
+  flushRuntime,
   HUB_REF_NAMESPACE,
-  pathExists,
   RefNotDurableError,
-  removeOrphanPackIndexes,
-  removeStagedPacks,
-  repairDamagedPacks,
-  stagePack,
-  syncObjectsAndRefs,
-  syncPathDurable,
-  syncRemovedPathDurable,
-  syncRepositoryDurably,
-  writeRefDurably,
+  syncPath,
   type CommitSigner,
+  type NormalizedStorageRuntime,
   type StagedPack,
-} from "@intx/storage-isogit/node";
+  type StorageRuntime,
+} from "@intx/storage-isogit";
 import { hasCode } from "@intx/types/has-code";
 import { hexEncode } from "@intx/types/hex";
 import { getLogger } from "@intx/log";
+import { createRepoDirectoryReads } from "./directory-reads";
 import type {
   AuthorizeFn,
   CommittedReads,
@@ -129,14 +118,25 @@ async function withRepoLock<T>(
 
 /**
  * Repo dirs whose leftover staged packs and write temporaries this process
- * has removed, and whose damaged packs it has repaired or set aside. Each
- * leftover lives only as long as the receive or write that made it, so one
- * this process did not make was left by a crash, and nothing can name it
- * again; this process syncs every index before it renames it, so only a
- * crash before it started can have damaged one. Process-wide like `locks`,
- * because two stores over one data dir share its repos.
+ * has removed, and whose damaged packs it has repaired or set aside, by the
+ * runtime that holds them. Each leftover lives only as long as the receive
+ * or write that made it, so one this process did not make was left by a
+ * crash, and nothing can name it again; this process syncs every index
+ * before it renames it, so only a crash before it started can have damaged
+ * one. Process-wide like `locks`, because two stores over one runtime share
+ * its repos, and keyed by runtime, because stores over separate runtimes
+ * can name different repos by the same path.
  */
-const cleanedStagingDirs = new Set<string>();
+const cleanedStagingDirs = new WeakMap<NormalizedStorageRuntime, Set<string>>();
+
+function cleanedStagingDirsOf(runtime: NormalizedStorageRuntime): Set<string> {
+  let dirs = cleanedStagingDirs.get(runtime);
+  if (dirs === undefined) {
+    dirs = new Set();
+    cleanedStagingDirs.set(runtime, dirs);
+  }
+  return dirs;
+}
 
 // A write names each path as plain relative segments. A prefix keeps its
 // trailing slash.
@@ -158,6 +158,12 @@ function isAbsentPathError(cause: unknown): boolean {
 }
 
 export type CreateRepoStoreConfig = {
+  /**
+   * Filesystem the store keeps its repositories in. Node hosts pass
+   * `createNodeStorageRuntime()` from `@intx/storage-isogit/node`.
+   */
+  runtime: StorageRuntime;
+  /** Root directory of the repositories, as a path in `runtime`. */
   dataDir: string;
   signingKey: SigningKey;
   /**
@@ -180,9 +186,15 @@ export type CreateRepoStoreConfig = {
 };
 
 /**
- * A `RepoStore` that owns its repositories on local disk and can remove one.
+ * A `RepoStore` that owns its repositories in its storage runtime and can
+ * remove one.
  */
 export type LocalRepoStore = RepoStore & {
+  /**
+   * The runtime the repositories live in. Consumers that only read a
+   * `RepoStore` get `directoryReads`.
+   */
+  readonly normalizedRuntime: NormalizedStorageRuntime;
   /**
    * Delete a repository and forget everything the store keeps in memory about
    * it, under its lock, so a repository created again at the same id starts
@@ -241,7 +253,30 @@ export type LocalRepoStore = RepoStore & {
 };
 
 export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
-  const { dataDir, signingKey, handlers, authorize, signingCallback } = config;
+  const { signingKey, handlers, authorize, signingCallback } = config;
+  const storage = createIsogitStorage(config.runtime);
+  const {
+    initRepo: storageInitRepo,
+    createDeployPack,
+    createDurableObjectWrites,
+    createObjectPresence,
+    holdSyncRecord,
+    pathExists,
+    removeOrphanPackIndexes,
+    removeStagedPacks,
+    repairDamagedPacks,
+    stagePack,
+    syncObjectsAndRefs,
+    syncRepositoryDurably,
+    writeRefDurably,
+    normalizedRuntime,
+  } = storage;
+  const { fs: storageFs, path } = normalizedRuntime;
+  const fs = storageFs.git;
+  // The storage calls resolve each repo dir they are given, so the store's
+  // own reads must use resolved dirs too to name the same paths.
+  const dataDir = path.resolve(config.dataDir);
+  const cleanedDirs = cleanedStagingDirsOf(normalizedRuntime);
 
   // Per-repo-directory isomorphic-git memoization cache. The store
   // threads that dir's cache through every index-touching and
@@ -1016,20 +1051,17 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   async function isRefRecorded(dir: string, ref: string): Promise<boolean> {
     const gitDir = path.join(dir, ".git");
     try {
-      const loose = await fs.promises.stat(
-        path.join(gitDir, ...ref.split("/")),
-      );
+      const loose = await storageFs.stat(path.join(gitDir, ...ref.split("/")));
       // A directory at the ref's path holds other refs (`<ref>/<name>`), so
       // it records none under this name; the ref may still be packed.
-      if (loose.isFile()) return true;
+      if (!loose.isDirectory()) return true;
     } catch (cause) {
       if (!isAbsentPathError(cause)) throw cause;
     }
     let packedRefs: string;
     try {
-      packedRefs = await fs.promises.readFile(
+      packedRefs = await storageFs.readTextFile(
         path.join(gitDir, "packed-refs"),
-        "utf8",
       );
     } catch (cause) {
       if (isAbsentPathError(cause)) return false;
@@ -1903,18 +1935,18 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // O(change), not O(repo). It runs only after validation passes, so a
     // rejected push leaves the working tree untouched — the failure
     // atomicity the old index rollback provided, now without any
-    // rollback. `rm` with `force` no-ops a missing path and `recursive`
+    // rollback. `remove` with `force` no-ops a missing path and `recursive`
     // covers both a file delete and a subtree-prefix delete.
     for (const del of w.deletes) {
-      await fs.promises.rm(path.join(dir, del), {
+      await storageFs.remove(path.join(dir, del), {
         recursive: true,
         force: true,
       });
     }
     for (const [relPath, contents] of Object.entries(w.files)) {
       const fullPath = path.join(dir, relPath);
-      await fs.promises.mkdir(path.dirname(fullPath), { recursive: true });
-      await fs.promises.writeFile(fullPath, contents);
+      await storageFs.mkdir(path.dirname(fullPath), { recursive: true });
+      await storageFs.writeFile(fullPath, contents);
     }
 
     // `oldSha` is precise: null only when the ref truly does not exist.
@@ -1979,7 +2011,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     repoId: RepoId,
     dir: string,
   ): Promise<void> {
-    if (cleanedStagingDirs.has(dir)) return;
+    if (cleanedDirs.has(dir)) return;
     await removeStagedPacks(dir);
     const { recovered, setAside, lostIndexes } = await repairDamagedPacks(dir);
     for (const index of lostIndexes) {
@@ -2001,7 +2033,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       existingCommitsEpochs.delete(indexCacheKey(repoId));
       existingCommitsScans.delete(indexCacheKey(repoId));
     }
-    cleanedStagingDirs.add(dir);
+    cleanedDirs.add(dir);
   }
 
   // Under the repo lock, before a write reads the ref it answers from: a
@@ -2278,7 +2310,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   ): Promise<RefVouch | null> {
     let text: string;
     try {
-      text = await fs.promises.readFile(await refVouchPath(dir, ref), "utf8");
+      text = await storageFs.readTextFile(await refVouchPath(dir, ref));
     } catch (cause) {
       if (!isAbsentPathError(cause)) {
         logger.warn`Cannot read what ${ref} of ${repoId.kind}/${repoId.id} was checked at, so it is checked whole again: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -2307,8 +2339,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   ): Promise<void> {
     try {
       const file = await refVouchPath(dir, ref);
-      await fs.promises.mkdir(path.dirname(file), { recursive: true });
-      await fs.promises.writeFile(file, `${vouch.level} ${vouch.tip}\n`);
+      await storageFs.mkdir(path.dirname(file), { recursive: true });
+      await storageFs.writeFile(file, `${vouch.level} ${vouch.tip}\n`);
     } catch (cause) {
       logger.warn`Cannot record ${ref} of ${repoId.kind}/${repoId.id} as ${vouch.level} at ${vouch.tip}, so it is checked whole again: ${cause instanceof Error ? cause.message : String(cause)}`;
     }
@@ -3632,31 +3664,31 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         if (last !== undefined) {
           let entries: string[];
           try {
-            entries = await fs.promises.readdir(dir);
+            entries = await storageFs.readdir(dir);
           } catch (cause) {
-            if (
-              !(cause instanceof Error && "code" in cause) ||
-              cause.code !== "ENOENT"
-            )
-              throw cause;
+            if (!hasCode(cause) || cause.code !== "ENOENT") throw cause;
             entries = [];
           }
           for (const entry of entries) {
             if (entry === last) continue;
-            await fs.promises.rm(path.join(dir, entry), {
+            await storageFs.remove(path.join(dir, entry), {
               recursive: true,
               force: true,
             });
           }
           // Keep the recovery record until the other entries are durably gone.
-          if (entries.length > 0) await syncPathDurable(dir);
-          await fs.promises.rm(path.join(dir, last), {
+          if (entries.length > 0) {
+            await syncPath(normalizedRuntime, dir);
+            await flushRuntime(normalizedRuntime);
+          }
+          await storageFs.remove(path.join(dir, last), {
             recursive: true,
             force: true,
           });
         }
-        await fs.promises.rm(dir, { recursive: true, force: true });
-        await syncRemovedPathDurable(dir);
+        await storageFs.remove(dir, { recursive: true, force: true });
+        await normalizedRuntime.syncRemovedPath(dir);
+        await flushRuntime(normalizedRuntime);
       } finally {
         // Failed deletion or sync may still have changed the repository on disk.
         invalidateGitCache(dir);
@@ -3667,7 +3699,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         existingCommitsCache.delete(indexCacheKey(repoId));
         existingCommitsEpochs.delete(indexCacheKey(repoId));
         existingCommitsScans.delete(indexCacheKey(repoId));
-        cleanedStagingDirs.delete(dir);
+        cleanedDirs.delete(dir);
         wholeSyncedDirs.delete(dir);
         const refPrefix = `${indexCacheKey(repoId)}/`;
         for (const key of [...seqCache.keys()]) {
@@ -3681,6 +3713,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   }
 
   return {
+    normalizedRuntime,
+    directoryReads: createRepoDirectoryReads(config.runtime),
     initRepo,
     writeTree,
     writeTreePreservingPrefix,

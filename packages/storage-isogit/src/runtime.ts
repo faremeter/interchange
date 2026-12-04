@@ -24,9 +24,19 @@ export interface StoragePath {
 export interface StorageRuntime {
   readonly fs: FsClient;
   readonly path: StoragePath;
-  /** Atomically move one namespace entry from `oldPath` to `newPath`. */
+  /**
+   * Atomically move one namespace entry from `oldPath` to `newPath`: a file,
+   * or a directory with everything under it. Init publishes a repository by
+   * renaming its whole staging gitdir.
+   */
   rename(oldPath: string, newPath: string): Promise<void>;
-  /** Flush pending backend writes at a completed mutation boundary. */
+  /**
+   * Hand the writes the runtime holds in its own buffers to its storage, at
+   * a completed mutation boundary. A flush that fails keeps every write it
+   * did not hand over, so the next flush that succeeds hands it over: the
+   * store takes what it reads as held once such a flush returns. A runtime
+   * whose writes reach its storage as they resolve leaves it out.
+   */
   flush?(): Promise<void>;
   /**
    * Make what is at `path` durable: a file's contents, or a directory's
@@ -145,6 +155,34 @@ export function promiseFsMethods(fs: FsClient): PromiseFsMethods {
     symlink: call("symlink"),
     unlink: call("unlink"),
     writeFile: call("writeFile"),
+  };
+}
+
+/**
+ * A view of `fs` that isomorphic-git can read through but not write
+ * through: every write operation rejects with `EROFS`.
+ */
+export function readOnlyFsClient(fs: FsClient): FsClient {
+  const methods = promiseFsMethods(fs);
+  const refuse = (method: FsMethod) => () =>
+    Promise.reject(
+      Object.assign(new Error(`EROFS: read-only filesystem, ${method}`), {
+        code: "EROFS",
+      }),
+    );
+  return {
+    promises: {
+      readFile: methods.readFile,
+      readdir: methods.readdir,
+      stat: methods.stat,
+      lstat: methods.lstat,
+      readlink: methods.readlink,
+      writeFile: refuse("writeFile"),
+      mkdir: refuse("mkdir"),
+      rmdir: refuse("rmdir"),
+      unlink: refuse("unlink"),
+      symlink: refuse("symlink"),
+    },
   };
 }
 
@@ -311,7 +349,22 @@ function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
   };
 }
 
+// One view per host runtime: what the storage layer records per runtime,
+// such as which paths it has synced, then covers every store over it.
+const normalized = new WeakMap<StorageRuntime, NormalizedStorageRuntime>();
+
 export function normalizeRuntime(
+  runtime: StorageRuntime,
+): NormalizedStorageRuntime {
+  let view = normalized.get(runtime);
+  if (view === undefined) {
+    view = createNormalizedRuntime(runtime);
+    normalized.set(runtime, view);
+  }
+  return view;
+}
+
+function createNormalizedRuntime(
   runtime: StorageRuntime,
 ): NormalizedStorageRuntime {
   async function syncRemovedPath(path: string): Promise<void> {

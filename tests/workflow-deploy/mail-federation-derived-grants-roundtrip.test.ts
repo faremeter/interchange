@@ -98,6 +98,7 @@ import {
 import { defineWorkflow, step, type WorkflowDefinition } from "@intx/workflow";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import { deriveRunAddress, walkCapabilities } from "@intx/workflow-deploy";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const DOMAIN = "federation.example.test";
 const TENANT_ID = "tnt_mail_federation";
@@ -239,6 +240,7 @@ async function createWorkflowRepoStore(): Promise<RepoStore> {
     return { allowed: false, reason: `no authorize for ${repoId.kind}` };
   };
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: {

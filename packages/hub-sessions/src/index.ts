@@ -330,6 +330,7 @@ export type {
   RefReadOpts,
   RepoAction,
   RepoId,
+  RepoDirectoryReads,
   RepoStore,
   SubscribeKindEntry,
   SubscribeKindOpts,
@@ -337,6 +338,7 @@ export type {
   WriteResult,
 } from "./repo-store";
 export {
+  createRepoDirectoryReads,
   createRepoStore,
   HeldCommitMovedOffError,
   isPlainPathSegment,

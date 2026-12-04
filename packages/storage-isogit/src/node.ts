@@ -30,6 +30,7 @@ export {
   type InitRepoOpts,
   type StoragePath,
   type StorageRuntime,
+  type NormalizedStorageRuntime,
   DEFAULT_PACK_MATERIALIZATION_LIMITS,
   type PackMaterializationLimits,
   HUB_REF_NAMESPACE,

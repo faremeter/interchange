@@ -72,6 +72,8 @@ for the authoritative type shapes.
   `KindHandler`, `Principal`, `RefEntry`, `RepoAction`, `RepoId`,
   `RepoStore` — the generic repo-store substrate the kind handlers
   plug into.
+- `createRepoDirectoryReads` / `RepoDirectoryReads` -- read-only access
+  to repository directories through a storage runtime.
 
 ### Repo kind handlers
 

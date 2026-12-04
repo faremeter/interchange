@@ -13,6 +13,7 @@ import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/runtime";
 import { createRepoStore } from "./store";
 import type { AuthorizeFn, Principal, RepoId } from "./types";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 let signingKey: KeyPair;
@@ -36,6 +37,7 @@ const repoId: RepoId = { kind: "skill", id: "subject" };
 
 function makeStore(dataDir: string) {
   return createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: {

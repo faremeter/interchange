@@ -28,6 +28,8 @@ import {
 } from "@intx/hub-sessions";
 import type { GetSession } from "../session";
 import { workflowRunRepoId } from "../workflow-run-lifecycle";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 // ---------------------------------------------------------------------------
 // Test data constants
@@ -422,6 +424,7 @@ function createReaderRepoStore(dir: string): RepoStore {
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: () => dir,
     openCommittedReads: unused,
     openCommittedReadsAtCommit: unused,
@@ -1304,6 +1307,7 @@ describe("GET /workflows/runs/:runId/steps/:stepId/state", () => {
     );
     dataDirs.push(dataDir);
     const { repoStore } = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey: await generateKeyPair(),
     });
@@ -1356,6 +1360,7 @@ describe("GET /workflows/runs/:runId/steps/:stepId/state", () => {
     );
     dataDirs.push(dataDir);
     const { repoStore } = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey: await generateKeyPair(),
     });

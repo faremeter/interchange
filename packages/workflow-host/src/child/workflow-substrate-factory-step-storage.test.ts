@@ -88,6 +88,7 @@ import {
 } from "./substrate-factory";
 import { createMailboxWatchRegistry } from "./mailbox-watch-registry";
 import type { SupervisorBackedTransportInbound } from "./supervisor-backed-transport";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const STEP_ID = "step-1";
 // The run the deployment mailbox names, under which every step's state lives.
@@ -114,6 +115,7 @@ const signer = (payload: string): Promise<string> =>
 /** A workflow-run substrate with the production kind handler validating every write. */
 async function createSubstrate(dataDir: string): Promise<RepoStore> {
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: path.join(dataDir, "substrate"),
     signingKey: await generateKeyPair(),
     handlers: { "workflow-run": workflowRunKindHandler },

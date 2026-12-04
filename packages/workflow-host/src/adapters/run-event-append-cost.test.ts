@@ -26,6 +26,7 @@ import { emptyState } from "@intx/workflow";
 
 import { createWorkflowRunRepoStore } from "./repo-store";
 import { createWorkflowHostSignalChannel } from "../seams/signal-channel";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const PRINCIPAL: WorkflowRunWorkflowProcessPrincipal = {
@@ -62,6 +63,7 @@ async function runOfLength(length: number) {
   tempDirs.push(dataDir);
   const repoId: RepoId = { kind: "workflow-run", id: "cost-deployment" };
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

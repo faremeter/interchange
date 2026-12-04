@@ -73,7 +73,10 @@ import {
   type StepStateInvocation,
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions/substrate";
-import { createIsogitStore } from "@intx/storage-isogit/node";
+import {
+  createIsogitStore,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import {
   baseStepId,
   collectDeclaredPluginNames,
@@ -2358,7 +2361,11 @@ export function createSidecarSubstrateFactory(
   const createBareRepoStore =
     deps.createBareRepoStore ??
     (({ dataDir, signingKey }) =>
-      createAgentRepoStore({ dataDir, signingKey }).repoStore);
+      createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      }).repoStore);
 
   return async (env: SubstrateFactoryEnv) => {
     const validated = SubstrateConfig(env.substrateConfig);

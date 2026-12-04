@@ -34,6 +34,7 @@ import {
 } from "./repo-store";
 import { readRunGrants, runGrantsPath } from "../run-grants";
 import { compactRunEvents } from "../supervisor/run-event-compaction";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -110,6 +111,7 @@ describe("workflow-host RepoStore adapter — happy path", () => {
     const repoId: RepoId = { kind: "workflow-run", id: "deployment-happy" };
     const principal = WORKFLOW_PROCESS_PRINCIPAL;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -145,6 +147,7 @@ describe("workflow-host RepoStore adapter — happy path", () => {
     const dataDir = await makeTempDir("repo-store-adapter-combined-");
     const repoId: RepoId = { kind: "workflow-run", id: "deployment-combined" };
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -205,6 +208,7 @@ describe("workflow-host RepoStore adapter — happy path", () => {
     const repoId: RepoId = { kind: "workflow-run", id: "deployment-envelope" };
     const principal = WORKFLOW_PROCESS_PRINCIPAL;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -245,6 +249,7 @@ describe("workflow-host RepoStore adapter — happy path", () => {
     const repoId: RepoId = { kind: "workflow-run", id: "deployment-monotonic" };
     const principal = WORKFLOW_PROCESS_PRINCIPAL;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -281,6 +286,7 @@ describe("workflow-host RepoStore adapter — append-result error translation", 
     };
     const principal = WORKFLOW_PROCESS_PRINCIPAL;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -356,6 +362,7 @@ describe("workflow-host RepoStore adapter — append-result error translation", 
     };
 
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: failingHandler },
@@ -391,6 +398,7 @@ describe("workflow-host RepoStore adapter — read coherence", () => {
     const repoId: RepoId = { kind: "workflow-run", id: "deployment-empty" };
     const principal = WORKFLOW_PROCESS_PRINCIPAL;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -424,6 +432,7 @@ describe("workflow-host RepoStore adapter — first-seq contract against runtime
     };
     const principal = WORKFLOW_PROCESS_PRINCIPAL;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -457,6 +466,7 @@ describe("workflow-host RepoStore adapter — subscribe", () => {
     const dataDir = await makeTempDir(`repo-store-adapter-${name}-`);
     const repoId: RepoId = { kind: "workflow-run", id: `deployment-${name}` };
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -667,6 +677,7 @@ describe("workflow-host RepoStore adapter — permissive handler smoke", () => {
       },
     };
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey,
       handlers: { skill: permissive },
@@ -698,6 +709,7 @@ describe("workflow-host RepoStore adapter — staged run grants", () => {
   async function stagedSubstrate(prefix: string) {
     const repoId: RepoId = { kind: "workflow-run", id: "deployment-grants" };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir(prefix),
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -872,6 +884,7 @@ describe("workflow-host RepoStore adapter — read cache", () => {
       onRefUpdated: () => undefined,
     };
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeTempDir("repo-store-adapter-read-cache-"),
       signingKey,
       handlers: { skill: permissive },
@@ -1145,6 +1158,7 @@ describe("readRunEventSummary", () => {
 
   function storeKey() {
     return createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: os.tmpdir(),
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },

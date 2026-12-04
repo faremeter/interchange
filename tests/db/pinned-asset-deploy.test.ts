@@ -39,6 +39,7 @@ import {
 } from "@intx/test-harness/seed";
 
 import { buildSyntheticNpmPackageTarball } from "../hub-agent/lib/synthetic-npm-package-tarball";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const TENANT_ID = "tnt-pinned-asset-deploy";
 const ASSET_ID = "ast-pinned-asset-deploy";
@@ -147,6 +148,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     async function createHarness(registryURL = "https://registry.test") {
       const agentRepoStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir,
         signingKey: await generateKeyPair(),
       });

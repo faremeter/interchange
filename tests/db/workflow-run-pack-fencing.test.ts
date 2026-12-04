@@ -45,6 +45,7 @@ import {
   buildWorkflowRunLine,
   type WorkflowRunLine,
 } from "./workflow-run-pack-test-helpers";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const TENANT_ID = "tnt-pack-fence";
 const ANCHOR_RUN_ID = "dep-pack-fence";
@@ -145,6 +146,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       prepare?: (real: AgentRepoStore) => PrepareWorkflowRunPack,
     ): Promise<AgentRepoStore> {
       const real = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("workflow-run-pack-fence-"),
         signingKey,
       });

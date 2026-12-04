@@ -52,6 +52,7 @@ import {
   NO_STANDBY_ROUTER,
   NO_DISPATCH_RECOVERY,
 } from "./sidecar-test-helpers";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const NO_MANIFEST_DIGEST = await adapterManifestDigest(undefined);
 const TENANT = "tenant-lifecycle-integration";
@@ -154,7 +155,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ) => Promise<void>,
     ) {
       const signingKey = await generateKeyPair();
-      const agentRepoStore = createAgentRepoStore({ dataDir, signingKey });
+      const agentRepoStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      });
       const historyReceives = createWorkflowHistoryReceiveTracker();
       const credentials = createSidecarCredentialResolver({
         db: h.db,

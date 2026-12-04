@@ -30,6 +30,7 @@ import {
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
 } from "./workflow-run-kind";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const RUN_ID = "run_snapshot";
@@ -73,8 +74,11 @@ afterEach(async () => {
 async function createStore(): Promise<RepoStore> {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "step-snapshot-"));
   tempDirs.push(dataDir);
-  return createAgentRepoStore({ dataDir, signingKey: await generateKeyPair() })
-    .repoStore;
+  return createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
+    dataDir,
+    signingKey: await generateKeyPair(),
+  }).repoStore;
 }
 
 /** A checkpoint of two turns followed by a one-turn WAL tail. */

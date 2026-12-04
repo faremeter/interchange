@@ -51,6 +51,7 @@ import {
 } from "@intx/workflow";
 
 import { createWorkflowRunRepoStore, runGrantsPath } from "@intx/workflow-host";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import {
   createSnapshotGrantsReader,
@@ -270,6 +271,7 @@ async function makeSubstrate(
 ): Promise<ReturnType<typeof createRepoStore>> {
   const dataDir = await makeTempDir(prefix);
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

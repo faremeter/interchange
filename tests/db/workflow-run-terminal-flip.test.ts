@@ -79,6 +79,7 @@ import {
   buildWorkflowRunLine,
   type WorkflowRunPackRun,
 } from "./workflow-run-pack-test-helpers";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const TENANT = "tnt";
 const ASSET = "ast";
@@ -216,6 +217,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ref = WFR_REF,
     ): Promise<{ accepted: true } | { accepted: false; reason: string }> {
       repoStore ??= createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("wfr-terminal-data-"),
         signingKey,
       });
@@ -249,6 +251,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     ): Promise<void> {
       const { pack, tip } = await buildPack([{ runId, terminalType }]);
       const repoStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("wfr-terminal-data-"),
         signingKey,
       });
@@ -714,10 +717,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { runId: "run-child", signalId: "child-after-anchor" },
       ]);
       const beforeStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-anchor-terminal-before-"),
         signingKey,
       });
       const afterStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-anchor-terminal-after-"),
         signingKey,
       });
@@ -791,6 +796,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { runId: "run-terminal-child", terminalType: "RunCompleted" },
       ]);
       const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-terminal-child-"),
         signingKey,
       });
@@ -829,6 +835,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { runId: DEPLOYMENT, terminalType: "RunCompleted" },
       ]);
       const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-late-rejection-"),
         signingKey,
       });
@@ -871,6 +878,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           stepGrants: [],
         });
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-rejection-recovery-"),
           signingKey,
         });
@@ -929,6 +937,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           stepGrants: [],
         });
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-final-scan-"),
           signingKey,
         });
@@ -1027,6 +1036,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           },
         ]);
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-recovery-"),
           signingKey,
         });
@@ -1143,6 +1153,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           { runId: DEPLOYMENT, consumedMessageId: "accepted-before-stop" },
         ]);
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-stop-race-"),
           signingKey,
         });
@@ -1281,6 +1292,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         },
       ]);
       const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-write-retry-"),
         signingKey,
       });
@@ -1488,6 +1500,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a consumed record settles its mail even when a run log cannot be read", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-record-first-"),
           signingKey,
         });
@@ -1543,6 +1556,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a consumed record settles its mail even when the run history cannot be opened", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-record-unopened-"),
           signingKey,
         });
@@ -1606,6 +1620,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           throw new Error("buildWorkflowRunLine");
         }
         const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-ended-log-data-"),
           signingKey,
         });
@@ -1640,6 +1655,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // record with a later consume whose watermark passes it.
       async function packThatPrunesARejection() {
         const source = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-prune-src-"),
           signingKey,
         });
@@ -1680,6 +1696,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // A pack that consumes mail-a with a rejection and keeps its record.
       async function packThatRejects() {
         const source = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-reject-src-"),
           signingKey,
         });
@@ -1701,6 +1718,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const mail = await enqueueMail("mail-a", "a@example.test");
         const { pack, commitSha } = await packThatRejects();
         const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-settle-failed-"),
           signingKey,
         });
@@ -1740,6 +1758,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const mail = await enqueueMail("mail-a", "a@example.test");
         const { pack, commitSha } = await packThatRejects();
         const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-known-commits-"),
           signingKey,
         });
@@ -1782,6 +1801,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const mail = await enqueueMail("mail-a", "a@example.test");
         const { pack, commitSha } = await packThatRejects();
         const real = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-commit-failed-"),
           signingKey,
         });
@@ -1833,6 +1853,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a recovery whose dispatch projection fails still clears its row, and the pass retries the dispatches", async () => {
         const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-recover-failed-"),
           signingKey,
         });
@@ -1888,6 +1909,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           { runId: "run-child", terminalType: "RunCompleted" },
         ]);
         const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-close-failed-"),
           signingKey,
         });
@@ -1922,6 +1944,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       test("mail queued while a receive moves the ref is out of reach of that push's evidence, and settles from Git once queued", async () => {
         const { pack, commitSha } = await packThatRejects();
         const real = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-queued-during-"),
           signingKey,
         });
@@ -2035,6 +2058,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("the first background pass after a start settles a live deployment's dispatch that has no pending row", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-first-pass-"),
           signingKey,
         });
@@ -2062,6 +2086,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a live deployment whose first-pass visit fails is visited again until a visit succeeds", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-first-pass-retry-"),
           signingKey,
         });
@@ -2097,6 +2122,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a live deployment that holds a pending row at the first pass is visited once the row clears", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-first-pass-pending-"),
           signingKey,
         });
@@ -2128,6 +2154,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a deployment the projection is told to revisit is visited until a visit succeeds", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-revisit-"),
           signingKey,
         });
@@ -2159,6 +2186,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a revisit asked for while its deployment is visited is still made", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-revisit-during-"),
           signingKey,
         });
@@ -2198,6 +2226,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a revisit asked for after a pass dropped its deployment survives the visit in flight", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-revisit-dropped-"),
           signingKey,
         });
@@ -2240,6 +2269,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("a deployment asked to be revisited with nothing unresolved is dropped", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-revisit-resolved-"),
           signingKey,
         });
@@ -2264,6 +2294,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("deployments a pending row holds back do not starve the visits after them", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-visit-rotate-"),
           signingKey,
         });
@@ -2315,6 +2346,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // only one that finds a record reads the ref durably.
       test("a check of queued mail and a projection pin the refs they settle from durably", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-sync-first-"),
           signingKey,
         });
@@ -2378,6 +2410,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       test("mail queued after its consumed record is in Git settles when it is queued", async () => {
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-queued-late-"),
           signingKey,
         });
@@ -2429,6 +2462,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ): Promise<void> {
         const { pack, tip } = await buildPack(runs);
         const store = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-shared-message-id-"),
           signingKey,
         });
@@ -2550,6 +2584,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           id: DEPLOYMENT_REPO_ID,
         } as const;
         const source = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
           dataDir: await makeTempDir("dispatch-shared-claim-check-"),
           signingKey,
         });
@@ -2755,6 +2790,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         },
       ]);
       const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-read-race-"),
         signingKey,
       });
@@ -2854,6 +2890,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const { pack, tip } = await buildPack([{ runId: DEPLOYMENT }]);
       const store = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("dispatch-old-view-"),
         signingKey,
       });
@@ -3183,6 +3220,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { runId: "run-b", terminalType: "RunCompleted" },
       ]);
       const repoStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("wfr-failed-flip-"),
         signingKey,
       });

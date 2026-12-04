@@ -32,6 +32,7 @@ import {
   createChildSubstrateWriteBridge,
   type ChildSubstrateWriteBridge,
 } from "./substrate-write-bridge";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const DEPLOYMENT = "deployment-proxy";
@@ -152,10 +153,15 @@ async function setup() {
   // Two stores over one data dir, as the supervisor and child processes
   // each open their own.
   const supervisorStore = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
   }).repoStore;
-  const bareStore = createAgentRepoStore({ dataDir, signingKey }).repoStore;
+  const bareStore = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
+    dataDir,
+    signingKey,
+  }).repoStore;
   await supervisorStore.initRepo(REPO_ID);
   await supervisorStore.writeTree({ kind: "hub" }, REPO_ID, REF, {
     files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },

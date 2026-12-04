@@ -25,6 +25,7 @@ import {
   createInMemorySpawnSuspendableChild,
   type RunChildWorkflow,
 } from "./spawn-child";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -327,6 +328,7 @@ describe("workflow-host SpawnChildWorkflow adapter - sub-namespace scoping", () 
   test("a runChild that writes through the workflow-run RepoStore against the child's runId lands events under runs/<childRunId>/events/", async () => {
     const runDataDir = await makeTempDir("spawn-child-scope-run-");
     const runSubstrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: runDataDir,
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },

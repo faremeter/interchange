@@ -283,6 +283,9 @@ child still running:
   `workflow_dispatch_failed`, which the Hub shows on its dispatch. A wait
   that ran out because the run stayed busy or parked puts the mail back
   too, without counting and without a wait.
+- A dispatch that fails with no mail to put back, such as a dequeue whose
+  write failed, is tried again after a wait of its own: 1 s, doubling up
+  to 30 s. New mail ends the wait early.
 - Mail the child was handed and has not answered for stays in
   `processing/`: the child can still commit it. Its `input.taken` answer
   settles it, even after the dispatch gave up: committed mail is consumed

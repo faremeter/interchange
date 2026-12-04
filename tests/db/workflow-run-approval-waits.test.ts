@@ -60,6 +60,7 @@ import {
   buildWorkflowRunLine,
   type WorkflowRunPackRun,
 } from "./workflow-run-pack-test-helpers";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const TENANT = "tnt";
 const DEPLOYMENT = "dep";
@@ -232,6 +233,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         steps,
       );
       const repoStore = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: await makeTempDir("wfr-waits-data-"),
         signingKey,
       });

@@ -100,6 +100,7 @@ import {
 } from "../hub-agent/lib/deploy-flow-env";
 import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 // A single-agent run id: `run_` + a hex-shaped local part. The
@@ -353,6 +354,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // on-disk workflow-run substrate (the supervisor's single-writer
       // substrate): deterministic, no hub pack-push timing dependency.
       const sidecarSubstrate = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: env.sidecar.dataDir,
         signingKey: await generateKeyPair(),
       }).repoStore;
@@ -376,6 +378,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // holds it, so the read is a cross-process durability proof. A
       // throwaway signing key is enough, because the read writes nothing.
       const respawnSubstrate = createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
         dataDir: env.sidecar.dataDir,
         signingKey: await generateKeyPair(),
       }).repoStore;

@@ -10,6 +10,8 @@ import { createParkedRunClassifier } from "./parked-run";
 import type { RepoStore } from "./repo-store/types";
 import { createWorkflowRunReader } from "./workflow-run-reader";
 import { workflowRunRepoIdForAddress } from "./workflow-run-kind";
+import { createRepoDirectoryReads } from "./repo-store/directory-reads";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const ANCHOR = "run-anchor";
 const ADDRESS = "run_anchor@workers.example";
@@ -39,6 +41,7 @@ function repoStoreFor(root: string): RepoStore {
     resolveRef: unused,
     listRefs: unused,
     resolveHead: unused,
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir: (repoId) => path.join(root, repoId.id),
     openCommittedReads: unused,
     openCommittedReadsAtCommit: unused,

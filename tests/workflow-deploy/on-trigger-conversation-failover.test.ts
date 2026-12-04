@@ -124,6 +124,7 @@ import {
 } from "./fixtures/conversation-requests";
 import { onTriggerBodyEntry } from "./fixtures/on-trigger-body";
 import { singleStepAgentEntry } from "./fixtures/single-step-agent";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const PROVISIONED_HUB_ENTRY = path.join(
   "tests",
@@ -318,6 +319,7 @@ async function publishConversation(
   scratchDirs.push(scratch);
   const workflowJs = await bundleWorkflowEntry(scratch, entryModule);
   const repoStore = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: h.dataDir,
     signingKey: await generateKeyPair(),
   }).repoStore;

@@ -7,6 +7,7 @@ import { generateKeyPair } from "@intx/crypto";
 import {
   collectReachableObjects,
   RefNotDurableError,
+  createNodeStorageRuntime,
 } from "@intx/storage-isogit/node";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import type { KeyPair } from "@intx/types/runtime";
@@ -3248,6 +3249,7 @@ async function makeClaimCheckStore(prefix: string): Promise<{
 }> {
   const dataDir = await makeClaimCheckTempDir(prefix);
   const store = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey: claimCheckSigningKey,
     handlers: { "workflow-run": workflowRunKindHandler },
@@ -3446,6 +3448,7 @@ describe("claim-check API — markConsumed", () => {
     // The real handler refuses a consumed entry with no prior processing
     // entry, so seed through a permissive one.
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeClaimCheckTempDir("cc-old-entries-"),
       signingKey: claimCheckSigningKey,
       handlers: {
@@ -4462,6 +4465,7 @@ describe("claim-check API — replayProcessingToInbox collision guard", () => {
     // clobbering the inbox entry.
     const dataDir = await makeClaimCheckTempDir("cc-replay-collide-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey: claimCheckSigningKey,
       handlers: {
@@ -4498,6 +4502,7 @@ describe("claim-check API — dequeueToProcessing filename guard", () => {
     // dequeue refuses it rather than mis-parsing.
     const dataDir = await makeClaimCheckTempDir("cc-bad-inbox-fname-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey: claimCheckSigningKey,
       handlers: {
@@ -4540,6 +4545,7 @@ describe("workflow-run substrate — per-commit pack validation", () => {
   test("single pack with enqueue + dequeue validates cleanly on a fresh target", async () => {
     const sourceDataDir = await makeClaimCheckTempDir("wfr-percommit-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -4617,6 +4623,7 @@ describe("workflow-run substrate — per-commit pack validation", () => {
 
     const targetDataDir = await makeClaimCheckTempDir("wfr-percommit-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -4920,6 +4927,7 @@ describe("workflowRunKindHandler — scoped vs validate-all byte-identity", () =
     );
     equivTempDirs.push(dataDir);
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       signingKey: equivKey,
       handlers: { "workflow-run": handler },
@@ -5105,6 +5113,7 @@ async function receiveTip(
   });
 
   const store = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: await makeClaimCheckTempDir("wfr-tip-tgt-"),
     signingKey: claimCheckSigningKey,
     handlers: { "workflow-run": workflowRunKindHandler },
@@ -5301,6 +5310,7 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
 
     const tgtDataDir = await makeClaimCheckTempDir("wfr-multirun-tgt-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: tgtDataDir,
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -5357,6 +5367,7 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
 
     const tgtDataDir = await makeClaimCheckTempDir("wfr-multirun-ok-tgt-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: tgtDataDir,
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -5414,6 +5425,7 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
 
     const tgtDataDir = await makeClaimCheckTempDir("wfr-drop-tgt-");
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: tgtDataDir,
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -5506,6 +5518,7 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
     );
 
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeClaimCheckTempDir("wfr-tree-part-tgt-"),
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -6196,6 +6209,7 @@ describe("claim-check API — a receive whose prior watermark the receiver lost"
     // The sender starts from a copy of the receiver's repository, so the
     // two share the history up to `ackedSha`.
     const sender = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeClaimCheckTempDir("cc-lost-sender-"),
       signingKey: claimCheckSigningKey,
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -6705,6 +6719,7 @@ describe("claim-check API — enqueueInbox sender-scoped de-duplication", () => 
   }> {
     let enforced = false;
     const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: await makeClaimCheckTempDir(prefix),
       signingKey: claimCheckSigningKey,
       handlers: {

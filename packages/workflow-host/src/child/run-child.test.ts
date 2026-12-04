@@ -96,6 +96,7 @@ import {
   type ControlChannelSender,
   type ControlPayload,
 } from "../ipc/index";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const tempDirs: string[] = [];
 
@@ -3163,6 +3164,7 @@ describe("a signal for a park a resumed run holds", () => {
     };
     const principal: Principal = principalShape;
     const substrate = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: baseDir,
       signingKey: await generateKeyPair(),
       handlers: { "workflow-run": workflowRunKindHandler },
@@ -3877,6 +3879,7 @@ async function setUpOneStepDeployment(opts: {
   const signingKey: KeyPair = await generateKeyPair();
   const allowAll: AuthorizeFn = () => ({ allowed: true });
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: baseDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

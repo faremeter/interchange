@@ -68,6 +68,7 @@ import { generateKeyPair } from "@intx/crypto";
 import { MAX_SIDECAR_FRAME_BYTES } from "@intx/types/sidecar";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import { setup, getLogger } from "@intx/log";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import { resolveHubApiOrigin } from "./hub-api-origin";
 
@@ -271,6 +272,7 @@ export async function createHubServer({
 
   await makeDurableRoot(hubDataDir);
   const agentRepoStore = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: hubDataDir,
     signingKey: hubSigningKey,
   });

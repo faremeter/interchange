@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
-import { collectReachableObjects } from "@intx/storage-isogit/node";
+import {
+  collectReachableObjects,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import type { KeyPair } from "@intx/types/runtime";
 import {
   skillKindHandler,
@@ -744,6 +747,7 @@ describe("skill per-commit pack walk", () => {
   test("rejects a multi-commit pack whose second commit adds a malformed skill subdir", async () => {
     const sourceDataDir = await makeTempDir("skill-percommit-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { skill: permissiveHandler },
@@ -802,6 +806,7 @@ describe("skill per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("skill-percommit-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { skill: skillKindHandler },
@@ -821,6 +826,7 @@ describe("skill per-commit pack walk", () => {
   test("the same violation at the tip of a single-commit pack also rejects", async () => {
     const sourceDataDir = await makeTempDir("skill-tiponly-src-");
     const sourceStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: sourceDataDir,
       signingKey,
       handlers: { skill: permissiveHandler },
@@ -839,6 +845,7 @@ describe("skill per-commit pack walk", () => {
 
     const targetDataDir = await makeTempDir("skill-tiponly-tgt-");
     const targetStore = createRepoStore({
+      runtime: createNodeStorageRuntime(),
       dataDir: targetDataDir,
       signingKey,
       handlers: { skill: skillKindHandler },

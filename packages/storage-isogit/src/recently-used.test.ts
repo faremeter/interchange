@@ -36,7 +36,7 @@ test("drops are reported per runtime at once, and not again within a minute", ()
     reports.push(dropped);
   });
   const one = normalizeRuntime(createNodeStorageRuntime());
-  const other = normalizeRuntime(createNodeStorageRuntime());
+  const other = normalizeRuntime({ ...createNodeStorageRuntime() });
   const start = Date.now();
   try {
     setSystemTime(start);

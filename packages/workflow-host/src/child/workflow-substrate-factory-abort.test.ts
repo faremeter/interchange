@@ -54,6 +54,7 @@ import {
   createSidecarSpawnSuspendableChild,
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -192,6 +193,7 @@ async function makeSubstrate(
 ): Promise<ReturnType<typeof createRepoStore>> {
   const dataDir = await makeTempDir(prefix);
   const substrate = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },

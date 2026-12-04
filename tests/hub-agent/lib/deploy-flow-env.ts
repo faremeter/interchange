@@ -113,6 +113,7 @@ import type { TestDb } from "@intx/test-harness/db-harness";
 import { seedWorkflowRunLaunchSpec } from "@intx/test-harness/seed";
 
 import { bundleWorkflowEntry } from "./bundle-workflow-entry";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 /** What a sidecar presents to the hub, plus the key it seals data with. */
 export type SidecarCredentials = {
@@ -973,6 +974,7 @@ export async function startHub(
 
   const hubSigningKey = await generateKeyPair();
   const agentRepoStore = createAgentRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir: hubDataDir,
     signingKey: hubSigningKey,
   });

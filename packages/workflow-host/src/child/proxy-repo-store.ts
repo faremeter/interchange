@@ -300,6 +300,7 @@ export function createProxyWorkflowRunRepoStore(
     listRefs: bareStore.listRefs.bind(bareStore),
     resolveHead: bareStore.resolveHead.bind(bareStore),
     getRepoDir: bareStore.getRepoDir.bind(bareStore),
+    directoryReads: bareStore.directoryReads,
     openCommittedReads: bareStore.openCommittedReads.bind(bareStore),
     openCommittedReadsAtCommit:
       bareStore.openCommittedReadsAtCommit.bind(bareStore),

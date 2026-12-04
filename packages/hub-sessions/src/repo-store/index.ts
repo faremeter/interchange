@@ -14,6 +14,7 @@ export type {
   RefReadOpts,
   RepoAction,
   RepoId,
+  RepoDirectoryReads,
   RepoKind,
   RepoStore,
   RepoStoreSubscribeEvent,
@@ -39,6 +40,7 @@ export {
   type CreateRepoStoreConfig,
   type LocalRepoStore,
 } from "./store";
+export { createRepoDirectoryReads } from "./directory-reads";
 export {
   subscribeKind,
   type SubscribeKindOpts,

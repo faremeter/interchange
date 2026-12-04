@@ -37,6 +37,7 @@ import { createProxyWorkflowRunRepoStore } from "../child/proxy-repo-store";
 import { createWorkflowHostScheduler } from "./scheduler";
 import { adaptHostScheduler } from "./scheduler-adapter";
 import { createWorkflowHostSignalChannel } from "./signal-channel";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const principal: Principal = { kind: "test" };
@@ -74,6 +75,7 @@ async function childWithScheduler(
   const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dataDir);
   const bare = createRepoStore({
+    runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey: await generateKeyPair(),
     handlers: { skill: permissiveHandler(prefix) },
