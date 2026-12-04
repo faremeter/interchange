@@ -15,7 +15,11 @@ import {
   loopBodyRunId,
   unavailableActionCredentials,
 } from "@intx/workflow";
-import { beginDelivery, commitBuffered } from "@intx/workflow/runtime";
+import {
+  beginDelivery,
+  commitBuffered,
+  isTearingDown,
+} from "@intx/workflow/runtime";
 import { loadWorkflowDefinitionFromClosure } from "@intx/workflow-host";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type { KeyPair } from "@intx/types/key-pair";
@@ -65,11 +69,16 @@ import {
   createMailboxWatchRegistry,
   parseSpawnTimeEnv,
   runWorkflowChild,
+  whenRealmSettled,
   type ChildStepInvoker,
   type RunWorkflowChildBindings,
 } from "./index";
 import { runWorkflowChildFromProcessEnv } from "./from-process-env";
 import { createParkReleases } from "./park-releases";
+import {
+  createChildSubstrateWriteBridge,
+  type ChildSubstrateWriteBridge,
+} from "./substrate-write-bridge";
 import {
   emitParkNotify,
   emitTerminalEvent,
@@ -726,6 +735,7 @@ describe("runWorkflowChild", () => {
       ),
     );
     expect(events.length).toBeGreaterThan(0);
+    await waitForUpstreamPayload(childToSupervisor, "terminal.event");
     await supervisorSender.send({
       type: "shutdown",
       data: { reason: "test done" },
@@ -845,6 +855,7 @@ describe("runWorkflowChild", () => {
       },
     });
     const req = await invoked;
+    await waitForUpstreamPayload(childToSupervisor, "terminal.event");
     await supervisorSender.send({
       type: "shutdown",
       data: { reason: "test done" },
@@ -1991,139 +2002,194 @@ describe("runWorkflowChild", () => {
     expect(ghostExists).toBe(false);
   });
 
-  // A top-level loop runs each iteration as a spawned run whose handle the
-  // run loop builds. The iteration's teardown reclaims its storage once the
-  // iteration is terminal, also when its step failed.
+  // A child whose top-level loop runs one iteration as a spawned run whose
+  // handle the run loop builds, with the run storage cleanup the test supplies.
+  async function startLoopChild(
+    prefix: string,
+    opts: {
+      fails: boolean;
+      cleanupRunStorage: (runId: string) => Promise<void>;
+    },
+  ): Promise<{
+    iterationRunId: string;
+    childToSupervisor: ReturnType<typeof createMemoryNdjsonStream>;
+    shutDown: () => Promise<void>;
+  }> {
+    const baseDir = await makeTempDir(prefix);
+    const supervisorKeyPair = await generateKeyPair();
+    const childKeyPair = await generateKeyPair();
+    const channelId = generateChannelId();
+    const hmacKey = generateHmacKey();
+    const {
+      packageDir: closureRef,
+      approvedHash: definitionHash,
+      definition,
+    } = await materializeClosure(
+      "child-loop-def-",
+      {
+        id: "test-loop-workflow",
+        triggers: [],
+        steps: {
+          rework: {
+            kind: "loop",
+            id: "rework",
+            body: {
+              id: "test-loop-iteration",
+              triggers: [],
+              steps: { s: agentStep("s") },
+              stepOrder: ["s"],
+            },
+            while: "once",
+            carry: "next",
+            input: { from: "trigger.payload" },
+            maxIterations: 2,
+            onExhausted: "exhausted",
+            drainBehavior: "cancel",
+          },
+          exhausted: {
+            kind: "escalation",
+            id: "exhausted",
+            to: "operator",
+            after: ["rework"],
+          },
+        },
+        stepOrder: ["rework", "exhausted"],
+      },
+      "export const once = () => false;\nexport const next = (_output, input) => input;\n",
+    );
+    await seedProcessingEntry(
+      baseDir,
+      { kind: "workflow-run", id: "deployment-x" },
+      {
+        address: "deployment-x@example.com",
+        messageId: "msg-1",
+        receivedAt: 1,
+        text: "body msg-1",
+      },
+    );
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    const eventStream = createMemoryFrameStream();
+    const env = parseSpawnTimeEnv(
+      makeSpawnEnv({
+        channelId,
+        hmacKeyHex: hexEncode(hmacKey),
+        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+        definitionHash,
+        closureRef,
+      }),
+    );
+    const iterationRunId = loopBodyRunId("run-1", "rework", 0);
+    const bindings: RunWorkflowChildBindings = {
+      ...buildBindings({ baseDir, childKeyPair }),
+      // A loop body registers as a suspendable body, which needs an
+      // executor. The definition has no onTrigger section to run on it.
+      runSuspendableChild: () =>
+        Promise.reject(new Error("the definition has no onTrigger section")),
+      invokeStep: async () => {
+        if (opts.fails) throw new Error("the iteration step failed");
+        return { output: null };
+      },
+      cleanupRunStorage: opts.cleanupRunStorage,
+    };
+    const supervisorSender = createControlChannelSender({
+      privateKeySeed: supervisorKeyPair.privateKey,
+      channelId,
+      writer: supervisorToChild.writer,
+    });
+    await sendAuthoritySet(supervisorSender, {
+      snapshot: AUTHORITY_SNAPSHOT,
+    });
+    const runPromise = runChildAt({
+      env,
+      definition,
+      controlReader: supervisorToChild.reader,
+      controlWriter: childToSupervisor.writer,
+      eventWriter: eventStream.writer,
+      bindings,
+    });
+    await waitForUpstreamPayload(childToSupervisor, "ready");
+
+    await supervisorSender.send({
+      type: "trigger.fire",
+      data: {
+        runId: "run-1",
+        mailIdentity: { messageId: "msg-1" },
+        receivedAt: 1,
+        payload: textMail("body msg-1"),
+      },
+    });
+    return {
+      iterationRunId,
+      childToSupervisor,
+      async shutDown() {
+        await supervisorSender.send({
+          type: "shutdown",
+          data: { reason: "test done" },
+        });
+        supervisorToChild.close();
+        await runPromise;
+      },
+    };
+  }
+
+  // The iteration's teardown reclaims its storage once the iteration is
+  // terminal, also when its step failed.
   test.each([
     { outcome: "completed", fails: false },
     { outcome: "failed", fails: true },
   ])(
     "reclaims a $outcome top-level loop iteration's storage from its teardown",
     async ({ fails }) => {
-      const baseDir = await makeTempDir("child-loop-cleanup-");
-      const supervisorKeyPair = await generateKeyPair();
-      const childKeyPair = await generateKeyPair();
-      const channelId = generateChannelId();
-      const hmacKey = generateHmacKey();
-      const {
-        packageDir: closureRef,
-        approvedHash: definitionHash,
-        definition,
-      } = await materializeClosure(
-        "child-loop-def-",
-        {
-          id: "test-loop-workflow",
-          triggers: [],
-          steps: {
-            rework: {
-              kind: "loop",
-              id: "rework",
-              body: {
-                id: "test-loop-iteration",
-                triggers: [],
-                steps: { s: agentStep("s") },
-                stepOrder: ["s"],
-              },
-              while: "once",
-              carry: "next",
-              input: { from: "trigger.payload" },
-              maxIterations: 2,
-              onExhausted: "exhausted",
-              drainBehavior: "cancel",
-            },
-            exhausted: {
-              kind: "escalation",
-              id: "exhausted",
-              to: "operator",
-              after: ["rework"],
-            },
-          },
-          stepOrder: ["rework", "exhausted"],
-        },
-        "export const once = () => false;\nexport const next = (_output, input) => input;\n",
-      );
-      await seedProcessingEntry(
-        baseDir,
-        { kind: "workflow-run", id: "deployment-x" },
-        {
-          address: "deployment-x@example.com",
-          messageId: "msg-1",
-          receivedAt: 1,
-          text: "body msg-1",
-        },
-      );
-      const supervisorToChild = createMemoryNdjsonStream();
-      const childToSupervisor = createMemoryNdjsonStream();
-      const eventStream = createMemoryFrameStream();
-      const env = parseSpawnTimeEnv(
-        makeSpawnEnv({
-          channelId,
-          hmacKeyHex: hexEncode(hmacKey),
-          hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
-          definitionHash,
-          closureRef,
-        }),
-      );
-      const iterationRunId = loopBodyRunId("run-1", "rework", 0);
       const cleaned: string[] = [];
       const reclaimed = createChangeNotifier();
-      const bindings: RunWorkflowChildBindings = {
-        ...buildBindings({ baseDir, childKeyPair }),
-        // A loop body registers as a suspendable body, which needs an
-        // executor. The definition has no onTrigger section to run on it.
-        runSuspendableChild: () =>
-          Promise.reject(new Error("the definition has no onTrigger section")),
-        invokeStep: async () => {
-          if (fails) throw new Error("the iteration step failed");
-          return { output: null };
-        },
-        cleanupRunStorage: (runId: string) => {
+      const child = await startLoopChild("child-loop-cleanup-", {
+        fails,
+        cleanupRunStorage: (runId) => {
           cleaned.push(runId);
           reclaimed.notify();
           return Promise.resolve();
-        },
-      };
-      const supervisorSender = createControlChannelSender({
-        privateKeySeed: supervisorKeyPair.privateKey,
-        channelId,
-        writer: supervisorToChild.writer,
-      });
-      await sendAuthoritySet(supervisorSender, {
-        snapshot: AUTHORITY_SNAPSHOT,
-      });
-      const runPromise = runChildAt({
-        env,
-        definition,
-        controlReader: supervisorToChild.reader,
-        controlWriter: childToSupervisor.writer,
-        eventWriter: eventStream.writer,
-        bindings,
-      });
-      await waitForUpstreamPayload(childToSupervisor, "ready");
-
-      await supervisorSender.send({
-        type: "trigger.fire",
-        data: {
-          runId: "run-1",
-          mailIdentity: { messageId: "msg-1" },
-          receivedAt: 1,
-          payload: textMail("body msg-1"),
         },
       });
       // The iteration's teardown calls the cleanup. The run loop does not
       // call it for the top-level run, whose scratch the host keeps.
       await reclaimed.until(() => cleaned.length >= 1);
-      await waitForUpstreamPayload(childToSupervisor, "terminal.event");
-      await supervisorSender.send({
-        type: "shutdown",
-        data: { reason: "test done" },
-      });
-      supervisorToChild.close();
-      await runPromise;
+      await waitForUpstreamPayload(child.childToSupervisor, "terminal.event");
+      await child.shutDown();
 
-      expect(cleaned).toEqual([iterationRunId]);
+      expect(cleaned).toEqual([child.iterationRunId]);
     },
   );
+
+  // The teardown runs in the background, so a host that drops the realm once
+  // the child stops still has to wait for the iteration's storage cleanup.
+  test("whenRealmSettled waits for a loop iteration's storage cleanup", async () => {
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const order: string[] = [];
+    const child = await startLoopChild("child-loop-teardown-", {
+      fails: false,
+      cleanupRunStorage: async () => {
+        started.resolve(undefined);
+        await release.promise;
+        order.push("cleaned");
+      },
+    });
+    try {
+      await started.promise;
+      await waitForUpstreamPayload(child.childToSupervisor, "terminal.event");
+      await child.shutDown();
+      expect(isTearingDown()).toBe(true);
+      const settling = whenRealmSettled().then(() => {
+        order.push("settled");
+      });
+      release.resolve(undefined);
+      await settling;
+      expect(order).toEqual(["cleaned", "settled"]);
+    } finally {
+      release.resolve(undefined);
+    }
+  });
 
   test("RunStarted records the trigger's mail identity in exactly one field", async () => {
     // Runs one trigger in its own child, whose deployment's top-level run is
@@ -2298,6 +2364,7 @@ describe("runWorkflowChild", () => {
       bindings,
     });
 
+    await waitForUpstreamPayload(childToSupervisor, "terminal.event");
     await supervisorSender.send({
       type: "shutdown",
       data: { reason: "test done" },
@@ -3161,7 +3228,9 @@ describe("a signal for a park a resumed run holds", () => {
 
   // A child resuming a run parked on an approval, held at the run's first read
   // of its log, so a signal arrives while the resume is under way.
-  async function resumeParkedRun() {
+  async function resumeParkedRun(opts?: {
+    onControlWrite?: (line: string, bridge: ChildSubstrateWriteBridge) => void;
+  }) {
     const baseDir = await makeTempDir("child-resume-hold-");
     const supervisorKeyPair = await generateKeyPair();
     const childKeyPair = await generateKeyPair();
@@ -3274,6 +3343,23 @@ describe("a signal for a park a resumed run holds", () => {
     const supervisorToChild = createMemoryNdjsonStream();
     const childToSupervisor = createMemoryNdjsonStream();
     const eventStream = createMemoryFrameStream();
+    const controlWriter =
+      opts?.onControlWrite === undefined
+        ? childToSupervisor.writer
+        : {
+            write: async (line: string) => {
+              opts.onControlWrite?.(line, bridge);
+              await childToSupervisor.writer.write(line);
+            },
+          };
+    const upstreamSender = holdControlChannelSender(
+      createControlChannelSender({
+        privateKeySeed: childKeyPair.privateKey,
+        channelId,
+        writer: controlWriter,
+      }),
+    );
+    const bridge = createChildSubstrateWriteBridge({ upstreamSender });
     const supervisorSender = createControlChannelSender({
       privateKeySeed: supervisorKeyPair.privateKey,
       channelId,
@@ -3292,9 +3378,12 @@ describe("a signal for a park a resumed run holds", () => {
       ),
       definition,
       controlReader: supervisorToChild.reader,
-      controlWriter: childToSupervisor.writer,
+      controlWriter,
       eventWriter: eventStream.writer,
       bindings,
+      upstreamSender,
+      parkReleases: createParkReleases(upstreamSender),
+      substrateWriteBridge: bridge,
     });
     await readHeld.promise;
 
@@ -3582,6 +3671,22 @@ describe("a signal for a park a resumed run holds", () => {
       "input.taken",
     );
     expect(taken.data).toEqual({ requestId: "signal-1", committed: false });
+    // Cancel-wake the parked driver so it observes the terminal log and
+    // settles before shutdown (it writes nothing to an ended log).
+    await child.supervisorSender.send({
+      type: "cancel.prepare",
+      data: { runId: RUN_ID, requestId: "cleanup-cancel", reason: "cleanup" },
+    });
+    await waitForUpstreamPayload(child.childToSupervisor, "cancel.prepared");
+    await child.supervisorSender.send({
+      type: "cancel.committed",
+      data: { requestId: "cleanup-cancel" },
+    });
+    await child.supervisorSender.send({
+      type: "quiet.request",
+      data: { requestId: "cleanup-ended", runId: RUN_ID, wait: true },
+    });
+    await waitForUpstreamPayloads(child.childToSupervisor, "quiet.response", 2);
     await child.shutDown();
     expect(
       (await child.seeded.read(RUN_ID)).filter(
@@ -3606,6 +3711,74 @@ describe("a signal for a park a resumed run holds", () => {
         (e) => e.kind === "SignalReceived",
       ),
     ).toEqual([]);
+    await whenRealmSettled();
+    expect((await child.seeded.read(RUN_ID)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+      "SignalAwaited",
+    ]);
+  });
+
+  test("a bridge call submitted during shutdown held-ack flush still settles", async () => {
+    let submittedDuringShutdown: Promise<unknown> | undefined;
+    const child = await resumeParkedRun({
+      onControlWrite(line, bridge) {
+        if (
+          submittedDuringShutdown === undefined &&
+          line.includes('"input.taken"') &&
+          line.includes('"signal-1"')
+        ) {
+          submittedDuringShutdown = bridge
+            .submit({
+              repoId: { kind: "workflow-run", id: RUN_ID },
+              ref: "refs/heads/main",
+              preservePrefix: "",
+              message: "late write during shutdown",
+              merge: async () => ({}),
+            })
+            .catch((cause: unknown) => cause);
+        }
+      },
+    });
+    await child.deliverAndSettle();
+    const shutdown = child.shutDown();
+    await waitForUpstreamPayload(child.childToSupervisor, "input.taken");
+    child.releaseRead();
+    await shutdown;
+
+    expect(submittedDuringShutdown).toBeDefined();
+    expect(await submittedDuringShutdown).toBeInstanceOf(Error);
+    await whenRealmSettled();
+    expect((await child.seeded.read(RUN_ID)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+      "SignalAwaited",
+    ]);
+  });
+
+  test("a stopped child with a parked run detaches cleanly so the realm settles without terminal writes", async () => {
+    const child = await resumeParkedRun();
+    child.releaseRead();
+    await child.supervisorSender.send({
+      type: "quiet.request",
+      data: { requestId: "parked", runId: RUN_ID, wait: true },
+    });
+    const parked = await waitForUpstreamPayload(
+      child.childToSupervisor,
+      "quiet.response",
+    );
+    expect(parked.data).toMatchObject({ requestId: "parked", quiet: true });
+
+    await child.shutDown();
+    await whenRealmSettled();
+
+    // The parked run must remain resumable with no failure/cancel events.
+    expect(child.decisions).toEqual([]);
+    expect((await child.seeded.read(RUN_ID)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+      "SignalAwaited",
+    ]);
   });
 });
 

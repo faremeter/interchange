@@ -401,6 +401,7 @@ describe("createSidecarRunChild root grants at depth", () => {
       {
         material: { current: null },
         parentGrants: createSnapshotGrantsReader(rootGrants, "test root"),
+        hostStop: new AbortController().signal,
       },
     );
     return result.next(noWake);
@@ -543,6 +544,7 @@ describe("createSidecarRunChild per-rung cap", () => {
       {
         material: { current: null },
         parentGrants: createSnapshotGrantsReader(rootGrants, "test root"),
+        hostStop: new AbortController().signal,
       },
     );
     const event = await handle.next(noWake);

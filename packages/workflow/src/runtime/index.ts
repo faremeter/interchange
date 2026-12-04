@@ -56,9 +56,12 @@ export {
 export {
   activitySnapshot,
   beginDelivery,
+  beginTeardown,
+  isTearingDown,
   isWorking,
   settleActivity,
   whenQuiet,
+  whenTornDown,
   type ActivityDecision,
 } from "./activity";
 

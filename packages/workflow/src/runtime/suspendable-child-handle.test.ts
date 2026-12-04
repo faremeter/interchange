@@ -9,7 +9,15 @@ import {
   createInMemoryScheduler,
   createInMemorySignalChannel,
 } from "../runlocal/index";
-import { beginWork, isQuiet, isWorking, waitIdle, whenQuiet } from "./activity";
+import {
+  beginWork,
+  isQuiet,
+  isTearingDown,
+  isWorking,
+  waitIdle,
+  whenQuiet,
+  whenTornDown,
+} from "./activity";
 import { createNoopDrainController } from "./drain";
 import type {
   SuspendableChildHandle,
@@ -225,6 +233,39 @@ describe("createSuspendableChildHandle", () => {
     });
     releaseCleanup.resolve(undefined);
     await whenQuiet();
+  });
+
+  test("a terminal cleanup counts as teardown after the body is quiet until it settles", async () => {
+    await whenTornDown();
+    const releaseCleanup = Promise.withResolvers<undefined>();
+    const handle = createSuspendableChildHandle(bodyEnv(), {
+      definition: body,
+      childRunId: "terminal-teardown-child",
+      input: null,
+      depth: 0,
+      maxChildSpawnDepth: 32,
+      stepPathPrefix: [],
+      signal: new AbortController().signal,
+      cleanup: async () => {
+        await releaseCleanup.promise;
+      },
+    });
+    try {
+      expect(await handle.next(noWake)).toEqual({
+        kind: "terminal",
+        terminalStatus: "completed",
+      });
+      await whenQuiet();
+      expect(isTearingDown()).toBe(true);
+      const stop = new AbortController();
+      const waiting = whenTornDown(stop.signal);
+      stop.abort(new Error("stop waiting"));
+      await expect(waiting).rejects.toThrow("stop waiting");
+    } finally {
+      releaseCleanup.resolve(undefined);
+    }
+    await whenTornDown();
+    expect(isTearingDown()).toBe(false);
   });
 
   test("uncommitted host-stop settlement waits for cleanup before waking next", async () => {

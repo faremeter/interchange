@@ -26,14 +26,22 @@ let quietSince = performance.now();
 // a log update a waiting run was not waiting for, is not work, so the quiet
 // time runs on across it.
 let workedSinceQuiet = false;
+// Teardown a settled run's handle runs once the run stopped counting as
+// work, such as reclaiming its local storage. It is not work, so the quiet
+// check does not wait for it, but a host that drops the realm cuts it off.
+let tearingDown = 0;
 const waiters = new Set<() => void>();
+
+function wakeWaiters(): void {
+  for (const wake of [...waiters]) wake();
+}
 
 function lowered(): void {
   if (isQuiet() && workedSinceQuiet) {
     quietSince = performance.now();
     workedSinceQuiet = false;
   }
-  for (const wake of [...waiters]) wake();
+  wakeWaiters();
 }
 
 function until(settled: () => boolean, signal?: AbortSignal): Promise<void> {
@@ -226,4 +234,29 @@ export function activitySnapshot():
   | { quiet: true; quietForMs: number }
   | { quiet: false } {
   return isQuiet() ? { quiet: true, quietForMs: quietFor() } : { quiet: false };
+}
+
+/** Count a settled run's teardown until the returned release is called. */
+export function beginTeardown(): () => void {
+  tearingDown += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    tearingDown -= 1;
+    wakeWaiters();
+  };
+}
+
+/** Whether a settled run's teardown is still running in this process. */
+export function isTearingDown(): boolean {
+  return tearingDown > 0;
+}
+
+/**
+ * Resolves once no settled run's teardown is running in this process, or
+ * rejects when `signal` aborts first.
+ */
+export function whenTornDown(signal?: AbortSignal): Promise<void> {
+  return until(() => tearingDown === 0, signal);
 }

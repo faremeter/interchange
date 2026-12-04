@@ -787,6 +787,7 @@ describe("spawned body action credentials", () => {
       {
         material: credentialCell(),
         parentGrants: rootGrantsOf(shipAndUseGrants()),
+        hostStop: new AbortController().signal,
       },
     );
 
@@ -814,6 +815,7 @@ describe("spawned body action credentials", () => {
       {
         material: credentialCell(),
         parentGrants: rootGrantsOf(shipAndUseGrants()),
+        hostStop: new AbortController().signal,
       },
     );
 
@@ -841,6 +843,7 @@ describe("spawned body action credentials", () => {
       {
         material: credentialCell(),
         parentGrants: rootGrantsOf(shipAndUseGrants()),
+        hostStop: new AbortController().signal,
       },
     );
 
@@ -879,6 +882,7 @@ describe("spawned body action credentials", () => {
           { ...askShip, effect: "allow" },
           credentialUseGrant(RESOLVE_CONSUMER),
         ]),
+        hostStop: new AbortController().signal,
       },
     );
 
@@ -907,6 +911,7 @@ describe("spawned body action credentials", () => {
       {
         material: credentialCell(),
         parentGrants: rootGrantsOf(shipAndUseGrants()),
+        hostStop: new AbortController().signal,
       },
     );
 
@@ -955,7 +960,11 @@ describe("spawned body action credentials", () => {
         stepPathPrefix: ["spawn"],
       },
       () => undefined,
-      { material: credentialCell(), parentGrants: rootGrantsOf(root) },
+      {
+        material: credentialCell(),
+        parentGrants: rootGrantsOf(root),
+        hostStop: new AbortController().signal,
+      },
     );
     return result.next(noWake);
   }

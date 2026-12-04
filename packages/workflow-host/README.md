@@ -593,7 +593,16 @@ A host that does not run the child as a Node process boots it from
 `parseSpawnTimeEnv` and `readSubstrateConfig`, then calls
 `bootWorkflowChild` with its own control and event channels, a closure
 opener that reads the `CLOSURE_REF` its materializer minted, and the
-child id its spawner reported.
+child id its spawner reported. It boots one child per JavaScript realm:
+the workflow runtime counts the work in flight in module state, so two
+children in one realm would hold each other's quiet checks. `bootWorkflowChild`
+refuses to start while a prior child or any of its runs or deliveries remain
+unsettled. When a child stops, parked runs detach cleanly and active step/action
+invocations receive a host-stop abort without writing terminal or failure
+events to the workflow log (any unfinished invocation settles under
+crash-mid-invocation on resume), so a host can await `whenRealmSettled()` and
+reuse or drop the realm once teardown, the storage cleanup of settled child
+runs included, settles.
 `tests/workflow/node-free-graph.test.ts`
 keeps that entry, `/probe/child/core` and `/probe` free of Node modules
 and globals outside a short reviewed list.

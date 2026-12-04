@@ -16,10 +16,10 @@ import type {
 } from "@intx/hub-sessions";
 import { commitBuffered, dropChain, reloadState } from "@intx/workflow/runtime";
 import { whenDelivered } from "@intx/workflow/testing";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
-import { createWorkflowHostScheduler } from "./scheduler";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createWorkflowHostScheduler, type SchedulerHandle } from "./scheduler";
 
 const tempDirs: string[] = [];
 
@@ -984,6 +984,104 @@ describe("workflow-host scheduler", () => {
     }
   });
 
+  // A started scheduler over one deployment whose subscription, once
+  // aborted, closes only when `release` resolves. `onAbort` runs inside the
+  // abort, as a listener of the subscription's signal.
+  async function schedulerWithSlowSubscription(
+    id: string,
+    onAbort: (scheduler: SchedulerHandle) => void = () => undefined,
+  ) {
+    const dataDir = await makeTempDir(`scheduler-${id}-`);
+    const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+      handlers: {
+        skill: permissiveHandler(`workflow-runs-${id}`),
+      },
+      authorize: allowAll,
+    });
+    const repoId: RepoId = { kind: "skill", id: `deployment-${id}` };
+    const log: string[] = [];
+    const reading = Promise.withResolvers<undefined>();
+    const aborted = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const scheduler: SchedulerHandle = createWorkflowHostScheduler({
+      repoStore: {
+        ...store,
+        subscribe: (_principal, _repoId, _ref, subscribeOpts) => {
+          subscribeOpts.signal.addEventListener(
+            "abort",
+            () => {
+              onAbort(scheduler);
+              aborted.resolve(undefined);
+            },
+            { once: true },
+          );
+          const iterator: AsyncIterableIterator<{
+            seq: number;
+            event: unknown;
+          }> = {
+            [Symbol.asyncIterator]: () => iterator,
+            next: async () => {
+              reading.resolve(undefined);
+              await aborted.promise;
+              await release.promise;
+              log.push("subscription closed");
+              return { done: true, value: undefined };
+            },
+          };
+          return iterator;
+        },
+      },
+      runtimeStore: runtimeStoreFor(store, repoId),
+      principal,
+      listActiveDeployments: () => [repoId],
+      ref: REF,
+      clock: () => new Date(),
+      scheduleTimeout: createManualTimeouts().scheduleTimeout,
+    });
+    await scheduler.start();
+    await reading.promise;
+    return { scheduler, log, aborted: aborted.promise, release };
+  }
+
+  test("a second stop waits for the first to close its subscriptions", async () => {
+    const { scheduler, log, aborted, release } =
+      await schedulerWithSlowSubscription("stop-twice");
+
+    const first = scheduler.stop();
+    await aborted;
+    const second = scheduler.stop().then(() => {
+      log.push("second stop returned");
+    });
+    release.resolve(undefined);
+    await Promise.all([first, second]);
+
+    expect(log).toEqual(["subscription closed", "second stop returned"]);
+  });
+
+  test("a stop from inside the first stop's abort waits for it too", async () => {
+    const reentrant = Promise.withResolvers<undefined>();
+    const { scheduler, log, release } = await schedulerWithSlowSubscription(
+      "stop-reentrant",
+      (stopping) => {
+        reentrant.resolve(
+          stopping.stop().then(() => {
+            log.push("re-entrant stop returned");
+            return undefined;
+          }),
+        );
+      },
+    );
+
+    const first = scheduler.stop();
+    release.resolve(undefined);
+    await Promise.all([first, reentrant.promise]);
+
+    expect(log).toEqual(["subscription closed", "re-entrant stop returned"]);
+  });
+
   test("an empty buffer appends TimerFired at the next durable sequence", async () => {
     const dataDir = await makeTempDir("scheduler-empty-");
     const store = createRepoStore({
@@ -1235,5 +1333,43 @@ describe("workflow-host scheduler recovery", () => {
     } finally {
       await scheduler.stop();
     }
+  });
+
+  test("stop() racing an in-flight start() opens no live subscriptions", async () => {
+    const dataDir = await makeTempDir("scheduler-stop-race-");
+    const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+      handlers: {
+        skill: permissiveHandler("workflow-runs-stop-race"),
+      },
+      authorize: allowAll,
+    });
+    const repoId: RepoId = { kind: "skill", id: "deployment-stop-race" };
+    const gate = Promise.withResolvers<RepoId[]>();
+    let subscribeCalls = 0;
+    const scheduler = createWorkflowHostScheduler({
+      repoStore: {
+        ...store,
+        subscribe: (...args) => {
+          subscribeCalls += 1;
+          return store.subscribe(...args);
+        },
+      },
+      runtimeStore: runtimeStoreFor(store, repoId),
+      principal,
+      listActiveDeployments: () => gate.promise,
+      ref: REF,
+      clock: () => new Date(at),
+      scheduleTimeout: createManualTimeouts().scheduleTimeout,
+    });
+
+    const starting = scheduler.start();
+    await scheduler.stop();
+    gate.resolve([repoId]);
+    await starting;
+
+    expect(subscribeCalls).toBe(0);
   });
 });
