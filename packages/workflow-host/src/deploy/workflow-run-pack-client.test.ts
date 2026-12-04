@@ -542,6 +542,101 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     expect(pushed.map(({ ref }) => ref)).toEqual(["refs/heads/main"]);
   });
 
+  test("a write that lands while a push fails gets a push of its own", async () => {
+    const { store } = createRecordingUnderlyingRepoStore();
+    const registry = createDeploymentAddressRegistry();
+    registry.record("dep-queued", {
+      agentAddress: "agent-queued@example.com",
+      generation: 1,
+    });
+    let failFirst: (error: Error) => void = () => undefined;
+    let markFirstPush: () => void = () => undefined;
+    const firstPush = new Promise<void>((resolve) => {
+      markFirstPush = resolve;
+    });
+    let pushCount = 0;
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      underlying: store,
+      packClient: {
+        forget: () => undefined,
+        push() {
+          pushCount += 1;
+          if (pushCount > 1) return Promise.resolve();
+          markFirstPush();
+          return new Promise<void>((_, reject) => {
+            failFirst = reject;
+          });
+        },
+      },
+      registry,
+    });
+    const repoId: RepoId = { kind: "workflow-run", id: "dep-queued" };
+    const write = (message: string) =>
+      facade.writeTreePreservingPrefix(
+        { kind: "supervisor" },
+        repoId,
+        "refs/heads/main",
+        {
+          preservePrefix: "runs/r/events/",
+          merge: async () => ({ "runs/r/events/0.json": "{}" }),
+          message,
+        },
+      );
+    await write("first");
+    await firstPush;
+    await write("second");
+
+    failFirst(new Error("first push failed"));
+    // The second push carries every commit since the last acknowledged one,
+    // the failed push's included, so it settles the slot.
+    await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+
+    expect(pushCount).toBe(2);
+  });
+
+  test("a failed push stays due after its error is taken and ships once the address is routed again", async () => {
+    const { store } = createRecordingUnderlyingRepoStore();
+    const registry = createDeploymentAddressRegistry();
+    registry.record("dep-failed", {
+      agentAddress: "agent-failed@example.com",
+      generation: 1,
+    });
+    const failure = new Error("pack build failed");
+    let pushCount = 0;
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      underlying: store,
+      packClient: {
+        forget: () => undefined,
+        push() {
+          pushCount += 1;
+          return pushCount === 1 ? Promise.reject(failure) : Promise.resolve();
+        },
+      },
+      registry,
+    });
+    const repoId: RepoId = { kind: "workflow-run", id: "dep-failed" };
+    await facade.writeTreePreservingPrefix(
+      { kind: "supervisor" },
+      repoId,
+      "refs/heads/main",
+      {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append",
+      },
+    );
+    await expect(
+      facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
+    ).rejects.toBe(failure);
+
+    facade.notifyAddressRoutable("agent-failed@example.com");
+    await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+
+    expect(pushCount).toBe(2);
+  });
+
   test("writeTreePreservingPrefix returns before the pack push finishes", async () => {
     // The facade is required to return from writeTreePreservingPrefix
     // as soon as the local commit lands; the pack push runs
@@ -1103,7 +1198,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     await expect(
       facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
     ).rejects.toThrow(
-      "did not drain: the Hub does not route agent-held@example.com on a connection yet",
+      "did not drain: a push of agent-held@example.com is still due, after a failed push or while the Hub does not route it on a connection",
     );
   });
 
@@ -1546,9 +1641,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
 
       await expect(
         facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
-      ).rejects.toThrow(
-        `the Hub does not route ${agentAddress} on a connection yet`,
-      );
+      ).rejects.toThrow(`a push of ${agentAddress} is still due`);
       expect(pushes).toBe(0);
     });
 
@@ -1582,6 +1675,44 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
 
       expect(pushedFrom).toEqual([null]);
     });
+  });
+
+  test("a failed push still reports undrained after its error is taken", async () => {
+    const { store } = createRecordingUnderlyingRepoStore();
+    const registry = createDeploymentAddressRegistry();
+    registry.record("dep-undrained", {
+      agentAddress: "agent-undrained@example.com",
+      generation: 1,
+    });
+    const failure = new Error("pack rejected");
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      underlying: store,
+      packClient: {
+        forget: () => undefined,
+        push: () => Promise.reject(failure),
+      },
+      registry,
+    });
+    const repoId: RepoId = { kind: "workflow-run", id: "dep-undrained" };
+    await facade.writeTreePreservingPrefix(
+      { kind: "supervisor" },
+      repoId,
+      "refs/heads/main",
+      {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append RunCompleted",
+      },
+    );
+
+    await expect(
+      facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
+    ).rejects.toBe(failure);
+    // Taking the error does not ship the commits, so the slot is not drained.
+    await expect(
+      facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
+    ).rejects.toThrow("is still due");
   });
 });
 
