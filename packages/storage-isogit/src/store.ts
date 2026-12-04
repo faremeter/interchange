@@ -5,6 +5,7 @@ import {
   PersistedPendingOperation,
   TokenUsage,
   TransformRecord,
+  TurnReplyTargets,
   emptyTokenUsage,
   type AssistantTurn,
   type TransformRecord as TransformRecordType,
@@ -12,6 +13,7 @@ import {
   type AuditStore,
   type ContextCommit,
   type ConnectorThreadState,
+  type TurnReplyTargetStore,
 } from "@intx/types/runtime-core";
 import { type } from "arktype";
 import {
@@ -66,13 +68,14 @@ const ConnectorThreadStateSchema = type({
   "subject?": "string",
 });
 
-// A file written before parked reply targets existed omits the field, and
-// reads as holding none.
+// A file written before parked or turn reply targets existed omits the
+// field, and reads as holding none.
 const MetadataSchema = type({
   pendingOperations: PersistedPendingOperation.array(),
   tokenUsage: TokenUsage,
   connectorState: type("null").or(ConnectorThreadStateSchema),
   "parkedReplyTargets?": ParkedReplyTargets,
+  "turnReplyTargets?": TurnReplyTargets,
 });
 
 type MetadataData = {
@@ -80,6 +83,7 @@ type MetadataData = {
   tokenUsage: TokenUsage;
   connectorState: ConnectorThreadState | null;
   parkedReplyTargets: ParkedReplyTargets;
+  turnReplyTargets: TurnReplyTargets;
 };
 
 function parseMetadata(raw: unknown): MetadataData {
@@ -94,6 +98,7 @@ function parseMetadata(raw: unknown): MetadataData {
     tokenUsage: result.tokenUsage,
     connectorState: result.connectorState,
     parkedReplyTargets: result.parkedReplyTargets ?? {},
+    turnReplyTargets: result.turnReplyTargets ?? {},
   };
 }
 
@@ -253,8 +258,8 @@ function parseTurns(text: string): ConversationTurn[] {
  *
  * Conversation state lives in `turns.jsonl`; per-cycle prompt/response/manifest
  * data lives in `prompt.jsonl`, `response.jsonl`, and `manifest.jsonl`. Pending
- * operations, token usage, connector state, and parked reply targets are
- * serialized into `metadata.json`. Audit records are written as individual JSON files under
+ * operations, token usage, connector state, and parked and turn reply targets
+ * are serialized into `metadata.json`. Audit records are written as individual JSON files under
  * `state/audit/{sessionId}/`. All files are tracked by the git repository at
  * `dir`. The caller is responsible for calling `initAgentRepo(dir)` before
  * constructing.
@@ -311,13 +316,15 @@ export class IsogitStore
     ContextStore,
     AuditStore,
     DurableMirrorReads,
-    ParkedReplyTargetBuffer
+    ParkedReplyTargetBuffer,
+    TurnReplyTargetStore
 {
   private readonly runtime: StorageRuntime;
   private readonly dir: string;
   private readonly signer: CommitSigner | undefined;
   private pendingConnectorState: ConnectorThreadState | null = null;
   private pendingParkedReplyTargets: ParkedReplyTargets = {};
+  private pendingTurnReplyTargets: TurnReplyTargets = {};
   private lastTurns: ConversationTurn[] = [];
   // `retrying` is a checkpoint opened after a failed one: until it completes,
   // the files can still hold the failed checkpoint's partial state.
@@ -433,6 +440,14 @@ export class IsogitStore
     this.pendingParkedReplyTargets = targets;
   }
 
+  setTurnReplyTargets(targets: TurnReplyTargets): void {
+    this.pendingTurnReplyTargets = targets;
+  }
+
+  async loadTurnReplyTargets(_signal?: AbortSignal): Promise<TurnReplyTargets> {
+    return (await this.readMetadata()).turnReplyTargets;
+  }
+
   async load(_signal?: AbortSignal): Promise<{
     turns: ConversationTurn[];
     pendingOperations: PersistedPendingOperation[];
@@ -457,6 +472,16 @@ export class IsogitStore
     connectorState: ConnectorThreadState | null;
     parkedReplyTargets: ParkedReplyTargets;
   }> {
+    const data = await this.readMetadata();
+    return {
+      pendingOperations: data.pendingOperations,
+      tokenUsage: data.tokenUsage,
+      connectorState: data.connectorState,
+      parkedReplyTargets: data.parkedReplyTargets,
+    };
+  }
+
+  private async readMetadata(): Promise<MetadataData> {
     const metadataPath = this.runtime.path.join(this.dir, METADATA_FILE);
     if (!(await pathExists(this.runtime, metadataPath))) {
       return {
@@ -464,17 +489,11 @@ export class IsogitStore
         tokenUsage: emptyTokenUsage(),
         connectorState: null,
         parkedReplyTargets: {},
+        turnReplyTargets: {},
       };
     }
     const text = await this.runtime.fs.readTextFile(metadataPath);
-    const parsed: unknown = JSON.parse(text);
-    const data = parseMetadata(parsed);
-    return {
-      pendingOperations: data.pendingOperations,
-      tokenUsage: data.tokenUsage,
-      connectorState: data.connectorState,
-      parkedReplyTargets: data.parkedReplyTargets,
-    };
+    return parseMetadata(JSON.parse(text));
   }
 
   async commit(
@@ -704,7 +723,7 @@ export class IsogitStore
 
   /**
    * Write `metadata.json` containing pending operations, token usage, and the
-   * currently-buffered connector state and parked reply targets. The reactor
+   * currently-buffered connector state and parked and turn reply targets. The reactor
    * calls this once per cycle
    * before issuing the working-tree commit so the file is staged atomically
    * with the per-cycle conversation data.
@@ -724,6 +743,7 @@ export class IsogitStore
       tokenUsage: metadata.tokenUsage,
       connectorState: this.pendingConnectorState,
       parkedReplyTargets: this.pendingParkedReplyTargets,
+      turnReplyTargets: this.pendingTurnReplyTargets,
     };
     await this.checkpointStep(
       this.writeFileAtomically(METADATA_FILE, JSON.stringify(payload, null, 2)),

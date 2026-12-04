@@ -1,4 +1,8 @@
-import type { ContextStore, AuditStore } from "@intx/types/runtime";
+import type {
+  ContextStore,
+  AuditStore,
+  TurnReplyTargetStore,
+} from "@intx/types/runtime";
 import {
   createAndSwitchBranch,
   currentBranch,
@@ -66,7 +70,11 @@ export function createIsogitStorage(runtime: IsogitRuntime) {
       dir: string,
       signer?: CommitSigner,
     ): Promise<
-      ContextStore & AuditStore & DurableMirrorReads & ParkedReplyTargetBuffer
+      ContextStore &
+        AuditStore &
+        DurableMirrorReads &
+        ParkedReplyTargetBuffer &
+        TurnReplyTargetStore
     > => {
       const resolvedDir = storageRuntime.path.resolve(dir);
       await initAgentRepo(storageRuntime, resolvedDir);

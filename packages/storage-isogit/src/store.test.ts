@@ -1781,6 +1781,117 @@ describe("connector thread state", () => {
     expect((await store.loadMetadata()).parkedReplyTargets).toEqual({});
   });
 
+  test("turn reply targets round-trip through writeMetadata + commit/loadTurnReplyTargets", async () => {
+    const dir = await tempDir();
+    const store = await createIsogitStore(dir);
+    const targets = {
+      "turn-1": {
+        kind: "thread" as const,
+        parts: {
+          to: "alice@example.com",
+          cc: ["bob@example.com"],
+          inReplyTo: "<m1@example.com>",
+          references: ["<m1@example.com>"],
+          subject: "Re: invoice",
+        },
+        current: true,
+      },
+      "turn-2": {
+        kind: "passthrough" as const,
+        parts: { to: "carol@example.com", cc: [] },
+      },
+      "turn-3": { kind: "passthrough" as const, parts: null },
+    };
+
+    store.setTurnReplyTargets(targets);
+    await store.writeTurns([]);
+    await store.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: ZERO_USAGE,
+    });
+    await store.commit({ message: "checkpoint" });
+
+    const reopened = await createIsogitStore(dir);
+    expect(await reopened.loadTurnReplyTargets()).toEqual(targets);
+  });
+
+  test("parked and turn reply targets persist side by side", async () => {
+    const dir = await tempDir();
+    const store = await createIsogitStore(dir);
+    const parked = { c1: { parts: { to: "carol@example.com", cc: [] } } };
+    const turns = {
+      "turn-1": { kind: "passthrough" as const, parts: null },
+    };
+
+    store.setParkedReplyTargets(parked);
+    store.setTurnReplyTargets(turns);
+    await store.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: ZERO_USAGE,
+    });
+
+    expect((await store.loadMetadata()).parkedReplyTargets).toEqual(parked);
+    expect(await store.loadTurnReplyTargets()).toEqual(turns);
+  });
+
+  test("a metadata.json written without turn reply targets reads as none", async () => {
+    const dir = await tempDir();
+    const store = await createIsogitStore(dir);
+    await fs.promises.writeFile(
+      path.join(dir, "metadata.json"),
+      JSON.stringify({
+        pendingOperations: [],
+        tokenUsage: ZERO_USAGE,
+        connectorState: null,
+      }),
+    );
+
+    expect(await store.loadTurnReplyTargets()).toEqual({});
+  });
+
+  test("a store with no metadata.json holds no turn reply targets", async () => {
+    const dir = await tempDir();
+    const store = await createIsogitStore(dir);
+
+    expect(await store.loadTurnReplyTargets()).toEqual({});
+  });
+
+  test.each([
+    [
+      "a thread target without a current flag",
+      { kind: "thread", parts: { to: "a@example.com", cc: [] } },
+    ],
+    [
+      "a thread target with no parts",
+      { kind: "thread", parts: null, current: true },
+    ],
+    [
+      "a passthrough target with a current flag",
+      { kind: "passthrough", parts: null, current: true },
+    ],
+    ["a target of an unknown kind", { kind: "parked", parts: null }],
+    [
+      "a target with an unknown key",
+      { kind: "passthrough", parts: null, mode: "thread" },
+    ],
+  ])("%s is rejected", async (_name, target) => {
+    const dir = await tempDir();
+    const store = await createIsogitStore(dir);
+    await fs.promises.writeFile(
+      path.join(dir, "metadata.json"),
+      JSON.stringify({
+        pendingOperations: [],
+        tokenUsage: ZERO_USAGE,
+        connectorState: null,
+        turnReplyTargets: { "turn-1": target },
+      }),
+    );
+
+    await expect(store.loadTurnReplyTargets()).rejects.toThrow(
+      "unexpected structure",
+    );
+  });
+
   test("a persisted suspendedCall and turnId survive commit and reload end-to-end", async () => {
     // End-to-end persistence check: write, commit, reload, compare. This
     // does not by itself pin the schema declaration (arktype passes
