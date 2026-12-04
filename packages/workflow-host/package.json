@@ -35,6 +35,11 @@
       "types": "./dist/child/program.d.ts",
       "default": "./dist/child/program.js"
     },
+    "./child/core": {
+      "intx-src": "./src/child/core.ts",
+      "types": "./dist/child/core.d.ts",
+      "default": "./dist/child/core.js"
+    },
     "./local": {
       "intx-src": "./src/local.ts",
       "types": "./dist/local.d.ts",

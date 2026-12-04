@@ -64,7 +64,11 @@ export {
   type CreateProxyWorkflowRunRepoStoreOpts,
 } from "./proxy-repo-store";
 
-export { parseSpawnTimeEnv, type SpawnTimeEnv } from "./env-bootstrap";
+export {
+  parseSpawnTimeEnv,
+  readSubstrateConfig,
+  type SpawnTimeEnv,
+} from "./env-bootstrap";
 
 export { createStoreStepConversation } from "./store-step-conversation";
 
@@ -77,9 +81,8 @@ export {
 export type { LoadParkedApproval } from "@intx/workflow";
 
 export {
-  EVENT_CHANNEL_FD,
-  runWorkflowChildFromProcessEnv,
-  type RunWorkflowChildFromProcessEnvOpts,
+  bootWorkflowChild,
+  type BootWorkflowChildOpts,
   type SubstrateFactory,
   type SubstrateFactoryEnv,
-} from "./from-process-env";
+} from "./boot-child";

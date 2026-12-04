@@ -102,11 +102,11 @@ with `runLocal` and the real step invoker, with no hub and no sidecar:
 Nothing this entry imports is a Node or Bun module, so it bundles for a
 browser; `tests/workflow/local-runtime-browser-bundle.test.ts` checks that.
 A browser caller pairs it with `@intx/storage-isogit/browser`, which
-installs the `Buffer` global isomorphic-git needs. `/probe/child/core`
-loads no Node module either: it takes the host's pieces injected. The
-package root and the other subpaths are Node-only by design: the
-supervisor spawns processes, and the run child, the substrate adapters
-and the deploy program read and write the filesystem.
+installs the `Buffer` global isomorphic-git needs. `/probe/child/core` and
+`/child/core` load no Node module either: they take the host's pieces
+injected. The package root and the other subpaths are Node-only by design:
+the supervisor spawns processes, and the Node child wrappers, the substrate
+adapters and the deploy program read and write the filesystem.
 
 ## Supervisor
 
@@ -427,8 +427,10 @@ factory from the `/child` entry.
 `runWorkflowChild` is the workflow-process child's runtime body.
 Each host ships a thin entry script that wires its substrate
 factory into the process boundary via
-`runWorkflowChildFromProcessEnv`; tests call `runWorkflowChild`
-directly with mock streams and an in-memory substrate.
+`runWorkflowChildFromProcessEnv`, which parses the env, opens the
+Node default channels and closure, and calls `bootWorkflowChild`;
+tests call `runWorkflowChild` directly with mock streams and an
+in-memory substrate.
 
 ### Signature
 
@@ -454,9 +456,10 @@ forking a process.
 
 ### Lifecycle
 
-1. (`runWorkflowChildFromProcessEnv`) Evaluate and verify the
-   closure once, and report the result in a `definition` frame: the
-   inert projection it verified, or why it could not load it.
+1. (`bootWorkflowChild`) Open the closure through the host's opener,
+   evaluate and verify it once, and report the result in a
+   `definition` frame: the inert projection it verified, or why it
+   could not load it.
 2. Open the control channel and event channel via the IPC primitives.
 3. Construct a `WorkflowRuntimeEnv` from the production adapters
    (`createWorkflowRunRepoStore`, `createWorkflowRunBlobSubstrate`)
@@ -584,6 +587,16 @@ binary path is resolved in
 follows the same pattern: write a substrate factory against its own
 infrastructure, ship a short entry script, and pass that script as
 `binaryPath`.
+
+A host that does not run the child as a Node process boots it from
+`@intx/workflow-host/child/core` instead. It parses the spawn env with
+`parseSpawnTimeEnv` and `readSubstrateConfig`, then calls
+`bootWorkflowChild` with its own control and event channels, a closure
+opener that reads the `CLOSURE_REF` its materializer minted, and the
+child id its spawner reported.
+`tests/workflow/node-free-graph.test.ts`
+keeps that entry, `/probe/child/core` and `/probe` free of Node modules
+and globals outside a short reviewed list.
 
 ### Scheduler adapter
 

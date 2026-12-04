@@ -2,8 +2,8 @@
 //
 // The supervisor's spawn path constructs a fresh env object carrying
 // only the IPC trust anchors plus a tightly-scoped set of deployment
-// identifiers. The binary parses `process.env` once at start and hands
-// the validated struct to `runWorkflowChild`. The struct shape is the
+// identifiers. Each host parses its env record once at start and hands
+// the validated struct to `bootWorkflowChild`. The struct shape is the
 // only env-shaped surface the runtime body sees; everything else flows
 // through IPC frames.
 //
@@ -150,4 +150,34 @@ export function parseSpawnTimeEnv(
     mailboxAddress: validated.MAILBOX_ADDRESS,
     closureRef: validated.CLOSURE_REF,
   };
+}
+
+const SubstrateConfigValue = type("string > 0");
+
+/**
+ * Read the substrate-config keys `keys` names from `rawEnv`. A key that is
+ * unset or empty throws, and keys not listed are left out, so the substrate
+ * factory never sees the spawn-time IPC keys or unrelated env.
+ */
+export function readSubstrateConfig(
+  rawEnv: Readonly<Record<string, string | undefined>>,
+  keys: readonly string[],
+): Readonly<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const key of keys) {
+    const value = rawEnv[key];
+    if (value === undefined) {
+      throw new Error(
+        `workflow-child substrate-config env: required key ${key} is unset`,
+      );
+    }
+    const validated = SubstrateConfigValue(value);
+    if (validated instanceof type.errors) {
+      throw new Error(
+        `workflow-child substrate-config env: ${key} failed validation: ${validated.summary}`,
+      );
+    }
+    out[key] = validated;
+  }
+  return out;
 }

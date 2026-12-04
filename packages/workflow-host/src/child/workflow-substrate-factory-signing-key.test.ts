@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
-import type { SubstrateFactoryEnv } from "./from-process-env";
+import type { SubstrateFactoryEnv } from "./boot-child";
 import {
   createSidecarSubstrateFactory,
   type RunSubstrateEnv,
