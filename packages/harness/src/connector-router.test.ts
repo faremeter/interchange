@@ -1314,6 +1314,88 @@ describe("createConnectorRouter", () => {
       }).toThrow(/did not make or already applied/);
       expect(router.hasTurn("t6")).toBe(false);
     });
+
+    // A process restart: a fresh router restores the thread state, then
+    // the targets, that the first router persisted.
+    function restarted(router: ConnectorRouter): ConnectorRouter {
+      const next = createConnectorRouter({ ownAddress: AGENT });
+      next.restore(router.snapshot());
+      next.restoreTurnReplyTargets(router.turnReplyTargets());
+      return next;
+    }
+
+    test("turnReplyTargets() marks only a target bound at the current thread state current", () => {
+      const router = routerWithThreadTurn();
+      bobContinues(router, "t2");
+      router.bindTurn("t3", router.route(carolMessage()));
+
+      expect(router.turnReplyTargets()).toEqual({
+        t1: { kind: "thread", parts: T1_REPLY, current: false },
+        t2: { kind: "thread", parts: T2_REPLY, current: true },
+        t3: {
+          kind: "passthrough",
+          parts: {
+            to: "carol@example.com",
+            cc: [],
+            inReplyTo: "<carol-1@example.com>",
+            references: ["<carol-1@example.com>"],
+          },
+        },
+      });
+    });
+
+    test("a restored current target answers the thread and its reply becomes the parent", () => {
+      const router = restarted(routerWithThreadTurn());
+
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+      expect(router.snapshot()?.lastMessageId).toBe("<sent-1@example.com>");
+    });
+
+    test("a restored target that was not current does not move the parent", () => {
+      const first = routerWithThreadTurn();
+      bobContinues(first, "t2");
+      const router = restarted(first);
+
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+      router.onTurnReplySent("t1", SENT_1, ["<root@example.com>"]);
+      expect(router.snapshot()?.lastMessageId).toBe("<bob-1@example.com>");
+      expect(router.composeTurnReply("t1")?.inReplyTo).toBe(
+        "<sent-1@example.com>",
+      );
+    });
+
+    test("a restored passthrough target with no address composes no reply", () => {
+      const router = createConnectorRouter({ ownAddress: AGENT });
+      router.restoreTurnReplyTargets({
+        t1: { kind: "passthrough", parts: null },
+      });
+
+      expect(router.hasTurn("t1")).toBe(true);
+      expect(router.composeTurnReply("t1")).toBeNull();
+    });
+
+    test("a restore does not replace a live turn's target", () => {
+      const router = routerWithThreadTurn();
+
+      expect(() => {
+        router.restoreTurnReplyTargets({});
+      }).toThrow(/while turns have reply targets/);
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+    });
+
+    test("a caller that changes the persisted or restored targets does not change the router", () => {
+      const router = routerWithThreadTurn();
+      const persisted = router.turnReplyTargets();
+      persisted.t1?.parts?.cc.push("eve@example.com");
+      expect(router.composeTurnReply("t1")).toEqual(T1_REPLY);
+
+      const next = createConnectorRouter({ ownAddress: AGENT });
+      const restoring = router.turnReplyTargets();
+      next.restoreTurnReplyTargets(restoring);
+      restoring.t1?.parts?.cc.push("eve@example.com");
+      expect(next.composeTurnReply("t1")).toEqual(T1_REPLY);
+    });
   });
 
   describe("message carrying no originator", () => {

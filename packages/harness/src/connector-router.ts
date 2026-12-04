@@ -74,9 +74,13 @@
 // message is applied; a passthrough target is the passthrough reply. A
 // thread turn's sent reply becomes the thread's parent only while no other
 // start or continue has been applied, and no restore, since the turn was
-// bound, so a late reply never moves the parent. `createHarness`, which
-// runs a turn for each INBOX message, uses this per-turn API. A caller uses
-// the turn-mode API or the per-turn API, never both.
+// bound, so a late reply never moves the parent. The router holds the
+// targets in memory; the caller persists them through `turnReplyTargets()`
+// and installs them with `restoreTurnReplyTargets()`, so a turn parked on
+// an approval gate still has its target when it resumes after a restart.
+// `createHarness`, which runs a turn for each INBOX message, uses this
+// per-turn API. A caller uses the turn-mode API or the per-turn API, never
+// both.
 
 import { getLogger } from "@intx/log";
 import { extractAddrSpec, isMessageId } from "@intx/mime";
@@ -87,6 +91,8 @@ import type {
   ParkedReplyTarget,
   ParkedReplyTargets,
   SendReceipt,
+  TurnReplyTarget,
+  TurnReplyTargets,
 } from "@intx/types/runtime";
 
 export type { ConnectorReplyParts };
@@ -285,6 +291,23 @@ export interface ConnectorRouter {
   releaseTurn(turnId: string): void;
 
   /**
+   * Return a copy of the recorded reply targets, keyed by turn id. A thread
+   * target is `current` when no other start or continue and no restore was
+   * applied after the turn was bound or its target restored.
+   */
+  turnReplyTargets(): TurnReplyTargets;
+
+  /**
+   * Install the reply targets that the caller persisted. Call it at
+   * startup, after `restore()` installs the persisted thread state: a
+   * `current` thread target is current against that state, and its next
+   * reply becomes the thread's parent. Another thread target never moves
+   * the parent. Throws when a turn already has a target: a restore must
+   * not replace the target of a live turn.
+   */
+  restoreTurnReplyTargets(targets: TurnReplyTargets): void;
+
+  /**
    * Return the current connector state as a serializable snapshot, or
    * `null` when no thread is active. Matches the
    * `ConnectorThreadState | null` shape used by the storage layer.
@@ -308,9 +331,10 @@ type TurnMode = { kind: "none" } | MailTurnMode;
 
 // The reply target of a bound turn. A thread target carries the epoch at
 // which it was bound: its reply moves the thread's parent only while the
-// epoch is still current.
+// epoch is still current. The epoch is `null` for a restored target that
+// was no longer current when it was persisted.
 type TurnTarget =
-  | { kind: "thread"; parts: ConnectorReplyParts; epoch: number }
+  | { kind: "thread"; parts: ConnectorReplyParts; epoch: number | null }
   | { kind: "passthrough"; parts: ConnectorReplyParts | null };
 
 function statesEqual(
@@ -683,6 +707,53 @@ export function createConnectorRouter(
     turnTargets.delete(turnId);
   }
 
+  function turnReplyTargets(): TurnReplyTargets {
+    const targets: TurnReplyTargets = {};
+    for (const [turnId, target] of turnTargets) {
+      targets[turnId] = persistedTarget(target);
+    }
+    return targets;
+  }
+
+  function restoreTurnReplyTargets(targets: TurnReplyTargets): void {
+    if (turnTargets.size > 0) {
+      throw new Error(
+        "restoreTurnReplyTargets() called while turns have reply targets",
+      );
+    }
+    for (const [turnId, target] of Object.entries(targets)) {
+      turnTargets.set(turnId, boundTargetOf(target));
+    }
+  }
+
+  function persistedTarget(target: TurnTarget): TurnReplyTarget {
+    if (target.kind === "passthrough") {
+      return {
+        kind: "passthrough",
+        parts: target.parts === null ? null : copyParts(target.parts),
+      };
+    }
+    return {
+      kind: "thread",
+      parts: copyParts(target.parts),
+      current: target.epoch === epoch,
+    };
+  }
+
+  function boundTargetOf(target: TurnReplyTarget): TurnTarget {
+    if (target.kind === "passthrough") {
+      return {
+        kind: "passthrough",
+        parts: target.parts === null ? null : copyParts(target.parts),
+      };
+    }
+    return {
+      kind: "thread",
+      parts: copyParts(target.parts),
+      epoch: target.current ? epoch : null,
+    };
+  }
+
   function beginTurn(turn?: { resume?: string }): boolean {
     const resume = turn?.resume;
     if (resume === undefined) {
@@ -876,6 +947,8 @@ export function createConnectorRouter(
     composeTurnReply,
     onTurnReplySent,
     releaseTurn,
+    turnReplyTargets,
+    restoreTurnReplyTargets,
     snapshot,
     restore,
   };

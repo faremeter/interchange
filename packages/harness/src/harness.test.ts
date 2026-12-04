@@ -44,15 +44,16 @@ import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type {
   ConnectorThreadState,
-  ContextStore,
   InboundMessage,
   InferenceSource,
   MessageRef,
   MessageTransport,
+  PersistedPendingOperation,
   ReactorCapabilities,
   ReactorInboundEvent,
   ReactorState,
   SearchQuery,
+  TurnReplyTargets,
 } from "@intx/types/runtime";
 
 import { createConnectorRouter } from "./connector-router";
@@ -253,7 +254,7 @@ function makeMockTransport(): {
 
 function mailEnv(opts: {
   workdir: string;
-  storage: ContextStore;
+  storage: MailEnv["storage"];
   transport: MessageTransport;
 }): MailEnv {
   return {
@@ -481,7 +482,10 @@ describe("createHarness outbound pipeline", () => {
     }
   });
 
-  function outboundEnv(transport: MessageTransport, storage: ContextStore) {
+  function outboundEnv(
+    transport: MessageTransport,
+    storage: MailEnv["storage"],
+  ) {
     return {
       ...mailEnv({ workdir: workDir, storage, transport }),
       deps: inference.deps,
@@ -1015,11 +1019,13 @@ describe("createHarness outbound pipeline", () => {
     }
   });
 
-  // An approval decision that arrives as INBOX mail runs its own turn, which
-  // joins the parked turn it decides. The parked turn's reply goes to the
-  // target bound when its own mail arrived. The decision is thread mail that
-  // came after that turn was bound, so the reply does not move the parent.
-  test("a parked turn answers its own message after an approval arrives by mail", async () => {
+  // An agent whose `charge_card` tool waits on an approval. The first
+  // inference asks for the tool, and the second answers after the approval.
+  function approvalAgent(
+    transport: MessageTransport,
+    storage: MailEnv["storage"],
+    onConnectorStateChanged?: (state: ConnectorThreadState | null) => void,
+  ): Promise<Harness> {
     const chargeTool = defineTool<BaseEnv>({
       id: "@intx-test/harness/charge_card",
       definitions: [{ name: "charge_card" }],
@@ -1045,78 +1051,214 @@ describe("createHarness outbound pipeline", () => {
         sources: [{ provider: SOURCE.provider, model: SOURCE.model }],
       },
     });
-    inference.scenario.replyOnce("anthropic", {
-      toolCalls: [{ callId: "call-charge", name: "charge_card", args: {} }],
-    });
-    inference.scenario.replyOnce("anthropic", { text: "card charged" });
-    const { transport, control } = makeMockTransport();
-    const storage = await createIsogitStore(workDir);
-    const states: (ConnectorThreadState | null)[] = [];
-    const harness = await createHarness(def, {
+    return createHarness(def, {
       ...outboundEnv(transport, storage),
       authorize: async (resource) =>
         resource === "tool:charge_card"
           ? { effect: "ask", matchingGrants: [], resolvedBy: null }
           : { effect: "allow", matchingGrants: [], resolvedBy: null },
-      onConnectorStateChanged: (state) => {
-        states.push(state);
-      },
+      ...(onConnectorStateChanged !== undefined
+        ? { onConnectorStateChanged }
+        : {}),
     });
+  }
+
+  function scriptCharge(): void {
+    inference.scenario.replyOnce("anthropic", {
+      toolCalls: [{ callId: "call-charge", name: "charge_card", args: {} }],
+    });
+    inference.scenario.replyOnce("anthropic", { text: "card charged" });
+  }
+
+  function collect(harness: Harness): {
+    events: StreamEvent[];
+    reader: Promise<void>;
+  } {
     const events: StreamEvent[] = [];
     const reader = (async () => {
       for await (const event of harness.stream()) events.push(event);
     })();
+    return { events, reader };
+  }
+
+  // Alice's message starts the thread, and its turn parks on the approval
+  // gate. Returns the gate's correlation id.
+  async function parkAliceTurn(
+    control: MockTransportShape,
+    events: StreamEvent[],
+  ): Promise<string> {
+    control.enqueue(
+      801,
+      storedMessage(801, {
+        from: "alice@example.com",
+        messageId: "<alice-1@example.com>",
+      }),
+    );
+    control.fireExists(801);
+    await pumpUntil(() =>
+      events.some((e) => e.type === "reactor.gate.blocked"),
+    );
+    const blocked = events.find((e) => e.type === "reactor.gate.blocked");
+    const correlationId =
+      blocked?.type === "reactor.gate.blocked"
+        ? blocked.data.correlationId
+        : undefined;
+    if (correlationId === undefined) {
+      throw new Error("expected a gate with a correlation id");
+    }
+    return correlationId;
+  }
+
+  function deliverApproval(
+    control: MockTransportShape,
+    correlationId: string,
+    from: { address: string; references?: string[] },
+  ): void {
+    const approval = createInboundMessage({
+      from: from.address,
+      to: AGENT_ADDRESS,
+      content: JSON.stringify({ outcome: "approved" }),
+      messageId: "<approval-1@example.com>",
+      ...(from.references !== undefined ? { references: from.references } : {}),
+      correlationId,
+    });
+    control.enqueue(802, {
+      ...approval,
+      ref: { uid: 802, mailbox: "INBOX" },
+    });
+    control.fireExists(802);
+  }
+
+  const ALICE_REPLY = {
+    content: "card charged",
+    type: "conversation.message",
+    to: "alice@example.com",
+    cc: [],
+    inReplyTo: "<alice-1@example.com>",
+    references: ["<alice-1@example.com>"],
+  };
+
+  // An approval decision that arrives as INBOX mail runs its own turn, which
+  // joins the parked turn it decides. The parked turn's reply goes to the
+  // target bound when its own mail arrived. The decision is thread mail that
+  // came after that turn was bound, so the reply does not move the parent.
+  test("a parked turn answers its own message after an approval arrives by mail", async () => {
+    scriptCharge();
+    const { transport, control } = makeMockTransport();
+    const storage = await createIsogitStore(workDir);
+    const states: (ConnectorThreadState | null)[] = [];
+    const harness = await approvalAgent(transport, storage, (state) => {
+      states.push(state);
+    });
+    const { events, reader } = collect(harness);
 
     try {
-      control.enqueue(
-        801,
-        storedMessage(801, {
-          from: "alice@example.com",
-          messageId: "<alice-1@example.com>",
-        }),
-      );
-      control.fireExists(801);
-      await pumpUntil(() =>
-        events.some((e) => e.type === "reactor.gate.blocked"),
-      );
-      const blocked = events.find((e) => e.type === "reactor.gate.blocked");
-      const correlationId =
-        blocked?.type === "reactor.gate.blocked"
-          ? blocked.data.correlationId
-          : undefined;
-      if (correlationId === undefined) {
-        throw new Error("expected a gate with a correlation id");
-      }
-
-      const approval = createInboundMessage({
-        from: "alice@example.com",
-        to: AGENT_ADDRESS,
-        content: JSON.stringify({ outcome: "approved" }),
-        messageId: "<approval-1@example.com>",
+      const correlationId = await parkAliceTurn(control, events);
+      deliverApproval(control, correlationId, {
+        address: "alice@example.com",
         references: ["<alice-1@example.com>"],
-        correlationId,
       });
-      control.enqueue(802, {
-        ...approval,
-        ref: { uid: 802, mailbox: "INBOX" },
-      });
-      control.fireExists(802);
       await pumpUntil(() => control.getSent().length === 1);
 
-      expect(control.getSent()[0]).toEqual({
-        content: "card charged",
-        type: "conversation.message",
-        to: "alice@example.com",
-        cc: [],
-        inReplyTo: "<alice-1@example.com>",
-        references: ["<alice-1@example.com>"],
-      });
+      expect(control.getSent()[0]).toEqual(ALICE_REPLY);
       expect(states.at(-1)?.lastMessageId).toBe("<approval-1@example.com>");
       expect(
         events.flatMap((e) =>
           e.type === "reactor.turn.ended" ? [e.data.outcome] : [],
         ),
       ).toEqual(["joined", "replied"]);
+    } finally {
+      await harness.close();
+      await reader;
+    }
+  });
+
+  // Park Alice's turn, stop the harness, and start a new one on the same
+  // store. Returns the new harness, its transport control, and the gate's
+  // correlation id.
+  async function parkThenRestart(
+    states: (ConnectorThreadState | null)[],
+  ): Promise<{
+    harness: Harness;
+    control: MockTransportShape;
+    events: StreamEvent[];
+    reader: Promise<void>;
+    correlationId: string;
+  }> {
+    const before = makeMockTransport();
+    const parked = await approvalAgent(
+      before.transport,
+      await createIsogitStore(workDir),
+    );
+    const first = collect(parked);
+    let correlationId: string;
+    try {
+      correlationId = await parkAliceTurn(before.control, first.events);
+    } finally {
+      await parked.close();
+      await first.reader;
+    }
+
+    const after = makeMockTransport();
+    const harness = await approvalAgent(
+      after.transport,
+      await createIsogitStore(workDir),
+      (state) => {
+        states.push(state);
+      },
+    );
+    return {
+      harness,
+      control: after.control,
+      correlationId,
+      ...collect(harness),
+    };
+  }
+
+  // The parked turn's target persists with the connector state, so the turn
+  // answers its own message when an approval resumes it after a restart.
+  // The approval is thread mail, so the reply does not move the parent.
+  test("a parked turn answers its own message after a restart", async () => {
+    scriptCharge();
+    const states: (ConnectorThreadState | null)[] = [];
+    const { harness, control, reader, correlationId } =
+      await parkThenRestart(states);
+
+    try {
+      deliverApproval(control, correlationId, {
+        address: "alice@example.com",
+        references: ["<alice-1@example.com>"],
+      });
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()[0]).toEqual(ALICE_REPLY);
+      expect(states.at(-1)?.lastMessageId).toBe("<approval-1@example.com>");
+    } finally {
+      await harness.close();
+      await reader;
+    }
+  });
+
+  // An approval from outside the thread does not change the thread state, so
+  // the restored target is still current: the reply moves the thread's
+  // parent as it would with no restart.
+  test("a parked turn resumed after a restart by passthrough mail moves the thread parent", async () => {
+    scriptCharge();
+    const states: (ConnectorThreadState | null)[] = [];
+    const { harness, control, reader, correlationId } =
+      await parkThenRestart(states);
+
+    try {
+      deliverApproval(control, correlationId, {
+        address: "approver@example.com",
+      });
+      await pumpUntil(() => control.getSent().length === 1);
+
+      expect(control.getSent()[0]).toEqual(ALICE_REPLY);
+      expect(states.at(-1)).toMatchObject({
+        lastMessageId: "<sent-1@test>",
+        lastReferences: ["<alice-1@example.com>"],
+      });
     } finally {
       await harness.close();
       await reader;
@@ -1230,19 +1372,31 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
 
   const makeStubStorage = (
     connectorState: unknown,
+    persisted: {
+      turnReplyTargets?: TurnReplyTargets;
+      pendingOperations?: PersistedPendingOperation[];
+    } = {},
   ): {
-    storage: ContextStore;
+    storage: MailEnv["storage"];
     loadCount: () => number;
     setConnectorStateCalls: () => unknown[];
+    setTurnReplyTargetsCalls: () => TurnReplyTargets[];
   } => {
     let loads = 0;
     const setCalls: unknown[] = [];
+    const setTargetsCalls: TurnReplyTargets[] = [];
     const stub = {
+      async loadTurnReplyTargets() {
+        return persisted.turnReplyTargets ?? {};
+      },
+      setTurnReplyTargets(targets: TurnReplyTargets) {
+        setTargetsCalls.push(targets);
+      },
       async load() {
         loads += 1;
         return {
           history: [],
-          pendingOperations: [],
+          pendingOperations: persisted.pendingOperations ?? [],
           tokenUsage: { totalInputTokens: 0, totalOutputTokens: 0 },
           connectorState,
         };
@@ -1256,9 +1410,10 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
     };
     return {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- partial mock; methods the override does not call are not implemented
-      storage: stub as unknown as ContextStore,
+      storage: stub as unknown as MailEnv["storage"],
       loadCount: () => loads,
       setConnectorStateCalls: () => setCalls,
+      setTurnReplyTargetsCalls: () => setTargetsCalls,
     };
   };
 
@@ -1401,6 +1556,123 @@ describe("createWrappedStorageOverrides dirty-bit gating", () => {
       },
     });
     expect(setConnectorStateCalls()).toEqual([stateFromRouter]);
+  });
+
+  const ALICE_PARTS = { to: "alice@example.com", cc: [] };
+
+  function pendingOperation(
+    correlationId: string,
+    fields: { turnId?: string; gated?: boolean },
+  ): PersistedPendingOperation {
+    return {
+      correlationId,
+      kind: "approval",
+      registeredAt: 0,
+      gateId: `gate-${correlationId}`,
+      ...fields,
+    };
+  }
+
+  test("the first load restores only the targets of turns the restart resumes", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const passthrough = { kind: "passthrough" as const, parts: ALICE_PARTS };
+    const { storage } = makeStubStorage(stateFromDisk, {
+      turnReplyTargets: {
+        parked: { kind: "thread", parts: ALICE_PARTS, current: true },
+        "legacy-gated": passthrough,
+        ungated: passthrough,
+        "in-flight": passthrough,
+      },
+      pendingOperations: [
+        pendingOperation("c1", { turnId: "parked", gated: true }),
+        pendingOperation("c2", { turnId: "legacy-gated" }),
+        pendingOperation("c3", { turnId: "ungated", gated: false }),
+        pendingOperation("c4", {}),
+      ],
+    });
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => false,
+      () => undefined,
+    );
+
+    await overrides.load();
+
+    expect(router.turnReplyTargets()).toEqual({
+      parked: { kind: "thread", parts: ALICE_PARTS, current: true },
+      "legacy-gated": passthrough,
+    });
+  });
+
+  test("a turn id that names an inherited property restores no target", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const { storage } = makeStubStorage(stateFromDisk, {
+      pendingOperations: [
+        pendingOperation("c1", { turnId: "toString", gated: true }),
+      ],
+    });
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => false,
+      () => undefined,
+    );
+
+    await overrides.load();
+
+    expect(router.turnReplyTargets()).toEqual({});
+  });
+
+  test("a later load restores no targets", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    const { storage } = makeStubStorage(stateFromDisk, {
+      turnReplyTargets: {
+        parked: { kind: "passthrough", parts: null },
+      },
+      pendingOperations: [
+        pendingOperation("c1", { turnId: "parked", gated: true }),
+      ],
+    });
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => false,
+      () => undefined,
+    );
+
+    await overrides.load();
+    router.releaseTurn("parked");
+    await overrides.load();
+
+    expect(router.turnReplyTargets()).toEqual({});
+  });
+
+  test("writeMetadata buffers the router's turn reply targets", async () => {
+    const router = createConnectorRouter({ ownAddress: AGENT_ADDRESS });
+    router.restoreTurnReplyTargets({
+      t1: { kind: "passthrough", parts: ALICE_PARTS },
+    });
+    const { storage, setTurnReplyTargetsCalls } = makeStubStorage(null);
+    const overrides = createWrappedStorageOverrides(
+      storage,
+      router,
+      () => true,
+      () => undefined,
+    );
+    await overrides.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        thinking: 0,
+      },
+    });
+    expect(setTurnReplyTargetsCalls()).toEqual([
+      { t1: { kind: "passthrough", parts: ALICE_PARTS } },
+    ]);
   });
 });
 

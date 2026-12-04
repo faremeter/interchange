@@ -31,6 +31,9 @@ import type {
   InferenceSource,
   MessageRef,
   MessageTransport,
+  PersistedPendingOperation,
+  TurnReplyTargets,
+  TurnReplyTargetStore,
 } from "@intx/types/runtime";
 
 import {
@@ -71,11 +74,12 @@ const SEEN_FLAG = "\\Seen";
  * the message: the thread reply for start or continue mail, the sender's
  * own reply for passthrough mail. Each `connector.reply` goes to the target
  * of its turn, so mail that arrives later does not redirect it. A reply
- * whose turn has no target -- a message the router rejected, or a turn
- * resumed after a restart, since the targets live in memory -- is dropped
+ * whose turn has no target -- a message the router rejected -- is dropped
  * and logged as a warning. Nothing failed, so `onReplySendFailed` does not
- * hear of it. A thread restored from disk is answered only by a turn that
- * thread mail starts.
+ * hear of it. `storage` keeps the targets with the connector state, so a
+ * turn parked on an approval gate answers its own message when it resumes
+ * after a restart. A thread restored from disk is answered only by a turn
+ * that thread mail starts, or by such a parked turn.
  *
  * `onReplySendFailed` is invoked when the reply drain catches a failure
  * from `connectorRouter.composeTurnReply`, `transport.send`, or
@@ -105,6 +109,7 @@ const SEEN_FLAG = "\\Seen";
  * logged) rather than escaping as an unhandled rejection.
  */
 export interface MailEnv extends BaseEnv {
+  storage: ContextStore & TurnReplyTargetStore;
   transport: MessageTransport;
   address: string;
   onConnectorStateChanged?: (state: ConnectorThreadState | null) => void;
@@ -183,11 +188,18 @@ export type MailToolWrapper = (
  * in-memory snapshot intact rather than blanking it with a stale disk
  * value.
  *
+ * The first `load` also restores the turn reply targets, after the
+ * connector state, and keeps only the targets of turns that the restart
+ * resumes. A later `load` restores no targets: the router's targets are
+ * then live. `writeMetadata` buffers the router's targets with its
+ * snapshot.
+ *
  * `onLoadSettled` is called when each `load` settles, after its restore and
  * also when the delegate's load rejects. The harness routes no INBOX mail
  * before the first call: the reactor loads asynchronously at startup, and a
  * message bound before that load would set the bit, which suppresses the
- * restore.
+ * restore. The router throws when it restores targets while a turn has
+ * one, so a message bound before the first load fails that load.
  *
  * Exported for the regression test in this package; no external
  * consumer should call it. The helper is tightly coupled to the
@@ -197,17 +209,28 @@ export type MailToolWrapper = (
  * contract.
  */
 export function createWrappedStorageOverrides(
-  baseStorage: ContextStore,
+  baseStorage: ContextStore & TurnReplyTargetStore,
   connectorRouter: ReturnType<typeof createConnectorRouter>,
   isInMemoryStateAuthoritative: () => boolean,
   onLoadSettled: () => void,
 ): Pick<ContextStore, "load" | "writeMetadata"> {
+  let targetsRestored = false;
   return {
     async load(signal) {
       try {
+        const restoreTargets = !targetsRestored;
+        targetsRestored = true;
         const loaded = await baseStorage.load(signal);
+        const targets = restoreTargets
+          ? await baseStorage.loadTurnReplyTargets(signal)
+          : undefined;
         if (!isInMemoryStateAuthoritative()) {
           connectorRouter.restore(loaded.connectorState);
+        }
+        if (targets !== undefined) {
+          connectorRouter.restoreTurnReplyTargets(
+            resumedTurnTargets(targets, loaded.pendingOperations),
+          );
         }
         return loaded;
       } finally {
@@ -216,9 +239,32 @@ export function createWrappedStorageOverrides(
     },
     async writeMetadata(metadata, signal) {
       baseStorage.setConnectorState(connectorRouter.snapshot());
+      baseStorage.setTurnReplyTargets(connectorRouter.turnReplyTargets());
       return baseStorage.writeMetadata(metadata, signal);
     },
   };
+}
+
+// The targets of the turns that a restart resumes. The reactor resumes a
+// turn only through a gated pending operation, and counts an operation
+// persisted without `gated` as gated. An operation persisted without a turn
+// id resumes under a legacy turn id that the harness never binds, so it
+// keeps no target. Any other target belongs to a turn that can no longer
+// reply.
+function resumedTurnTargets(
+  targets: TurnReplyTargets,
+  pendingOperations: readonly PersistedPendingOperation[],
+): TurnReplyTargets {
+  const resumed: TurnReplyTargets = {};
+  for (const op of pendingOperations) {
+    if (op.turnId === undefined || op.gated === false) continue;
+    // The targets come from a file, so a turn id such as `toString` must
+    // not find an inherited property.
+    if (!Object.hasOwn(targets, op.turnId)) continue;
+    const target = targets[op.turnId];
+    if (target !== undefined) resumed[op.turnId] = target;
+  }
+  return resumed;
 }
 
 /**
@@ -293,7 +339,8 @@ export function defineMailTools(
  * watch, and connector-reply forwarding.
  *
  * The reactor is wrapped exactly once -- inside `createAgent`.
- * `createHarness` augments env.storage with connector-state load/save
+ * `createHarness` augments env.storage with connector-state and turn
+ * reply-target load/save
  * and subscribes to the agent's event stream to intercept
  * `connector.reply` events for outbound transport sends.
  */
