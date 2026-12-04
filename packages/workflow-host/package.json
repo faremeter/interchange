@@ -10,6 +10,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./node": {
+      "intx-src": "./src/node.ts",
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
     "./testing": {
       "intx-src": "./src/testing/index.ts",
       "types": "./dist/testing/index.d.ts",
@@ -29,6 +34,11 @@
       "intx-src": "./src/child/program.ts",
       "types": "./dist/child/program.d.ts",
       "default": "./dist/child/program.js"
+    },
+    "./child/core": {
+      "intx-src": "./src/child/core.ts",
+      "types": "./dist/child/core.d.ts",
+      "default": "./dist/child/core.js"
     },
     "./local": {
       "intx-src": "./src/local.ts",

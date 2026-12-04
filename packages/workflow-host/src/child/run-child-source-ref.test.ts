@@ -56,10 +56,14 @@ import {
 } from "../ipc/index";
 import { createSidecarActionCredentialsFactory } from "./action-credentials";
 import type { ChildMailComposeBridge } from "./mail-compose-bridge";
-import { parseSpawnTimeEnv, runWorkflowChildFromProcessEnv } from "./index";
+import { bootWorkflowChild, parseSpawnTimeEnv } from "./index";
+import { runWorkflowChildFromProcessEnv } from "./from-process-env";
 import { loadVerifiedWorkflowDefinitionFromClosure } from "./verified-definition-loader";
 import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import type { WorkflowClosure } from "../workflow-closure";
 import { runChildAt } from "./run-child.test-helpers";
+import { createParkReleases } from "./park-releases";
+import type { HeldControlChannelSender } from "../ipc/control-sender";
 
 const REF = "refs/heads/main";
 
@@ -611,6 +615,32 @@ function signalFirstRead(reader: NdjsonReader): {
   };
 }
 
+// A reader that records whether its iteration was closed. A test reads it
+// once the child has settled, so a child that left the reader open fails the
+// assertion rather than leaving the test to wait.
+function recordClosed(
+  reader: NdjsonReader,
+  onClose: () => void = () => undefined,
+): {
+  reader: NdjsonReader;
+  closed: () => boolean;
+} {
+  let closed = false;
+  return {
+    reader: {
+      read: async function* () {
+        try {
+          yield* reader.read();
+        } finally {
+          closed = true;
+          onClose();
+        }
+      },
+    },
+    closed: () => closed,
+  };
+}
+
 // The grants snapshot these tests give every child in its `authority.set`.
 const AUTHORITY_SNAPSHOT = {
   steps: [
@@ -814,6 +844,480 @@ describe("source-ref run child", () => {
     expect(result.triggeredRunIds).toEqual([runId]);
     // Evaluating the closure and driving a run to terminal is real work; the
     // default per-test timeout is too tight for it under full-suite load.
+  }, 30000);
+
+  test("the host-agnostic boot opens the closure through the host's opener and reports its child id", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-boot-core-",
+      "srcref-boot-core",
+    );
+    const hostClosure = await openNodeWorkflowClosure(packageDir);
+    const supervisorKeyPair = await generateKeyPair();
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    const eventStream = createMemoryFrameStream();
+    const opened: string[] = [];
+    let factoryClosure: WorkflowClosure | undefined;
+
+    await expect(
+      bootWorkflowChild(
+        ({ closure }) => {
+          factoryClosure = closure;
+          throw new Error("stop once the factory has the closure");
+        },
+        {
+          spawn: parseSpawnTimeEnv(
+            makeSourceRefEnv({
+              channelId: generateChannelId(),
+              hmacKeyHex: hexEncode(generateHmacKey()),
+              hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+              definitionHash: approvedHash,
+              closureRef: "host-closure-ref",
+            }),
+          ),
+          substrateConfig: {},
+          controlReader: supervisorToChild.reader,
+          controlWriter: childToSupervisor.writer,
+          eventWriter: eventStream.writer,
+          openClosure: (closureRef) => {
+            opened.push(closureRef);
+            return Promise.resolve(hostClosure);
+          },
+          childPid: 4242,
+        },
+      ),
+    ).rejects.toThrow("stop once the factory has the closure");
+
+    expect(opened).toEqual(["host-closure-ref"]);
+    expect(factoryClosure).toBe(hostClosure);
+    const [report] = readPayloadsOfType(
+      childToSupervisor.flushed(),
+      "definition",
+    );
+    expect(report?.data).toMatchObject({
+      childPid: 4242,
+      result: { ok: true },
+    });
+    supervisorToChild.close();
+  }, 30000);
+
+  test("a boot whose child fails at startup stops what it started", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-boot-release-",
+      "srcref-boot-release",
+    );
+    const baseDir = await makeTempDir("srcref-boot-release-store-");
+    const hostClosure = await openNodeWorkflowClosure(packageDir);
+    const supervisorKeyPair = await generateKeyPair();
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    const eventStream = createMemoryFrameStream();
+    let schedulerStops = 0;
+    let pendingWrite: Promise<unknown> | undefined;
+
+    const booting = bootWorkflowChild(
+      ({ substrateWriteBridge }) => {
+        pendingWrite = substrateWriteBridge
+          .submit({
+            repoId: { kind: "workflow-run", id: "deployment-x" },
+            ref: REF,
+            preservePrefix: "",
+            message: "a due timer's write",
+            merge: async () => ({}),
+          })
+          .catch((cause: unknown) => cause);
+        return Promise.resolve({
+          ...buildBindings(baseDir),
+          stopScheduler: async () => {
+            schedulerStops += 1;
+          },
+        });
+      },
+      {
+        spawn: parseSpawnTimeEnv(
+          makeSourceRefEnv({
+            channelId: generateChannelId(),
+            hmacKeyHex: hexEncode(generateHmacKey()),
+            hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+            definitionHash: approvedHash,
+            closureRef: "host-closure-ref",
+          }),
+        ),
+        substrateConfig: {},
+        controlReader: supervisorToChild.reader,
+        controlWriter: childToSupervisor.writer,
+        eventWriter: eventStream.writer,
+        openClosure: () => Promise.resolve(hostClosure),
+        childPid: 4242,
+      },
+    );
+    supervisorToChild.close();
+
+    await expect(booting).rejects.toThrow(
+      "the control channel ended before the supervisor's authority.set frame",
+    );
+    expect(schedulerStops).toBeGreaterThan(0);
+    expect(await pendingWrite).toBeInstanceOf(Error);
+  }, 30000);
+
+  test("a factory that throws fails the writes it submitted while the sender held them", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-boot-factory-throws-",
+      "srcref-boot-factory-throws",
+    );
+    const hostClosure = await openNodeWorkflowClosure(packageDir);
+    const supervisorKeyPair = await generateKeyPair();
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    let pendingWrite: Promise<unknown> | undefined;
+
+    await expect(
+      bootWorkflowChild(
+        ({ substrateWriteBridge }) => {
+          pendingWrite = substrateWriteBridge
+            .submit({
+              repoId: { kind: "workflow-run", id: "deployment-x" },
+              ref: REF,
+              preservePrefix: "",
+              message: "a due timer's write",
+              merge: async () => ({}),
+            })
+            .catch((cause: unknown) => cause);
+          throw new Error("the factory failed after its scheduler wrote");
+        },
+        {
+          spawn: parseSpawnTimeEnv(
+            makeSourceRefEnv({
+              channelId: generateChannelId(),
+              hmacKeyHex: hexEncode(generateHmacKey()),
+              hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+              definitionHash: approvedHash,
+              closureRef: "host-closure-ref",
+            }),
+          ),
+          substrateConfig: {},
+          controlReader: supervisorToChild.reader,
+          controlWriter: childToSupervisor.writer,
+          eventWriter: createMemoryFrameStream().writer,
+          openClosure: () => Promise.resolve(hostClosure),
+          childPid: 4242,
+        },
+      ),
+    ).rejects.toThrow("the factory failed after its scheduler wrote");
+
+    expect(await pendingWrite).toBeInstanceOf(Error);
+    supervisorToChild.close();
+  }, 30000);
+
+  // Called directly, as a host other than the boot may, the child stops what
+  // it started itself when its startup frames cannot go out.
+  test("a child whose ready frame cannot be sent stops its scheduler and closes its control reader", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-ready-fails-",
+      "srcref-ready-fails",
+    );
+    const baseDir = await makeTempDir("srcref-ready-fails-store-");
+    const supervisorKeyPair = await generateKeyPair();
+    const channelId = generateChannelId();
+    const supervisorToChild = createMemoryNdjsonStream();
+    const env = parseSpawnTimeEnv(
+      makeSourceRefEnv({
+        channelId,
+        hmacKeyHex: hexEncode(generateHmacKey()),
+        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+        definitionHash: approvedHash,
+        closureRef: packageDir,
+      }),
+    );
+    const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
+      closure: await openNodeWorkflowClosure(env.closureRef),
+      approvedHash: env.definitionHash,
+    });
+    let schedulerStops = 0;
+    const control = recordClosed(supervisorToChild.reader);
+
+    try {
+      const running = runChildAt({
+        env,
+        definition,
+        controlReader: control.reader,
+        controlWriter: {
+          write: () => Promise.reject(new Error("the control channel broke")),
+        },
+        eventWriter: createMemoryFrameStream().writer,
+        bindings: {
+          ...buildBindings(baseDir),
+          stopScheduler: async () => {
+            schedulerStops += 1;
+          },
+        },
+      });
+      const supervisorSender = createControlChannelSender({
+        privateKeySeed: supervisorKeyPair.privateKey,
+        channelId,
+        writer: supervisorToChild.writer,
+      });
+      await sendAuthoritySet(supervisorSender, {
+        snapshot: AUTHORITY_SNAPSHOT,
+      });
+
+      await expect(running).rejects.toThrow("the control channel broke");
+      expect(schedulerStops).toBe(1);
+      // The stream is still open, so only the child's own close ends the read.
+      expect(control.closed()).toBe(true);
+    } finally {
+      supervisorToChild.close();
+    }
+  }, 30000);
+
+  // A host's close may wait on work the rest of the child's cleanup ends, so
+  // the reader closes after it.
+  test.each([
+    [
+      "stops",
+      async (steps: string[]) => {
+        steps.push("scheduler stopped");
+      },
+      ["scheduler stopped", "writes cancelled", "reader closed"],
+    ],
+    // A stop still running when the cleanup's own steps are done: the reader
+    // closes only once it settles. The turn of the event loop stands for
+    // that, not for a duration.
+    [
+      "settles after the rest of the cleanup",
+      async (steps: string[]) => {
+        steps.push("stop started");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        steps.push("scheduler stopped");
+      },
+      [
+        "stop started",
+        "writes cancelled",
+        "scheduler stopped",
+        "reader closed",
+      ],
+    ],
+    // A stop that throws must not skip the cleanup steps after it.
+    [
+      "throws before it returns a promise",
+      (): Promise<void> => {
+        throw new Error("the scheduler's transport is closed");
+      },
+      ["writes cancelled", "reader closed"],
+    ],
+  ])(
+    "a child whose first control frame is not authority.set closes its control reader last, when the scheduler stop %s",
+    async (_case, stopScheduler, expected) => {
+      const { packageDir, approvedHash } = await materializeFixtureClosure(
+        "srcref-first-frame-",
+        "srcref-first-frame",
+      );
+      const baseDir = await makeTempDir("srcref-first-frame-store-");
+      const supervisorKeyPair = await generateKeyPair();
+      const channelId = generateChannelId();
+      const supervisorToChild = createMemoryNdjsonStream();
+      const env = parseSpawnTimeEnv(
+        makeSourceRefEnv({
+          channelId,
+          hmacKeyHex: hexEncode(generateHmacKey()),
+          hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+          definitionHash: approvedHash,
+          closureRef: packageDir,
+        }),
+      );
+      const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
+        closure: await openNodeWorkflowClosure(env.closureRef),
+        approvedHash: env.definitionHash,
+      });
+      const steps: string[] = [];
+      const control = recordClosed(supervisorToChild.reader, () => {
+        steps.push("reader closed");
+      });
+
+      try {
+        // Sent before the child starts, so nothing can fail between starting
+        // it and awaiting it; the stream holds the frame for the reader.
+        await createControlChannelSender({
+          privateKeySeed: supervisorKeyPair.privateKey,
+          channelId,
+          writer: supervisorToChild.writer,
+        }).send({ type: "shutdown", data: { reason: "test" } });
+
+        await expect(
+          runChildAt({
+            env,
+            definition,
+            controlReader: control.reader,
+            controlWriter: createMemoryNdjsonStream().writer,
+            eventWriter: createMemoryFrameStream().writer,
+            bindings: {
+              ...buildBindings(baseDir),
+              stopScheduler: () => stopScheduler(steps),
+            },
+            substrateWriteBridge: {
+              handleMergeRequest: () => undefined,
+              handleDeltaRequest: () => undefined,
+              handleWriteResponse: () => undefined,
+              cancelAll: () => {
+                steps.push("writes cancelled");
+              },
+            },
+          }),
+        ).rejects.toThrow(
+          "the first control frame must be authority.set, got shutdown",
+        );
+        expect(steps).toEqual(expected);
+      } finally {
+        supervisorToChild.close();
+      }
+    },
+    30000,
+  );
+
+  test("a control read that rejects closes the reader only after the rest of the teardown", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-read-rejects-",
+      "srcref-read-rejects",
+    );
+    const baseDir = await makeTempDir("srcref-read-rejects-store-");
+    const supervisorKeyPair = await generateKeyPair();
+    const env = parseSpawnTimeEnv(
+      makeSourceRefEnv({
+        channelId: generateChannelId(),
+        hmacKeyHex: hexEncode(generateHmacKey()),
+        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+        definitionHash: approvedHash,
+        closureRef: packageDir,
+      }),
+    );
+    const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
+      closure: await openNodeWorkflowClosure(env.closureRef),
+      approvedHash: env.definitionHash,
+    });
+    const steps: string[] = [];
+    // A host's close may wait on work the child's teardown ends, so it must
+    // not run before the scheduler stop.
+    const lines: AsyncIterableIterator<string> = {
+      next: () => Promise.reject(new Error("the host's read failed")),
+      return: () => {
+        steps.push("reader closed");
+        return Promise.resolve({ done: true, value: undefined });
+      },
+      [Symbol.asyncIterator]: () => lines,
+    };
+
+    await expect(
+      runChildAt({
+        env,
+        definition,
+        controlReader: { read: () => lines },
+        controlWriter: createMemoryNdjsonStream().writer,
+        eventWriter: createMemoryFrameStream().writer,
+        bindings: {
+          ...buildBindings(baseDir),
+          stopScheduler: async () => {
+            steps.push("scheduler stopped");
+          },
+        },
+      }),
+    ).rejects.toThrow("the host's read failed");
+
+    expect(steps).toEqual(["scheduler stopped", "reader closed"]);
+  }, 30000);
+
+  test("a control read that fails after ready refuses later frames before the teardown", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-loop-fails-",
+      "srcref-loop-fails",
+    );
+    const baseDir = await makeTempDir("srcref-loop-fails-store-");
+    const supervisorKeyPair = await generateKeyPair();
+    const channelId = generateChannelId();
+    const supervisorToChild = createMemoryNdjsonStream();
+    const env = parseSpawnTimeEnv(
+      makeSourceRefEnv({
+        channelId,
+        hmacKeyHex: hexEncode(generateHmacKey()),
+        hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+        definitionHash: approvedHash,
+        closureRef: packageDir,
+      }),
+    );
+    const { definition } = await loadVerifiedWorkflowDefinitionFromClosure({
+      closure: await openNodeWorkflowClosure(env.closureRef),
+      approvedHash: env.definitionHash,
+    });
+    const steps: string[] = [];
+    // The first read hands over `authority.set`; the control loop's read fails.
+    const failsAfterFirstRead: NdjsonReader = {
+      read() {
+        const lines = supervisorToChild.reader.read();
+        let reads = 0;
+        const failing: AsyncIterableIterator<string> = {
+          next: () =>
+            reads++ === 0
+              ? lines.next()
+              : Promise.reject(new Error("the host's read failed")),
+          return: async () => {
+            await lines.return?.();
+            return { done: true, value: undefined };
+          },
+          [Symbol.asyncIterator]: () => failing,
+        };
+        return failing;
+      },
+    };
+
+    const upstreamSender: HeldControlChannelSender = {
+      seq: 0,
+      send: () => Promise.resolve(),
+      sendNow: () => Promise.resolve(),
+      open: () => undefined,
+      fail: () => {
+        steps.push("sender failed");
+      },
+    };
+
+    try {
+      await sendAuthoritySet(
+        createControlChannelSender({
+          privateKeySeed: supervisorKeyPair.privateKey,
+          channelId,
+          writer: supervisorToChild.writer,
+        }),
+        { snapshot: AUTHORITY_SNAPSHOT },
+      );
+
+      await expect(
+        runChildAt({
+          env,
+          definition,
+          controlReader: failsAfterFirstRead,
+          controlWriter: createMemoryNdjsonStream().writer,
+          eventWriter: createMemoryFrameStream().writer,
+          bindings: {
+            ...buildBindings(baseDir),
+            stopScheduler: async () => {
+              steps.push("scheduler stop started");
+              await Promise.resolve();
+              steps.push("scheduler stop finished");
+            },
+          },
+          upstreamSender,
+          parkReleases: createParkReleases(upstreamSender),
+        }),
+      ).rejects.toThrow("the host's read failed");
+
+      // The scheduler starts stopping first so in-flight timer commits see the
+      // stop, then the sender fails before async teardown finishes.
+      expect(steps).toEqual([
+        "scheduler stop started",
+        "sender failed",
+        "scheduler stop finished",
+      ]);
+    } finally {
+      supervisorToChild.close();
+    }
   }, 30000);
 
   test("a divergent closure hash fails closed before the factory runs and never emits ready", async () => {

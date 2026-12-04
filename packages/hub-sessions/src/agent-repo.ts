@@ -1,3 +1,8 @@
+// @intx/hub-sessions/agent-repo -- the db-free agent repository store, with
+// every repo kind's handler registered. It is its own entry so a consumer of
+// `@intx/hub-sessions/substrate` does not load those handlers, the package
+// registry's npm resolver and tarball reader among them.
+
 import { createSSHSignature } from "@intx/crypto";
 import type { StorageRuntime } from "@intx/storage-isogit";
 
@@ -19,8 +24,6 @@ import {
   workflowRunAuthorize,
   type WorkflowRunSupervisorPrincipal,
 } from "./workflow-run-kind";
-
-export { makeDurableRoot } from "@intx/storage-isogit/node";
 
 export type AgentRepoStore = {
   /**
@@ -70,8 +73,8 @@ export type AgentRepoStore = {
 
 /**
  * `dataDir` is the `durableRoot` of every repository the store creates, so
- * a boot calls `makeDurableRoot(dataDir)` before any other write can make
- * it.
+ * a boot prepares it on `runtime` (e.g. `makeDurableRoot(dataDir)` from
+ * `@intx/storage-isogit/node` on Node) before any other write can make it.
  */
 export function createAgentRepoStore(config: {
   /** Filesystem the repositories live in; see `CreateRepoStoreConfig`. */

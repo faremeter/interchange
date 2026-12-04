@@ -101,8 +101,8 @@ import {
   type ChildStepInvoker,
   type RunWorkflowChildBindings,
   type StepBuild,
-  openNodeWorkflowClosure,
 } from "@intx/workflow-host";
+import { openNodeWorkflowClosure } from "@intx/workflow-host/node";
 import { stepPlaceKey } from "@intx/types/step-place";
 
 import {

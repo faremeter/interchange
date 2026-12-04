@@ -6,10 +6,8 @@ import { describe, test, expect } from "bun:test";
 
 import { type } from "arktype";
 import { hashDefinition } from "@intx/workflow";
-import {
-  loadWorkflowDefinitionFromClosure,
-  openNodeWorkflowClosure,
-} from "@intx/workflow-host";
+import { loadWorkflowDefinitionFromClosure } from "@intx/workflow-host";
+import { openNodeWorkflowClosure } from "@intx/workflow-host/node";
 import { PackageJSON } from "@intx/types/package-json";
 
 import {

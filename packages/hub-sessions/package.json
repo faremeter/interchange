@@ -14,6 +14,11 @@
       "intx-src": "./src/substrate.ts",
       "types": "./dist/substrate.d.ts",
       "default": "./dist/substrate.js"
+    },
+    "./agent-repo": {
+      "intx-src": "./src/agent-repo.ts",
+      "types": "./dist/agent-repo.d.ts",
+      "default": "./dist/agent-repo.js"
     }
   },
   "dependencies": {

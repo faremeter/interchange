@@ -92,8 +92,6 @@ export {
 export { subscribeKind } from "./repo-store/subscribe-kind";
 export type { SubscribeKindEntry } from "./repo-store/subscribe-kind";
 
-export { createAgentRepoStore, makeDurableRoot } from "./agent-repo";
-
 export type {
   CommittedReads,
   CommittedTreeEntry,

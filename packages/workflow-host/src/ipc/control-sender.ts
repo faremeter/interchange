@@ -151,6 +151,7 @@ export function holdControlChannelSender(
       return inner.send(payload);
     },
     open() {
+      if (failure !== null) return;
       const pending = held ?? [];
       held = null;
       // The inner sender queues in call order, so the held frames take
@@ -160,6 +161,7 @@ export function holdControlChannelSender(
       }
     },
     fail(cause) {
+      if (failure !== null) return;
       failure = { cause };
       const pending = held ?? [];
       held = null;

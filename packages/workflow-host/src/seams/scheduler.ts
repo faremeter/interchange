@@ -186,9 +186,10 @@ export type SchedulerHandle = {
    */
   start(): Promise<void>;
   /**
-   * Tear down every queued timer. Idempotent. Outstanding
-   * `setTimeout` handles are cancelled. After `stop()` the scheduler
-   * holds no host resources.
+   * Tear down every queued timer. Idempotent: every call resolves once
+   * the one teardown has finished. Outstanding `setTimeout` handles are
+   * cancelled before it returns its promise. After `stop()` resolves the
+   * scheduler holds no host resources.
    */
   stop(): Promise<void>;
   /**
@@ -234,6 +235,7 @@ export function createWorkflowHostScheduler(
   }[] = [];
   let started = false;
   let stopped = false;
+  let stopping: Promise<void> | undefined;
 
   function queueKey(runId: string, timerId: string): string {
     return `${runId} ${timerId}`;
@@ -286,6 +288,7 @@ export function createWorkflowHostScheduler(
   }
 
   function startLiveSubscription(repoId: RepoId): void {
+    if (stopped) return;
     const abort = new AbortController();
     const done = (async () => {
       const iter = subscribeKind(
@@ -403,11 +406,13 @@ export function createWorkflowHostScheduler(
 
   return {
     async start() {
-      if (started) return;
+      if (started || stopped) return;
       started = true;
       const repoIds = await opts.listActiveDeployments();
+      if (stopped) return;
       for (const repoId of repoIds) {
         await recoverDeployment(repoId);
+        if (stopped) return;
       }
       // Live `TimerSet` ingestion. After the recovery walk, open a
       // per-deployment `subscribeKind` loop against the workflow-run
@@ -424,20 +429,34 @@ export function createWorkflowHostScheduler(
       // commits `TimerFired` itself and does not need to ingest its
       // own writes.
       for (const repoId of repoIds) {
+        if (stopped) return;
         startLiveSubscription(repoId);
       }
     },
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      for (const t of queues.values()) t.cancelTimeout();
-      queues.clear();
-      for (const sub of liveSubscriptions.splice(0)) {
-        sub.abort.abort();
-        await sub.done.catch(() => {
-          /* swallow aborted-iterator surface */
-        });
+    stop() {
+      // Every caller waits for the one teardown, so none returns while a
+      // subscription is still closing. The promise is published before the
+      // teardown starts: an abort listener that stops the scheduler again
+      // runs inside it.
+      if (stopping === undefined) {
+        const closing = Promise.withResolvers<undefined>();
+        stopping = closing.promise;
+        closing.resolve(
+          (async () => {
+            stopped = true;
+            for (const t of queues.values()) t.cancelTimeout();
+            queues.clear();
+            for (const sub of liveSubscriptions.splice(0)) {
+              sub.abort.abort();
+              await sub.done.catch(() => {
+                /* swallow aborted-iterator surface */
+              });
+            }
+            return undefined;
+          })(),
+        );
       }
+      return stopping;
     },
     cancelQueued(runId, timerId) {
       const key = queueKey(runId, timerId);

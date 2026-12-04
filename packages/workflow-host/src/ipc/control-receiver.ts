@@ -81,7 +81,7 @@ export async function* receiveControlChannel(
   let activePublicKey: Uint8Array | null =
     opts.publicKey instanceof Uint8Array ? opts.publicKey : null;
   const bootstrapping = activePublicKey === null;
-  for await (const line of opts.reader.read()) {
+  for await (const line of readLines(opts.reader)) {
     if (line.length === 0) continue;
 
     let raw: unknown;
@@ -191,6 +191,40 @@ export async function* receiveControlChannel(
     }
 
     yield payload;
+  }
+}
+
+// The reader's lines, closing its iterator on every exit but its own end. A
+// `for await` over the reader would leave it open after a read that rejects,
+// taking the iterator for finished, and a host's reader may hold a listener
+// until it is closed.
+async function* readLines(
+  reader: NdjsonReader,
+): AsyncGenerator<string, void, void> {
+  const lines = reader.read();
+  let open = true;
+  try {
+    for (;;) {
+      let next: IteratorResult<string, unknown>;
+      try {
+        next = await lines.next();
+      } catch (cause) {
+        open = false;
+        try {
+          await lines.return?.();
+        } catch {
+          // The read error is the one reported.
+        }
+        throw cause;
+      }
+      if (next.done === true) {
+        open = false;
+        return;
+      }
+      yield next.value;
+    }
+  } finally {
+    if (open) await lines.return?.();
   }
 }
 

@@ -22,10 +22,7 @@ import {
   type HubLink,
 } from "@intx/hub-agent";
 import { hexDecode, hexEncode } from "@intx/types/hex";
-import {
-  createAgentRepoStore,
-  makeDurableRoot,
-} from "@intx/hub-sessions/substrate";
+import { createAgentRepoStore } from "@intx/hub-sessions/agent-repo";
 import {
   applyFrozenWorkflowClosure,
   createTarballCache,
@@ -37,7 +34,10 @@ import {
 } from "@intx/workflow-deploy";
 
 import { loadAdapterRegistry } from "@intx/inference/providers";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import {
+  createNodeStorageRuntime,
+  makeDurableRoot,
+} from "@intx/storage-isogit/node";
 
 import {
   parseReconnectDelayMs,

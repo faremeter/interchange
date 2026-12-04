@@ -14,12 +14,9 @@ export {
   type ClosureEntry,
   type ClosurePackage,
   type WorkflowClosure,
+  type WorkflowClosureOpener,
   type WorkflowRootManifest,
 } from "./workflow-closure";
-export {
-  openNodeWorkflowClosure,
-  type OpenNodeWorkflowClosureOpts,
-} from "./node-workflow-closure";
 export {
   createWorkflowRunRepoStore,
   type WorkflowRunRepoStoreOpts,
@@ -160,7 +157,7 @@ export {
 } from "./ipc";
 
 export {
-  EVENT_CHANNEL_FD,
+  bootWorkflowChild,
   createChildMailboxCallBridge,
   createChildMailboxMutationBridge,
   createChildOutboundMailBridge,
@@ -173,8 +170,9 @@ export {
   createSupervisorBackedTransport,
   discoverInFlightRuns,
   parseSpawnTimeEnv,
+  readSubstrateConfig,
   runWorkflowChild,
-  runWorkflowChildFromProcessEnv,
+  type BootWorkflowChildOpts,
   type ChildMailboxCallBridge,
   type ChildMailboxMutationBridge,
   type ChildOutboundMailBridge,
@@ -193,7 +191,6 @@ export {
   type LoadParkedApproval,
   type MailboxWatchRegistry,
   type RunWorkflowChildBindings,
-  type RunWorkflowChildFromProcessEnvOpts,
   type RunWorkflowChildOpts,
   type RunWorkflowChildResult,
   type StepSources,

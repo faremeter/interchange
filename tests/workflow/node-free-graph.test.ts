@@ -7,12 +7,25 @@ import { moduleGraph, nodeGlobalsRead } from "@intx/test-harness/module-graph";
 // module graph.
 
 // Node uses the walk accepts, each reviewed, by the module or package that
-// makes them.
+// makes them. `safe-buffer` and `inherits` arrive through `sha.js` under
+// isomorphic-git; the browser bundle test allows the same pair and the same
+// `Buffer` use in `@intx/mime`, which browsers polyfill and workerd's
+// nodejs_compat serves.
 const ALLOWED: readonly { owner: string; use: string }[] = [
   // `#util` maps to its Node file only under the `node` and `bun` conditions.
   { owner: "@logtape/logtape", use: "util" },
+  // Only its Node build (`index.cjs`) requires crypto.
+  { owner: "isomorphic-git", use: "crypto" },
+  { owner: "safe-buffer", use: "buffer" },
+  // Its browser field swaps in a file without util.
+  { owner: "inherits", use: "util" },
+  { owner: "packages/mime/src/mime.ts", use: "global Buffer.from" },
   // Guarded: a host without `process` reads as development.
   { owner: "packages/log/src/node-env.ts", use: "global process.env" },
+  // Guarded: a host without `process.cwd` refuses a relative workdir.
+  { owner: "packages/agent/src/lock.ts", use: "global globalThis" },
+  // Hands the global object only to `fetch`, as its receiver.
+  { owner: "packages/inference/src/harness.ts", use: "global globalThis" },
 ];
 
 // Every Node use the graph from `entry` makes, as `owner: use`, leaving out
@@ -44,6 +57,12 @@ test("the probe child core makes no unreviewed Node use", () => {
 test("the probe executor makes no unreviewed Node use", () => {
   expect(
     unreviewedNodeUses("packages/workflow-host/src/probe/index.ts"),
+  ).toEqual([]);
+});
+
+test("the workflow child core makes no unreviewed Node use", () => {
+  expect(
+    unreviewedNodeUses("packages/workflow-host/src/child/core.ts"),
   ).toEqual([]);
 });
 
