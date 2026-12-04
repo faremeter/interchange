@@ -12,3 +12,9 @@ export {
 export type { StepToolRuntime } from "./step-tools";
 
 export { runWorkflowChildFromProcessEnv } from "./from-process-env";
+export {
+  UnreadableClosureDependencyError,
+  type ClosureEntry,
+  type ClosurePackage,
+  type WorkflowClosure,
+} from "../workflow-closure";

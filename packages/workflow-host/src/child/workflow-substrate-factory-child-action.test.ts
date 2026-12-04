@@ -66,6 +66,8 @@ import {
   createSidecarSpawnSuspendableChild,
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import type { WorkflowClosure } from "../workflow-closure";
 
 const noWake = (): void => undefined;
 
@@ -169,7 +171,7 @@ export function next(_output, currentInput) {
 
 const tempDirs: string[] = [];
 let signingKey: KeyPair;
-let closurePackageDir: string;
+let closure: WorkflowClosure;
 // Action bodies carry no agent, so the delivered source table is empty and
 // this directory is never read. It still has to be a real path: the factory
 // requires one for the legacy sources fallback.
@@ -177,7 +179,7 @@ let sourcesDataDir: string;
 
 beforeAll(async () => {
   signingKey = await generateKeyPair();
-  closurePackageDir = await writeClosure();
+  closure = await openNodeWorkflowClosure(await writeClosure());
   sourcesDataDir = await makeTempDir("child-action-sources-");
 });
 
@@ -306,7 +308,7 @@ const refuseStep: SidecarChildStepInvoker = () => {
 
 function makeDeps(
   substrate: ReturnType<typeof createRepoStore>,
-  packageDir: string,
+  closure: WorkflowClosure,
   mailSigner: MailSigner = unavailableMailSigner,
 ): Parameters<typeof createSidecarRunChild>[0] {
   return {
@@ -338,7 +340,7 @@ function makeDeps(
     credentialProviders: createCredentialProviderRegistry(
       builtinCredentialProviders(),
     ),
-    closurePackageDir: packageDir,
+    closure,
     collectDeclaredResources: () => new Set([SHIP_RESOURCE]),
     collectDeclaredCredentialConsumers: () => new Set<string>(),
     filterGrantsToDeclaredResources: (parentGrants, declared) =>
@@ -370,7 +372,7 @@ describe("spawned body action steps", () => {
     await seedRunGrants(substrate, parentRunId, [grant(SHIP_RESOURCE)]);
     const marker = await markerPath();
     const spawn = createSidecarSpawnSuspendableChild(
-      makeDeps(substrate, closurePackageDir),
+      makeDeps(substrate, closure),
     );
 
     const handle = await spawn(
@@ -406,7 +408,7 @@ describe("spawned body action steps", () => {
     const marker = await markerPath();
     const childRunId = "run-body-deny";
     const spawn = createSidecarSpawnSuspendableChild(
-      makeDeps(substrate, closurePackageDir),
+      makeDeps(substrate, closure),
     );
 
     const handle = await spawn(
@@ -448,9 +450,7 @@ describe("spawned body action steps", () => {
     const parentRunId = "run-parent-child";
     await seedRunGrants(substrate, parentRunId, [grant(SHIP_RESOURCE)]);
     const marker = await markerPath();
-    const runChild = createSidecarRunChild(
-      makeDeps(substrate, closurePackageDir),
-    );
+    const runChild = createSidecarRunChild(makeDeps(substrate, closure));
 
     const result = await runChild(
       {
@@ -514,7 +514,7 @@ describe("spawned body action steps", () => {
       return { output: null };
     };
     const runChild = createSidecarRunChild({
-      ...makeDeps(substrate, closurePackageDir),
+      ...makeDeps(substrate, closure),
       invokeStep: recordPlace,
     });
 
@@ -558,7 +558,7 @@ describe("spawned body action steps", () => {
       },
     };
     const spawn = createSidecarSpawnSuspendableChild(
-      makeDeps(substrate, closurePackageDir, mailSigner),
+      makeDeps(substrate, closure, mailSigner),
     );
 
     const handle = await spawn(
@@ -727,7 +727,7 @@ function credentialDeps(
   consumers: ReadonlySet<string> = new Set([RESOLVE_CONSUMER]),
 ): Parameters<typeof createSidecarRunChild>[0] {
   return {
-    ...makeDeps(substrate, closurePackageDir),
+    ...makeDeps(substrate, closure),
     collectDeclaredCredentialConsumers: () => consumers,
     filterGrantsToDeclaredResources: (parentGrants, declared) =>
       parentGrants.filter((grantRule) => {

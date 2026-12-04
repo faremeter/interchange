@@ -189,6 +189,7 @@ import {
 } from "./supervisor-backed-transport";
 import { createStoreStepConversation } from "./store-step-conversation";
 import { createSpawnedRunCleanup } from "./spawned-run-cleanup";
+import type { WorkflowClosure } from "../workflow-closure";
 
 const logger = getLogger(["workflow-host", "child"]);
 
@@ -954,22 +955,21 @@ export interface SidecarStepBuildEnvDeps {
    */
   adapters: AdapterRegistry;
   /**
-   * Sidecar-local directory of the materialized workflow-definition closure
-   * (`env.spawn.closurePackageDir`). The invoker materializes each step
-   * agent's declared plugin packages (`req.agent.plugins`) from this
-   * already-laid-out closure -- resolving them
-   * through the workflow package's `node_modules/` graph, no re-download -- and
-   * feeds the resulting plugin factories into the per-step plugin chain. A
+   * The materialized workflow-definition closure (`env.closure`). The
+   * invoker loads each step agent's declared plugin packages
+   * (`req.agent.plugins`) from it as direct dependencies of the workflow
+   * package, no re-download, and feeds the resulting plugin factories into
+   * the per-step plugin chain. A
    * plugin package contributes no agent-visible tool factory, so this closure
    * load is the only channel that reaches an `env.plugins` a source workflow's
    * posix bundle consumes.
    */
-  closurePackageDir: string;
+  closure: WorkflowClosure;
   /**
    * Director registry each step env carries. Required: the source-ref lineage
    * supplies the closure-composed registry so a step agent's `director` ref
    * resolves against a custom director shipped by the workflow package or
-   * a package in its node_modules slots. Tests pass
+   * one of its direct dependencies. Tests pass
    * `createDefaultDirectorRegistry()` explicitly rather than inheriting a
    * silent built-ins fallback.
    */
@@ -981,10 +981,10 @@ export interface SidecarStepBuildEnvDeps {
  * (`req.agent.plugins`) from the workflow's frozen closure. Returns an
  * empty list when the agent declares no plugins.
  *
- * The closure is already laid out on disk from the deploy-side apply, so
- * this is a load-only pass -- no re-download -- resolving each plugin
- * package through the workflow package's `node_modules/` graph and
- * collecting its `definePlugin` factories.
+ * The closure was already materialized by the deploy-side apply, so this
+ * is a load-only pass -- no re-download -- resolving each plugin package as
+ * a direct dependency of the workflow package and collecting its
+ * `definePlugin` factories.
  */
 async function materializeSourcePluginFactories(
   deps: SidecarStepBuildEnvDeps,
@@ -995,7 +995,7 @@ async function materializeSourcePluginFactories(
     return [];
   }
   return loadWorkflowPluginFactoriesFromClosure({
-    packageDir: deps.closurePackageDir,
+    closure: deps.closure,
     plugins,
   });
 }
@@ -1398,15 +1398,15 @@ interface SidecarRunChildDeps {
   /** The signer behind each body action's `perform` scope `mailSigner`. */
   mailSigner: MailSigner;
   /**
-   * Sidecar-local directory of the materialized workflow-definition closure
-   * (`env.spawn.closurePackageDir`), the source-ref lineage's only closure.
+   * The materialized workflow-definition closure (`env.closure`), the
+   * source-ref lineage's only closure.
    * `buildChildRunEnv` loads the child body's declared plugin tool definitions
    * from it so a plugin-contributed `tool:<name>` the child loads is declared
    * when capping the child's inherited grants, and loads `interchange.actions`
    * when this body can reach an action. A body that declares neither a plugin
    * nor an action needs no closure read.
    */
-  closurePackageDir: string;
+  closure: WorkflowClosure;
   /** Clock for timestamp generation; defaults to `() => new Date()`. */
   clock?: () => Date;
   /**
@@ -1764,7 +1764,7 @@ async function collectChildCapInputs(
   definition: WorkflowDefinition,
 ): Promise<ChildCapInputs> {
   const pluginDefs = await loadWorkflowPluginToolDefinitionsFromClosure({
-    packageDir: deps.closurePackageDir,
+    closure: deps.closure,
     plugins: collectDeclaredPluginNames(definition),
   });
   return {
@@ -1953,7 +1953,7 @@ async function buildChildRunEnv(args: {
   let loopFns: LoopFnRegistry | undefined;
   if (loopBodies.length > 0) {
     loopFns = await loadWorkflowLoopFnsFromClosure({
-      packageDir: deps.closurePackageDir,
+      closure: deps.closure,
     });
     eagerlyResolveLoopFns(
       [
@@ -2069,9 +2069,7 @@ async function buildChildRunEnv(args: {
   // body's capped authorize and a fresh ledger. Load only when the pre-rewrite
   // body reaches an action under `LOOP_BODY_DESCENT` (loop bodies share this
   // env; an inline childWorkflow or onTrigger does not). A grandchild action
-  // is resolved when that grandchild builds its own env. A reachable action
-  // with no closure directory is a wiring defect -- fail at spawn, before the
-  // handler can run.
+  // is resolved when that grandchild builds its own env.
   let actionReachable = false;
   walkWorkflowSteps({
     definition,
@@ -2084,7 +2082,7 @@ async function buildChildRunEnv(args: {
   let actionResolver: ((ref: string) => ActionHandler) | undefined;
   if (actionReachable) {
     actionResolver = await loadWorkflowActionHandlersFromClosure({
-      packageDir: deps.closurePackageDir,
+      closure: deps.closure,
     });
     eagerlyResolveActionHandlers([definition], actionResolver);
   }
@@ -2512,10 +2510,10 @@ export function createSidecarSubstrateFactory(
     // The step env's director registry is the closure-composed one, built
     // from the SAME frozen closure the run-child runs, so a step agent's
     // `director` ref resolves to a custom director shipped by the workflow
-    // package or a package in its node_modules slots. The loader resolves only
-    // the ids the verified definition references.
+    // package or one of its direct dependencies. The loader resolves only the
+    // ids the verified definition references.
     const stepDirectors = await loadWorkflowDirectorRegistryFromClosure({
-      packageDir: env.spawn.closurePackageDir,
+      closure: env.closure,
       definition: env.definition,
     });
 
@@ -2536,9 +2534,9 @@ export function createSidecarSubstrateFactory(
       outboundMailBridge: env.outboundMailBridge,
       mailSigner: env.mailSigner,
       adapters: childAdapterRegistry,
-      // The materialized closure dir the invoker materializes each step
-      // agent's declared plugin packages from.
-      closurePackageDir: env.spawn.closurePackageDir,
+      // The closure the invoker loads each step agent's declared plugin
+      // packages from.
+      closure: env.closure,
       directors: stepDirectors,
       inbound: transportInbound,
     };
@@ -2729,7 +2727,7 @@ export function createSidecarSubstrateFactory(
       credentialProviders,
       // The shared closure the child re-walks to cap its inherited grants at
       // its declared capabilities. Source-ref only, so always present here.
-      closurePackageDir: env.spawn.closurePackageDir,
+      closure: env.closure,
       collectDeclaredResources: deps.collectDeclaredResources,
       collectDeclaredCredentialConsumers:
         deps.collectDeclaredCredentialConsumers,

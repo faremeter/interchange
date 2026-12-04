@@ -80,17 +80,10 @@ export const PackageJSON = type({
 export type PackageJSON = typeof PackageJSON.infer;
 
 /**
- * True when `entry` -- an `interchange.workflow`/`interchange.directors`
- * module path relative to its package -- stays inside the package directory.
- * An absolute path or a `..` traversal escapes and returns false.
- *
- * This is the string-level half of the containment rule. The workflow
- * definition loader (`resolveContainedEntry`) pairs it with a realpath-based
- * symlink-escape check that only a materialized directory can run; the
- * push-time asset validator, which has no filesystem, relies on this string
- * half alone. Both boundaries call this one predicate so they cannot diverge
- * on what "contained" means. The check uses POSIX path semantics so the
- * result does not depend on the host's separator or cwd.
+ * True when `entry`, a path relative to a package or repository root, stays
+ * inside it: an absolute path or a `..` traversal returns false. The check
+ * uses POSIX path semantics so the result does not depend on the host's
+ * separator or cwd.
  */
 export function isContainedEntryPath(entry: string): boolean {
   if (entry.startsWith("/")) {
@@ -98,4 +91,59 @@ export function isContainedEntryPath(entry: string): boolean {
   }
   const normalized = normalize(entry);
   return normalized !== ".." && !normalized.startsWith("../");
+}
+
+/**
+ * The canonical form of `entry`, a module path from a package's
+ * `interchange` fields, or `undefined` when it is not a relative path to a
+ * file inside the package. The canonical form is POSIX-normalized with no
+ * leading `./`. A segment may hold any character a file URL carries on every
+ * runtime, so a closure that builds a URL from the path encodes each
+ * segment: not NUL, which no file name holds, and not `?` or `\`, since
+ * Bun cannot import a module file whose name holds `?`, and neither Bun nor
+ * Node one whose name holds `\`.
+ *
+ * The workflow definition loader refuses every entry this rejects. The
+ * push-time workflow validator checks a single-package workflow's entries
+ * with it too, so such a push fails before it reaches the loader. A closure
+ * still has to refuse an escape through its own layout, such as a symlink.
+ */
+export function canonicalEntryPath(entry: string): string | undefined {
+  if (/[\0?\\]/.test(entry)) return undefined;
+  if (!isContainedEntryPath(entry)) return undefined;
+  // A trailing slash, `.` or `..` names a directory.
+  const last = entry.split("/").at(-1);
+  if (last === "" || last === "." || last === "..") return undefined;
+  return normalize(entry);
+}
+
+// A dependency name is an npm package name, not a path. Unscoped names are a
+// single segment; scoped names are exactly `@scope/name`. A segment holds the
+// characters npm allows, which are the ones `encodeURIComponent` leaves as
+// they are, so legacy names like `hello~world` still resolve. `.` and `..`
+// are not segments -- `name.includes("..")` would also reject a legal name
+// like `foo..bar`, so each slash-separated piece is checked on its own. The
+// name is also capped at npm's 214-character limit, which keeps a lookup
+// keyed by it below NAME_MAX.
+const PACKAGE_NAME_SEGMENT = /^[A-Za-z0-9._~!*'()-]+$/;
+const NPM_PACKAGE_NAME_MAX_LENGTH = 214;
+
+export function isLegalPackageName(name: string): boolean {
+  if (name.length > NPM_PACKAGE_NAME_MAX_LENGTH) return false;
+  if (name.startsWith("@")) {
+    const parts = name.split("/");
+    if (parts.length !== 2) return false;
+    const scope = parts[0];
+    const pkg = parts[1];
+    if (scope === undefined || pkg === undefined) return false;
+    return isPackageNameSegment(scope.slice(1)) && isPackageNameSegment(pkg);
+  }
+  if (name.includes("/")) return false;
+  return isPackageNameSegment(name);
+}
+
+function isPackageNameSegment(segment: string): boolean {
+  return (
+    segment !== "." && segment !== ".." && PACKAGE_NAME_SEGMENT.test(segment)
+  );
 }

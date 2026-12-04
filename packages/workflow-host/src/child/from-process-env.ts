@@ -60,6 +60,8 @@ import {
   loadVerifiedWorkflowDefinitionFromClosure,
   type VerifiedWorkflowDefinition,
 } from "./verified-definition-loader";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import type { WorkflowClosure } from "../workflow-closure";
 
 /**
  * File descriptor the supervisor's `Bun.spawn` wires the
@@ -89,10 +91,12 @@ export interface SubstrateFactoryEnv {
   /** Parsed spawn-time env (IPC trust anchors + deployment ids). */
   readonly spawn: SpawnTimeEnv;
   /**
-   * The deployment's live workflow definition, evaluated from the closure at
-   * `spawn.closurePackageDir` and verified against `spawn.definitionHash`.
+   * The deployment's live workflow definition, evaluated from `closure` and
+   * verified against `spawn.definitionHash`.
    */
   readonly definition: WorkflowDefinition;
+  /** The workflow's code closure, opened from `spawn.closurePackageDir`. */
+  readonly closure: WorkflowClosure;
   /**
    * Substrate-config keys the host placed in
    * `WorkflowSupervisorBindings.substrateEnv`. The factory narrows
@@ -270,10 +274,12 @@ export async function runWorkflowChildFromProcessEnv(
         result,
       },
     });
+  let closure: WorkflowClosure;
   let verified: VerifiedWorkflowDefinition;
   try {
+    closure = await openNodeWorkflowClosure(spawn.closurePackageDir);
     verified = await loadVerifiedWorkflowDefinitionFromClosure({
-      packageDir: spawn.closurePackageDir,
+      closure,
       approvedHash: spawn.definitionHash,
     });
   } catch (cause) {
@@ -306,6 +312,7 @@ export async function runWorkflowChildFromProcessEnv(
   const bindings = await factory({
     spawn,
     definition,
+    closure,
     substrateConfig,
     substrateWriteBridge,
     outboundMailBridge,
@@ -317,6 +324,7 @@ export async function runWorkflowChildFromProcessEnv(
   return runWorkflowChild({
     env: spawn,
     definition,
+    closure,
     controlReader,
     controlWriter,
     eventWriter,

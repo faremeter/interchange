@@ -188,6 +188,7 @@ import {
   type GrantEvaluator,
   type StepGrantsResolver,
 } from "./credentials-backed-authorize";
+import type { WorkflowClosure } from "../workflow-closure";
 
 const logger = getLogger(["workflow-host", "child"]);
 
@@ -458,11 +459,13 @@ interface RunWorkflowChildBaseOpts {
   /** Parsed spawn-time env. */
   env: SpawnTimeEnv;
   /**
-   * The deployment's live workflow definition, already evaluated from the
-   * closure at `env.closurePackageDir` and verified against
-   * `env.definitionHash` (`loadVerifiedWorkflowDefinitionFromClosure`).
+   * The deployment's live workflow definition, already evaluated from
+   * `closure` and verified against `env.definitionHash`
+   * (`loadVerifiedWorkflowDefinitionFromClosure`).
    */
   definition: WorkflowDefinition;
+  /** The workflow's code closure the definition was evaluated from. */
+  closure: WorkflowClosure;
   /** Control-channel reader (supervisor -> child). */
   controlReader: NdjsonReader;
   /**
@@ -746,7 +749,7 @@ export async function runWorkflowChild(
   }
 
   // Directors resolve from referenced ids against the workflow package and
-  // its direct node_modules slots. Loading directors OUTSIDE the
+  // its direct dependencies. Loading directors OUTSIDE the
   // definition-hash re-verify is safe: the approved hash pins each director's
   // id + config (which director runs cannot change post-approval) and the
   // closure's SRI pins its module bytes. Folding directors into the hash would
@@ -756,7 +759,7 @@ export async function runWorkflowChild(
   // director refs inline bodies carry, so the id set must be collected
   // before onTrigger/childWorkflow bodies lift to `{ ref }` placeholders.
   const directors = await loadWorkflowDirectorRegistryFromClosure({
-    packageDir: opts.env.closurePackageDir,
+    closure: opts.closure,
     definition: opts.definition,
   });
 
@@ -769,7 +772,7 @@ export async function runWorkflowChild(
   // eagerly here, so a deployment that declares a loop whose fn the closure
   // does not export fails at establish rather than mid-run.
   const loopFns = await loadWorkflowLoopFnsFromClosure({
-    packageDir: opts.env.closurePackageDir,
+    closure: opts.closure,
   });
   eagerlyResolveLoopFns(
     [definition, ...bodiesMap.values(), ...childBodiesMap.values()],
@@ -785,7 +788,7 @@ export async function runWorkflowChild(
   // when the grandchild is built. A handler this call does walk, and that the
   // closure does not export, fails at establish.
   const actionResolver = await loadWorkflowActionHandlersFromClosure({
-    packageDir: opts.env.closurePackageDir,
+    closure: opts.closure,
   });
   eagerlyResolveActionHandlers(
     [definition, ...bodiesMap.values(), ...childBodiesMap.values()],

@@ -101,6 +101,8 @@ import {
   type ControlChannelSender,
   type ControlPayload,
 } from "../ipc/index";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import { runChildAt } from "./run-child.test-helpers";
 
 const tempDirs: string[] = [];
 
@@ -375,7 +377,9 @@ async function materializeClosure(
   if (loopsSource !== undefined) {
     await fs.writeFile(path.join(packageDir, "loops.mjs"), loopsSource, "utf8");
   }
-  const live = await loadWorkflowDefinitionFromClosure({ packageDir });
+  const live = await loadWorkflowDefinitionFromClosure({
+    closure: await openNodeWorkflowClosure(packageDir),
+  });
   const approvedHash = await computeLiveDefinitionHash(live);
   return { packageDir, approvedHash, definition: live };
 }
@@ -681,7 +685,7 @@ describe("runWorkflowChild", () => {
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -820,7 +824,7 @@ describe("runWorkflowChild", () => {
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -879,7 +883,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -976,7 +980,7 @@ describe("runWorkflowChild", () => {
       await sendAuthoritySet(supervisorSender, {
         snapshot: AUTHORITY_SNAPSHOT,
       });
-      const runPromise = runWorkflowChild({
+      const runPromise = runChildAt({
         env,
         definition,
         controlReader: supervisorToChild.reader,
@@ -1065,7 +1069,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1167,7 +1171,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1217,7 +1221,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1279,7 +1283,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1351,7 +1355,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1433,7 +1437,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1515,7 +1519,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1628,7 +1632,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1715,7 +1719,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1822,7 +1826,7 @@ describe("runWorkflowChild", () => {
       delivered.notify();
     });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -1928,7 +1932,7 @@ describe("runWorkflowChild", () => {
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -2086,7 +2090,7 @@ describe("runWorkflowChild", () => {
       await sendAuthoritySet(supervisorSender, {
         snapshot: AUTHORITY_SNAPSHOT,
       });
-      const runPromise = runWorkflowChild({
+      const runPromise = runChildAt({
         env,
         definition,
         controlReader: supervisorToChild.reader,
@@ -2165,7 +2169,7 @@ describe("runWorkflowChild", () => {
       await sendAuthoritySet(supervisorSender, {
         snapshot: AUTHORITY_SNAPSHOT,
       });
-      const runPromise = runWorkflowChild({
+      const runPromise = runChildAt({
         env,
         definition,
         controlReader: supervisorToChild.reader,
@@ -2284,7 +2288,7 @@ describe("runWorkflowChild", () => {
 
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -2350,7 +2354,7 @@ describe("runWorkflowChild", () => {
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
     await expect(
-      runWorkflowChild({
+      runChildAt({
         env,
         definition,
         controlReader: supervisorToChild.reader,
@@ -2397,7 +2401,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -2575,7 +2579,7 @@ describe("runWorkflowChild", () => {
     let result: Awaited<ReturnType<typeof runWorkflowChild>>;
     const terminals: number[] = [];
     try {
-      const runPromise = runWorkflowChild({
+      const runPromise = runChildAt({
         env,
         definition,
         controlReader: supervisorToChild.reader,
@@ -2698,7 +2702,7 @@ describe("runWorkflowChild", () => {
 
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -2789,7 +2793,7 @@ describe("runWorkflowChild", () => {
       ...bindingOverrides,
     };
     const parkReleases = createParkReleases(upstreamSender);
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -3123,7 +3127,7 @@ describe("runWorkflowChild", () => {
       writer: supervisorToChild.writer,
     });
 
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,
@@ -3275,7 +3279,7 @@ describe("a signal for a park a resumed run holds", () => {
       writer: supervisorToChild.writer,
     });
     await sendAuthoritySet(supervisorSender, { snapshot: AUTHORITY_SNAPSHOT });
-    const childDone = runWorkflowChild({
+    const childDone = runChildAt({
       env: parseSpawnTimeEnv(
         makeSpawnEnv({
           channelId,
@@ -4028,7 +4032,7 @@ async function setUpOneStepDeployment(opts: {
         steps: [{ stepId: opts.stepId, grants: [], contentHash: "deadbeef" }],
       },
     });
-    const runPromise = runWorkflowChild({
+    const runPromise = runChildAt({
       env,
       definition,
       controlReader: supervisorToChild.reader,

@@ -1395,7 +1395,7 @@ plaintext `assets/workflow/<childBodyRef>/sources.json` for the missing bodies.
 wherever inference runs; see the invariant in `packages/workflow/README.md`. The
 child holds the live, re-verified `WorkflowDefinition`, so each child step's
 agent carries live `toolFactories`; the invoker builds its env with the
-parent's `closurePackageDir` for plugin materialization and feeds those live
+parent's opened closure for plugin loading and feeds those live
 factories straight into the tool slot. A source tool's runtime name is the bare
 `definition.name`, for which the capability walk already emitted a
 `tool:<name>` grant into the credentials snapshot, so the snapshot authorizes it

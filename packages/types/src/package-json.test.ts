@@ -4,6 +4,8 @@ import { type } from "arktype";
 import {
   PackageJSON,
   ToolCredentialDeclarationArray,
+  canonicalEntryPath,
+  isLegalPackageName,
   isContainedEntryPath,
 } from "./package-json";
 
@@ -160,5 +162,74 @@ describe("isContainedEntryPath", () => {
     expect(isContainedEntryPath("../")).toBe(false);
     expect(isContainedEntryPath("a/../..")).toBe(false);
     expect(isContainedEntryPath("//a")).toBe(false);
+  });
+});
+
+describe("canonicalEntryPath", () => {
+  test("returns a contained entry without its leading ./", () => {
+    expect(canonicalEntryPath("index.js")).toBe("index.js");
+    expect(canonicalEntryPath("./dist/index.js")).toBe("dist/index.js");
+    expect(canonicalEntryPath("dist//../src/@scope/wf.mjs")).toBe(
+      "src/@scope/wf.mjs",
+    );
+  });
+
+  test("refuses an entry that leaves the package as a file path", () => {
+    expect(canonicalEntryPath("../escape.js")).toBeUndefined();
+    expect(canonicalEntryPath("dist/../../escape.js")).toBeUndefined();
+    expect(canonicalEntryPath("/etc/passwd")).toBeUndefined();
+  });
+
+  test("refuses an entry that names no file", () => {
+    expect(canonicalEntryPath("")).toBeUndefined();
+    expect(canonicalEntryPath(".")).toBeUndefined();
+    expect(canonicalEntryPath("./")).toBeUndefined();
+  });
+
+  test("keeps the characters a module file name can hold on every runtime", () => {
+    expect(canonicalEntryPath("dist/my workflow.js")).toBe(
+      "dist/my workflow.js",
+    );
+    expect(canonicalEntryPath("työ/naïve.mjs")).toBe("työ/naïve.mjs");
+    expect(canonicalEntryPath("dist/#1 100%.mjs")).toBe("dist/#1 100%.mjs");
+    expect(canonicalEntryPath("%2e%2e/escape.js")).toBe("%2e%2e/escape.js");
+  });
+
+  test("refuses an entry holding a NUL", () => {
+    expect(canonicalEntryPath("dist/work\0flow.js")).toBeUndefined();
+  });
+
+  test("refuses a character that Bun or Node cannot import a module file by", () => {
+    expect(canonicalEntryPath("dist/a?b.js")).toBeUndefined();
+    expect(canonicalEntryPath("..\\escape.js")).toBeUndefined();
+  });
+
+  test("refuses an entry that names a directory", () => {
+    expect(canonicalEntryPath("dist/")).toBeUndefined();
+    expect(canonicalEntryPath("dist/.")).toBeUndefined();
+    expect(canonicalEntryPath("a/b/..")).toBeUndefined();
+  });
+});
+
+describe("isLegalPackageName", () => {
+  test.each(["pkg", "@scope/pkg", "hello~world", "foo..bar"])(
+    "accepts %p",
+    (name) => {
+      expect(isLegalPackageName(name)).toBe(true);
+    },
+  );
+
+  test.each([
+    "/10.0.0.5:8443/admin",
+    "//host/pkg",
+    "../pkg",
+    "a/b",
+    "@scope",
+    "@scope/a/b",
+    ".",
+    "..",
+    "x".repeat(215),
+  ])("refuses %p", (name) => {
+    expect(isLegalPackageName(name)).toBe(false);
   });
 });

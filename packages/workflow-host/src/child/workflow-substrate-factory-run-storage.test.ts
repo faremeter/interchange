@@ -65,6 +65,8 @@ import {
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
 import { createSpawnedRunCleanup } from "./spawned-run-cleanup";
+import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import type { WorkflowClosure } from "../workflow-closure";
 
 const nodeRuntime = normalizeRuntime(createNodeStorageRuntime());
 
@@ -108,11 +110,11 @@ export function next(_output, currentInput) {
 
 const tempDirs: string[] = [];
 let signingKey: KeyPair;
-let closurePackageDir: string;
+let closure: WorkflowClosure;
 
 beforeAll(async () => {
   signingKey = await generateKeyPair();
-  closurePackageDir = await makeTempDir("run-storage-closure-");
+  const closurePackageDir = await makeTempDir("run-storage-closure-");
   await fs.promises.writeFile(
     path.join(closurePackageDir, "package.json"),
     JSON.stringify({
@@ -125,6 +127,7 @@ beforeAll(async () => {
     path.join(closurePackageDir, "loops.js"),
     LOOPS_SOURCE,
   );
+  closure = await openNodeWorkflowClosure(closurePackageDir);
 });
 
 afterAll(async () => {
@@ -350,7 +353,7 @@ function makeDeps(
     collectDeclaredCredentialConsumers: () => new Set<string>(),
     filterGrantsToDeclaredResources: (parentGrants: readonly unknown[]) =>
       parentGrants,
-    closurePackageDir,
+    closure,
     directors: createDefaultDirectorRegistry(),
     mailSigner: unavailableMailSigner,
     cleanupRunStorage,

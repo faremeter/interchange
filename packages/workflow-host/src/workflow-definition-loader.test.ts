@@ -25,6 +25,57 @@ import {
   loadWorkflowPluginToolDefinitionsFromClosure,
   projectWorkflowDefinitionFromClosure,
 } from "./workflow-definition-loader";
+import { openNodeWorkflowClosure } from "./node-workflow-closure";
+
+// The loaders take an opened closure; these tests name the closure by its
+// directory. Opening inside the same promise keeps a closure that fails to
+// open rejecting the call the test awaits.
+type AtDir = {
+  packageDir: string;
+  importModule?: (importUrl: string) => Promise<unknown>;
+};
+
+function openAt({ packageDir, importModule }: AtDir) {
+  return openNodeWorkflowClosure(
+    packageDir,
+    importModule === undefined ? {} : { importModule },
+  );
+}
+
+async function loadDefinitionAt(args: AtDir) {
+  return loadWorkflowDefinitionFromClosure({ closure: await openAt(args) });
+}
+
+async function loadDirectorsAt(
+  args: AtDir & { definition: WorkflowDefinition },
+) {
+  return loadWorkflowDirectorRegistryFromClosure({
+    closure: await openAt(args),
+    definition: args.definition,
+  });
+}
+
+async function loadLoopFnsAt(args: AtDir) {
+  return loadWorkflowLoopFnsFromClosure({ closure: await openAt(args) });
+}
+
+async function loadActionHandlersAt(args: AtDir) {
+  return loadWorkflowActionHandlersFromClosure({ closure: await openAt(args) });
+}
+
+async function projectAt(args: AtDir & { definition: WorkflowDefinition }) {
+  return projectWorkflowDefinitionFromClosure({
+    closure: await openAt(args),
+    definition: args.definition,
+  });
+}
+
+async function loadVerifiedAt(args: AtDir & { approvedHash: string }) {
+  return loadVerifiedWorkflowDefinitionFromClosure({
+    closure: await openAt(args),
+    approvedHash: args.approvedHash,
+  });
+}
 
 // The workflow package the fixture entry modules import
 // `@intx/workflow/definition` from. A materialized closure lays this out
@@ -295,7 +346,7 @@ describe("loadWorkflowDefinitionFromClosure", () => {
       entrySource: DEFAULT_EXPORT_ENTRY,
     });
 
-    const definition = await loadWorkflowDefinitionFromClosure({ packageDir });
+    const definition = await loadDefinitionAt({ packageDir });
 
     expect(definition.id).toBe("fixture-workflow");
     expect(definition.stepOrder).toEqual(["wait"]);
@@ -318,7 +369,7 @@ export const workflow = defineWorkflow({
 `,
     });
 
-    const definition = await loadWorkflowDefinitionFromClosure({ packageDir });
+    const definition = await loadDefinitionAt({ packageDir });
 
     expect(definition.id).toBe("named-export-workflow");
   });
@@ -326,9 +377,9 @@ export const workflow = defineWorkflow({
   test("rejects a package.json without an interchange.workflow field", async () => {
     const packageDir = await createClosureFixture({ workflowEntry: null });
 
-    await expect(
-      loadWorkflowDefinitionFromClosure({ packageDir }),
-    ).rejects.toThrow(/no "interchange\.workflow" field/);
+    await expect(loadDefinitionAt({ packageDir })).rejects.toThrow(
+      /no "interchange\.workflow" field/,
+    );
   });
 
   test("rejects an entry path that escapes the package directory", async () => {
@@ -336,9 +387,9 @@ export const workflow = defineWorkflow({
       workflowEntry: "../escape.js",
     });
 
-    await expect(
-      loadWorkflowDefinitionFromClosure({ packageDir }),
-    ).rejects.toThrow(/escapes the workflow package directory/);
+    await expect(loadDefinitionAt({ packageDir })).rejects.toThrow(
+      /is not a module path inside package /,
+    );
   });
 
   test("rejects an absolute entry path at the string boundary", async () => {
@@ -349,9 +400,9 @@ export const workflow = defineWorkflow({
       workflowEntry: "/pkg/index.js",
     });
 
-    await expect(
-      loadWorkflowDefinitionFromClosure({ packageDir }),
-    ).rejects.toThrow(/escapes the workflow package directory/);
+    await expect(loadDefinitionAt({ packageDir })).rejects.toThrow(
+      /is not a module path inside package /,
+    );
   });
 
   test("rejects an entry that exports no WorkflowDefinition", async () => {
@@ -360,9 +411,7 @@ export const workflow = defineWorkflow({
       entrySource: `export const notADefinition = { hello: "world" };`,
     });
 
-    await expect(
-      loadWorkflowDefinitionFromClosure({ packageDir }),
-    ).rejects.toThrow(
+    await expect(loadDefinitionAt({ packageDir })).rejects.toThrow(
       /exported no value that validates as a WorkflowDefinition/,
     );
   });
@@ -383,9 +432,9 @@ export const second = defineWorkflow({
 `,
     });
 
-    await expect(
-      loadWorkflowDefinitionFromClosure({ packageDir }),
-    ).rejects.toThrow(/exported 2 WorkflowDefinition values/);
+    await expect(loadDefinitionAt({ packageDir })).rejects.toThrow(
+      /exported 2 WorkflowDefinition values/,
+    );
   });
 
   test("surfaces an import failure from the entry module", async () => {
@@ -393,9 +442,9 @@ export const second = defineWorkflow({
       workflowEntry: "./missing.js",
     });
 
-    await expect(
-      loadWorkflowDefinitionFromClosure({ packageDir }),
-    ).rejects.toThrow(/could not be resolved|failed to import/);
+    await expect(loadDefinitionAt({ packageDir })).rejects.toThrow(
+      /could not be resolved|failed to import/,
+    );
   });
 });
 
@@ -471,7 +520,7 @@ describe("loadWorkflowDirectorRegistryFromClosure", () => {
       directorsSource: CUSTOM_DIRECTOR_ENTRY,
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(),
     });
@@ -494,7 +543,7 @@ describe("loadWorkflowDirectorRegistryFromClosure", () => {
       directorsSource: CUSTOM_DIRECTOR_ENTRY,
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(
         "@fixture/workflow-package/custom-director",
@@ -525,7 +574,7 @@ describe("loadWorkflowDirectorRegistryFromClosure", () => {
       ],
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("@fixture/director-pkg/coding"),
     });
@@ -575,7 +624,7 @@ describe("loadWorkflowDirectorRegistryFromClosure", () => {
         },
       });
 
-      const registry = await loadWorkflowDirectorRegistryFromClosure({
+      const registry = await loadDirectorsAt({
         packageDir,
         definition,
       });
@@ -601,7 +650,7 @@ describe("loadWorkflowDirectorRegistryFromClosure", () => {
       ],
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(
         "@fixture/workflow-package/custom-director",
@@ -643,7 +692,7 @@ export const b = make("@fixture/director-pkg/b");
       ],
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(
         "@fixture/director-pkg/a",
@@ -674,7 +723,7 @@ export const b = make("@fixture/director-pkg/b");
       ],
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(),
     });
@@ -688,7 +737,7 @@ export const b = make("@fixture/director-pkg/b");
       entrySource: DEFAULT_EXPORT_ENTRY,
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("@fixture/ghost-pkg/coding"),
     });
@@ -705,7 +754,7 @@ export const b = make("@fixture/director-pkg/b");
     });
     await fs.writeFile(path.join(packageDir, "node_modules", "ghost-pkg"), "");
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("ghost-pkg/coding"),
     });
@@ -736,7 +785,7 @@ export const b = make("@fixture/director-pkg/b");
     );
     await fs.chmod(depRealDir, 0o000);
     try {
-      const registry = await loadWorkflowDirectorRegistryFromClosure({
+      const registry = await loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors("ghost-pkg/coding"),
       });
@@ -769,7 +818,7 @@ export const b = make("@fixture/director-pkg/b");
     );
     await fs.chmod(manifest, 0o000);
     try {
-      const registry = await loadWorkflowDirectorRegistryFromClosure({
+      const registry = await loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors("ghost-pkg/coding"),
       });
@@ -792,7 +841,7 @@ export const b = make("@fixture/director-pkg/b");
       { recursive: true },
     );
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("ghost-pkg/coding"),
     });
@@ -812,7 +861,7 @@ export const b = make("@fixture/director-pkg/b");
     await fs.writeFile(path.join(slotDir, "package.json"), "{ not json");
 
     await expect(
-      loadWorkflowDirectorRegistryFromClosure({
+      loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors("broken-pkg/coding"),
       }),
@@ -842,7 +891,7 @@ export const b = make("@fixture/director-pkg/b");
       `throw new Error("dot-segment directors module must not be imported");\n`,
     );
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("@fixture/../coding"),
     });
@@ -865,7 +914,7 @@ export const b = make("@fixture/director-pkg/b");
       "dir",
     );
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("ghost-pkg/coding"),
     });
@@ -882,7 +931,7 @@ export const b = make("@fixture/director-pkg/b");
     });
     const id = `${"a".repeat(300)}/coding`;
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(id),
     });
@@ -915,7 +964,7 @@ export const b = make("@fixture/director-pkg/b");
     // `@fixture/deep` is not a direct dependency of the workflow package, so
     // `node_modules/@fixture/deep` does not exist under it and the id stays
     // unregistered: the workflow must depend on the package it names.
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("@fixture/deep/director"),
     });
@@ -933,7 +982,7 @@ export const b = make("@fixture/director-pkg/b");
       directorsSource: CUSTOM_DIRECTOR_ENTRY,
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("bare-director"),
     });
@@ -952,7 +1001,7 @@ export const b = make("@fixture/director-pkg/b");
     });
 
     await expect(
-      loadWorkflowDirectorRegistryFromClosure({
+      loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors(
           "@fixture/workflow-package/custom-director",
@@ -969,13 +1018,13 @@ export const b = make("@fixture/director-pkg/b");
     });
 
     await expect(
-      loadWorkflowDirectorRegistryFromClosure({
+      loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors(
           "@fixture/workflow-package/custom-director",
         ),
       }),
-    ).rejects.toThrow(/escapes the workflow package directory/);
+    ).rejects.toThrow(/is not a module path inside package /);
   });
 
   test("rejects a director declared outside the shipping package's namespace", async () => {
@@ -992,7 +1041,7 @@ export const b = make("@fixture/director-pkg/b");
     });
 
     await expect(
-      loadWorkflowDirectorRegistryFromClosure({
+      loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors("@fixture/director-pkg/coding"),
       }),
@@ -1013,7 +1062,7 @@ export const b = make("@fixture/director-pkg/b");
     });
 
     await expect(
-      loadWorkflowDirectorRegistryFromClosure({
+      loadDirectorsAt({
         packageDir,
         definition: definitionNamingDirectors("@fixture/director-pkg/coding"),
       }),
@@ -1032,7 +1081,7 @@ export const b = make("@fixture/director-pkg/b");
       directorsSource: `throw new Error("escaped directors module must not be imported");`,
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("../coding"),
     });
@@ -1060,7 +1109,7 @@ export const b = make("@fixture/director-pkg/b");
       ],
     });
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(
         "@fixture/mid/node_modules/@fixture/deep/director",
@@ -1082,7 +1131,7 @@ export const b = make("@fixture/director-pkg/b");
     });
     const directorId = "/absolute/director/coding";
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors(directorId),
     });
@@ -1116,7 +1165,7 @@ export const b = make("@fixture/director-pkg/b");
       `throw new Error("mismatched package name directors must not be imported");\n`,
     );
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("@fixture/spoof/coding"),
     });
@@ -1151,7 +1200,7 @@ export const b = make("@fixture/director-pkg/b");
       `throw new Error("@intx/agent directors module must not be imported");\n`,
     );
 
-    const registry = await loadWorkflowDirectorRegistryFromClosure({
+    const registry = await loadDirectorsAt({
       packageDir,
       definition: definitionNamingDirectors("@intx/agent/other"),
     });
@@ -1170,7 +1219,7 @@ describe("loadWorkflowLoopFnsFromClosure", () => {
       loopsSource: LOOPS_SOURCE,
     });
 
-    const registry = await loadWorkflowLoopFnsFromClosure({ packageDir });
+    const registry = await loadLoopFnsAt({ packageDir });
     expect(registry("keepGoing")(null, 1)).toBe(true);
     expect(registry("keepGoing")(null, 2)).toBe(false);
     expect(registry("nextCount")(null, 4)).toBe(5);
@@ -1179,7 +1228,7 @@ describe("loadWorkflowLoopFnsFromClosure", () => {
   test("returns an empty registry that throws when the package ships no loops module", async () => {
     const packageDir = await createClosureFixture({ workflowEntry: null });
 
-    const registry = await loadWorkflowLoopFnsFromClosure({ packageDir });
+    const registry = await loadLoopFnsAt({ packageDir });
     // No loop primitive would ever call this; a workflow that declares a loop
     // fails closed here when its ref is resolved.
     expect(() => registry("keepGoing")).toThrow(
@@ -1194,7 +1243,7 @@ describe("loadWorkflowLoopFnsFromClosure", () => {
       loopsSource: LOOPS_SOURCE,
     });
 
-    const registry = await loadWorkflowLoopFnsFromClosure({ packageDir });
+    const registry = await loadLoopFnsAt({ packageDir });
     expect(() => registry("missing")).toThrow(
       /exports no loop fn named "missing"/,
     );
@@ -1207,7 +1256,7 @@ describe("loadWorkflowLoopFnsFromClosure", () => {
       loopsSource: LOOPS_SOURCE,
     });
 
-    const registry = await loadWorkflowLoopFnsFromClosure({ packageDir });
+    const registry = await loadLoopFnsAt({ packageDir });
     expect(() => registry("notAFunction")).toThrow(
       /exports no loop fn named "notAFunction"/,
     );
@@ -1219,9 +1268,9 @@ describe("loadWorkflowLoopFnsFromClosure", () => {
       loopsEntry: "../escape-loops.js",
     });
 
-    await expect(
-      loadWorkflowLoopFnsFromClosure({ packageDir }),
-    ).rejects.toThrow(/escapes the workflow package directory/);
+    await expect(loadLoopFnsAt({ packageDir })).rejects.toThrow(
+      /is not a module path inside package /,
+    );
   });
 });
 
@@ -1237,7 +1286,7 @@ describe("loadWorkflowActionHandlersFromClosure", () => {
       actionsSource: ACTIONS_SOURCE,
     });
 
-    const resolve = await loadWorkflowActionHandlersFromClosure({ packageDir });
+    const resolve = await loadActionHandlersAt({ packageDir });
     const handler = resolve("echo");
     expect(typeof handler).toBe("function");
     expect(await handler("hi", dummyCtx, new AbortController().signal)).toBe(
@@ -1248,7 +1297,7 @@ describe("loadWorkflowActionHandlersFromClosure", () => {
   test("returns a resolver that throws when the package ships no actions module", async () => {
     const packageDir = await createClosureFixture({ workflowEntry: null });
 
-    const resolve = await loadWorkflowActionHandlersFromClosure({ packageDir });
+    const resolve = await loadActionHandlersAt({ packageDir });
     expect(() => resolve("echo")).toThrow(
       /declares no interchange\.actions module/,
     );
@@ -1261,7 +1310,7 @@ describe("loadWorkflowActionHandlersFromClosure", () => {
       actionsSource: ACTIONS_SOURCE,
     });
 
-    const resolve = await loadWorkflowActionHandlersFromClosure({ packageDir });
+    const resolve = await loadActionHandlersAt({ packageDir });
     expect(() => resolve("missing")).toThrow(
       /exports no action handler named "missing"/,
     );
@@ -1274,7 +1323,7 @@ describe("loadWorkflowActionHandlersFromClosure", () => {
       actionsSource: ACTIONS_SOURCE,
     });
 
-    const resolve = await loadWorkflowActionHandlersFromClosure({ packageDir });
+    const resolve = await loadActionHandlersAt({ packageDir });
     expect(() => resolve("notAFunction")).toThrow(
       /exports no action handler named "notAFunction"/,
     );
@@ -1286,9 +1335,9 @@ describe("loadWorkflowActionHandlersFromClosure", () => {
       actionsEntry: "../escape-actions.js",
     });
 
-    await expect(
-      loadWorkflowActionHandlersFromClosure({ packageDir }),
-    ).rejects.toThrow(/escapes the workflow package directory/);
+    await expect(loadActionHandlersAt({ packageDir })).rejects.toThrow(
+      /is not a module path inside package /,
+    );
   });
 });
 
@@ -1334,16 +1383,14 @@ async function createPluginClosure(definitions: unknown[]): Promise<string> {
 }
 
 async function closureWireHash(packageDir: string): Promise<string> {
-  const definition = await loadWorkflowDefinitionFromClosure({ packageDir });
-  return computeWireDefinitionHash(
-    await projectWorkflowDefinitionFromClosure({ packageDir, definition }),
-  );
+  const definition = await loadDefinitionAt({ packageDir });
+  return computeWireDefinitionHash(await projectAt({ packageDir, definition }));
 }
 
 describe("plugin package resolution", () => {
   async function pluginToolsAt(packageDir: string, plugins = [PLUGIN_NAME]) {
     return loadWorkflowPluginToolDefinitionsFromClosure({
-      packageDir,
+      closure: await openNodeWorkflowClosure(packageDir),
       plugins,
     });
   }
@@ -1354,6 +1401,39 @@ describe("plugin package resolution", () => {
     await expect(pluginToolsAt(packageDir, ["../escape"])).rejects.toThrow(
       'plugin package "../escape" is not a legal npm package name',
     );
+  });
+
+  test("loads a plugin whose legacy npm name holds a tilde", async () => {
+    const packageDir = await createClosureFixture({
+      workflowEntry: "./workflow.js",
+      entrySource: PLUGIN_WORKFLOW_ENTRY,
+      plugin: {
+        name: "hello~world",
+        toolsSource: pluginToolsSource([{ name: "lsp" }]),
+      },
+    });
+
+    const tools = await pluginToolsAt(packageDir, ["hello~world"]);
+
+    expect([...tools.keys()]).toEqual(["hello~world"]);
+  });
+
+  test("names the plugin when its manifest cannot be read", async () => {
+    const packageDir = await createPluginClosure([{ name: "lsp" }]);
+    const manifest = path.join(
+      packageDir,
+      "node_modules",
+      PLUGIN_NAME,
+      "package.json",
+    );
+    await fs.chmod(manifest, 0o000);
+    try {
+      await expect(pluginToolsAt(packageDir)).rejects.toThrow(
+        `plugin package "${PLUGIN_NAME}" could not be read from the workflow closure`,
+      );
+    } finally {
+      await fs.chmod(manifest, 0o644);
+    }
   });
 
   test("refuses a plugin slot whose manifest names another package", async () => {
@@ -1371,6 +1451,19 @@ describe("plugin package resolution", () => {
       `whose package.json names it "@fixture/other"; a plugin must be installed under its own name`,
     );
   });
+
+  // The probe reports only the error message, so it must carry the reason.
+  test("reports why a plugin manifest failed validation", async () => {
+    const packageDir = await createPluginClosure([{ name: "lsp" }]);
+    await fs.writeFile(
+      path.join(packageDir, "node_modules", PLUGIN_NAME, "package.json"),
+      JSON.stringify({ name: PLUGIN_NAME, version: 1 }),
+    );
+
+    await expect(pluginToolsAt(packageDir)).rejects.toThrow(
+      /package\.json for package at .* failed validation: version must be a string/,
+    );
+  });
 });
 
 describe("projectWorkflowDefinitionFromClosure", () => {
@@ -1379,9 +1472,9 @@ describe("projectWorkflowDefinitionFromClosure", () => {
       { name: "lsp" },
       { name: "lsp_fix", approval: "ask" },
     ]);
-    const definition = await loadWorkflowDefinitionFromClosure({ packageDir });
+    const definition = await loadDefinitionAt({ packageDir });
 
-    const projection = await projectWorkflowDefinitionFromClosure({
+    const projection = await projectAt({
       packageDir,
       definition,
     });
@@ -1453,11 +1546,10 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
     const packageDir = await createPluginClosure([{ name: "lsp" }]);
 
     const approvedHash = await closureWireHash(packageDir);
-    const { definition, projection } =
-      await loadVerifiedWorkflowDefinitionFromClosure({
-        packageDir,
-        approvedHash,
-      });
+    const { definition, projection } = await loadVerifiedAt({
+      packageDir,
+      approvedHash,
+    });
 
     expect(definition.id).toBe("plugin-workflow");
     // The projection it returns is the one it verified.
@@ -1468,7 +1560,7 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
     const packageDir = await createPluginClosure([{ name: "lsp" }]);
     const imported: string[] = [];
 
-    await loadVerifiedWorkflowDefinitionFromClosure({
+    await loadVerifiedAt({
       packageDir,
       approvedHash: await closureWireHash(packageDir),
       importModule: (url) => {
@@ -1488,7 +1580,7 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
     ]);
 
     await expect(
-      loadVerifiedWorkflowDefinitionFromClosure({
+      loadVerifiedAt({
         packageDir: drifted,
         approvedHash: await closureWireHash(approved),
       }),
@@ -1499,8 +1591,8 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
   // name only. No fallback accepts them; those workflows must be redeployed.
   test("refuses a hash approved when plugins were hashed by name only", async () => {
     const packageDir = await createPluginClosure([{ name: "lsp" }]);
-    const definition = await loadWorkflowDefinitionFromClosure({ packageDir });
-    const projection = await projectWorkflowDefinitionFromClosure({
+    const definition = await loadDefinitionAt({ packageDir });
+    const projection = await projectAt({
       packageDir,
       definition,
     });
@@ -1517,7 +1609,7 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
     });
 
     await expect(
-      loadVerifiedWorkflowDefinitionFromClosure({
+      loadVerifiedAt({
         packageDir,
         approvedHash: nameOnlyHash,
       }),
@@ -1536,11 +1628,9 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
       workflowEntry: "./workflow.js",
       entrySource: triggerStepEntry(""),
     });
-    const projection = await projectWorkflowDefinitionFromClosure({
+    const projection = await projectAt({
       packageDir: withoutTriggers,
-      definition: await loadWorkflowDefinitionFromClosure({
-        packageDir: withoutTriggers,
-      }),
+      definition: await loadDefinitionAt({ packageDir: withoutTriggers }),
     });
     const reply = projection.steps["reply"];
     if (reply === undefined || reply.kind !== "step") {
@@ -1554,7 +1644,7 @@ describe("loadVerifiedWorkflowDefinitionFromClosure", () => {
       },
     });
 
-    const load = loadVerifiedWorkflowDefinitionFromClosure({
+    const load = loadVerifiedAt({
       packageDir,
       approvedHash: oldApprovedHash,
     });

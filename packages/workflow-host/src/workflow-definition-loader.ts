@@ -3,26 +3,19 @@
 //
 // The closure-materialization machinery in `@intx/tool-packaging`
 // fetches, verifies, extracts, and lays out an installed workflow
-// package (and its dependency closure) into a resolvable
-// `node_modules/` tree. This module takes that materialized package
-// directory, reads its `package.json`, imports the module named by the
-// `interchange.workflow` field, and evaluates it: the module's
-// `defineWorkflow(...)` call produces a `WorkflowDefinition`, which is
-// validated at this boundary before being returned.
+// package and its dependency closure. This module takes that closure as a
+// `WorkflowClosure`, reads the workflow package's manifest, imports the
+// module named by the `interchange.workflow` field, and evaluates it: the
+// module's `defineWorkflow(...)` call produces a `WorkflowDefinition`,
+// which is validated at this boundary before being returned.
 //
 // Materialization is deliberately NOT done here. `@intx/workflow-host`
 // stays free of a `@intx/tool-packaging` dependency, so the caller runs
-// the closure machinery and hands the resulting package directory in. This
-// module only performs the import + evaluate + validate step, which is the
-// part that must run inside the child's address space because it evaluates
-// author code. The loader resolves whatever the materializer laid out: the
-// closure lays direct deps (workspace members or pinned registry deps) into
-// the workflow package's `node_modules/`, and a published tarball that bundles
-// its own `node_modules` can also place them there.
-
-import { promises as fs } from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+// the closure machinery and hands the resulting closure in. This module
+// only performs the import + evaluate + validate step, which is the part
+// that must run inside the child's address space because it evaluates
+// author code. Where the closure lives is the `WorkflowClosure`'s concern;
+// `openNodeWorkflowClosure` reads one laid out on disk.
 
 import { type } from "arktype";
 import { getLogger } from "@intx/log";
@@ -38,7 +31,10 @@ import {
   type DirectorRegistry,
   type ToolDeclaration,
 } from "@intx/agent/authoring";
-import { PackageJSON, isContainedEntryPath } from "@intx/types/package-json";
+import {
+  canonicalEntryPath,
+  isLegalPackageName,
+} from "@intx/types/package-json";
 import { workflowDefinitionEnvelopeSchema } from "@intx/types/workflow-definition";
 import {
   EXECUTABLE_STEP_DESCENT,
@@ -53,23 +49,18 @@ import {
 } from "@intx/workflow/projection";
 import type { ActionHandler, LoopFn, LoopFnRegistry } from "@intx/workflow";
 
+import {
+  UnreadableClosureDependencyError,
+  type ClosureEntry,
+  type ClosurePackage,
+  type WorkflowClosure,
+} from "./workflow-closure";
+
 const logger = getLogger(["workflow-host", "definition-loader"]);
 
 export interface LoadWorkflowDefinitionFromClosureArgs {
-  /**
-   * Directory of the materialized workflow package within the closure:
-   * the directory holding the package's `package.json`, with its
-   * `node_modules/` already laid out by the closure-materialization
-   * machinery so the entry module's bare-specifier imports resolve.
-   */
-  readonly packageDir: string;
-  /**
-   * Test seam for dynamic import. Production omits this and the loader
-   * uses the native dynamic-import expression. The argument is the
-   * `file://` URL the loader resolves for the `interchange.workflow`
-   * entry.
-   */
-  readonly importModule?: (importUrl: string) => Promise<unknown>;
+  /** The materialized workflow closure. */
+  readonly closure: WorkflowClosure;
 }
 
 /**
@@ -77,64 +68,58 @@ export interface LoadWorkflowDefinitionFromClosureArgs {
  * package closure, evaluate it, and return the validated
  * `WorkflowDefinition` its `defineWorkflow(...)` call produced.
  *
- * @param args - the materialized package directory plus optional import
- *   seams
+ * @param args - the materialized workflow closure
  * @returns the validated `WorkflowDefinition`
- * @throws if the package.json is missing/malformed, declares no
- *   `interchange.workflow` entry, the entry path escapes the package
- *   directory, the module cannot be imported, or its evaluation does not
- *   produce exactly one value that validates as a `WorkflowDefinition`
+ * @throws if the package declares no `interchange.workflow` entry, the entry
+ *   path escapes the package, the module cannot be imported, or its
+ *   evaluation does not produce exactly one value that validates as a
+ *   `WorkflowDefinition`
  */
 export async function loadWorkflowDefinitionFromClosure(
   args: LoadWorkflowDefinitionFromClosureArgs,
 ): Promise<WorkflowDefinition> {
-  const importModule =
-    args.importModule ?? ((url: string) => import(url) as Promise<unknown>);
-
-  const pkgJson = await readPackageJSON(args.packageDir);
-  const entryRel = pkgJson.interchange?.workflow;
+  const { root } = args.closure;
+  const entryRel = root.manifest.interchange?.workflow;
   if (entryRel === undefined) {
     throw new Error(
-      `workflow package at ${args.packageDir} has no "interchange.workflow" field in package.json`,
+      `workflow package at ${root.location} has no "interchange.workflow" field in package.json`,
     );
   }
 
-  const entryAbs = await resolveContainedEntry(
-    args.packageDir,
+  const entry = await resolveManifestEntry(
+    root,
     entryRel,
     "interchange.workflow",
   );
 
-  const importUrl = pathToFileURL(entryAbs).href;
-
   let mod: unknown;
   try {
-    mod = await importModule(importUrl);
+    mod = await entry.import();
   } catch (cause) {
     throw new Error(
-      `failed to import interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir}`,
+      `failed to import interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${root.location}`,
       { cause },
     );
   }
   if (mod === null || typeof mod !== "object") {
     throw new Error(
-      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir} did not evaluate to a module object`,
+      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${root.location} did not evaluate to a module object`,
     );
   }
 
-  const definition = selectWorkflowDefinition(mod, args.packageDir, entryRel);
-  logger.debug`loaded workflow definition ${definition.id} from ${args.packageDir}`;
+  const definition = selectWorkflowDefinition(mod, root.location, entryRel);
+  logger.debug`loaded workflow definition ${definition.id} from ${root.location}`;
   return definition;
 }
 
 export interface LoadWorkflowDirectorRegistryFromClosureArgs {
   /**
-   * Directory of the materialized workflow package within the closure --
-   * the same directory `loadWorkflowDefinitionFromClosure` reads. Both the
-   * approval-time probe and the run-child call this over the SAME frozen
-   * closure, so the director set they compose cannot drift.
+   * The materialized workflow closure -- the same closure
+   * `loadWorkflowDefinitionFromClosure` reads. Both the approval-time probe
+   * and the run-child call this over the SAME frozen closure, so the
+   * director set they compose cannot drift.
    */
-  readonly packageDir: string;
+  readonly closure: WorkflowClosure;
   /**
    * The `WorkflowDefinition` whose director refs select which packages to
    * load: only the packages the referenced ids name are imported, so an
@@ -142,32 +127,23 @@ export interface LoadWorkflowDirectorRegistryFromClosureArgs {
    * the deploy.
    */
   readonly definition: WorkflowDefinition;
-  /** Test seam for dynamic import; see the definition loader's variant. */
-  readonly importModule?: (importUrl: string) => Promise<unknown>;
 }
 
 /**
  * Compose the `DirectorRegistry` for a workflow closure: the built-in
  * default plus the `defineDirector` factories the definition's referenced
  * director ids resolve to. Resolution is by id prefix -- a director id is
- * `<package-name>/<local-name>`, so the prefix names the shipping package
- * and is sanitized as an npm package name (not a filesystem path): `.` /
- * `..` segments and extra slashes beyond a scope (`@scope/name`) are
- * rejected. An id prefixed by the workflow package's own name resolves to
- * its own `interchange.directors` module; any other legal prefix routes
- * to `node_modules/<package-name>` under the materialized workflow
- * package, and the loader resolves whatever is laid out there: the closure
- * materializer lays direct deps (workspace members or pinned registry
- * deps) in that spot, and a published tarball that bundles its own
- * `node_modules` can also place packages there. After resolve, the
- * package's `package.json` `name` must equal that prefix. A prefix whose
- * slot cannot be resolved (names no laid-out dependency, fails the
- * package-name grammar, or resolves to a directory whose manifest name
- * does not match) contributes nothing: the id stays unregistered and
- * `registry.resolve` reports it unknown, which the probe surfaces as the
- * "unresolvable director" deploy failure. Every loaded package's exported
- * ids must sit under its own name, so the approved `director:<id>` grant
- * names the package whose code runs.
+ * `<package-name>/<local-name>`, so the prefix names the shipping package.
+ * An id prefixed by the workflow package's own name resolves to its own
+ * `interchange.directors` module; any other prefix names a direct
+ * dependency of the workflow package, which the closure resolves
+ * (`WorkflowClosure.dependency`). The dependency's `package.json` `name`
+ * must equal that prefix. A prefix the closure cannot resolve, or whose
+ * manifest name does not match, contributes nothing: the id stays
+ * unregistered and `registry.resolve` reports it unknown, which the probe
+ * surfaces as the "unresolvable director" deploy failure. Every loaded
+ * package's exported ids must sit under its own name, so the approved
+ * `director:<id>` grant names the package whose code runs.
  *
  * @throws if a directors entry path escapes its package, a module cannot
  *   be imported, it exports no `AnnotatedDirectorFactory` value, or an
@@ -176,34 +152,21 @@ export interface LoadWorkflowDirectorRegistryFromClosureArgs {
 export async function loadWorkflowDirectorRegistryFromClosure(
   args: LoadWorkflowDirectorRegistryFromClosureArgs,
 ): Promise<DirectorRegistry> {
-  const importModule =
-    args.importModule ?? ((url: string) => import(url) as Promise<unknown>);
-
-  const pkgJson = await readPackageJSON(args.packageDir);
   const visited = new Set<string>();
   const loaded: AnnotatedDirectorFactory<unknown, BaseEnv>[] = [];
   for (const id of collectDirectorIds(args.definition)) {
     // The built-in default is always registered and `@intx/agent` is
     // platform code, not a closure package -- no prefix under that name
-    // may route into `node_modules/@intx/agent`. The package ships no
+    // may route into the closure's `@intx/agent` slot. The package ships no
     // `interchange.directors`.
     const slash = id.lastIndexOf("/");
     if (slash > 0 && id.slice(0, slash) === "@intx/agent") continue;
-    const packageDir = await resolveDirectorPackageDir(
-      args.packageDir,
-      pkgJson.name,
-      id,
-    );
-    if (packageDir === undefined || visited.has(packageDir)) continue;
-    visited.add(packageDir);
-    loaded.push(
-      ...(await loadDirectorFactoriesFromPackage({
-        packageDir,
-        importModule,
-      })),
-    );
+    const pkg = await resolveDirectorPackage(args.closure, id);
+    if (pkg === undefined || visited.has(pkg.key)) continue;
+    visited.add(pkg.key);
+    loaded.push(...(await loadDirectorFactoriesFromPackage(pkg)));
   }
-  logger.debug`loaded ${String(loaded.length)} custom director(s) for the closure at ${args.packageDir}`;
+  logger.debug`loaded ${String(loaded.length)} custom director(s) for the closure at ${args.closure.root.location}`;
   return createWorkflowDirectorRegistry(loaded);
 }
 
@@ -232,41 +195,20 @@ function collectDirectorIds(definition: WorkflowDefinition): string[] {
 }
 
 /**
- * The package directory a director id routes to: the id's prefix (everything
- * before the last `/`) is the shipping package's name, gated as an npm
- * package name rather than joined as a path. `.` / `..` segments and extra
- * slashes beyond a scope (`@scope/name` is the only multi-segment form) are
- * not a package prefix -- `path.join` would otherwise treat them as
- * traversal. A prefix equal to the workflow package's own name resolves to
- * the workflow package itself; any other legal prefix selects the package
- * laid out under `node_modules/<prefix>` (scoped: one extra scope directory).
- * After realpath, `package.json` `name` must equal the prefix so a directory
- * whose layout name and manifest name disagree cannot register. `undefined`
- * when the id fails `validateNamespacedId`, carries
- * no package prefix, fails the package-name grammar, no such package slot
- * is laid out, or the slot cannot be resolved as a package directory --
- * including when it is a file rather than a directory (ENOTDIR), its
- * `package.json` is a directory (EISDIR),
- * unreadable/inaccessible (EACCES/EPERM), or a
- * self-referential symlink (ELOOP / ENAMETOOLONG) -- either way the id stays
- * unregistered. Systemic failures like process-wide file descriptor
- * exhaustion (EMFILE/ENFILE) are not slot-local "cannot resolve" conditions:
- * they propagate loudly rather than masquerade as an unresolvable director.
- * A manifest that is readable but not valid JSON, or that fails validation,
- * also throws: the slot holds a defective package, not a missing one.
- *
- * The realpath targets `package.json`, not the directory: a bare scope dir
- * (`node_modules/@scope`) exists whenever any scoped dep does but is not a
- * package, and routing to it would fail on the missing manifest rather than
- * reading as "not a dependency". The package-name grammar restricts lookup
- * to the workflow's `node_modules/<prefix>` slot; the store copy the
- * materializer's symlink points at lives outside that tree.
+ * The package a director id routes to: the id's prefix (everything before
+ * the last `/`) is the shipping package's name, gated as an npm package name
+ * rather than taken as a path. A prefix equal to the workflow package's own
+ * name resolves to the workflow package itself; any other prefix resolves
+ * as a direct dependency of that name. `undefined` when the id fails
+ * `validateNamespacedId`, carries no legal package prefix, or the closure
+ * holds no readable package of that name, or holds one whose manifest names
+ * itself differently, so a mismatched slot cannot stand in for the named
+ * package; the id then stays unregistered.
  */
-async function resolveDirectorPackageDir(
-  workflowPackageDir: string,
-  workflowPackageName: string,
+async function resolveDirectorPackage(
+  closure: WorkflowClosure,
   directorId: string,
-): Promise<string | undefined> {
+): Promise<ClosurePackage | undefined> {
   try {
     validateNamespacedId(directorId);
   } catch {
@@ -276,95 +218,38 @@ async function resolveDirectorPackageDir(
   if (slash <= 0) return undefined;
   const packageName = directorId.slice(0, slash);
   if (!isLegalPackageName(packageName)) return undefined;
-
-  const workflowReal = await fs.realpath(workflowPackageDir);
-  if (packageName === workflowPackageName) {
-    return workflowReal;
-  }
-
-  const lookupDir = path.join(workflowReal, "node_modules", packageName);
+  if (packageName === closure.root.manifest.name) return closure.root;
+  let pkg: ClosurePackage | undefined;
   try {
-    const manifest = await fs.realpath(path.join(lookupDir, "package.json"));
-    const pkgDir = path.dirname(manifest);
-    const pkgJson = await readPackageJSON(pkgDir);
-    if (pkgJson.name !== packageName) return undefined;
-    return pkgDir;
+    pkg = await closure.dependency(packageName);
   } catch (cause) {
-    if (isUnresolvableDirectorSlotError(cause)) return undefined;
+    // A slot the closure cannot read leaves the director unregistered, as a
+    // missing one does; the probe then reports it unresolvable.
+    if (cause instanceof UnreadableClosureDependencyError) return undefined;
     throw cause;
   }
+  return pkg?.manifest.name === packageName ? pkg : undefined;
 }
 
-// A director-id prefix or a plugin name is an npm package name, not a path.
-// Unscoped names are a single segment; scoped names are exactly
-// `@scope/name`. `.` and `..` are not segments --
-// `packageName.includes("..")` would also reject a legal name like
-// `foo..bar`, so each slash-separated piece is checked on its own. The name
-// is also capped at npm's 214-character limit, which keeps the slot lookup
-// below NAME_MAX so it cannot fail with ENAMETOOLONG.
-const PACKAGE_NAME_SEGMENT = /^[A-Za-z0-9._-]+$/;
-const NPM_PACKAGE_NAME_MAX_LENGTH = 214;
-
-function isLegalPackageName(name: string): boolean {
-  if (name.length > NPM_PACKAGE_NAME_MAX_LENGTH) return false;
-  if (name.startsWith("@")) {
-    const parts = name.split("/");
-    if (parts.length !== 2) return false;
-    const scope = parts[0];
-    const pkg = parts[1];
-    if (scope === undefined || pkg === undefined) return false;
-    return isPackageNameSegment(scope.slice(1)) && isPackageNameSegment(pkg);
+/**
+ * Resolve the module a package's manifest field `fieldLabel` names. The
+ * manifest crosses a trust boundary, so an entry that is not a canonical
+ * module path inside the package is refused here for every closure; the
+ * closure then refuses a path that leaves the package through its own
+ * layout, such as a symlink on disk.
+ */
+async function resolveManifestEntry(
+  pkg: ClosurePackage,
+  entryRel: string,
+  fieldLabel: string,
+): Promise<ClosureEntry> {
+  const canonical = canonicalEntryPath(entryRel);
+  if (canonical === undefined) {
+    throw new Error(
+      `${fieldLabel} entry path ${JSON.stringify(entryRel)} is not a module path inside package ${pkg.manifest.name} at ${pkg.location}; an entry is a relative path to a file inside its package`,
+    );
   }
-  if (name.includes("/")) return false;
-  return isPackageNameSegment(name);
-}
-
-function isPackageNameSegment(segment: string): boolean {
-  return (
-    segment !== "." && segment !== ".." && PACKAGE_NAME_SEGMENT.test(segment)
-  );
-}
-
-// Each of these errno codes means the dependency slot itself cannot be
-// resolved as a package directory, so the referenced director stays
-// unregistered and the probe fails closed on an unresolvable director:
-//   - ENOENT/ENOTDIR: no such slot, or a non-directory (file) where the
-//     package dir should be.
-//   - EISDIR: a directory where the slot's `package.json` should be.
-//   - EACCES/EPERM: the slot (or an ancestor) is unreadable or otherwise
-//     inaccessible, so it cannot be stat'ed.
-//   - ELOOP: the slot (or a component of it) is a self-referential symlink.
-//   - ENAMETOOLONG: the path exceeds NAME_MAX (precluded by the 214-char
-//     npm-name cap, but kept for defense in depth).
-// EMFILE/ENFILE are deliberately NOT here: they signal process-wide file
-// descriptor exhaustion -- a systemic failure, not a slot-local "cannot
-// resolve" condition -- so they must propagate loudly rather than be silent
-// as an unresolvable director.
-// Anything else (e.g. an EINVAL invariant bug) is a programming error and must
-// still throw rather than being silently swallowed.
-// This set stays separate from the ENOENT-only `isErrnoNotFound`: its callers
-// treat only a missing file as absent, while a director slot must also treat
-// an unreadable, non-directory or looping slot as unresolved.
-function isUnresolvableDirectorSlotError(cause: unknown): boolean {
-  const code = errnoCode(cause);
-  return (
-    code === "ENOENT" ||
-    code === "ENOTDIR" ||
-    code === "EISDIR" ||
-    code === "EACCES" ||
-    code === "EPERM" ||
-    code === "ELOOP" ||
-    code === "ENAMETOOLONG"
-  );
-}
-
-// `readPackageJSON` wraps a read failure in its own Error, so a slot whose
-// manifest cannot be read carries its errno code on the wrapped `cause`.
-function errnoCode(err: unknown): unknown {
-  if (err === null || typeof err !== "object") return undefined;
-  if ("code" in err) return err.code;
-  if ("cause" in err) return errnoCode(err.cause);
-  return undefined;
+  return pkg.resolveEntry(canonical, fieldLabel);
 }
 
 /**
@@ -377,68 +262,84 @@ function errnoCode(err: unknown): unknown {
  * so the id prefix is the only thing that ties the approved grant to the
  * package whose code runs.
  *
- * @throws if the entry path escapes the package, the module cannot be
- *   imported, it exports no `AnnotatedDirectorFactory` value, or an
+ * @throws if the entry is not a relative path to a file inside the package,
+ *   the module cannot be imported, it exports no `AnnotatedDirectorFactory`
+ *   value, or an
  *   exported factory's id lies outside the package's own namespace
  */
-async function loadDirectorFactoriesFromPackage(args: {
-  packageDir: string;
-  importModule: (importUrl: string) => Promise<unknown>;
-}): Promise<AnnotatedDirectorFactory<unknown, BaseEnv>[]> {
-  const pkgJson = await readPackageJSON(args.packageDir);
-  const entryRel = pkgJson.interchange?.directors;
+async function loadDirectorFactoriesFromPackage(
+  pkg: ClosurePackage,
+): Promise<AnnotatedDirectorFactory<unknown, BaseEnv>[]> {
+  const entryRel = pkg.manifest.interchange?.directors;
   if (entryRel === undefined) {
     return [];
   }
 
-  const entryAbs = await resolveContainedEntry(
-    args.packageDir,
+  const entry = await resolveManifestEntry(
+    pkg,
     entryRel,
     "interchange.directors",
   );
 
-  const importUrl = pathToFileURL(entryAbs).href;
-
   let mod: unknown;
   try {
-    mod = await args.importModule(importUrl);
+    mod = await entry.import();
   } catch (cause) {
     throw new Error(
-      `failed to import interchange.directors entry ${JSON.stringify(entryRel)} for package at ${args.packageDir}`,
+      `failed to import interchange.directors entry ${JSON.stringify(entryRel)} for package at ${pkg.location}`,
       { cause },
     );
   }
   if (mod === null || typeof mod !== "object") {
     throw new Error(
-      `interchange.directors entry ${JSON.stringify(entryRel)} for package at ${args.packageDir} did not evaluate to a module object`,
+      `interchange.directors entry ${JSON.stringify(entryRel)} for package at ${pkg.location} did not evaluate to a module object`,
     );
   }
 
   const loaded = Object.values(mod).filter(isAnnotatedDirectorFactory);
   if (loaded.length === 0) {
     throw new Error(
-      `interchange.directors entry ${JSON.stringify(entryRel)} for package at ${args.packageDir} exported no AnnotatedDirectorFactory values`,
+      `interchange.directors entry ${JSON.stringify(entryRel)} for package at ${pkg.location} exported no AnnotatedDirectorFactory values`,
     );
   }
   for (const factory of loaded) {
-    if (!isOwnedDirectorId(factory.id, pkgJson.name)) {
+    if (!isOwnedDirectorId(factory.id, pkg.manifest.name)) {
       throw new Error(
-        `interchange.directors entry ${JSON.stringify(entryRel)} for package at ${args.packageDir} exports director ${JSON.stringify(factory.id)} outside the package's own namespace ${JSON.stringify(pkgJson.name)}`,
+        `interchange.directors entry ${JSON.stringify(entryRel)} for package at ${pkg.location} exports director ${JSON.stringify(factory.id)} outside the package's own namespace ${JSON.stringify(pkg.manifest.name)}`,
       );
     }
   }
-  logger.debug`loaded ${String(loaded.length)} custom director(s) from ${args.packageDir}`;
+  logger.debug`loaded ${String(loaded.length)} custom director(s) from ${pkg.location}`;
   return loaded;
+}
+
+/**
+ * Resolve the workflow package's `interchange.directors`,
+ * `interchange.loops` and `interchange.actions` entries without evaluating
+ * them, as a child does before it imports one. A probe calls this so it
+ * refuses an entry no child could open, whether or not the definition
+ * reaches it: a child opens the loops and actions modules only at boot, and
+ * the directors module only for a director the definition names.
+ *
+ * @throws if an entry is not a relative path to a file inside the package
+ */
+export async function resolveWorkflowModuleEntries(args: {
+  readonly closure: WorkflowClosure;
+}): Promise<void> {
+  const { root } = args.closure;
+  for (const field of ["directors", "loops", "actions"] as const) {
+    const entryRel = root.manifest.interchange?.[field];
+    if (entryRel === undefined) continue;
+    await resolveManifestEntry(root, entryRel, `interchange.${field}`);
+  }
 }
 
 export interface LoadWorkflowLoopFnsFromClosureArgs {
   /**
-   * Directory of the materialized workflow package within the closure --
-   * the same directory `loadWorkflowDefinitionFromClosure` reads.
+   * The materialized workflow closure -- the same closure
+   * `loadWorkflowDefinitionFromClosure` reads.
    */
-  readonly packageDir: string;
-  /** Test seam for dynamic import; see the definition loader's variant. */
-  readonly importModule?: (importUrl: string) => Promise<unknown>;
+  readonly closure: WorkflowClosure;
 }
 
 /**
@@ -456,56 +357,48 @@ export interface LoadWorkflowLoopFnsFromClosureArgs {
  *
  * @throws (from the returned registry) if a requested ref names no export, or
  *   names an export that is not a function.
- * @throws if the loops entry path escapes the package or cannot be imported.
+ * @throws if the loops entry is not a relative path to a file inside the
+ *   package or cannot be imported.
  */
 export async function loadWorkflowLoopFnsFromClosure(
   args: LoadWorkflowLoopFnsFromClosureArgs,
 ): Promise<LoopFnRegistry> {
-  const importModule =
-    args.importModule ?? ((url: string) => import(url) as Promise<unknown>);
-
-  const pkgJson = await readPackageJSON(args.packageDir);
-  const entryRel = pkgJson.interchange?.loops;
+  const { root } = args.closure;
+  const entryRel = root.manifest.interchange?.loops;
   if (entryRel === undefined) {
     // No loops module. A workflow with no loop primitive never calls this; one
     // that declares a loop fails closed here when its ref is resolved.
     return (ref: string): LoopFn => {
       throw new Error(
-        `loop fn ${JSON.stringify(ref)} was requested, but the workflow package at ${args.packageDir} declares no interchange.loops module`,
+        `loop fn ${JSON.stringify(ref)} was requested, but the workflow package at ${root.location} declares no interchange.loops module`,
       );
     };
   }
 
-  const entryAbs = await resolveContainedEntry(
-    args.packageDir,
-    entryRel,
-    "interchange.loops",
-  );
-
-  const importUrl = pathToFileURL(entryAbs).href;
+  const entry = await resolveManifestEntry(root, entryRel, "interchange.loops");
 
   let mod: unknown;
   try {
-    mod = await importModule(importUrl);
+    mod = await entry.import();
   } catch (cause) {
     throw new Error(
-      `failed to import interchange.loops entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir}`,
+      `failed to import interchange.loops entry ${JSON.stringify(entryRel)} for workflow package at ${root.location}`,
       { cause },
     );
   }
   if (mod === null || typeof mod !== "object") {
     throw new Error(
-      `interchange.loops entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir} did not evaluate to a module object`,
+      `interchange.loops entry ${JSON.stringify(entryRel)} for workflow package at ${root.location} did not evaluate to a module object`,
     );
   }
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- module namespace object: loop fns resolve by export name
   const loopModule = mod as Record<string, unknown>;
-  logger.debug`loaded interchange.loops module from ${args.packageDir}`;
+  logger.debug`loaded interchange.loops module from ${root.location}`;
   return (ref: string): LoopFn => {
-    const fn = loopModule[ref];
+    const fn = moduleExport(loopModule, ref);
     if (typeof fn !== "function") {
       throw new Error(
-        `interchange.loops entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir} exports no loop fn named ${JSON.stringify(ref)}`,
+        `interchange.loops entry ${JSON.stringify(entryRel)} for workflow package at ${root.location} exports no loop fn named ${JSON.stringify(ref)}`,
       );
     }
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- resolved by export name; the loop runtime applies it as a pure (childOutput, carryState) fn
@@ -513,11 +406,15 @@ export async function loadWorkflowLoopFnsFromClosure(
   };
 }
 
+// A closure may hand back a plain object rather than a module namespace, and
+// only its own properties are exports: `toString` is not one.
+function moduleExport(mod: Record<string, unknown>, name: string): unknown {
+  return Object.hasOwn(mod, name) ? mod[name] : undefined;
+}
+
 export interface LoadWorkflowActionHandlersFromClosureArgs {
-  /** Directory of the materialized workflow package within the closure. */
-  readonly packageDir: string;
-  /** Test seam for dynamic import; see the definition loader's variant. */
-  readonly importModule?: (importUrl: string) => Promise<unknown>;
+  /** The materialized workflow closure. */
+  readonly closure: WorkflowClosure;
 }
 
 /**
@@ -535,54 +432,50 @@ export interface LoadWorkflowActionHandlersFromClosureArgs {
  *
  * @throws (from the returned resolver) if a requested ref names no export, or an
  *   export that is not a function.
- * @throws if the actions entry path escapes the package or cannot be imported.
+ * @throws if the actions entry is not a relative path to a file inside the
+ *   package or cannot be imported.
  */
 export async function loadWorkflowActionHandlersFromClosure(
   args: LoadWorkflowActionHandlersFromClosureArgs,
 ): Promise<(ref: string) => ActionHandler> {
-  const importModule =
-    args.importModule ?? ((url: string) => import(url) as Promise<unknown>);
-
-  const pkgJson = await readPackageJSON(args.packageDir);
-  const entryRel = pkgJson.interchange?.actions;
+  const { root } = args.closure;
+  const entryRel = root.manifest.interchange?.actions;
   if (entryRel === undefined) {
     return (ref: string): ActionHandler => {
       throw new Error(
-        `action handler ${JSON.stringify(ref)} was requested, but the workflow package at ${args.packageDir} declares no interchange.actions module`,
+        `action handler ${JSON.stringify(ref)} was requested, but the workflow package at ${root.location} declares no interchange.actions module`,
       );
     };
   }
 
-  const entryAbs = await resolveContainedEntry(
-    args.packageDir,
+  const entry = await resolveManifestEntry(
+    root,
     entryRel,
     "interchange.actions",
   );
 
-  const importUrl = pathToFileURL(entryAbs).href;
-
   let mod: unknown;
   try {
-    mod = await importModule(importUrl);
+    mod = await entry.import();
   } catch (cause) {
     throw new Error(
-      `failed to import interchange.actions entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir}`,
+      `failed to import interchange.actions entry ${JSON.stringify(entryRel)} for workflow package at ${root.location}`,
       { cause },
     );
   }
   if (mod === null || typeof mod !== "object") {
     throw new Error(
-      `interchange.actions entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir} did not evaluate to a module object`,
+      `interchange.actions entry ${JSON.stringify(entryRel)} for workflow package at ${root.location} did not evaluate to a module object`,
     );
   }
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- module namespace object: action handlers resolve by export name
   const actionModule = mod as Record<string, unknown>;
-  logger.debug`loaded interchange.actions module from ${args.packageDir}`;
+  logger.debug`loaded interchange.actions module from ${root.location}`;
   return (ref: string): ActionHandler => {
-    const fn = actionModule[ref];
+    const fn = moduleExport(actionModule, ref);
     if (typeof fn !== "function") {
       throw new Error(
-        `interchange.actions entry ${JSON.stringify(entryRel)} for workflow package at ${args.packageDir} exports no action handler named ${JSON.stringify(ref)}`,
+        `interchange.actions entry ${JSON.stringify(entryRel)} for workflow package at ${root.location} exports no action handler named ${JSON.stringify(ref)}`,
       );
     }
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- resolved by export name; invoked as an ActionHandler (input, ctx, signal) by createDefaultActionInvoker
@@ -592,22 +485,18 @@ export async function loadWorkflowActionHandlersFromClosure(
 
 export interface LoadWorkflowPluginsFromClosureArgs {
   /**
-   * Directory of the materialized workflow package within the closure --
-   * the same directory `loadWorkflowDefinitionFromClosure` reads. Each
-   * declared plugin package is resolved from this package's laid-out
-   * `node_modules/`, exactly as the workflow entry's own bare-specifier
-   * imports resolve.
+   * The materialized workflow closure -- the same closure
+   * `loadWorkflowDefinitionFromClosure` reads. Each declared plugin package
+   * resolves as a direct dependency of the workflow package, exactly as
+   * the workflow entry's own bare-specifier imports resolve.
    */
-  readonly packageDir: string;
+  readonly closure: WorkflowClosure;
   /**
    * Plugin-package names the workflow's agents declare via
    * `AgentDefinition.plugins` (`["@intx/tools-lsp"]`). Each MUST be a
-   * direct dependency of the workflow package so it is laid out under the
-   * workflow package's `node_modules/`. Empty is valid (no plugins).
+   * direct dependency of the workflow package. Empty is valid (no plugins).
    */
   readonly plugins: readonly string[];
-  /** Test seam for dynamic import; see the definition loader's variant. */
-  readonly importModule?: (importUrl: string) => Promise<unknown>;
 }
 
 /**
@@ -618,26 +507,20 @@ export interface LoadWorkflowPluginsFromClosureArgs {
  * materializes the declared plugins straight from the already-laid-out closure
  * -- no re-download, no manifest -- and feeds them into the existing per-step
  * plugin chain. The closure bytes were SRI-verified when the deploy applied the
- * frozen closure, and resolution walks the same `node_modules/` graph the
- * workflow entry's imports use.
+ * frozen closure, and resolution reaches the same dependencies the workflow
+ * entry's imports use.
  *
  * @throws if a declared plugin package cannot be resolved, declares no
- *   `interchange.tools` entry, the entry escapes the package, cannot be
- *   imported, or exports no `AnnotatedPluginFactory` value
+ *   `interchange.tools` entry, the entry is not a relative path to a file
+ *   inside the package, cannot be imported, or exports no
+ *   `AnnotatedPluginFactory` value
  */
 export async function loadWorkflowPluginFactoriesFromClosure(
   args: LoadWorkflowPluginsFromClosureArgs,
 ): Promise<AnnotatedPluginFactory[]> {
-  const importModule =
-    args.importModule ?? ((url: string) => import(url) as Promise<unknown>);
   const out: AnnotatedPluginFactory[] = [];
   for (const pluginName of args.plugins) {
-    const factories = await loadPluginPackageFactories({
-      workflowPackageDir: args.packageDir,
-      pluginName,
-      importModule,
-    });
-    out.push(...factories);
+    out.push(...(await loadPluginPackageFactories(args.closure, pluginName)));
   }
   return out;
 }
@@ -660,15 +543,12 @@ export async function loadWorkflowPluginFactoriesFromClosure(
 export async function loadWorkflowPluginToolDefinitionsFromClosure(
   args: LoadWorkflowPluginsFromClosureArgs,
 ): Promise<Map<string, readonly ToolDeclaration[]>> {
-  const importModule =
-    args.importModule ?? ((url: string) => import(url) as Promise<unknown>);
   const byPackage = new Map<string, readonly ToolDeclaration[]>();
   for (const pluginName of args.plugins) {
-    const factories = await loadPluginPackageFactories({
-      workflowPackageDir: args.packageDir,
+    const factories = await loadPluginPackageFactories(
+      args.closure,
       pluginName,
-      importModule,
-    });
+    );
     const definitions: ToolDeclaration[] = [];
     for (const factory of factories) {
       definitions.push(...factory.definitions);
@@ -685,178 +565,98 @@ export async function loadWorkflowPluginToolDefinitionsFromClosure(
  * same closure.
  */
 export async function projectWorkflowDefinitionFromClosure(args: {
-  readonly packageDir: string;
+  readonly closure: WorkflowClosure;
   readonly definition: WorkflowDefinition;
-  /** Test seam for dynamic import; see the definition loader's variant. */
-  readonly importModule?: (importUrl: string) => Promise<unknown>;
 }): Promise<InertWorkflowDefinition> {
   const pluginTools = await loadWorkflowPluginToolDefinitionsFromClosure({
-    packageDir: args.packageDir,
+    closure: args.closure,
     plugins: collectDeclaredPluginNames(args.definition),
-    ...(args.importModule !== undefined
-      ? { importModule: args.importModule }
-      : {}),
   });
   return projectLiveToInert(args.definition, pluginTools);
 }
 
-async function loadPluginPackageFactories(args: {
-  workflowPackageDir: string;
-  pluginName: string;
-  importModule: (importUrl: string) => Promise<unknown>;
-}): Promise<AnnotatedPluginFactory[]> {
-  // The name becomes a path below; a name that is not a plain package name
-  // could join its way out of `node_modules/`.
-  if (!isLegalPackageName(args.pluginName)) {
+/**
+ * The workflow package's direct dependency `pluginName`. The plugin name is
+ * what the operator approves the plugin's tools under, so the package found
+ * under it must name itself the same.
+ *
+ * @throws if `pluginName` is not a legal npm package name, the closure holds
+ *   no readable package under it, or the package names itself differently;
+ *   a malformed or invalid manifest throws the closure's own error, which
+ *   names the problem
+ */
+async function resolvePluginPackage(
+  closure: WorkflowClosure,
+  pluginName: string,
+): Promise<ClosurePackage> {
+  if (!isLegalPackageName(pluginName)) {
     throw new Error(
-      `plugin package ${JSON.stringify(args.pluginName)} is not a legal npm package name, so it cannot name a dependency of the workflow package`,
+      `plugin package ${JSON.stringify(pluginName)} is not a legal npm package name, so it cannot name a dependency of the workflow package`,
     );
   }
-  // Resolve the plugin package from the workflow package's laid-out
-  // `node_modules/`. The closure materializer symlinks each direct
-  // dependency into the requirer's `node_modules/`, so a declared plugin
-  // package (which must be a workflow dependency) sits here. Realpath it so
-  // a plugin whose entry-path containment is checked below compares
-  // realpath-vs-realpath.
-  const linkedDir = path.join(
-    args.workflowPackageDir,
-    "node_modules",
-    args.pluginName,
-  );
-  let pluginPkgDir: string;
+  let pkg: ClosurePackage | undefined;
   try {
-    pluginPkgDir = await fs.realpath(linkedDir);
+    pkg = await closure.dependency(pluginName);
   } catch (cause) {
+    if (cause instanceof UnreadableClosureDependencyError) {
+      throw new Error(
+        `plugin package ${JSON.stringify(pluginName)} could not be read from the workflow closure at ${closure.root.location}`,
+        { cause },
+      );
+    }
+    throw cause;
+  }
+  if (pkg === undefined) {
     throw new Error(
-      `plugin package ${JSON.stringify(args.pluginName)} could not be resolved from the workflow closure at ${args.workflowPackageDir}; it must be a direct dependency of the workflow package`,
-      { cause },
+      `plugin package ${JSON.stringify(pluginName)} could not be resolved from the workflow closure at ${closure.root.location}; it must be a direct dependency of the workflow package`,
     );
   }
+  if (pkg.manifest.name !== pluginName) {
+    throw new Error(
+      `plugin package ${JSON.stringify(pluginName)} resolves to a package at ${pkg.location} whose package.json names it ${JSON.stringify(pkg.manifest.name)}; a plugin must be installed under its own name`,
+    );
+  }
+  return pkg;
+}
 
-  const pkgJson = await readPackageJSON(pluginPkgDir);
-  // The plugin name is what the operator approves the plugin's tools under,
-  // so the package found under it must name itself the same.
-  if (pkgJson.name !== args.pluginName) {
-    throw new Error(
-      `plugin package ${JSON.stringify(args.pluginName)} resolves to a package at ${pluginPkgDir} whose package.json names it ${JSON.stringify(pkgJson.name)}; a plugin must be installed under its own name`,
-    );
-  }
-  const entryRel = pkgJson.interchange?.tools;
+async function loadPluginPackageFactories(
+  closure: WorkflowClosure,
+  pluginName: string,
+): Promise<AnnotatedPluginFactory[]> {
+  const pkg = await resolvePluginPackage(closure, pluginName);
+
+  const entryRel = pkg.manifest.interchange?.tools;
   if (entryRel === undefined) {
     throw new Error(
-      `plugin package ${JSON.stringify(args.pluginName)} at ${pluginPkgDir} declares no "interchange.tools" entry; it is not a tool package`,
+      `plugin package ${JSON.stringify(pluginName)} at ${pkg.location} declares no "interchange.tools" entry; it is not a tool package`,
     );
   }
 
-  const entryAbs = await resolveContainedEntry(
-    pluginPkgDir,
-    entryRel,
-    "interchange.tools",
-  );
-
-  const importUrl = pathToFileURL(entryAbs).href;
+  const entry = await resolveManifestEntry(pkg, entryRel, "interchange.tools");
 
   let mod: unknown;
   try {
-    mod = await args.importModule(importUrl);
+    mod = await entry.import();
   } catch (cause) {
     throw new Error(
-      `failed to import interchange.tools entry ${JSON.stringify(entryRel)} for plugin package ${JSON.stringify(args.pluginName)} at ${pluginPkgDir}`,
+      `failed to import interchange.tools entry ${JSON.stringify(entryRel)} for plugin package ${JSON.stringify(pluginName)} at ${pkg.location}`,
       { cause },
     );
   }
   if (mod === null || typeof mod !== "object") {
     throw new Error(
-      `interchange.tools entry ${JSON.stringify(entryRel)} for plugin package ${JSON.stringify(args.pluginName)} at ${pluginPkgDir} did not evaluate to a module object`,
+      `interchange.tools entry ${JSON.stringify(entryRel)} for plugin package ${JSON.stringify(pluginName)} at ${pkg.location} did not evaluate to a module object`,
     );
   }
 
   const factories = Object.values(mod).filter(isAnnotatedPluginFactory);
   if (factories.length === 0) {
     throw new Error(
-      `interchange.tools entry ${JSON.stringify(entryRel)} for plugin package ${JSON.stringify(args.pluginName)} at ${pluginPkgDir} exported no AnnotatedPluginFactory values; a package named in an agent's plugins list must export a definePlugin factory`,
+      `interchange.tools entry ${JSON.stringify(entryRel)} for plugin package ${JSON.stringify(pluginName)} at ${pkg.location} exported no AnnotatedPluginFactory values; a package named in an agent's plugins list must export a definePlugin factory`,
     );
   }
-  logger.debug`loaded ${String(factories.length)} plugin factory(ies) from ${args.pluginName} at ${pluginPkgDir}`;
+  logger.debug`loaded ${String(factories.length)} plugin factory(ies) from ${pluginName} at ${pkg.location}`;
   return factories;
-}
-
-async function readPackageJSON(packageDir: string): Promise<PackageJSON> {
-  const pkgJsonPath = path.join(packageDir, "package.json");
-  let raw: string;
-  try {
-    raw = await fs.readFile(pkgJsonPath, "utf8");
-  } catch (cause) {
-    throw new Error(`cannot read package.json for package at ${packageDir}`, {
-      cause,
-    });
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`malformed package.json for package at ${packageDir}`, {
-      cause,
-    });
-  }
-  const validated = PackageJSON(parsed);
-  if (validated instanceof type.errors) {
-    throw new Error(
-      `package.json for package at ${packageDir} failed validation: ${validated.summary}`,
-    );
-  }
-  return validated;
-}
-
-/**
- * Resolve `entryRel` against `packageDir` and confine the result to the
- * package's own directory. `entryRel` originates from the package's
- * `package.json` and crosses the trust boundary into the child process,
- * so a `..`-traversal, an absolute path, or a `node_modules` symlink
- * escape would let a malicious package import any file the child can
- * read. The string-level check rejects `..`/absolute paths; the
- * realpath check rejects an escape through a symlink in the closure's
- * `node_modules` layout. Both sides are realpath'd so the comparison
- * holds even when the closure lives under a symlinked temp root (macOS
- * resolves `/tmp` to `/private/tmp`).
- */
-async function resolveContainedEntry(
-  packageDir: string,
-  entryRel: string,
-  fieldLabel: string,
-): Promise<string> {
-  // String-level containment, shared with the push-time asset validator so the
-  // two boundaries agree on what "contained" means.
-  if (!isContainedEntryPath(entryRel)) {
-    throw new Error(
-      `${fieldLabel} entry path ${JSON.stringify(entryRel)} escapes the workflow package directory ${packageDir}`,
-    );
-  }
-  const entryAbs = path.resolve(packageDir, entryRel);
-
-  let realPackageDir: string;
-  let realEntryAbs: string;
-  try {
-    realPackageDir = await fs.realpath(packageDir);
-    realEntryAbs = await fs.realpath(entryAbs);
-  } catch (cause) {
-    throw new Error(
-      `${fieldLabel} entry path ${JSON.stringify(entryRel)} for workflow package at ${packageDir} could not be resolved`,
-      { cause },
-    );
-  }
-  const realContainmentRoot = realPackageDir.endsWith(path.sep)
-    ? realPackageDir
-    : realPackageDir + path.sep;
-  if (
-    realEntryAbs !== realPackageDir &&
-    !realEntryAbs.startsWith(realContainmentRoot)
-  ) {
-    throw new Error(
-      `${fieldLabel} entry path ${JSON.stringify(entryRel)} for workflow package at ${packageDir} escapes the package directory via a symlink`,
-    );
-  }
-  return entryAbs;
 }
 
 /**
@@ -869,7 +669,7 @@ async function resolveContainedEntry(
  */
 function selectWorkflowDefinition(
   mod: object,
-  packageDir: string,
+  location: string,
   entryRel: string,
 ): WorkflowDefinition {
   const matches: WorkflowDefinition[] = [];
@@ -889,18 +689,18 @@ function selectWorkflowDefinition(
 
   if (matches.length === 0) {
     throw new Error(
-      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${packageDir} exported no value that validates as a WorkflowDefinition`,
+      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${location} exported no value that validates as a WorkflowDefinition`,
     );
   }
   if (matches.length > 1) {
     throw new Error(
-      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${packageDir} exported ${String(matches.length)} WorkflowDefinition values; the entry must produce exactly one`,
+      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${location} exported ${String(matches.length)} WorkflowDefinition values; the entry must produce exactly one`,
     );
   }
   const [definition] = matches;
   if (definition === undefined) {
     throw new Error(
-      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${packageDir} produced no WorkflowDefinition`,
+      `interchange.workflow entry ${JSON.stringify(entryRel)} for workflow package at ${location} produced no WorkflowDefinition`,
     );
   }
   return definition;
