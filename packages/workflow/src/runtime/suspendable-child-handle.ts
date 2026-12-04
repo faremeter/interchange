@@ -25,7 +25,7 @@ import type {
 } from "./env";
 import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
 import { bridgeAbort } from "./abort-bridge";
-import { beginDelivery } from "./activity";
+import { beginDelivery, beginTeardown } from "./activity";
 import { WorkflowHostStoppedError } from "./errors";
 import { runtimeRun } from "./run";
 
@@ -91,7 +91,8 @@ export function createSuspendableChildHandle(
      * `uncommitted` settlement the handle waits for teardown before waking
      * waiters so host-stop detach finishes before the parent unwinds; on a
      * `terminal` settlement teardown runs in the background so storage cleanup
-     * does not hold up the parent.
+     * does not hold up the parent. Either way it counts as teardown from the
+     * body's settle until it settles, so `whenTornDown` waits for it.
      */
     cleanup?: (settlement: SuspendableChildSettlement) => void | Promise<void>;
   },
@@ -233,6 +234,14 @@ export function createSuspendableChildHandle(
   };
   const detachParentAbort = bridgeAbort(signal, onParentAbort);
 
+  // Counted from the body's settle, before the body stops counting as work,
+  // so the realm never looks settled between the body's end and the cleanup.
+  let endTeardown: (() => void) | undefined;
+  const holdTeardown = (): (() => void) => {
+    endTeardown ??= beginTeardown();
+    return endTeardown;
+  };
+
   // On resume, drive the run from its durable log; the body step re-parks
   // silently (a re-park does not re-fire onPark), and the caller relays the
   // grant via resume on the correlation it recovered from its own log. Either
@@ -252,6 +261,7 @@ export function createSuspendableChildHandle(
     // The body's settle reaches its waiters only after the body has stopped
     // counting as work, so they count again first.
     onSettle: () => {
+      if (cleanup !== undefined) holdTeardown();
       bodyEnded = true;
       nextWaiter?.resume();
       watchResume?.();
@@ -300,26 +310,36 @@ export function createSuspendableChildHandle(
         finish();
         return;
       }
-      if (settled !== null) {
-        void cleanup({
-          kind: "terminal",
-          terminalStatus: settled.terminalStatus,
-        });
-        finish();
-        return;
-      }
+      const releaseTeardown = holdTeardown();
       let pending: void | Promise<void>;
       try {
-        pending = cleanup({ kind: "uncommitted" });
+        pending = cleanup(
+          settled !== null
+            ? { kind: "terminal", terminalStatus: settled.terminalStatus }
+            : { kind: "uncommitted" },
+        );
       } catch (cause) {
+        releaseTeardown();
         finish();
         throw cause;
       }
-      if (pending !== undefined) {
-        void pending.finally(finish);
+      if (pending === undefined) {
+        releaseTeardown();
+        finish();
         return;
       }
-      finish();
+      if (settled !== null) {
+        void pending.finally(releaseTeardown);
+        finish();
+        return;
+      }
+      void pending.finally(() => {
+        try {
+          finish();
+        } finally {
+          releaseTeardown();
+        }
+      });
     });
 
   // One read of the child log. `open` means a step is still awaiting

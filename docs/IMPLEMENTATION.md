@@ -695,7 +695,10 @@ ChannelSender` writes against; the event channel is the
      fails answers with its error; either refuses the standby request.
      A check still waiting when the next one arrives is dropped
      unanswered, since the supervisor gave up on it.
-   - `shutdown` -> stop accepting new triggers and exit the loop.
+   - `shutdown` -> stop the host scheduler, abort the child's host stop
+     (parked runs detach; active step and action invocations are
+     aborted without writing failure events), cancel pending substrate
+     writes and exit the loop.
 
 #### Trust Anchors
 

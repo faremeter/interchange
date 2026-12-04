@@ -34,8 +34,9 @@
 //        - `drain` -> forward to the drain controller (no-op here).
 //        - `quiet.request` -> answer whether every run only waits on
 //          input from outside, and the earliest queued timer.
-//        - `shutdown` -> stop accepting new triggers and exit the
-//          loop.
+//        - `shutdown` -> stop the host scheduler, abort the host stop
+//          (parked runs detach, active invocations are aborted),
+//          cancel pending substrate writes and exit the loop.
 //
 // The `WorkflowAuthorize` closure evaluates grants against the active
 // `credentialsSnapshot`. Its initial value arrives in the first
@@ -98,6 +99,7 @@ import {
   createLoopIterationHandle,
   emptyState,
   isTerminalRunPhase,
+  WorkflowHostStoppedError,
   resumeFromLog,
   runtimeRun,
   unavailableMailSigner,
@@ -111,8 +113,10 @@ import type { MailSigner } from "@intx/types/mail-signer";
 import {
   activitySnapshot,
   beginDelivery,
+  isTearingDown,
   settleActivity,
   whenQuiet,
+  whenTornDown,
 } from "@intx/workflow/runtime";
 
 import {
@@ -367,7 +371,11 @@ export interface RunWorkflowChildBindings {
    * must be woken for.
    */
   earliestQueuedTimer: () => Date | undefined;
-  /** Cancels the host scheduler's timers, which would keep the process open. */
+  /**
+   * Cancels the host scheduler's timers, which would keep the process open.
+   * Called more than once on some exits; every call resolves once the
+   * scheduler has stopped.
+   */
   stopScheduler: () => Promise<void>;
   /** Grant evaluator wired against the host's grant-rule grammar. */
   evaluateGrants: GrantEvaluator;
@@ -651,12 +659,134 @@ function applyAuthority(
   credentialMaterialRef.current = data.delivery;
 }
 
+let activeChildInRealm = false;
+let unsettledChildTasks = 0;
+const realmWaiters = new Set<() => void>();
+
+function notifyRealmWaiters(): void {
+  if (activeChildInRealm || unsettledChildTasks > 0) return;
+  for (const wake of [...realmWaiters]) wake();
+}
+
+function trackRealmChildTask(promise: Promise<unknown>): void {
+  unsettledChildTasks += 1;
+  void promise.finally(() => {
+    unsettledChildTasks -= 1;
+    notifyRealmWaiters();
+  });
+}
+
+function abortReasonError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error(String(signal.reason));
+}
+
+function whenChildTasksSettled(signal?: AbortSignal): Promise<void> {
+  if (!activeChildInRealm && unsettledChildTasks === 0) {
+    return Promise.resolve();
+  }
+  if (signal?.aborted === true) {
+    return Promise.reject(abortReasonError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const stop =
+      signal === undefined
+        ? undefined
+        : (): void => {
+            realmWaiters.delete(wake);
+            reject(abortReasonError(signal));
+          };
+    const wake = (): void => {
+      if (activeChildInRealm || unsettledChildTasks > 0) return;
+      realmWaiters.delete(wake);
+      if (stop !== undefined) {
+        signal?.removeEventListener("abort", stop);
+      }
+      resolve();
+    };
+    realmWaiters.add(wake);
+    if (stop !== undefined) {
+      signal?.addEventListener("abort", stop, { once: true });
+    }
+  });
+}
+
+/**
+ * Resolves once no workflow child is running, every run, delivery and
+ * cancellation started by prior children has settled, the workflow runtime
+ * is quiet, and every settled spawned run's teardown, such as reclaiming its
+ * local storage, has finished (or rejects when `signal` aborts first).
+ *
+ * Parked runs detach when a child stops, so once any actively executing step
+ * finishes and teardown completes, a non-process host can wait here and reuse
+ * or drop the same JavaScript realm.
+ */
+export async function whenRealmSettled(signal?: AbortSignal): Promise<void> {
+  while (
+    activeChildInRealm ||
+    unsettledChildTasks > 0 ||
+    !activitySnapshot().quiet ||
+    isTearingDown()
+  ) {
+    if (activeChildInRealm || unsettledChildTasks > 0) {
+      await whenChildTasksSettled(signal);
+    }
+    if (!activitySnapshot().quiet) {
+      await whenQuiet(signal);
+    }
+    if (isTearingDown()) {
+      await whenTornDown(signal);
+    }
+  }
+}
+
+/**
+ * Guard the JavaScript realm so at most one workflow child owns it at a time,
+ * including while a prior child's runs or deliveries are still unsettled.
+ * Shared by `bootWorkflowChild` and direct `runWorkflowChild` callers.
+ */
+export async function withRealmChildClaim<T>(
+  caller: "bootWorkflowChild" | "runWorkflowChild",
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (activeChildInRealm) {
+    throw new Error(
+      `${caller}: another workflow child is already running in this JavaScript realm`,
+    );
+  }
+  if (unsettledChildTasks > 0 || !activitySnapshot().quiet) {
+    throw new Error(
+      `${caller}: a prior workflow child still has unsettled runs or deliveries in this JavaScript realm`,
+    );
+  }
+  activeChildInRealm = true;
+  try {
+    return await fn();
+  } finally {
+    activeChildInRealm = false;
+    notifyRealmWaiters();
+  }
+}
+
 /**
  * Run the workflow-process child. Resolves once the control channel
  * emits `shutdown` (or ends without a frame, in which case the loop
- * exits cleanly).
+ * exits cleanly). A startup that fails, at the first control frame,
+ * discovery, a resume or the startup frames, fails the upstream sender and
+ * then tears down as the control loop's exit does. Every exit closes the
+ * control reader's iteration, as the last step of that teardown.
  */
 export async function runWorkflowChild(
+  opts: RunWorkflowChildOpts,
+): Promise<RunWorkflowChildResult> {
+  return withRealmChildClaim("runWorkflowChild", () =>
+    runWorkflowChildUnclaimed(opts),
+  );
+}
+
+/** Internal entry for `bootWorkflowChild`, which already holds the realm claim. */
+export async function runWorkflowChildUnclaimed(
   opts: RunWorkflowChildOpts,
 ): Promise<RunWorkflowChildResult> {
   // Both refs are set from the supervisor's first `authority.set` frame,
@@ -904,44 +1034,26 @@ export async function runWorkflowChild(
   // supervisor's `authority.set`, read here before any run resumes so a
   // resumed run's first step has the run's grants and credential
   // material. The control loop below keeps reading the same iterator.
+  const control = holdReaderOpen(opts.controlReader);
   const iter = receiveControlChannel({
     publicKey: opts.env.hostPublicKey,
     channelId: opts.env.channelId,
-    reader: opts.controlReader,
+    reader: control.reader,
     onCrash: (reason) => {
       logger.error`workflow-child control channel crash: ${reason}`;
     },
   });
-  const first = await iter.next();
-  if (first.done === true) {
-    throw new Error(
-      "workflow-child: the control channel ended before the supervisor's authority.set frame",
-    );
-  }
-  if (first.value.type !== "authority.set") {
-    throw new Error(
-      `workflow-child: the first control frame must be authority.set, got ${first.value.type}`,
-    );
-  }
-  applyAuthority(first.value.data, credentialsRef, credentialMaterialRef);
-
-  // Self-discovery before announcing `ready`. The runtime body must
-  // see every in-flight run before the supervisor starts forwarding
-  // `trigger.fired` frames; otherwise a fresh trigger could land
-  // ahead of a resume and the runtime would commit a duplicate run
-  // entry for the same id.
-  const discovered = await discoverInFlightRuns({
-    substrate: opts.bindings.substrate,
-    repoId: opts.bindings.workflowRunRepoId,
-    runtimeRepoStore,
-  });
-  for (const run of discovered) {
-    assertDeploymentTopLevelRun(
-      run.runId,
-      opts.bindings.topLevelRunId,
-      "discovered in-flight",
-    );
-  }
+  // The reader is the host's, and a host that is not a process keeps running
+  // after the child ends, so every exit from here on closes it, through the
+  // cleanup below.
+  const closeControl = async (): Promise<void> => {
+    try {
+      await iter.return();
+      await control.close();
+    } catch (cause) {
+      logger.warn`workflow-child: closing the control channel reader failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    }
+  };
   const resumedRunIds: string[] = [];
   // One-driver-per-run claim. A runId present here is already being
   // driven by a live `runtimeRun` in this process (a resume below, or an
@@ -951,171 +1063,64 @@ export async function runWorkflowChild(
   // TransitionError into its fire-and-forget continuation. Each site
   // removes its entry when the run reaches terminal.
   const runsInFlight = new Map<string, RuntimeWorkflowRun>();
+  const hostStopController = new AbortController();
+  const quietCheck: { current: AbortController | null } = { current: null };
   const resumeDeliveryHold = createResumeDeliveryHold();
+  const heldSignalAcks = new Set<Promise<void>>();
+  let senderFailed = false;
+  const failSender = (cause: unknown): void => {
+    if (senderFailed) return;
+    senderFailed = true;
+    upstreamSender.fail(cause);
+  };
   const cancellationBarrier = createCancellationBarrier(
     runtimeRepoStore,
     upstreamSender,
   );
-  for (const run of discovered) {
-    const env = buildRuntimeEnv({
-      runId: run.runId,
-      bindings: opts.bindings,
-      runtimeRepoStore,
-      authorize,
-      directors,
-      suspendableChildHost,
-      bodiesMap,
-      loopBodyPreRewrite,
-      spawnChild,
-      loopFns,
-      actionResolver,
-      clock,
-      newId,
-      drainController,
-      stepSources,
-      credentialWiring,
-      credentialsRef,
-      mailSigner,
-      ...(opts.mailboxCallBridge !== undefined
-        ? { mailboxCallBridge: opts.mailboxCallBridge }
-        : {}),
-      onEvent: (event) => {
-        void eventSender.send(event).catch((cause) => {
-          logger.error`event-channel send failed during resume run ${run.runId}: ${String(cause)}`;
-        });
-      },
-      upstreamSender,
-      onSignalAwaiter: (park) => {
-        resumeDeliveryHold.reparked(park.runId, park.name);
-      },
-    });
-    resumeDeliveryHold.hold(run.runId, parkedSignalNames(run.resumedState));
-    const handle = runtimeRun(definition, env, {
-      runId: run.runId,
-      resumeFromEvents: run.seedEvents,
-    });
-    runsInFlight.set(run.runId, handle);
-    // Fire-and-forget: the runtime body's `complete` settles when the
-    // run reaches a terminal phase; the child's control-loop does not
-    // block on resumed runs. The supervisor's dispatch loop / drain
-    // accumulator subscribes to the resumed run's terminal via the
-    // `terminal.event` upstream frame the child emits below.
-    void handle.complete
-      .then((result) => {
-        runsInFlight.delete(run.runId);
-        resumeDeliveryHold.runEnded(run.runId);
-        return emitTerminalEvent(upstreamSender, result);
-      })
-      .catch((cause) => {
-        runsInFlight.delete(run.runId);
-        resumeDeliveryHold.runEnded(run.runId);
-        logger.error`resumed run ${run.runId} failed: ${String(cause)}`;
-      });
-    resumedRunIds.push(run.runId);
-  }
-
-  // `ready` rides over the control channel back to the supervisor.
-  // The supervisor's `waitForReady` consumes it on its receive side.
-  // The upstream sender is constructed above so the resume loop can
-  // attach a terminal-event emitter onto every resumed run's
-  // `complete` promise; it is the sender `bootWorkflowChild` built (when
-  // the caller supplies one), so the upstream frame sequence is
-  // monotonic across the boot's `definition` frame, `ready`, every
-  // `terminal.event`, and any later child-originated upstream payload.
-  //
-  // The supervisor accepts `ready` only right after `definition`, and
-  // seeds its cohort tracking from `resumed.runs` before it reads anything
-  // else. A due timer or a resumed run can send during startup, so the
-  // sender holds their frames until both of these are out.
-  try {
-    await upstreamSender.sendNow({ type: "ready" });
-
-    // Report self-discovered runs so the supervisor seeds its cohort
-    // tracking before the dispatch loop starts.
-    await upstreamSender.sendNow({
-      type: "resumed.runs",
-      data: { runIds: resumedRunIds },
-    });
-  } catch (cause) {
-    upstreamSender.fail(cause);
-    throw cause;
-  }
-  upstreamSender.open();
-
-  const triggeredRunIds: string[] = [];
-  const quietCheck: { current: AbortController | null } = { current: null };
-
-  // Resolve the mailbox watch registry the control loop routes `mailbox.notify`
-  // frames to. Production wires it on the bindings (the substrate factory builds
-  // one instance and shares it with the step agent's supervisor-backed
-  // transport); a test may inject one directly through the opts, which wins.
-  // Both absent leaves inbound `mailbox.notify` frames logged and dropped -- a
-  // deploy with no wired mail surface.
-  const mailboxWatchRegistry =
-    opts.mailboxWatchRegistry ?? opts.bindings.mailboxWatchRegistry;
-
-  const runControlLoop = async (): Promise<void> => {
-    for await (const payload of iter) {
-      if (
-        await handleControlPayload(payload, {
-          bindings: opts.bindings,
-          credentialsRef,
-          runtimeRepoStore,
-          parkReleases,
-          definition,
-          authorize,
-          directors,
-          suspendableChildHost,
-          bodiesMap,
-          loopBodyPreRewrite,
-          spawnChild,
-          loopFns,
-          actionResolver,
-          mailSigner,
-          clock,
-          newId,
-          eventSender,
-          upstreamSender,
-          drainController,
-          triggeredRunIds,
-          runsInFlight,
-          resumeDeliveryHold,
-          cancellationBarrier,
-          quietCheck,
-          stepSources,
-          credentialMaterialRef,
-          credentialWiring,
-          ...(opts.substrateWriteBridge !== undefined
-            ? { substrateWriteBridge: opts.substrateWriteBridge }
-            : {}),
-          ...(opts.outboundMailBridge !== undefined
-            ? { outboundMailBridge: opts.outboundMailBridge }
-            : {}),
-          ...(opts.mailComposeBridge !== undefined
-            ? { mailComposeBridge: opts.mailComposeBridge }
-            : {}),
-          ...(opts.mailboxMutationBridge !== undefined
-            ? { mailboxMutationBridge: opts.mailboxMutationBridge }
-            : {}),
-          ...(opts.mailboxCallBridge !== undefined
-            ? { mailboxCallBridge: opts.mailboxCallBridge }
-            : {}),
-          ...(mailboxWatchRegistry !== undefined
-            ? { mailboxWatchRegistry }
-            : {}),
-        })
-      ) {
-        // shutdown received; the shutdown case already cancelled any
-        // pending substrate writes before returning true.
-        break;
+  const cleanupControlLoop = async (failureCause?: {
+    cause: unknown;
+  }): Promise<void> => {
+    // Started first, so the scheduler takes a commit the steps below cancel
+    // for the stop it is. Awaited after them, since a stop can wait on work
+    // they end, and before the reader closes, so a host that outlives the
+    // child sees it settle with its scheduler stopped.
+    const schedulerStopped = stopHostScheduler(opts.bindings);
+    try {
+      // On an error exit (or a clean exit with no held signal acks waiting to
+      // send), fail the sender before cancelling bridges so no late bridge call
+      // can slip in after cancellation.
+      if (failureCause !== undefined) {
+        failSender(failureCause.cause);
+      } else if (heldSignalAcks.size === 0) {
+        failSender(new Error("workflow-child control loop exited"));
       }
+      endControlLoopWork();
+      // Let held signals woken by `resumeDeliveryHold.close()` finish sending
+      // their `input.taken` (committed: false) replies before locking the
+      // upstream sender for post-exit calls.
+      if (heldSignalAcks.size > 0) {
+        await Promise.allSettled([...heldSignalAcks]);
+        failSender(new Error("workflow-child control loop exited"));
+        // Cancel any bridge calls submitted during the held-ack wait above now
+        // that the sender is failed and no further replies can arrive.
+        cancelPendingBridges();
+      }
+    } finally {
+      await schedulerStopped;
+      await closeControl();
     }
   };
-
-  const cleanupControlLoop = async (): Promise<void> => {
-    stopHostScheduler(opts.bindings);
+  const endControlLoopWork = (): void => {
+    quietCheck.current?.abort();
+    quietCheck.current = null;
     resumeDeliveryHold.close();
     cancellationBarrier.close("workflow-child control loop exited");
+    // Detach parked runtime runs before cancelling pending write bridges so
+    // parked waits unwind cleanly without logging write failures.
+    hostStopController.abort();
+    cancelPendingBridges();
+  };
+  const cancelPendingBridges = (): void => {
     // Any exit path -- clean (iterator end), dirty (thrown error),
     // shutdown (already cancelled, repeat is a no-op on an empty map)
     // -- cancels every still-pending substrate write so the runtime
@@ -1149,12 +1154,227 @@ export async function runWorkflowChild(
     }
   };
 
+  try {
+    const first = await iter.next();
+    if (first.done === true) {
+      throw new Error(
+        "workflow-child: the control channel ended before the supervisor's authority.set frame",
+      );
+    }
+    if (first.value.type !== "authority.set") {
+      throw new Error(
+        `workflow-child: the first control frame must be authority.set, got ${first.value.type}`,
+      );
+    }
+    applyAuthority(first.value.data, credentialsRef, credentialMaterialRef);
+
+    // Self-discovery before announcing `ready`. The runtime body must
+    // see every in-flight run before the supervisor starts forwarding
+    // `trigger.fired` frames; otherwise a fresh trigger could land
+    // ahead of a resume and the runtime would commit a duplicate run
+    // entry for the same id.
+    const discovered = await discoverInFlightRuns({
+      substrate: opts.bindings.substrate,
+      repoId: opts.bindings.workflowRunRepoId,
+      runtimeRepoStore,
+    });
+    for (const run of discovered) {
+      assertDeploymentTopLevelRun(
+        run.runId,
+        opts.bindings.topLevelRunId,
+        "discovered in-flight",
+      );
+    }
+    for (const run of discovered) {
+      const { env, signalChannel } = buildRuntimeEnv({
+        runId: run.runId,
+        bindings: opts.bindings,
+        runtimeRepoStore,
+        authorize,
+        directors,
+        suspendableChildHost,
+        bodiesMap,
+        loopBodyPreRewrite,
+        spawnChild,
+        loopFns,
+        actionResolver,
+        clock,
+        newId,
+        drainController,
+        hostStop: hostStopController.signal,
+        stepSources,
+        credentialWiring,
+        credentialsRef,
+        mailSigner,
+        ...(opts.mailboxCallBridge !== undefined
+          ? { mailboxCallBridge: opts.mailboxCallBridge }
+          : {}),
+        onEvent: (event) => {
+          void eventSender.send(event).catch((cause) => {
+            logger.error`event-channel send failed during resume run ${run.runId}: ${String(cause)}`;
+          });
+        },
+        upstreamSender,
+        onSignalAwaiter: (park) => {
+          resumeDeliveryHold.reparked(park.runId, park.name);
+        },
+      });
+      resumeDeliveryHold.hold(run.runId, parkedSignalNames(run.resumedState));
+      const handle = runtimeRun(definition, env, {
+        runId: run.runId,
+        resumeFromEvents: run.seedEvents,
+      });
+      runsInFlight.set(run.runId, handle);
+      // Fire-and-forget: the runtime body's `complete` settles when the
+      // run reaches a terminal phase; the child's control-loop does not
+      // block on resumed runs. The supervisor's dispatch loop / drain
+      // accumulator subscribes to the resumed run's terminal via the
+      // `terminal.event` upstream frame the child emits below.
+      const resumedDone = (async () => {
+        try {
+          const result = await handle.complete;
+          runsInFlight.delete(run.runId);
+          resumeDeliveryHold.runEnded(run.runId);
+          await emitTerminalEvent(upstreamSender, result);
+        } catch (cause) {
+          runsInFlight.delete(run.runId);
+          resumeDeliveryHold.runEnded(run.runId);
+          if (cause instanceof WorkflowHostStoppedError) {
+            if (cause.cause !== undefined) {
+              logger.debug`resumed run ${run.runId} detached during host stop: ${String(cause.cause)}`;
+            }
+            return;
+          }
+          logger.error`resumed run ${run.runId} failed: ${String(cause)}`;
+        } finally {
+          await signalChannel.stop().catch((cause: unknown) => {
+            logger.warn`signal channel stop failed for runId=${run.runId}: ${cause instanceof Error ? cause.message : String(cause)}`;
+          });
+        }
+      })();
+      trackRealmChildTask(resumedDone);
+      resumedRunIds.push(run.runId);
+    }
+
+    // `ready` rides over the control channel back to the supervisor.
+    // The supervisor's `waitForReady` consumes it on its receive side.
+    // The upstream sender is constructed above so the resume loop can
+    // attach a terminal-event emitter onto every resumed run's
+    // `complete` promise; it is the sender `bootWorkflowChild` built (when
+    // the caller supplies one), so the upstream frame sequence is
+    // monotonic across the boot's `definition` frame, `ready`, every
+    // `terminal.event`, and any later child-originated upstream payload.
+    //
+    // The supervisor accepts `ready` only right after `definition`, and
+    // seeds its cohort tracking from `resumed.runs` before it reads anything
+    // else. A due timer or a resumed run can send during startup, so the
+    // sender holds their frames until both of these are out.
+    await upstreamSender.sendNow({ type: "ready" });
+
+    // Report self-discovered runs so the supervisor seeds its cohort
+    // tracking before the dispatch loop starts.
+    await upstreamSender.sendNow({
+      type: "resumed.runs",
+      data: { runIds: resumedRunIds },
+    });
+  } catch (cause) {
+    // Resumed runs may already be live. Cleanup starts stopping the scheduler
+    // first so due timer commits see the stop, then fails the sender before
+    // awaiting async teardown or closing the reader.
+    await cleanupControlLoop({ cause }).catch((cleanupError: unknown) => {
+      logger.error`workflow-child: cleanup after a failed startup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
+    });
+    throw cause;
+  }
+  upstreamSender.open();
+
+  const triggeredRunIds: string[] = [];
+
+  // Resolve the mailbox watch registry the control loop routes `mailbox.notify`
+  // frames to. Production wires it on the bindings (the substrate factory builds
+  // one instance and shares it with the step agent's supervisor-backed
+  // transport); a test may inject one directly through the opts, which wins.
+  // Both absent leaves inbound `mailbox.notify` frames logged and dropped -- a
+  // deploy with no wired mail surface.
+  const mailboxWatchRegistry =
+    opts.mailboxWatchRegistry ?? opts.bindings.mailboxWatchRegistry;
+
+  const runControlLoop = async (): Promise<void> => {
+    for (;;) {
+      const next = await iter.next();
+      if (next.done === true) return;
+      if (
+        await handleControlPayload(next.value, {
+          bindings: opts.bindings,
+          credentialsRef,
+          runtimeRepoStore,
+          parkReleases,
+          definition,
+          authorize,
+          directors,
+          suspendableChildHost,
+          bodiesMap,
+          loopBodyPreRewrite,
+          spawnChild,
+          loopFns,
+          actionResolver,
+          mailSigner,
+          clock,
+          newId,
+          eventSender,
+          upstreamSender,
+          drainController,
+          hostStopController,
+          triggeredRunIds,
+          runsInFlight,
+          resumeDeliveryHold,
+          heldSignalAcks,
+          cancellationBarrier,
+          quietCheck,
+          stepSources,
+          credentialMaterialRef,
+          credentialWiring,
+          ...(opts.substrateWriteBridge !== undefined
+            ? { substrateWriteBridge: opts.substrateWriteBridge }
+            : {}),
+          ...(opts.outboundMailBridge !== undefined
+            ? { outboundMailBridge: opts.outboundMailBridge }
+            : {}),
+          ...(opts.mailComposeBridge !== undefined
+            ? { mailComposeBridge: opts.mailComposeBridge }
+            : {}),
+          ...(opts.mailboxMutationBridge !== undefined
+            ? { mailboxMutationBridge: opts.mailboxMutationBridge }
+            : {}),
+          ...(opts.mailboxCallBridge !== undefined
+            ? { mailboxCallBridge: opts.mailboxCallBridge }
+            : {}),
+          ...(mailboxWatchRegistry !== undefined
+            ? { mailboxWatchRegistry }
+            : {}),
+        })
+      ) {
+        // shutdown received; the shutdown case already cancelled any
+        // pending substrate writes before returning true.
+        return;
+      }
+    }
+  };
+
   // Run the control loop, then always run the cleanup above. A failing
   // cleanup surfaces on a clean exit, but must not mask a control-loop
   // error already unwinding -- so it is logged, not rethrown, in that case.
+  let controlLoopFailure: { cause: unknown } | undefined;
   await runBodyThenCleanup(
-    runControlLoop,
-    cleanupControlLoop,
+    async () => {
+      try {
+        await runControlLoop();
+      } catch (cause) {
+        controlLoopFailure = { cause };
+        throw cause;
+      }
+    },
+    () => cleanupControlLoop(controlLoopFailure),
     (cause) =>
       logger.error`workflow-child: cleanup failed while unwinding a control-loop error; surfacing the control-loop error, cleanup failure: ${cause instanceof Error ? cause.message : String(cause)}`,
   );
@@ -1166,10 +1386,54 @@ export async function runWorkflowChild(
   };
 }
 
-function stopHostScheduler(bindings: RunWorkflowChildBindings): void {
-  void bindings.stopScheduler().catch((cause: unknown) => {
+// The host's control reader, closed only by `close`. The receiver closes the
+// iterator it reads on its own exits: a read that rejects, a frame it
+// refuses. A host's close may wait on work only the child's cleanup ends, so
+// here the cleanup closes the host's iterator, as its last step.
+function holdReaderOpen(reader: NdjsonReader): {
+  reader: NdjsonReader;
+  close: () => Promise<void>;
+} {
+  let lines: AsyncIterableIterator<string> | undefined;
+  let ended = false;
+  return {
+    reader: {
+      read() {
+        const raw = reader.read();
+        lines = raw;
+        const held: AsyncIterableIterator<string> = {
+          async next() {
+            const result = await raw.next();
+            if (result.done === true) ended = true;
+            return result;
+          },
+          return: () => Promise.resolve({ done: true, value: undefined }),
+          [Symbol.asyncIterator]: () => held,
+        };
+        return held;
+      },
+    },
+    async close() {
+      if (ended) return;
+      ended = true;
+      await lines?.return?.();
+    },
+  };
+}
+
+/**
+ * Stop the host scheduler as one step of a teardown. A stop that fails is
+ * logged, not thrown, so the teardown goes on, whether the host's stop
+ * rejects or throws before it returns its promise.
+ */
+export async function stopHostScheduler(
+  bindings: RunWorkflowChildBindings,
+): Promise<void> {
+  try {
+    await bindings.stopScheduler();
+  } catch (cause) {
     logger.warn`stopping the host scheduler failed: ${cause instanceof Error ? cause.message : String(cause)}`;
-  });
+  }
 }
 
 // Whether every run only waits on input from outside, for a supervisor that
@@ -1295,9 +1559,11 @@ async function handleControlPayload(
     eventSender: ReturnType<typeof createEventChannelSender>;
     upstreamSender: ControlChannelSender;
     drainController: DrainController;
+    hostStopController: AbortController;
     triggeredRunIds: string[];
     runsInFlight: Map<string, RuntimeWorkflowRun>;
     resumeDeliveryHold: ResumeDeliveryHold;
+    heldSignalAcks: Set<Promise<void>>;
     cancellationBarrier: ReturnType<typeof createCancellationBarrier>;
     quietCheck: { current: AbortController | null };
     stepSources: StepSources;
@@ -1353,7 +1619,7 @@ async function handleControlPayload(
       // `agent.send` receives it once its attachment references are resolved to
       // bytes at send time.
       const triggerPayload = payload.data.payload;
-      const env = buildRuntimeEnv({
+      const { env, signalChannel } = buildRuntimeEnv({
         runId: payload.data.runId,
         bindings: ctx.bindings,
         runtimeRepoStore: ctx.runtimeRepoStore,
@@ -1368,6 +1634,7 @@ async function handleControlPayload(
         clock: ctx.clock,
         newId: ctx.newId,
         drainController: ctx.drainController,
+        hostStop: ctx.hostStopController.signal,
         stepSources: ctx.stepSources,
         credentialWiring: ctx.credentialWiring,
         credentialsRef: ctx.credentialsRef,
@@ -1388,7 +1655,7 @@ async function handleControlPayload(
         triggerPayload,
       });
       ctx.runsInFlight.set(payload.data.runId, handle);
-      void handle.started.then((committed) =>
+      const startedDone = handle.started.then((committed) =>
         answerInputTaken(
           ctx.upstreamSender,
           payload.data.requestId,
@@ -1396,6 +1663,7 @@ async function handleControlPayload(
           committed,
         ),
       );
+      trackRealmChildTask(startedDone);
       // Fan the run's terminal status back to the supervisor over the
       // upstream control channel. The supervisor's dispatch loop and
       // any armed drainTimeout accumulator subscribe through the
@@ -1404,15 +1672,27 @@ async function handleControlPayload(
       // terminal event to the workflow-run substrate as part of the
       // same lifecycle moment, so the on-disk audit chain and the
       // peer notification originate from the same code path.
-      void handle.complete
-        .then((result) => {
+      const triggeredDone = (async () => {
+        try {
+          const result = await handle.complete;
           ctx.runsInFlight.delete(payload.data.runId);
-          return emitTerminalEvent(ctx.upstreamSender, result);
-        })
-        .catch((cause) => {
+          await emitTerminalEvent(ctx.upstreamSender, result);
+        } catch (cause) {
           ctx.runsInFlight.delete(payload.data.runId);
+          if (cause instanceof WorkflowHostStoppedError) {
+            if (cause.cause !== undefined) {
+              logger.debug`triggered run ${payload.data.runId} detached during host stop: ${String(cause.cause)}`;
+            }
+            return;
+          }
           logger.error`triggered run ${payload.data.runId} failed: ${String(cause)}`;
-        });
+        } finally {
+          await signalChannel.stop().catch((cause: unknown) => {
+            logger.warn`signal channel stop failed for runId=${payload.data.runId}: ${cause instanceof Error ? cause.message : String(cause)}`;
+          });
+        }
+      })();
+      trackRealmChildTask(triggeredDone);
       ctx.triggeredRunIds.push(payload.data.runId);
       return false;
     }
@@ -1521,7 +1801,7 @@ async function handleControlPayload(
           newId: () => ctx.newId("sig"),
           clock: ctx.clock,
         });
-        void (async () => {
+        const deliveryDone = (async () => {
           let committed = false;
           try {
             committed = await transientSignalChannel.land(
@@ -1545,6 +1825,7 @@ async function handleControlPayload(
             endDelivery();
           }
         })();
+        trackRealmChildTask(deliveryDone);
       };
       // A held signal is not counted as a delivery: it would keep the process
       // from going quiet, which is what ends a hold no re-park ends. The
@@ -1557,19 +1838,23 @@ async function handleControlPayload(
         deliver();
         return false;
       }
-      void held.then((canLand) => {
+      const pendingAck = held.then(async (canLand) => {
         if (canLand && ctx.runsInFlight.has(payload.data.runId)) {
           deliver();
         } else {
           logger.warn`signal.deliver held for run ${payload.data.runId} signalName=${payload.data.signalName} can no longer land; refusing it`;
-          void acknowledge(false);
+          await acknowledge(false);
         }
+      });
+      ctx.heldSignalAcks.add(pendingAck);
+      void pendingAck.finally(() => {
+        ctx.heldSignalAcks.delete(pendingAck);
       });
       return false;
     }
     case "cancel.prepare": {
       // Preparation flushes through the same IPC stream; keep consuming replies.
-      void ctx.cancellationBarrier
+      const cancelDone = ctx.cancellationBarrier
         .prepare(payload.data)
         .then(() =>
           ctx.runsInFlight
@@ -1579,6 +1864,7 @@ async function handleControlPayload(
         .catch((error: unknown) => {
           logger.error`Failed to apply cancellation for ${payload.data.runId}: ${error instanceof Error ? error.message : String(error)}`;
         });
+      trackRealmChildTask(cancelDone);
       return false;
     }
     case "cancel.committed": {
@@ -1606,8 +1892,9 @@ async function handleControlPayload(
     case "shutdown": {
       logger.info`workflow-child shutdown requested (${payload.data.reason})`;
       // Before the writes are cancelled, so the scheduler takes a commit this
-      // cancels for the stop it is, not a failure.
-      stopHostScheduler(ctx.bindings);
+      // cancels for the stop it is, not a failure, and parked runs detach cleanly.
+      void stopHostScheduler(ctx.bindings);
+      ctx.hostStopController.abort();
       if (ctx.substrateWriteBridge !== undefined) {
         ctx.substrateWriteBridge.cancelAll("workflow-child shutdown requested");
       }
@@ -1936,6 +2223,7 @@ function buildRuntimeEnv(args: {
   clock: () => Date;
   newId: (prefix: string) => string;
   drainController: DrainController;
+  hostStop: AbortSignal;
   stepSources: StepSources;
   credentialWiring: CredentialWiring;
   credentialsRef: CredentialsSnapshotRef;
@@ -1944,7 +2232,10 @@ function buildRuntimeEnv(args: {
   onEvent: (event: EventPayload) => void;
   upstreamSender: ControlChannelSender;
   onSignalAwaiter?: (park: { runId: string; name: string }) => void;
-}): WorkflowRuntimeEnv {
+}): {
+  env: WorkflowRuntimeEnv;
+  signalChannel: ReturnType<typeof createWorkflowHostSignalChannel>;
+} {
   const signalChannel = createWorkflowHostSignalChannel({
     repoStore: args.bindings.substrate,
     runtimeStore: args.runtimeRepoStore,
@@ -2004,6 +2295,7 @@ function buildRuntimeEnv(args: {
       args.credentialsRef,
       "sidecar child: the top-level run",
     ),
+    hostStop: args.hostStop,
   };
   const hostSuspendable = args.suspendableChildHost;
   const spawnSuspendableChild: SpawnSuspendableChild | undefined =
@@ -2041,6 +2333,7 @@ function buildRuntimeEnv(args: {
     clock: args.clock,
     newId: args.newId,
     drain: args.drainController,
+    hostStop: args.hostStop,
     // Forward a control-plane suspension up the same upstream control
     // channel `terminal.event` rides, so the supervisor can stamp the
     // deployment identity and register the correlation at the hub. The
@@ -2158,7 +2451,7 @@ function buildRuntimeEnv(args: {
     args.bindings.actionCredentials(args.credentialWiring),
     args.mailSigner,
   );
-  return env;
+  return { env, signalChannel };
 }
 
 /**

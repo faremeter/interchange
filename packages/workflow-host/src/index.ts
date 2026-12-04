@@ -166,6 +166,7 @@ export {
   parseSpawnTimeEnv,
   readSubstrateConfig,
   runWorkflowChild,
+  whenRealmSettled,
   type BootWorkflowChildOpts,
   type ChildMailboxCallBridge,
   type ChildMailboxMutationBridge,

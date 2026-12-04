@@ -10,6 +10,7 @@ export {
 export {
   hashGrants,
   runWorkflowChild,
+  whenRealmSettled,
   type ChildStepInvoker,
   type CredentialWiring,
   type DrainController,

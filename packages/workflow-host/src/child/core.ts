@@ -15,9 +15,10 @@ export {
   readSubstrateConfig,
   type SpawnTimeEnv,
 } from "./env-bootstrap";
-export type {
-  RunWorkflowChildBindings,
-  RunWorkflowChildResult,
+export {
+  whenRealmSettled,
+  type RunWorkflowChildBindings,
+  type RunWorkflowChildResult,
 } from "./run-child";
 export type { NdjsonReader, NdjsonWriter } from "../ipc/control-sender";
 export type { FrameWriter } from "../ipc/event-sender";

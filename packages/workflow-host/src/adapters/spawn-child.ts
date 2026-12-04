@@ -96,6 +96,7 @@ import type { CredentialMaterialRef } from "../child/run-child";
 export type ChildInheritance = {
   readonly material: CredentialMaterialRef;
   readonly parentGrants: RunGrantsReader;
+  readonly hostStop: AbortSignal;
 };
 
 /**

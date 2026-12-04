@@ -593,6 +593,7 @@ describe("createSidecarRunChild root grants", () => {
       {
         material: { current: null },
         parentGrants: createSnapshotGrantsReader(rootGrants, "test root"),
+        hostStop: new AbortController().signal,
       },
     );
     return handle.next(noWake);

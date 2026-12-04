@@ -2041,7 +2041,11 @@ async function buildChildRunEnv(args: {
   const grandchildInheritance: ChildInheritance | undefined =
     inherited === undefined || inheritedGrants === undefined
       ? undefined
-      : { material: inherited.material, parentGrants: inheritedGrants.read };
+      : {
+          material: inherited.material,
+          parentGrants: inheritedGrants.read,
+          hostStop: inherited.hostStop,
+        };
   const authorize = createCredentialsBackedAuthorize(
     resolveChildStepGrants,
     deps.evaluateGrants,
@@ -2175,6 +2179,7 @@ async function buildChildRunEnv(args: {
     ...(args.deps.persistRecoveredPark !== undefined
       ? { persistRecoveredPark: args.deps.persistRecoveredPark }
       : {}),
+    ...(inherited !== undefined ? { hostStop: inherited.hostStop } : {}),
   };
   // Wire loop-iteration spawning for a `loop` nested in this body. Assigned
   // AFTER the env literal because the iteration host closes over `env`: a loop
@@ -2369,12 +2374,14 @@ export function createDeploymentHostScheduler(args: {
  *      the same write on its own substrate (wrapped at the boot edge
  *      with the pack-push facade) under the per-repo lock and replies
  *      with the resulting `commitSha`.
- *   4. Start the host-process scheduler singleton against the proxy
+ *   4. Create the host-process scheduler singleton against the proxy
  *      substrate, then adapt it to the runtime's `Scheduler` shape.
  *   5. Construct the production `invokeStep` and `spawnChild`
  *      adapters.
- *   6. Return the `RunWorkflowChildBindings` the runtime body
- *      consumes, with the proxy store in the `substrate` slot.
+ *   6. Start the scheduler, last, so a factory that throws leaves no
+ *      timer running, and return the `RunWorkflowChildBindings` the
+ *      runtime body consumes, with the proxy store in the `substrate`
+ *      slot.
  */
 export function createSidecarSubstrateFactory(
   deps: SidecarSubstrateFactoryDeps,
@@ -2463,7 +2470,6 @@ export function createSidecarSubstrateFactory(
       workflowRunRef: validated.WORKFLOW_RUN_REF,
       parkReleases: env.parkReleases,
     });
-    await hostScheduler.start();
     const scheduler = adaptHostScheduler(hostScheduler);
 
     // Each agent step runs a real agent with real tools built in the child.
@@ -2767,6 +2773,13 @@ export function createSidecarSubstrateFactory(
       mailboxWatchRegistry,
       cleanupRunStorage,
     };
+    // Started last, so a factory that throws leaves no timer running.
+    try {
+      await hostScheduler.start();
+    } catch (cause) {
+      await hostScheduler.stop();
+      throw cause;
+    }
     return bindings;
   };
 }

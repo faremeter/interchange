@@ -10,7 +10,9 @@ import type { WorkflowDefinition } from "@intx/workflow";
 
 import type { SpawnTimeEnv } from "./env-bootstrap";
 import {
-  runWorkflowChild,
+  runWorkflowChildUnclaimed,
+  stopHostScheduler,
+  withRealmChildClaim,
   type RunWorkflowChildBindings,
   type RunWorkflowChildResult,
 } from "./run-child";
@@ -149,6 +151,10 @@ export interface SubstrateFactoryEnv {
  * scheduler, step invoker, child spawner, grant evaluator. The
  * factory owns every concrete dependency the runtime body needs to
  * see; the wrapper itself depends on nothing host-specific.
+ *
+ * A factory that rejects returns no bindings, so the boot cannot stop
+ * what it started: it must stop that itself. A factory that starts its
+ * scheduler last, once nothing after it can throw, leaves none running.
  */
 export type SubstrateFactory = (
   env: SubstrateFactoryEnv,
@@ -190,8 +196,35 @@ export interface BootWorkflowChildOpts {
  *     the `definition` frame and throws before the factory runs;
  *   - factory rejection propagates;
  *   - `runWorkflowChild` rejection propagates.
+ * Before either propagates, the boot fails the upstream sender's held
+ * frames and ends pending bridge calls, since a host other than a process
+ * keeps running after the child fails, and stops the host scheduler of the
+ * bindings the factory returned, when it returned any. No run has started
+ * when the factory rejects. When `runWorkflowChild` rejects, its own
+ * teardown has already aborted the child's host stop, so its parked runs
+ * have detached and its active invocations were aborted, and the failed
+ * sender rejects any frame they still send.
+ *
+ * A host boots one child per JavaScript realm. The workflow runtime counts
+ * the work and the input deliveries in flight in module state, so a second
+ * child in the same realm is refused here while the first is running or any
+ * of its runs or deliveries remain unsettled. When the child stops, parked
+ * runs detach cleanly and active step/action invocations receive a host-stop
+ * abort without writing `StepFailed` or `RunFailed` (an unfinished invocation
+ * settles under crash-mid-invocation on resume), so a host can await
+ * `whenRealmSettled()` and reuse or drop the realm once teardown, the storage
+ * cleanup of settled child runs included, settles.
  */
 export async function bootWorkflowChild(
+  factory: SubstrateFactory,
+  opts: BootWorkflowChildOpts,
+): Promise<RunWorkflowChildResult> {
+  return withRealmChildClaim("bootWorkflowChild", () =>
+    bootWorkflowChildImpl(factory, opts),
+  );
+}
+
+async function bootWorkflowChildImpl(
   factory: SubstrateFactory,
   opts: BootWorkflowChildOpts,
 ): Promise<RunWorkflowChildResult> {
@@ -261,34 +294,51 @@ export async function bootWorkflowChild(
     upstreamSender,
   });
   const parkReleases = createParkReleases(upstreamSender);
-  const bindings = await factory({
-    spawn,
-    definition,
-    closure,
-    substrateConfig,
-    substrateWriteBridge,
-    outboundMailBridge,
-    mailSigner: mailComposeBridge,
-    mailboxMutationBridge,
-    mailboxCallBridge,
-    parkReleases,
-  });
-  return runWorkflowChild({
-    env: spawn,
-    definition,
-    closure,
-    controlReader,
-    controlWriter,
-    eventWriter,
-    bindings,
-    upstreamSender,
-    parkReleases,
-    substrateWriteBridge,
-    outboundMailBridge,
-    mailboxMutationBridge,
-    mailboxCallBridge,
-    mailComposeBridge,
-  });
+  let bindings: RunWorkflowChildBindings | undefined;
+  try {
+    bindings = await factory({
+      spawn,
+      definition,
+      closure,
+      substrateConfig,
+      substrateWriteBridge,
+      outboundMailBridge,
+      mailSigner: mailComposeBridge,
+      mailboxMutationBridge,
+      mailboxCallBridge,
+      parkReleases,
+    });
+    return await runWorkflowChildUnclaimed({
+      env: spawn,
+      definition,
+      closure,
+      controlReader,
+      controlWriter,
+      eventWriter,
+      bindings,
+      upstreamSender,
+      parkReleases,
+      substrateWriteBridge,
+      outboundMailBridge,
+      mailboxMutationBridge,
+      mailboxCallBridge,
+      mailComposeBridge,
+    });
+  } catch (cause) {
+    // Start stopping the scheduler before failing the sender and cancelling
+    // bridges so it treats cancelled commits as a stop, then await it after.
+    const schedulerStopped =
+      bindings !== undefined ? stopHostScheduler(bindings) : undefined;
+    upstreamSender.fail(cause);
+    const reason = "the workflow child stopped";
+    substrateWriteBridge.cancelAll(reason);
+    outboundMailBridge.cancelAll(reason);
+    mailboxMutationBridge.cancelAll(reason);
+    mailboxCallBridge.cancelAll(reason);
+    mailComposeBridge.cancelAll(reason);
+    if (schedulerStopped !== undefined) await schedulerStopped;
+    throw cause;
+  }
 }
 
 type DefinitionResult = Extract<
