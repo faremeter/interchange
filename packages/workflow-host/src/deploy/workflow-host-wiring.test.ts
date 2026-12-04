@@ -20,7 +20,7 @@ import {
 } from "@intx/types/wire-definition-hash";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
 import { createInMemoryTransport } from "@intx/mail-memory";
-import type { StorageRuntime } from "@intx/storage-isogit";
+import { RefNotDurableError, type StorageRuntime } from "@intx/storage-isogit";
 import {
   syncRemovedPathDurable,
   createNodeStorageRuntime,
@@ -29,6 +29,7 @@ import {
 import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 import {
   createRepoDirectoryReads,
+  WriteNotDurableError,
   type LocalRepoStore,
 } from "@intx/hub-sessions/substrate";
 import type { RepoId, RepoStore } from "@intx/hub-sessions";
@@ -445,6 +446,14 @@ function downstreamPayloadType(line: string): string | undefined {
 
 type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
 
+// What a test makes of a tree write: `afterWrite` runs once the files are
+// written and may throw, and `holds` answers whether a durable read finds
+// what the write left.
+type TreeWriteFault = {
+  afterWrite: () => void;
+  holds: () => Promise<boolean>;
+};
+
 /**
  * Build a stub RepoStore whose `getRepoDir` resolves under the supplied
  * tempBase.
@@ -456,13 +465,22 @@ function createSpawnTestRepoStore(
   treeWrites: string[],
   historyTip: string | null | undefined,
   runtime: StorageRuntime,
+  treeWriteFault?: TreeWriteFault,
 ): StoreWithRuntime {
   // The stub keeps no history, so a committed read sees what `writeTree` wrote.
   const written = createStubRepoStore(tempBase);
   const stub: Partial<StoreWithRuntime> = {
     normalizedRuntime: normalizeRuntime(runtime),
-    openCommittedReads: (principal, repoId, ref) =>
-      written.openCommittedReads(principal, repoId, ref),
+    openCommittedReads: async (principal, repoId, ref, opts) => {
+      if (
+        opts?.durable === true &&
+        treeWriteFault !== undefined &&
+        !(await treeWriteFault.holds())
+      ) {
+        return null;
+      }
+      return written.openCommittedReads(principal, repoId, ref);
+    },
     ...(historyTip !== undefined
       ? {
           resolveRef: async () => historyTip,
@@ -503,6 +521,7 @@ function createSpawnTestRepoStore(
         await fs.writeFile(full, contents);
         treeWrites.push(relPath);
       }
+      treeWriteFault?.afterWrite();
       return { commitSha: "stub-sha", newlyTerminalRuns: [] };
     },
   };
@@ -955,6 +974,8 @@ describe("createSidecarDeployRouter multi-step branch", () => {
      * registry; omitted, the default stub below stands in.
      */
     applyFrozenWorkflowClosure?: TestClosureApply;
+    /** How the repo store's tree writes end; omitted, they succeed. */
+    treeWriteFault?: TreeWriteFault;
     /** Runs before the repo store writes a tree, such as a step's grants. */
     /** The tip of every deployment's run history, for a standby restore. */
     historyTip?: string | null;
@@ -968,6 +989,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       treeWrites,
       opts.historyTip,
       opts.storageRuntime ?? createNodeStorageRuntime(),
+      opts.treeWriteFault,
     );
     // The deploy router's source-ref branch materializes the pinned closure
     // under `${SIDECAR_DATA_DIR}/workflow-definition-closures/<id>/` before
@@ -1700,12 +1722,17 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   // Deploy a multi-step deployment through the full spawn/ready handshake so
   // the deploy router installs its grants handler, then hand back the pieces a
   // grants test needs to route a `run.grants` frame and inspect the write.
-  async function deployMultistepForGrants(definitionId: string): Promise<{
+  async function deployMultistepForGrants(
+    definitionId: string,
+    treeWriteFault?: TreeWriteFault,
+  ): Promise<{
     grantsRouter: MultistepGrantsRouter;
     agentAddress: string;
     anchorRunId: string;
     tempBase: string;
     treeWrites: string[];
+    /** The `grants-updated` frames the supervisor sent the child so far. */
+    grantsPushes: () => number;
   }> {
     const childIpcKeyPair = await generateKeyPair();
     const {
@@ -1740,6 +1767,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const { router, tempBase, treeWrites } = await buildMultistepFixture({
       spawner,
       multistepGrantsRouter: grantsRouter,
+      ...(treeWriteFault !== undefined ? { treeWriteFault } : {}),
     });
 
     const definition = {
@@ -1782,6 +1810,16 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       anchorRunId: deriveWorkflowRunRepoId(frame.agentAddress),
       tempBase,
       treeWrites,
+      grantsPushes: () =>
+        supervisorToChild.flushed().filter((line) => {
+          const signed = SignedEnvelope(JSON.parse(line));
+          if (signed instanceof type.errors) return false;
+          const payload = ControlPayload(signed.envelope.payload);
+          return (
+            !(payload instanceof type.errors) &&
+            payload.type === "grants-updated"
+          );
+        }).length,
     };
   }
 
@@ -1847,6 +1885,112 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       .then(() => true)
       .catch(() => false);
     expect(grantsLanded).toBe(false);
+  });
+
+  test("a run.grants frame that lands lifts the failure an earlier one recorded for the run", async () => {
+    const { grantsRouter, agentAddress, grantsPushes } =
+      await deployMultistepForGrants("wf-grants-recover");
+    const frame: Parameters<MultistepGrantsRouter["tryRoute"]>[0] = {
+      type: "run.grants",
+      agentAddress,
+      runId: "run-recovers",
+      stepGrants: [],
+    };
+
+    await expect(grantsRouter.tryRoute(frame, false)).rejects.toThrow(
+      /did not land in the sender-key cache/,
+    );
+    expect(grantsPushes()).toBe(0);
+
+    // The barrier refuses a run whose grants write is recorded as failed, so
+    // the refresh reaching the child shows the record is gone.
+    await grantsRouter.tryRoute(frame, true);
+    expect(grantsPushes()).toBe(1);
+  });
+
+  test("the run.grants frame after a failed write writes again, though the committed tree already holds its grants", async () => {
+    const fault = { armed: false, writes: 0 };
+    const { grantsRouter, agentAddress, grantsPushes } =
+      await deployMultistepForGrants("wf-grants-rewrite", {
+        afterWrite: () => {
+          fault.writes += 1;
+          if (fault.armed) throw new Error("ref write failed");
+        },
+        holds: async () => false,
+      });
+    const frame: Parameters<MultistepGrantsRouter["tryRoute"]>[0] = {
+      type: "run.grants",
+      agentAddress,
+      runId: "run-rewrite",
+      stepGrants: [],
+    };
+    const before = fault.writes;
+    fault.armed = true;
+    await expect(grantsRouter.tryRoute(frame, true)).rejects.toThrow(
+      "ref write failed",
+    );
+    fault.armed = false;
+
+    // The failed write left its file where the barrier reads grants, so the
+    // next frame may not take the committed tree's word that nothing changed.
+    await grantsRouter.tryRoute(frame, true);
+
+    expect(fault.writes - before).toBe(2);
+    expect(grantsPushes()).toBe(1);
+  });
+
+  describe("a grants write whose ref landed but is not durable", () => {
+    const frameFor = (
+      agentAddress: string,
+    ): Parameters<MultistepGrantsRouter["tryRoute"]>[0] => ({
+      type: "run.grants",
+      agentAddress,
+      runId: "run-not-durable",
+      stepGrants: [],
+    });
+    const notDurable = (): never => {
+      throw new WriteNotDurableError(
+        new RefNotDurableError(
+          "refs/heads/main",
+          "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+          new Error("flush failed"),
+        ),
+        { commitSha: "stub-sha", newlyTerminalRuns: [] },
+      );
+    };
+
+    test("lands when a durable read finds its grants", async () => {
+      const { grantsRouter, agentAddress, grantsPushes } =
+        await deployMultistepForGrants("wf-grants-not-durable-held", {
+          afterWrite: notDurable,
+          holds: async () => true,
+        });
+
+      await grantsRouter.tryRoute(frameFor(agentAddress), true);
+
+      expect(grantsPushes()).toBe(1);
+    });
+
+    test.each([
+      ["a durable read does not find them", async () => false],
+      [
+        "the store cannot say",
+        async (): Promise<boolean> => {
+          throw new Error("flush failed again");
+        },
+      ],
+    ])("fails the run's grants when %s", async (_case, holds) => {
+      const { grantsRouter, agentAddress, grantsPushes } =
+        await deployMultistepForGrants("wf-grants-not-durable-lost", {
+          afterWrite: notDurable,
+          holds,
+        });
+
+      await expect(
+        grantsRouter.tryRoute(frameFor(agentAddress), true),
+      ).rejects.toBeInstanceOf(WriteNotDurableError);
+      expect(grantsPushes()).toBe(0);
+    });
   });
 
   test("does not register a multistepMailRouter handler if spawn rejects", async () => {
