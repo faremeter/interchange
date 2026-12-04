@@ -96,14 +96,20 @@ Where it lives today: the same two loaders, plus
 
 **4.** The five `interchange.*` fields each name a module -- `tools`,
 `workflow`, `directors`, `loops` and `actions` -- and all five may name the
-SAME module. Every deployed loop fixture points `workflow`, `loops` and
-`actions` at one bundled entry. Every field is optional, and an omission is
-not caught at deployment: per entry 3, an absent `loops` or `actions` fails
-closed only when a ref is resolved, and an absent `directors` falls back to
-the built-in registry.
+SAME module. The Hub checks the path at push in a single-package
+workflow's `workflow`, `directors`, `loops` and `actions` fields, refusing
+one that leaves its package, ends in `/`, `.` or `..`, or holds NUL, `?` or
+`\`; every other package's fields, such as a monorepo member's or a
+dependency's, are checked only at load. Every deployed loop fixture points
+`workflow`, `loops` and `actions` at one bundled entry. Every field is
+optional, and an omission is not caught at deployment: per entry 3, an
+absent `loops` or `actions` fails closed only when a ref is resolved, and
+an absent `directors` falls back to the built-in registry.
 
-Where it lives today: `PackageJSON`, `packages/types/src/package-json.ts`
-(the fixtures are `tests/workflow-deploy/fixtures/loop-*-workflow.ts`)
+Where it lives today: `PackageJSON` and `canonicalEntryPath`,
+`packages/types/src/package-json.ts`, with the push check in
+`packages/hub-sessions/src/workflow-kind.ts` (the fixtures are
+`tests/workflow-deploy/fixtures/loop-*-workflow.ts`)
 
 **5.** A deployed action handler is a BARE MODULE EXPORT. It receives exactly
 `(input, ctx, signal)` and nothing else: no closure over host configuration.

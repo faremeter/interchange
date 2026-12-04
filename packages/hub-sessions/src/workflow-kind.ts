@@ -25,7 +25,10 @@
 import { type } from "arktype";
 import { getLogger } from "@intx/log";
 import { workflowDefinitionEnvelopeSchema } from "@intx/types/workflow-definition";
-import { PackageJSON, isContainedEntryPath } from "@intx/types/package-json";
+import {
+  PackageJSON,
+  findInvalidWorkflowEntryPathReason,
+} from "@intx/types/package-json";
 import {
   authorizeUserPrincipal,
   type AuthorizeFn,
@@ -101,9 +104,10 @@ function rejectPush(
 }
 
 /**
- * Validate the codebase shape: a top-level `package.json` declaring a contained
- * `interchange.workflow` entry (single package), or a `workspaces` monorepo
- * whose root well-formedness is checked and whose members are deferred to the
+ * Validate the codebase shape: a top-level `package.json` declaring an
+ * `interchange.workflow` entry, with every module entry the loader resolves
+ * contained (single package), or a `workspaces` monorepo whose root
+ * well-formedness is checked and whose members are deferred to the
  * resolver, plus arbitrary source files. Entered when the tree carries a
  * `package.json`. Source files are unconstrained, but the push refuses the
  * envelope-only `capability-declarations.json`, a committed `node_modules`, and
@@ -112,9 +116,9 @@ function rejectPush(
  *
  * The push validates STRUCTURE only. It never imports or evaluates the entry
  * module -- that runs author code and is the sidecar's sandboxed job. The
- * entry-path containment check is the string-level half of the loader's rule
- * (`isContainedEntryPath`); the realpath-based symlink half runs at load time
- * against the materialized directory, which the hub does not have here.
+ * entry-path check (`canonicalEntryPath`) is a string check; the
+ * realpath-based symlink half runs at load time against the materialized
+ * directory, which the hub does not have here.
  */
 async function validateWorkflowCodebasePush(
   repoId: RepoId,
@@ -214,12 +218,9 @@ async function validateWorkflowCodebasePush(
       `${PACKAGE_JSON_PATH} must declare a non-empty "interchange.workflow" entry`,
     );
   }
-  if (!isContainedEntryPath(entry)) {
-    return rejectPush(
-      repoId,
-      ref,
-      `"interchange.workflow" entry ${JSON.stringify(entry)} must be a package-relative path that does not escape the package`,
-    );
+  const invalidEntryReason = findInvalidWorkflowEntryPathReason(pkg);
+  if (invalidEntryReason !== null) {
+    return rejectPush(repoId, ref, invalidEntryReason);
   }
 
   return { ok: true };
