@@ -580,6 +580,40 @@ describe("workflowKindHandler.validatePush codebase shape", () => {
     expect(result.reason).toMatch(/does not escape the package/);
   });
 
+  test.each(["directors", "loops", "actions"])(
+    "rejects an interchange.%s entry the loader would refuse",
+    async (field) => {
+      const files = {
+        [PACKAGE_JSON_PATH]: codebasePackageJSON({
+          interchange: { workflow: "./index.js", [field]: "../outside.js" },
+        }),
+      };
+      const result = await validate(
+        uniqueRepoId(`codebase-${field}-entry`),
+        [PACKAGE_JSON_PATH],
+        files,
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error("unreachable");
+      expect(result.reason).toContain(`"interchange.${field}" entry`);
+    },
+  );
+
+  test("accepts an interchange.workflow entry whose file name has a space", async () => {
+    const files = {
+      [PACKAGE_JSON_PATH]: codebasePackageJSON({
+        interchange: { workflow: "./my workflow.js" },
+      }),
+      "my workflow.js": "export const workflow = {};",
+    };
+    const result = await validate(
+      uniqueRepoId("codebase-spaced-entry"),
+      [PACKAGE_JSON_PATH, "my workflow.js"],
+      files,
+    );
+    expect(result).toEqual({ ok: true });
+  });
+
   test("rejects a committed node_modules directory", async () => {
     const files = {
       [PACKAGE_JSON_PATH]: codebasePackageJSON(),

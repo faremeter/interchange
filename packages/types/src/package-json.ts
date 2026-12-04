@@ -99,3 +99,53 @@ export function isContainedEntryPath(entry: string): boolean {
   const normalized = normalize(entry);
   return normalized !== ".." && !normalized.startsWith("../");
 }
+
+/**
+ * The canonical form of `entry`, a module path from a package's
+ * `interchange` fields, or `undefined` when it is not a relative path to a
+ * file inside the package. The canonical form is POSIX-normalized with no
+ * leading `./`. A segment may hold any character a file URL carries on every
+ * runtime: not NUL, which no file name holds, and not `?` or `\`, since Bun
+ * cannot import a module file whose name holds `?`, and neither Bun nor Node
+ * one whose name holds `\`.
+ *
+ * The push-time workflow validator checks a single-package workflow's entries
+ * with it, so such a push fails before it reaches a sidecar. The loader still
+ * has to refuse an escape through the package's layout, such as a symlink.
+ */
+export function canonicalEntryPath(entry: string): string | undefined {
+  if (/[\0?\\]/.test(entry)) return undefined;
+  if (!isContainedEntryPath(entry)) return undefined;
+  // A trailing slash, `.` or `..` names a directory.
+  const last = entry.split("/").at(-1);
+  if (last === "" || last === "." || last === "..") return undefined;
+  return normalize(entry);
+}
+
+/** Module entry fields the definition loader resolves in a workflow package. */
+export const WORKFLOW_ENTRY_FIELDS = [
+  "workflow",
+  "directors",
+  "loops",
+  "actions",
+] as const;
+
+/**
+ * Return a human-readable error reason if any present `interchange` workflow
+ * entry field fails `canonicalEntryPath`, or `null` when all present entries
+ * are valid package-relative module paths.
+ */
+export function findInvalidWorkflowEntryPathReason(
+  pkg: PackageJSON,
+): string | null {
+  for (const field of WORKFLOW_ENTRY_FIELDS) {
+    const fieldEntry = pkg.interchange?.[field];
+    if (
+      fieldEntry !== undefined &&
+      canonicalEntryPath(fieldEntry) === undefined
+    ) {
+      return `"interchange.${field}" entry ${JSON.stringify(fieldEntry)} must be a package-relative path to a file that does not escape the package`;
+    }
+  }
+  return null;
+}

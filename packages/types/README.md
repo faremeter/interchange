@@ -106,7 +106,8 @@ pull in the shapes they need:
 - `@intx/types/package-json` — the `PackageJSON` validator for the
   subset of `package.json` fields the asset substrate and closure tooling
   read, including the `interchange.tools` extension, plus
-  `isContainedEntryPath` for entry-path containment.
+  `canonicalEntryPath` for module entry paths and `isContainedEntryPath`
+  for entry-path containment.
 - `@intx/types/wire-definition-hash` — `computeWireDefinitionHash` and
   the `canonicalJsonStringify` it builds on, the stable content hash a
   workflow definition is frozen and compared by.
