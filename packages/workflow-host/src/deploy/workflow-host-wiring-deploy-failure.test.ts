@@ -55,6 +55,11 @@ import {
   createMultistepSignalRouter,
 } from "./workflow-run-pack-client";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
+import {
+  createTestClosureStore,
+  type TestClosureApply,
+} from "./closure-store.test-helpers";
+import { removeTree } from "./remove-tree";
 
 const resolvedInboundMailPolicy = {
   clean: "admit",
@@ -69,25 +74,14 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
+    removeChildState: removeTree,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
-    sourceAssetGitDir: (gitDirRoot: string, assetId: string) =>
-      pathJoin(gitDirRoot, assetId),
-    readRegistries: () => new Map(),
-    resolveHostPlatform: () => ({ os: "linux", cpu: "arm64" }),
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    materializeWorkflowAssets: () => Promise.resolve(undefined),
-    maxInlineAssetPayloadBytes: 32 * 1024 * 1024,
-    closureCacheMaxBytes: 1_000_000,
-    registryMaxTarballBytes: 1_000_000,
     multistepBinaryPath: "/fake/bin/workflow-child",
     multistepSubprocessSpawner: (): never => {
       throw new Error("workflow child spawner was not provided");
-    },
-    createWorkflowCache: () => ({}),
-    applyFrozenWorkflowClosure: (): never => {
-      throw new Error("frozen closure apply was not provided");
     },
   };
 }
@@ -114,9 +108,7 @@ function stubKeyStore(): Parameters<
 // spawn it exercises, so the stub returns a valid single-step live definition
 // (its one step carries an agent so it survives `projectLiveToInert`), keyed to
 // the frame's single source id `s1`.
-function stubApplyFrozenWorkflowClosure(): NonNullable<
-  Parameters<typeof createSidecarDeployRouter>[0]["applyFrozenWorkflowClosure"]
-> {
+function stubApplyFrozenWorkflowClosure(): TestClosureApply {
   return (applyArgs) =>
     Promise.resolve({
       packageDir: pathJoin(applyArgs.instanceDir, "package"),
@@ -280,7 +272,10 @@ describe("deploy-failure registry leak", () => {
         PATH: "/usr/bin",
       },
       multistepSubprocessSpawner: failingSpawner,
-      applyFrozenWorkflowClosure: stubApplyFrozenWorkflowClosure(),
+      closureStore: createTestClosureStore(
+        tmpDir,
+        stubApplyFrozenWorkflowClosure(),
+      ),
     });
 
     const frame: AgentDeployFrame = {
@@ -404,7 +399,10 @@ describe("deploy-failure registry leak", () => {
         PATH: "/usr/bin",
       },
       multistepSubprocessSpawner: reportThenExitSpawner(SINGLE_STEP_PROJECTION),
-      applyFrozenWorkflowClosure: stubApplyFrozenWorkflowClosure(),
+      closureStore: createTestClosureStore(
+        tmpDir,
+        stubApplyFrozenWorkflowClosure(),
+      ),
     });
 
     const frame: AgentDeployFrame = {
@@ -460,6 +458,7 @@ describe("deploy-failure registry leak", () => {
     const router = createSidecarDeployRouter({
       ...DEFAULT_SIDECAR_CAPACITY,
       ...deployHostBindings(),
+      closureStore: createTestClosureStore(dataDir),
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- undeploy only deletes the agent directory
       sessions: {
         deleteAgentDir: async () => undefined,

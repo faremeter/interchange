@@ -79,6 +79,11 @@ import {
   validateWorkflowProjection,
   type SidecarDeployRouter,
 } from "./workflow-host-wiring";
+import {
+  createTestClosureStore,
+  type TestClosureApply,
+} from "./closure-store.test-helpers";
+import { removeTree } from "./remove-tree";
 import type { DispatchDiagnostics } from "../supervisor/types";
 import { conversationStateRoot } from "../conversation-state-root";
 import {
@@ -114,25 +119,14 @@ const recordRuntime = normalizeRuntime(createNodeStorageRuntime());
 
 function deployHostBindings() {
   return {
+    removeChildState: removeTree,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
-    sourceAssetGitDir: (gitDirRoot: string, assetId: string) =>
-      path.join(gitDirRoot, assetId),
-    readRegistries: () => new Map(),
-    resolveHostPlatform: () => ({ os: "linux", cpu: "arm64" }),
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    materializeWorkflowAssets: () => Promise.resolve(undefined),
-    maxInlineAssetPayloadBytes: 32 * 1024 * 1024,
-    closureCacheMaxBytes: 1_000_000,
-    registryMaxTarballBytes: 1_000_000,
     multistepBinaryPath: "/fake/bin/workflow-child",
     multistepSubprocessSpawner: (): never => {
       throw new Error("workflow child spawner was not provided");
-    },
-    createWorkflowCache: () => ({}),
-    applyFrozenWorkflowClosure: (): never => {
-      throw new Error("frozen closure apply was not provided");
     },
   };
 }
@@ -950,15 +944,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     maxActiveDeployments?: number;
     maxRetainedDeployments?: number;
     removeRunRepository?: (runId: string) => Promise<void>;
+    /** The host's child-state remover; "none" leaves it to the runtime. */
+    removeChildState?: ((dir: string) => Promise<void>) | "none";
     deleteAgentDir?: (agentAddress: string) => Promise<void>;
     /**
-     * Injectable closure materializer. A source-ref deploy/restore test passes
-     * a stub so the path runs without a live registry; omitted, the router
-     * uses the real `applyFrozenWorkflowClosure`.
+     * The closure apply of the fixture's Node closure store. A source-ref
+     * deploy/restore test passes a stub so the path runs without a live
+     * registry; omitted, the default stub below stands in.
      */
-    applyFrozenWorkflowClosure?: Parameters<
-      typeof createSidecarDeployRouter
-    >[0]["applyFrozenWorkflowClosure"];
+    applyFrozenWorkflowClosure?: TestClosureApply;
     /** Runs before the repo store writes a tree, such as a step's grants. */
     /** The tip of every deployment's run history, for a standby restore. */
     historyTip?: string | null;
@@ -986,23 +980,28 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       ...defaultSubstrateEnv,
       ...(opts.multistepSubstrateEnv ?? {}),
     };
+    const closureDataDir = mergedSubstrateEnv["SIDECAR_DATA_DIR"];
+    if (closureDataDir === undefined) {
+      throw new Error("the multistep fixture needs SIDECAR_DATA_DIR");
+    }
     // The source-ref deploy/restore path materializes the pin's closure
     // through this injected dependency for the child to evaluate. The default
     // stub stands in for the layout: the fake children report the projection
     // the frame's hash names, so nothing reads the package dir.
-    const defaultApplyFrozenWorkflowClosure: NonNullable<
-      Parameters<
-        typeof createSidecarDeployRouter
-      >[0]["applyFrozenWorkflowClosure"]
-    > = (applyArgs) => {
+    const defaultApplyFrozenWorkflowClosure: TestClosureApply = (applyArgs) => {
       const deploymentId = path.basename(applyArgs.instanceDir);
       return Promise.resolve({
         packageDir: path.join(tempBase, "closure-package", deploymentId),
       });
     };
+    const { removeChildState: removeOnDisk, ...hostBindings } =
+      deployHostBindings();
     const router = createSidecarDeployRouter({
       ...DEFAULT_SIDECAR_CAPACITY,
-      ...deployHostBindings(),
+      ...hostBindings,
+      ...(opts.removeChildState === "none"
+        ? {}
+        : { removeChildState: opts.removeChildState ?? removeOnDisk }),
       sessions: {
         deleteAgentDir: opts.deleteAgentDir ?? (async () => undefined),
       },
@@ -1078,8 +1077,10 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       ...(opts.multistepCredentialsRouter !== undefined
         ? { multistepCredentialsRouter: opts.multistepCredentialsRouter }
         : {}),
-      applyFrozenWorkflowClosure:
+      closureStore: createTestClosureStore(
+        closureDataDir,
         opts.applyFrozenWorkflowClosure ?? defaultApplyFrozenWorkflowClosure,
+      ),
     });
     return {
       router,
@@ -3862,7 +3863,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-repository-");
     const agentAddress = "run_undeploy_repo@example.com";
     const runId = workflowRunRepoIdForAddress(agentAddress).id;
-    const copy = conversationStateRoot(dataDir, runId);
+    const copy = conversationStateRoot(path, dataDir, runId);
     const record = path.join(
       dataDir,
       "workflow-runs",
@@ -3911,22 +3912,60 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     expect(await exists(record)).toBe(false);
   });
 
-  test("undeploy removes the step stores and conversation copy from the child's runtime", async () => {
+  test("undeploy hands each child state directory to the host's remover before the record goes", async () => {
+    const dataDir = await createTempBaseDir("sidecar-undeploy-host-");
+    const agentAddress = "run_undeploy_host@example.com";
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
+    const scratch = path.join(dataDir, "workflow-step-state", runId);
+    const copy = conversationStateRoot(path, dataDir, runId);
+    const log: string[] = [];
+    const { router } = await buildMultistepFixture({
+      spawner: makeReadyDrivingSpawner(9651).spawner,
+      multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      removeChildState: async (dir) => {
+        log.push(`remove ${dir}`);
+      },
+      removeRunRepository: async (id) => {
+        log.push("remove record");
+        await removeRunDirectory(dataDir)(id);
+      },
+    });
+    const undeploy = router.undeploy;
+    if (undeploy === undefined) {
+      throw new Error("router.undeploy is undefined");
+    }
+
+    await undeploy({
+      type: "agent.undeploy",
+      requestId: "undeploy-host",
+      agentAddress,
+      generation: 1,
+      reason: "test",
+    });
+
+    expect(log).toEqual([
+      `remove ${scratch}`,
+      `remove ${copy}`,
+      "remove record",
+    ]);
+  });
+
+  test("undeploy without a child-state remover removes child state from its own runtime", async () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-runtime-");
     const runtimeRoot = await createTempBaseDir("sidecar-undeploy-rooted-");
     const agentAddress = "run_undeploy_runtime@example.com";
     const runId = workflowRunRepoIdForAddress(agentAddress).id;
     const scratch = path.join(dataDir, "workflow-step-state", runId);
-    const copy = conversationStateRoot(dataDir, runId);
+    const copy = conversationStateRoot(path, dataDir, runId);
     const inRuntime = (target: string) => path.join(runtimeRoot, target);
-    await fs.mkdir(path.join(scratch, "workspace"), { recursive: true });
     await fs.mkdir(inRuntime(path.join(scratch, "store")), { recursive: true });
     await fs.mkdir(inRuntime(copy), { recursive: true });
     const rooted = createRootedStorageRuntime(runtimeRoot);
     const log: string[] = [];
     const { router } = await buildMultistepFixture({
-      spawner: makeReadyDrivingSpawner(9651).spawner,
+      spawner: makeReadyDrivingSpawner(9653).spawner,
       multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      removeChildState: "none",
       storageRuntime: {
         ...rooted,
         sync: async (target) => {
@@ -3952,7 +3991,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       reason: "test",
     });
 
-    for (const target of [scratch, inRuntime(scratch), inRuntime(copy)]) {
+    for (const target of [inRuntime(scratch), inRuntime(copy)]) {
       await expect(fs.access(target)).rejects.toThrow();
     }
     // Both removals are durable in the runtime before the record goes.
@@ -3961,6 +4000,155 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       const synced = log.indexOf(`sync ${path.dirname(removed)}`);
       expect(synced).toBeGreaterThanOrEqual(0);
       expect(synced).toBeLessThan(record);
+    }
+  });
+
+  test("undeploy removes child state from its own runtime after the host's remover", async () => {
+    const dataDir = await createTempBaseDir("sidecar-undeploy-both-");
+    const runtimeRoot = await createTempBaseDir(
+      "sidecar-undeploy-both-rooted-",
+    );
+    const agentAddress = "run_undeploy_both@example.com";
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
+    const scratch = path.join(dataDir, "workflow-step-state", runId);
+    const copy = conversationStateRoot(path, dataDir, runId);
+    const inRuntime = (target: string) => path.join(runtimeRoot, target);
+    await fs.mkdir(inRuntime(path.join(scratch, "store")), { recursive: true });
+    await fs.mkdir(inRuntime(copy), { recursive: true });
+    const rooted = createRootedStorageRuntime(runtimeRoot);
+    const log: string[] = [];
+    const { router } = await buildMultistepFixture({
+      spawner: makeReadyDrivingSpawner(9654).spawner,
+      multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      // This host keeps only its tools' workspaces on its own disk.
+      removeChildState: async (dir) => {
+        log.push(`host ${dir}`);
+      },
+      storageRuntime: {
+        ...rooted,
+        sync: async (target) => {
+          await rooted.sync?.(target);
+          log.push(`sync ${target}`);
+        },
+      },
+      removeRunRepository: async (id) => {
+        log.push("remove record");
+        await removeRunDirectory(dataDir)(id);
+      },
+    });
+    const undeploy = router.undeploy;
+    if (undeploy === undefined) {
+      throw new Error("router.undeploy is undefined");
+    }
+
+    await undeploy({
+      type: "agent.undeploy",
+      requestId: "undeploy-both",
+      agentAddress,
+      generation: 1,
+      reason: "test",
+    });
+
+    for (const target of [inRuntime(scratch), inRuntime(copy)]) {
+      await expect(fs.access(target)).rejects.toThrow();
+    }
+    const record = log.indexOf("remove record");
+    for (const removed of [scratch, copy]) {
+      const host = log.indexOf(`host ${removed}`);
+      const synced = log.indexOf(`sync ${path.dirname(removed)}`);
+      expect(host).toBeGreaterThanOrEqual(0);
+      expect(synced).toBeGreaterThan(host);
+      expect(synced).toBeLessThan(record);
+    }
+  });
+
+  test("undeploy removes child state from its own runtime when the host's remover fails", async () => {
+    const dataDir = await createTempBaseDir("sidecar-undeploy-host-fails-");
+    const runtimeRoot = await createTempBaseDir(
+      "sidecar-undeploy-host-fails-rooted-",
+    );
+    const agentAddress = "run_undeploy_host_fails@example.com";
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
+    const scratch = path.join(dataDir, "workflow-step-state", runId);
+    const copy = conversationStateRoot(path, dataDir, runId);
+    const inRuntime = (target: string) => path.join(runtimeRoot, target);
+    await fs.mkdir(inRuntime(path.join(scratch, "store")), { recursive: true });
+    await fs.mkdir(inRuntime(copy), { recursive: true });
+    const rooted = createRootedStorageRuntime(runtimeRoot);
+    const log: string[] = [];
+    const { router } = await buildMultistepFixture({
+      spawner: makeReadyDrivingSpawner(9655).spawner,
+      multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      removeChildState: () => Promise.reject(new Error("the host disk failed")),
+      storageRuntime: {
+        ...rooted,
+        sync: async (target) => {
+          await rooted.sync?.(target);
+          log.push(`sync ${target}`);
+        },
+      },
+      removeRunRepository: async (id) => {
+        log.push("remove record");
+        await removeRunDirectory(dataDir)(id);
+      },
+    });
+    const undeploy = router.undeploy;
+    if (undeploy === undefined) {
+      throw new Error("router.undeploy is undefined");
+    }
+
+    await expect(
+      undeploy({
+        type: "agent.undeploy",
+        requestId: "undeploy-host-fails",
+        agentAddress,
+        generation: 1,
+        reason: "test",
+      }),
+    ).rejects.toThrow(
+      "removing its step scratch from the host failed: the host disk failed; removing its conversation copy from the host failed: the host disk failed",
+    );
+
+    for (const removed of [scratch, copy]) {
+      await expect(fs.access(inRuntime(removed))).rejects.toThrow();
+      expect(log).toContain(`sync ${path.dirname(removed)}`);
+    }
+    // The record stays, so the next undeploy runs the host's remover again.
+    expect(log).not.toContain("remove record");
+  });
+
+  test("undeploy calls the host's remover as a method of the bindings it came on", async () => {
+    const dataDir = await createTempBaseDir("sidecar-undeploy-receiver-");
+    const agentAddress = "run_undeploy_receiver@example.com";
+    const receivers: unknown[] = [];
+    // A host may implement its bindings as an object whose remover reads
+    // the rest of it through `this`.
+    function removeChildState(this: unknown, _dir: string): Promise<void> {
+      receivers.push(this);
+      return Promise.resolve();
+    }
+    const { router } = await buildMultistepFixture({
+      spawner: makeReadyDrivingSpawner(9656).spawner,
+      multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      removeChildState,
+      removeRunRepository: removeRunDirectory(dataDir),
+    });
+    const undeploy = router.undeploy;
+    if (undeploy === undefined) {
+      throw new Error("router.undeploy is undefined");
+    }
+
+    await undeploy({
+      type: "agent.undeploy",
+      requestId: "undeploy-receiver",
+      agentAddress,
+      generation: 1,
+      reason: "test",
+    });
+
+    expect(receivers).toHaveLength(2);
+    for (const receiver of receivers) {
+      expect(receiver).toMatchObject({ removeChildState });
     }
   });
 
@@ -4007,6 +4195,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const agentAddress = "conversation-undeploy@example.com";
     const copy = path.join(
       conversationStateRoot(
+        path,
         dataDir,
         workflowRunRepoIdForAddress(agentAddress).id,
       ),
@@ -4074,7 +4263,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     });
 
     await expect(undeployed).rejects.toThrow(
-      /^removing its step scratch failed: .*; removing its closure failed: /,
+      /^removing its step scratch from the host failed: .*; removing its step scratch failed: .*; removing its closure failed: /,
     );
     // The incarnation stays reported, and its record says why, so the Hub
     // undeploys it again even across a restart.
@@ -4906,7 +5095,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         path.join(dataDir, "workflow-definition-closures", runId),
         path.join(dataDir, "workflow-definition-sources", runId),
         path.join(dataDir, "workflow-definition-source-gits", runId),
-        conversationStateRoot(dataDir, runId),
+        conversationStateRoot(path, dataDir, runId),
         recordDir,
       ];
       for (const dir of stateDirs) {

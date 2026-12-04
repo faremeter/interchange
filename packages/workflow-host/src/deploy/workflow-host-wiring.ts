@@ -3,17 +3,12 @@
 // Stages a workflow deployment onto a supervised workflow-process child:
 // materializes the frozen closure, records the run, and registers the
 // deployment's mail, signal, drain, and grants routes. The process that
-// boots this program supplies the host bindings: closure apply, asset
-// delivery, registry and platform resolution, and the child spawner and
-// binary.
-
-import { chmod, lstat, readdir, rm, stat } from "node:fs/promises";
-import { join as pathJoin } from "node:path";
+// boots this program supplies the host bindings: the closure store and the
+// child spawner and binary.
 
 import { signEd25519 } from "@intx/crypto";
 import { getLogger } from "@intx/log";
 import { flushRuntime } from "@intx/storage-isogit";
-import { syncRemovedPathDurable } from "@intx/storage-isogit/node";
 import type { HubTransport } from "@intx/mail-memory";
 import {
   readCommittedFile,
@@ -30,7 +25,6 @@ import {
   deriveWorkflowRunId,
   workflowRunRepoIdForAddress,
 } from "@intx/types/workflow-run-id";
-import { workflowSourceAssetMountPath } from "@intx/types/workflow-sources";
 import type { CredentialCipher } from "@intx/types/credential-cipher";
 import type { SignalKind } from "@intx/types/signals";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
@@ -53,11 +47,9 @@ import {
   type DeploymentWokenFrame,
   type HostedIncarnation,
   type IncarnationState,
-  type SourceRefPin,
   type WorkflowControlFrame,
   type WorkflowProjectionDefinition,
   type WorkflowRunRefTips,
-  type WorkflowSourceAssetMount,
 } from "@intx/types/sidecar";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import { STEP_ID_PATTERN } from "@intx/workflow/definition";
@@ -109,6 +101,7 @@ import {
   writeWorkflowRunRecord,
   type WorkflowRunRecord,
 } from "./workflow-run-record";
+import type { DeploymentClosureStore } from "./deployment-closure-store";
 
 const logger = getLogger(["interchange", "sidecar", "workflow-host-wiring"]);
 
@@ -116,165 +109,6 @@ const logger = getLogger(["interchange", "sidecar", "workflow-host-wiring"]);
 // timeout on small hosts. Higher active capacity takes longer to restore;
 // size maxDisconnected accordingly.
 const RESTORE_CONCURRENCY = 8;
-
-/**
- * The durable per-deployment store the sidecar checks a source-ref deployment's
- * source assets out into. A SIBLING of the closure instance dir, not a child:
- * `materializeDeploymentClosure` reclaims the closure dir on every apply and
- * restore, but never this store, so the checked-out assets survive a restart
- * and re-materialization needs no re-delivery. The store is reclaimed on
- * redeploy (at the deploy call site) and on undeploy.
- */
-function deploymentSourceAssetRoot(
-  dataDir: string,
-  deploymentId: string,
-): string {
-  return pathJoin(dataDir, "workflow-definition-sources", deploymentId);
-}
-
-/**
- * The durable indexed-`.git` store root a pinned deployment's source-format
- * asset entries are checked out from. Sibling of the plain-file source store;
- * both survive restart so re-materialization needs no re-delivery.
- */
-function deploymentSourceGitRoot(
-  dataDir: string,
-  deploymentId: string,
-): string {
-  return pathJoin(dataDir, "workflow-definition-source-gits", deploymentId);
-}
-
-/**
- * The `assetId -> mountPath` map a pinned closure's TARBALL `kind:"asset"`
- * entries resolve against, derived purely from the pin (via the shared
- * mount-path helper) so deploy and restore agree without the frame's delivered
- * assets. Source-format entries resolve through `deriveSourceGitDirs` instead.
- */
-function deriveSourceAssetMounts(pin: SourceRefPin): Map<string, string> {
-  const mounts = new Map<string, string>();
-  for (const entry of pin.closure.entries) {
-    if (
-      entry.source.kind === "asset" &&
-      entry.source.package.format === "tarball"
-    ) {
-      mounts.set(
-        entry.source.assetId,
-        workflowSourceAssetMountPath(entry.source.assetId),
-      );
-    }
-  }
-  return mounts;
-}
-
-/**
- * The `assetId -> gitDir` map a pinned closure's SOURCE `kind:"asset"` entries
- * check subtrees out of, derived purely from the pin so deploy and restore
- * agree without re-delivery.
- */
-function deriveSourceGitDirs(
-  pin: SourceRefPin,
-  gitRoot: string,
-  sourceAssetGitDir: (gitDirRoot: string, assetId: string) => string,
-): Map<string, string> {
-  const gitDirs = new Map<string, string>();
-  for (const entry of pin.closure.entries) {
-    if (
-      entry.source.kind === "asset" &&
-      entry.source.package.format === "source"
-    ) {
-      gitDirs.set(
-        entry.source.assetId,
-        sourceAssetGitDir(gitRoot, entry.source.assetId),
-      );
-    }
-  }
-  return gitDirs;
-}
-
-async function isExistingDir(dir: string): Promise<boolean> {
-  try {
-    return (await stat(dir)).isDirectory();
-  } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
-      return false;
-    }
-    throw err;
-  }
-}
-
-// A tool can leave a directory without write permission, and removing a tree
-// that holds one fails every time. Children run as the sidecar's OS user, so
-// the sidecar can make such a directory writable again.
-async function removeTree(dir: string): Promise<void> {
-  try {
-    await rm(dir, { recursive: true, force: true });
-  } catch (err) {
-    if (
-      !(
-        err instanceof Error &&
-        "code" in err &&
-        (err.code === "EACCES" || err.code === "EPERM")
-      )
-    ) {
-      throw err;
-    }
-    if ((await lstat(dir)).isDirectory()) await makeDirectoriesWritable(dir);
-    await rm(dir, { recursive: true, force: true });
-  }
-  await syncRemovedPathDurable(dir);
-}
-
-async function makeDirectoriesWritable(dir: string): Promise<void> {
-  await chmod(dir, 0o700);
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      await makeDirectoriesWritable(pathJoin(dir, entry.name));
-    }
-  }
-}
-
-/**
- * Resolve the durable source-asset store root and `assetId -> mountPath` map a
- * pinned deployment materializes its `kind:"asset"` closure entries from,
- * asserting every referenced asset's mount directory is present on disk. This
- * is a cheap early gate for a missing checkout; closure materialization still
- * SRI-verifies each tarball's bytes. Derived purely from the pin, so the
- * deploy path and the boot-time restore path (which has only the pin, no
- * re-delivery) resolve the identical mounts. A missing mount is a broken
- * deployment that cannot run without it, so it fails loud rather than
- * materializing against an absent store.
- */
-export async function resolveDeploymentAssetMounts(
-  dataDir: string,
-  deploymentId: string,
-  pin: SourceRefPin,
-  sourceAssetGitDir: (gitDirRoot: string, assetId: string) => string,
-): Promise<{
-  assetRoot: string;
-  assetMounts: ReadonlyMap<string, string>;
-  gitDirs: ReadonlyMap<string, string>;
-}> {
-  const assetRoot = deploymentSourceAssetRoot(dataDir, deploymentId);
-  const assetMounts = deriveSourceAssetMounts(pin);
-  for (const [assetId, mountPath] of assetMounts) {
-    const mountDir = pathJoin(assetRoot, mountPath);
-    if (!(await isExistingDir(mountDir))) {
-      throw new Error(
-        `resolveDeploymentAssetMounts: source asset ${JSON.stringify(assetId)} for deployment ${deploymentId} is not present in the durable store at ${mountDir}; the deployment cannot run without it`,
-      );
-    }
-  }
-  const gitRoot = deploymentSourceGitRoot(dataDir, deploymentId);
-  const gitDirs = deriveSourceGitDirs(pin, gitRoot, sourceAssetGitDir);
-  for (const [assetId, gitDir] of gitDirs) {
-    if (!(await isExistingDir(gitDir))) {
-      throw new Error(
-        `resolveDeploymentAssetMounts: source asset ${JSON.stringify(assetId)} for deployment ${deploymentId} has no indexed git store at ${gitDir}; the deployment cannot run without it`,
-      );
-    }
-  }
-  return { assetRoot, assetMounts, gitDirs };
-}
 
 /**
  * Hub principal the deploy router presents when it writes a run's grants. The
@@ -743,11 +577,7 @@ export interface SidecarDeployRouter {
   reEmitParkedCorrelations(address: string): void;
 }
 
-export function createSidecarDeployRouter<
-  THost,
-  TRegistries,
-  TCache extends object,
->(deps: {
+export function createSidecarDeployRouter(deps: {
   sessions: {
     /** Remove the directory durably before resolving; reject sync failures. */
     deleteAgentDir(address: string): Promise<void>;
@@ -1020,6 +850,16 @@ export function createSidecarDeployRouter<
    */
   dispatchDiagnostics?: DispatchDiagnostics;
   /**
+   * Remove `path`, a directory of a workflow child's state, durably, from
+   * where the host placed it outside the router's runtime, such as the
+   * workspaces its tools keep, which can hold a directory without write
+   * permission. Undeploy then removes `path` from the router's runtime as
+   * well, where the child's step stores and conversation copy can live,
+   * whether or not this remover fails. The Node sidecar passes `removeTree`,
+   * since its runtime is its disk.
+   */
+  removeChildState?: (path: string) => Promise<void>;
+  /**
    * Consumed-dedup retention horizon (ms) forwarded to every supervisor
    * the router constructs. The sidecar boot edge resolves the operator's
    * `CONSUMED_RETENTION_MS` config; absent, the supervisor applies
@@ -1042,36 +882,12 @@ export function createSidecarDeployRouter<
    * `updateWorkflowRunRecordCredentials`; production never overrides it.
    */
   updateWorkflowRunRecordCredentials?: typeof updateWorkflowRunRecordCredentials;
-  /** Create the closure cache shared by all deployments on this sidecar. */
-  createWorkflowCache: (args: { rootDir: string; maxBytes: number }) => TCache;
   /**
-   * Materialize a source-ref deployment's frozen closure without evaluating
-   * it: the workflow child is the only process that runs the workflow's
-   * code. The booting process passes the real apply; a test passes a stub
-   * so the deploy/restore path can run without a live registry.
+   * Where the deployments' source assets and materialized closures live. The
+   * workflow child evaluates the closure it materializes; this process never
+   * runs the workflow's code.
    */
-  applyFrozenWorkflowClosure: (args: {
-    readonly source: SourceRefPin["source"];
-    readonly closure: SourceRefPin["closure"];
-    readonly instanceDir: string;
-    readonly cache: TCache;
-    readonly registryMaxTarballBytes: number;
-    readonly registries: TRegistries;
-    readonly host: THost;
-    readonly assetRoot: string;
-    readonly assetMounts: ReadonlyMap<string, string>;
-    readonly gitDirs: ReadonlyMap<string, string>;
-  }) => Promise<{
-    readonly packageDir: string;
-  }>;
-  /** On-disk size cap of the tarball cache closure applies share. */
-  closureCacheMaxBytes: number;
-  /** Size cap of one registry tarball a closure apply downloads. */
-  registryMaxTarballBytes: number;
-  /** Registry table the closure apply selects optional dependencies against. */
-  readRegistries: () => TRegistries;
-  /** Platform pair the closure apply selects optional dependencies with. */
-  resolveHostPlatform: () => THost;
+  closureStore: DeploymentClosureStore;
   /**
    * Resolve a deployment's authored inbound-mail policy into the total
    * decision map stored beside the mail-router registration.
@@ -1080,19 +896,6 @@ export function createSidecarDeployRouter<
     authored: InboundMailPolicy | undefined,
   ) => ResolvedInboundMailPolicy;
   /**
-   * Check a frame's inline source assets out into the durable stores the
-   * closure materializes from.
-   */
-  materializeWorkflowAssets: (args: {
-    assets: readonly WorkflowSourceAssetMount[];
-    closure: SourceRefPin["closure"];
-    assetRoot: string;
-    gitDirRoot: string;
-    maxAssetPayloadBytes: number;
-  }) => Promise<unknown>;
-  /** Cap on the total inline source-asset payload of one frame. */
-  maxInlineAssetPayloadBytes: number;
-  /**
    * Every step id in a frozen projection's flat step-id namespace. The
    * credentials snapshot and the grants bridge both walk this set.
    */
@@ -1100,8 +903,6 @@ export function createSidecarDeployRouter<
     definition: WorkflowProjectionDefinition;
     context: string;
   }) => readonly string[];
-  /** Absolute git directory a source-format asset is indexed into. */
-  sourceAssetGitDir: (gitDirRoot: string, assetId: string) => string;
   /** Capacity settings resolved by the host at startup. */
   maxActiveDeployments: number;
   maxRetainedDeployments: number;
@@ -1182,7 +983,6 @@ export function createSidecarDeployRouter<
   const persistWorkflowRunCredentials =
     deps.updateWorkflowRunRecordCredentials ??
     updateWorkflowRunRecordCredentials;
-  const applyClosure = deps.applyFrozenWorkflowClosure;
   const multistepSpawner = deps.multistepSubprocessSpawner;
   const { maxActiveDeployments, maxRetainedDeployments } = deps;
 
@@ -1573,9 +1373,9 @@ export function createSidecarDeployRouter<
     sessionId: string | undefined;
     /**
      * The child's reference to the materialized workflow-definition closure,
-     * set after the frozen closure is applied: its package directory, which
-     * the Node child opens. The spawn core threads it into the child's spawn
-     * env so the run child evaluates the pinned code to a live definition.
+     * which the closure store mints when it materializes the pinned closure.
+     * The spawn core threads it into the child's spawn env so the run child
+     * evaluates the pinned code to a live definition.
      * Sidecar-local: it never travels on the hub deploy frame and is not
      * persisted to the deployment record. Always present -- source-ref is the
      * only deploy lineage.
@@ -1583,8 +1383,8 @@ export function createSidecarDeployRouter<
     closureRef: string;
     /**
      * The source-ref pin, carried so `buildWorkflowRunRecord` can persist it and
-     * a boot-time restore can re-run `applyFrozenWorkflowClosure` to
-     * re-materialize the pinned code. Its `source` carries no secret (the
+     * a boot-time restore can have the closure store re-materialize the pinned
+     * code. Its `source` carries no secret (the
      * registry token is resolved from env at apply time); its `closure` is
      * frozen versions + SRIs.
      */
@@ -1654,76 +1454,10 @@ export function createSidecarDeployRouter<
       lineage: "source-ref",
       // Feeds the restored child's DEFINITION_HASH so it re-verifies the
       // evaluated closure against the hub-approved pin, and the source-ref pin a
-      // restore re-runs applyFrozenWorkflowClosure with.
+      // restore re-materializes the closure from.
       approvedWireHash: spec.approvedWireHash,
       sourceRef: spec.sourceRef,
     };
-  }
-
-  // Deploys for different addresses apply closures concurrently, and the
-  // cache's in-use count protects an extraction from eviction only among
-  // callers of one instance, so every apply shares this one.
-  let sharedClosureCache: TCache | undefined;
-
-  function closureCache(dataDir: string): TCache {
-    sharedClosureCache ??= deps.createWorkflowCache({
-      rootDir: pathJoin(dataDir, "workflow-definition-closure-cache"),
-      maxBytes: deps.closureCacheMaxBytes,
-    });
-    return sharedClosureCache;
-  }
-
-  /**
-   * Materialize a source-ref deployment's frozen closure to its per-deployment
-   * instance dir and return the applied result. Owns the plumbing both the
-   * deploy path and the boot-time restore path share: the deterministic
-   * instance dir under `<dataDir>/workflow-definition-closures/<deploymentId>`,
-   * the content-addressed cache root, the two byte caps, and the
-   * registry table. Both callers take `packageDir`, which the workflow child
-   * evaluates; restore also re-carries the pin on its spec.
-   *
-   * The apply clears the closure's directory before writing. `deploymentId` is
-   * deterministic per agent address, so a redeploy or a boot-restore reuses the
-   * same dir; a prior soft-failed deploy or a dead prior process can leave it
-   * half-materialized. Clearing it is safe only because no live reader holds
-   * the dir when this runs -- a precondition each caller establishes and notes
-   * at its call site.
-   */
-  async function materializeDeploymentClosure(
-    dataDir: string,
-    deploymentId: string,
-    pin: SourceRefPin,
-  ) {
-    const instanceDir = pathJoin(
-      dataDir,
-      "workflow-definition-closures",
-      deploymentId,
-    );
-
-    // Tarball `kind:"asset"` entries read from the durable plain-file store; a
-    // source-format entry checks its subtree out of the durable indexed git
-    // store. Deriving and asserting both from the pin alone is what makes this
-    // symmetric on deploy and restore.
-    const { assetRoot, assetMounts, gitDirs } =
-      await resolveDeploymentAssetMounts(
-        dataDir,
-        deploymentId,
-        pin,
-        deps.sourceAssetGitDir,
-      );
-
-    return applyClosure({
-      source: pin.source,
-      closure: pin.closure,
-      instanceDir,
-      cache: closureCache(dataDir),
-      registryMaxTarballBytes: deps.registryMaxTarballBytes,
-      registries: deps.readRegistries(),
-      host: deps.resolveHostPlatform(),
-      assetRoot,
-      assetMounts,
-      gitDirs,
-    });
   }
 
   /**
@@ -1808,7 +1542,7 @@ export function createSidecarDeployRouter<
       // ceiling here, at deploy, so an over-large deployment fails loudly rather
       // than at a later child `execve`.
       const bodySourcesEnv = JSON.stringify(spec.bodySources ?? {});
-      const bodySourcesBytes = Buffer.byteLength(bodySourcesEnv, "utf8");
+      const bodySourcesBytes = new TextEncoder().encode(bodySourcesEnv).length;
       if (bodySourcesBytes > WORKFLOW_BODY_SOURCES_MAX_BYTES) {
         throw new Error(
           `sidecar deploy router: serialized ${WORKFLOW_BODY_SOURCES_ENV_KEY} is ${String(bodySourcesBytes)} bytes, over the ${String(WORKFLOW_BODY_SOURCES_MAX_BYTES)}-byte spawn-env limit; the deployment has too many spawned-body sources to deliver through the child env`,
@@ -2245,8 +1979,8 @@ export function createSidecarDeployRouter<
 
     const runId = workflowRunRepoIdForAddress(frame.agentAddress).id;
 
-    // Resolve the sidecar data dir once: the run record, the materialized
-    // closure, and the per-step scratch all root under it. Required for any
+    // Resolve the sidecar data dir once: the run record and the per-step
+    // scratch root under it. Required for any
     // deployment that spawns a child.
     const dataDir = stepStateDataDir;
     if (typeof dataDir !== "string" || dataDir.length === 0) {
@@ -2287,31 +2021,19 @@ export function createSidecarDeployRouter<
       // hub-approved hash, and reports the definition the spawn core then
       // works from.
       //
-      // Check the frame's inline source assets out into the durable
-      // per-deployment store the closure materializes from. Reclaim the store
-      // first so a redeploy drops assets no longer referenced. This runs only on
-      // the DEPLOY path -- restore re-reads the store the deploy persisted, with
-      // no re-delivery -- so the checkout lives here, not in
-      // `materializeDeploymentClosure` (which also runs on restore). A
-      // registry-sourced pin delivers no assets and only clears the store.
-      const assetStore = deploymentSourceAssetRoot(dataDir, runId);
-      const gitStore = deploymentSourceGitRoot(dataDir, runId);
-      await rm(assetStore, { recursive: true, force: true });
-      await rm(gitStore, { recursive: true, force: true });
-      if (projection.assets !== undefined && projection.assets.length > 0) {
-        await deps.materializeWorkflowAssets({
-          assets: projection.assets,
-          closure: projection.sourceRef.closure,
-          assetRoot: assetStore,
-          gitDirRoot: gitStore,
-          maxAssetPayloadBytes: deps.maxInlineAssetPayloadBytes,
-        });
-      }
-      // Safe for the apply to clear the closure's directory: the `deploying`
-      // entry set above refuses a concurrent deploy of the address, and the
-      // child is not yet spawned, so no live reader holds it.
-      const applied = await materializeDeploymentClosure(
-        dataDir,
+      // Keep the frame's inline source assets as the deployment's, replacing
+      // the ones kept before so a redeploy drops assets no longer referenced.
+      // This runs only on the DEPLOY path -- restore materializes from the
+      // assets the deploy kept, with no re-delivery. A registry-sourced pin
+      // delivers no assets and only drops the old ones.
+      await deps.closureStore.storeAssets(runId, {
+        assets: projection.assets ?? [],
+        closure: projection.sourceRef.closure,
+      });
+      // Safe for the store to replace the deployment's closure: the
+      // `deploying` entry set above refuses a concurrent deploy of the
+      // address, and the child is not yet spawned, so no live reader holds it.
+      const { closureRef } = await deps.closureStore.materialize(
         runId,
         projection.sourceRef,
       );
@@ -2331,10 +2053,9 @@ export function createSidecarDeployRouter<
         credentials: projection.credentials,
         approvedWireHash: projection.approvedWireHash,
         sessionId: frame.config.sessionId,
-        // The just-materialized closure's reference, its package directory,
-        // which the spawn core threads into the child's env so it evaluates the
-        // pinned code.
-        closureRef: applied.packageDir,
+        // The just-materialized closure's reference, which the spawn core
+        // threads into the child's env so it evaluates the pinned code.
+        closureRef,
         // The source-ref pin the record persists so a restore can
         // re-materialize the closure.
         sourceRef: projection.sourceRef,
@@ -2794,54 +2515,38 @@ export function createSidecarDeployRouter<
           // interrupted deploy or a failed restore left is reclaimed too. No
           // child holds any of it: a live one was shut down above.
           if (dataDir !== undefined) {
-            // The step stores and a leftover conversation copy live in the
-            // child's runtime; the workspaces and the rest live on the host.
-            const localState: [string, string, boolean][] = [
-              // Also removes a leftover `warm/` workspace, which no current
-              // step writes.
-              [
-                "removing its step scratch",
-                pathJoin(dataDir, "workflow-step-state", runId),
-                true,
-              ],
-              [
-                "removing its closure",
-                pathJoin(dataDir, "workflow-definition-closures", runId),
-                false,
-              ],
-              [
-                "removing its source assets",
-                deploymentSourceAssetRoot(dataDir, runId),
-                false,
-              ],
-              [
-                "removing its source repository",
-                deploymentSourceGitRoot(dataDir, runId),
-                false,
-              ],
-              // Removes a leftover conversation copy, which no current code
-              // writes.
-              [
-                "removing its conversation copy",
-                conversationStateRoot(dataDir, runId),
-                true,
-              ],
-            ];
-            for (const [step, dir, inRuntime] of localState) {
-              await attempt(step, async () => {
-                // The host removal goes first: it makes a directory a tool
-                // left read-only writable again.
-                await removeTree(dir);
-                if (inRuntime) {
-                  await storage.fs.remove(dir, {
-                    recursive: true,
-                    force: true,
-                  });
-                  await storage.syncRemovedPath(dir);
-                  await flushRuntime(storage);
-                }
+            // The host's remover goes first: what it placed can hold a
+            // directory the runtime's removal could not clear. The runtime's
+            // removal runs whether or not the host's fails, since the two
+            // can be different storage.
+            const removeChildState = async (what: string, dir: string) => {
+              if (deps.removeChildState !== undefined) {
+                // Called on `deps`: a host may supply it as a method.
+                await attempt(`removing ${what} from the host`, async () => {
+                  await deps.removeChildState?.(dir);
+                });
+              }
+              await attempt(`removing ${what}`, async () => {
+                await storage.fs.remove(dir, { recursive: true, force: true });
+                await storage.syncRemovedPath(dir);
+                await flushRuntime(storage);
               });
-            }
+            };
+            // Also removes a leftover `warm/` workspace, which no current step
+            // writes.
+            await removeChildState(
+              "its step scratch",
+              storage.path.join(dataDir, "workflow-step-state", runId),
+            );
+            await attempt("removing its closure", () =>
+              deps.closureStore.remove(runId),
+            );
+            // Removes a leftover conversation copy, which no current code
+            // writes.
+            await removeChildState(
+              "its conversation copy",
+              conversationStateRoot(storage.path, dataDir, runId),
+            );
             // A teardown that did not finish keeps them, so a restart still
             // reports the incarnation and the next undeploy finishes it.
             if (failures.length === 0) {
@@ -2957,26 +2662,19 @@ export function createSidecarDeployRouter<
           try {
             // Re-materialize the pinned closure for the restored child to
             // evaluate and verify, as on deploy; the closure IS the source of
-            // truth, and this process never evaluates it. The apply clears
-            // the closure's directory first, which is safe here because the
-            // prior process (the only reader) is dead, each deployment has
-            // its own dir, and restore runs before `hubLink.connect()`, so no
-            // deploy reads it. Registry-sourced entries come from the
-            // content-addressed closure cache, or from their registry when the
-            // cache, which every deployment on this sidecar shares, has
-            // evicted them; asset-sourced entries read from the durable source
-            // store the original deploy checked out
-            // (`materializeDeploymentClosure` derives the mounts from the pin,
-            // so no re-delivery is needed). Both are SRI-verified. A failed
-            // registry fetch or store read fails the restore like a child
-            // whose definition does not check out. The schema guarantees a
-            // source-ref record carries a `sourceRef` pin, so no
-            // undefined-check is needed.
+            // truth, and this process never evaluates it. Replacing the
+            // deployment's closure is safe here because the prior process
+            // (the only reader) is dead, each deployment has its own closure,
+            // and restore runs before `hubLink.connect()`, so no deploy reads
+            // it. The store materializes from the assets the original deploy
+            // kept, so no re-delivery is needed. A failed registry fetch or
+            // store read fails the restore like a child whose definition does
+            // not check out. The schema guarantees a source-ref record carries
+            // a `sourceRef` pin, so no undefined-check is needed.
             // Refuse to restore a deployment whose pinned provider this
             // sidecar can no longer build.
             assertSourcesBuildable(record.sources, record.bodySources);
-            const applied = await materializeDeploymentClosure(
-              dataDir,
+            const { closureRef } = await deps.closureStore.materialize(
               runId,
               record.sourceRef,
             );
@@ -3004,10 +2702,10 @@ export function createSidecarDeployRouter<
               // it.
               approvedWireHash: record.approvedWireHash,
               sessionId: record.sessionId,
-              // The just-materialized closure's reference, its package
-              // directory, which the spawn core threads into the child's env so
-              // it re-evaluates the pinned code.
-              closureRef: applied.packageDir,
+              // The just-materialized closure's reference, which the spawn
+              // core threads into the child's env so it re-evaluates the
+              // pinned code.
+              closureRef,
               // Carry the source-ref pin, as a deploy's spec does.
               sourceRef: record.sourceRef,
               ...(record.standby !== undefined

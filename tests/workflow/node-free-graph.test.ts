@@ -64,6 +64,12 @@ test("the workflow child core makes no unreviewed Node use", () => {
   ).toEqual([]);
 });
 
+test("the deploy program makes no unreviewed Node use", () => {
+  expect(
+    unreviewedNodeUses("packages/workflow-host/src/deploy/index.ts"),
+  ).toEqual([]);
+});
+
 test("the mime package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/mime/src/index.ts")).toEqual([]);
 });
