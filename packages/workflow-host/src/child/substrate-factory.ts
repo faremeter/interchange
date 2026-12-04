@@ -157,7 +157,7 @@ import {
   stepGrantsResolver,
   type SidecarStepCredentialContext,
 } from "./action-credentials";
-import type { SubstrateFactory, SubstrateFactoryEnv } from "./from-process-env";
+import type { SubstrateFactory, SubstrateFactoryEnv } from "./boot-child";
 import { createMailboxWatchRegistry } from "./mailbox-watch-registry";
 import type { ChildOutboundMailBridge } from "./outbound-mail-bridge";
 import type { ParkReleases } from "./park-releases";

@@ -65,10 +65,10 @@ import {
   createMailboxWatchRegistry,
   parseSpawnTimeEnv,
   runWorkflowChild,
-  runWorkflowChildFromProcessEnv,
   type ChildStepInvoker,
   type RunWorkflowChildBindings,
 } from "./index";
+import { runWorkflowChildFromProcessEnv } from "./from-process-env";
 import { createParkReleases } from "./park-releases";
 import {
   emitParkNotify,
@@ -3611,7 +3611,9 @@ describe("a signal for a park a resumed run holds", () => {
 
 describe("runWorkflowChildFromProcessEnv", () => {
   test("missing spawn-time env throws via parseSpawnTimeEnv", async () => {
-    const { runWorkflowChildFromProcessEnv } = await import("./index");
+    const { runWorkflowChildFromProcessEnv } = await import(
+      "./from-process-env"
+    );
     await expect(
       runWorkflowChildFromProcessEnv(
         async () => {
@@ -3633,7 +3635,9 @@ describe("runWorkflowChildFromProcessEnv", () => {
       hmacKeyHex: hexEncode(hmacKey),
       hostPubKeyHex: hexEncode(hostKeypair.publicKey),
     });
-    const { runWorkflowChildFromProcessEnv } = await import("./index");
+    const { runWorkflowChildFromProcessEnv } = await import(
+      "./from-process-env"
+    );
     await expect(
       runWorkflowChildFromProcessEnv(
         async () => {

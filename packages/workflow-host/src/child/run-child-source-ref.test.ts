@@ -56,9 +56,11 @@ import {
 } from "../ipc/index";
 import { createSidecarActionCredentialsFactory } from "./action-credentials";
 import type { ChildMailComposeBridge } from "./mail-compose-bridge";
-import { parseSpawnTimeEnv, runWorkflowChildFromProcessEnv } from "./index";
+import { bootWorkflowChild, parseSpawnTimeEnv } from "./index";
+import { runWorkflowChildFromProcessEnv } from "./from-process-env";
 import { loadVerifiedWorkflowDefinitionFromClosure } from "./verified-definition-loader";
 import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import type { WorkflowClosure } from "../workflow-closure";
 import { runChildAt } from "./run-child.test-helpers";
 
 const REF = "refs/heads/main";
@@ -814,6 +816,61 @@ describe("source-ref run child", () => {
     expect(result.triggeredRunIds).toEqual([runId]);
     // Evaluating the closure and driving a run to terminal is real work; the
     // default per-test timeout is too tight for it under full-suite load.
+  }, 30000);
+
+  test("the host-agnostic boot opens the closure through the host's opener and reports its child id", async () => {
+    const { packageDir, approvedHash } = await materializeFixtureClosure(
+      "srcref-boot-core-",
+      "srcref-boot-core",
+    );
+    const hostClosure = await openNodeWorkflowClosure(packageDir);
+    const supervisorKeyPair = await generateKeyPair();
+    const supervisorToChild = createMemoryNdjsonStream();
+    const childToSupervisor = createMemoryNdjsonStream();
+    const eventStream = createMemoryFrameStream();
+    const opened: string[] = [];
+    let factoryClosure: WorkflowClosure | undefined;
+
+    await expect(
+      bootWorkflowChild(
+        ({ closure }) => {
+          factoryClosure = closure;
+          throw new Error("stop once the factory has the closure");
+        },
+        {
+          spawn: parseSpawnTimeEnv(
+            makeSourceRefEnv({
+              channelId: generateChannelId(),
+              hmacKeyHex: hexEncode(generateHmacKey()),
+              hostPubKeyHex: hexEncode(supervisorKeyPair.publicKey),
+              definitionHash: approvedHash,
+              closureRef: "host-closure-ref",
+            }),
+          ),
+          substrateConfig: {},
+          controlReader: supervisorToChild.reader,
+          controlWriter: childToSupervisor.writer,
+          eventWriter: eventStream.writer,
+          openClosure: (closureRef) => {
+            opened.push(closureRef);
+            return Promise.resolve(hostClosure);
+          },
+          childPid: 4242,
+        },
+      ),
+    ).rejects.toThrow("stop once the factory has the closure");
+
+    expect(opened).toEqual(["host-closure-ref"]);
+    expect(factoryClosure).toBe(hostClosure);
+    const [report] = readPayloadsOfType(
+      childToSupervisor.flushed(),
+      "definition",
+    );
+    expect(report?.data).toMatchObject({
+      childPid: 4242,
+      result: { ok: true },
+    });
+    supervisorToChild.close();
   }, 30000);
 
   test("a divergent closure hash fails closed before the factory runs and never emits ready", async () => {

@@ -1,6 +1,6 @@
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
-import type { SubstrateFactory } from "./from-process-env";
+import type { SubstrateFactory } from "./boot-child";
 import { createSidecarSubstrateFactory } from "./substrate-factory";
 
 /** The sidecar child's substrate factory over the Node filesystem. */

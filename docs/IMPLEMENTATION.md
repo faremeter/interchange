@@ -600,14 +600,16 @@ origins.
 
 The workflow-process child's runtime body is `runWorkflowChild`. It
 lives in `packages/workflow-host/src/child/run-child.ts` and is the
-single function each host's thin entry script invokes via
-`runWorkflowChildFromProcessEnv` (the process-boundary helper in
-the same package). The signature is:
+single function each host's boot invokes through
+`bootWorkflowChild`, which a Node process reaches through
+`runWorkflowChildFromProcessEnv` (the process-boundary helper in the
+same package). The signature is:
 
 ```ts
 runWorkflowChild(opts: {
   env: SpawnTimeEnv;             // parsed spawn-time env
   definition: WorkflowDefinition; // the verified live definition
+  closure: WorkflowClosure;      // the code the definition came from
   controlReader: NdjsonReader;   // supervisor -> child
   controlWriter: NdjsonWriter;   // child -> supervisor
   eventWriter: FrameWriter;      // child -> supervisor (InferenceEvents)
@@ -623,10 +625,10 @@ directly with mock streams and an in-memory substrate.
 
 #### Lifecycle
 
-1. **Load the definition.** `runWorkflowChildFromProcessEnv`
-   evaluates the closure at `CLOSURE_REF` once, verifies it
-   against `DEFINITION_HASH`, and sends the supervisor a `definition`
-   frame with the inert projection it verified, or with the reason
+1. **Load the definition.** `bootWorkflowChild` opens the closure
+   `CLOSURE_REF` names through the host's opener, evaluates it once,
+   verifies it against `DEFINITION_HASH`, and sends the supervisor a
+   `definition` frame with the inert projection it verified, or with the reason
    the closure did not load or verify, before it exits. The frame is
    the first one the child signs: it carries the child's public key.
    The substrate factory and `runWorkflowChild` run the verified
@@ -779,8 +781,9 @@ singleton (adapted via `adaptHostScheduler` to the runtime's
 `Scheduler` shape), the production `invokeStep` and `spawnChild`
 adapters, the host's grant evaluator, and the IPC upstream
 signing key. `SubstrateFactoryEnv` is a narrow typed struct (the
-parsed `SpawnTimeEnv` plus a `substrateConfig` record listing the
-keys the host's binary called out); the factory never sees
+parsed `SpawnTimeEnv`, the verified definition and its closure, the
+child's IPC bridges, and a `substrateConfig` record listing the keys
+the host's binary called out); the factory never sees
 `NodeJS.ProcessEnv` directly.
 
 Each spawn seam also declares `hasUpstreamSignalResolver` on the

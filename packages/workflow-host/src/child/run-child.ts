@@ -499,10 +499,9 @@ interface RunWorkflowChildBaseOpts {
    * inbound `substrate.merge.request` / `substrate.delta.request` /
    * `substrate.write.response` frames are
    * logged at warn-level and dropped -- the wire shapes are
-   * well-formed but nobody on the child side asked for them. The
-   * pre-built bridge is the path the process-shaped wrapper takes so
-   * the substrate factory's proxy `RepoStore` can resolve writes
-   * against it.
+   * well-formed but nobody on the child side asked for them.
+   * `bootWorkflowChild` passes the bridge it built so the substrate
+   * factory's proxy `RepoStore` can resolve writes against it.
    */
   substrateWriteBridge?: SubstrateWriteResponseSink;
   /**
@@ -574,17 +573,16 @@ type RunWorkflowChildUpstreamOpts =
   | {
       /**
        * A pre-built upstream control sender the child uses to emit `ready`
-       * and (today) `pack.push.request` frames. The process-shaped wrapper
-       * `runWorkflowChildFromProcessEnv` supplies one so the same
-       * Ed25519-signed surface is shared with the pack-push bridge it
-       * constructs against the substrate factory. The sender holds every
+       * and (today) `pack.push.request` frames. `bootWorkflowChild`
+       * supplies one so the same Ed25519-signed surface is shared with the
+       * bridges it constructs for the substrate factory. The sender holds every
        * frame until the child has sent `ready` and `resumed.runs`, so a due
        * timer or a resumed run that writes during startup cannot send ahead
        * of them.
        */
       upstreamSender: HeldControlChannelSender;
       /**
-       * The park releases over `upstreamSender`. The process-shaped wrapper
+       * The park releases over `upstreamSender`. `bootWorkflowChild`
        * shares them with the substrate factory, so the scheduler's store
        * sends releases through the tracker the re-registration read consults.
        */
@@ -1020,12 +1018,10 @@ export async function runWorkflowChild(
   // The supervisor's `waitForReady` consumes it on its receive side.
   // The upstream sender is constructed above so the resume loop can
   // attach a terminal-event emitter onto every resumed run's
-  // `complete` promise; the same sender lives behind the pack-push
-  // bridge the process wrapper builds (when the caller supplies one),
-  // so the upstream frame sequence is monotonic across the process
-  // entry's `definition` frame, `ready`, every `pack.push.request`,
-  // every `terminal.event`, and any future child-originated upstream
-  // payload.
+  // `complete` promise; it is the sender `bootWorkflowChild` built (when
+  // the caller supplies one), so the upstream frame sequence is
+  // monotonic across the boot's `definition` frame, `ready`, every
+  // `terminal.event`, and any later child-originated upstream payload.
   //
   // The supervisor accepts `ready` only right after `definition`, and
   // seeds its cohort tracking from `resumed.runs` before it reads anything
