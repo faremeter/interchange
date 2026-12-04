@@ -565,7 +565,7 @@ await runWorkflowChildFromProcessEnv(createSubstrate, {
 The reference in-tree binary imports `createSubstrate` from
 `apps/sidecar/src/workflow-child-bindings.ts`, which closes this
 package's `createSidecarSubstrateFactory` over the grant cap from
-`@intx/workflow-deploy`. The child
+`@intx/workflow-deploy` and the Node storage runtime. The child
 binary path is resolved in
 `apps/sidecar/src/workflow-child-spawner.ts`. An alternative host
 follows the same pattern: write a substrate factory against its own

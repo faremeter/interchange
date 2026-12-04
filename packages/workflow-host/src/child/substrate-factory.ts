@@ -13,7 +13,7 @@
 //
 // Single-writer architecture: the workflow-run repo's ref has exactly
 // one writer at a time -- the supervisor. The child opens a bare
-// `createAgentRepoStore` against the shared on-disk data dir for
+// `createAgentRepoStore` against the data dir in the injected runtime for
 // read-only operations (`getRepoDir`, `subscribe`, `resolveRef`,
 // etc.) and exposes a proxy `RepoStore` whose
 // `writeTreePreservingPrefix` and `writeTreeDelta` forward every write
@@ -74,9 +74,12 @@ import {
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions/substrate";
 import {
-  createIsogitStore,
-  createNodeStorageRuntime,
-} from "@intx/storage-isogit/node";
+  createIsogitStorage,
+  flushRuntime,
+  type NormalizedStorageRuntime,
+  type StorageRuntime,
+  type IsogitStorage,
+} from "@intx/storage-isogit";
 import {
   baseStepId,
   collectDeclaredPluginNames,
@@ -415,6 +418,15 @@ function hexDecode(hex: string, name: string): Uint8Array {
  * optional so tests can inject an in-memory store.
  */
 interface SidecarSubstrateFactoryDeps {
+  /**
+   * Filesystem the child keeps its git state in: the bare store's
+   * repositories, per-step stores and conversation copies under
+   * `SIDECAR_DATA_DIR`. It must reach the same repositories the supervisor
+   * writes. `SIDECAR_DATA_DIR` stays a host path, since the closure imports,
+   * the step workspaces and the tools run there, so the runtime takes host
+   * paths. Node hosts pass `createNodeStorageRuntime()`.
+   */
+  runtime: StorageRuntime;
   collectDeclaredResources: (
     definition: WorkflowDefinition,
     directors: DirectorRegistry,
@@ -538,7 +550,8 @@ export function stepWorkspaceDir(args: {
  * `<dataDir>/workflow-step-state/<repoId>/runs/<runId>/`. Each step's
  * per-attempt `stepStorageRoot` nests under this, so reclaiming this
  * subtree when the terminal event of a spawned run is durable drops every
- * step/attempt the run produced in one `rm -rf`. A spawned run is a `childWorkflow`
+ * step/attempt the run produced: its workspaces on the host and its stores
+ * in the runtime. A spawned run is a `childWorkflow`
  * child, an onTrigger body or a loop iteration, at any depth. The top-level
  * run's subtree is not reclaimed on run completion. Kept distinct from
  * `stepStorageRoot` so the deletion granularity (a whole run, not a single
@@ -560,7 +573,10 @@ function runStepStorageRoot(args: {
 }
 
 /**
- * Reclaim a run's local storage, its `runStepStorageRoot` subtree. The
+ * Reclaim a run's local storage, its `runStepStorageRoot` subtree: the
+ * workspaces on the host and the stores in `runtime`, which hands the
+ * removal to its storage before this resolves, or a restart brings back the
+ * finished run's stores. The
  * callers are the `createSpawnedRunCleanup` teardowns. A spawned run's handle
  * runs its teardown when the run settles, and the teardown calls this only on
  * a `terminal` settlement: the run's `complete` resolved, so its terminal
@@ -576,7 +592,8 @@ function runStepStorageRoot(args: {
  * nothing. The storage is local only: a step's durable state lives in the
  * repo under the top-level run, which this does not touch.
  *
- * Best effort: a failure is logged and the returned promise resolves. A
+ * Best effort: each removal runs whether or not the other fails, a failure
+ * is logged, and the returned promise resolves. A
  * failure never changes a run's terminal, and a caller does not await or
  * catch this call. A crash after a run's terminal and before this call ends
  * leaves the subtree until undeploy, which removes the whole data directory
@@ -586,19 +603,23 @@ export function createRunStorageCleanup(args: {
   dataDir: string;
   workflowRunRepoId: RepoId;
   topLevelRunId: string;
+  runtime: NormalizedStorageRuntime;
 }): (runId: string) => Promise<void> {
-  const { dataDir, workflowRunRepoId, topLevelRunId } = args;
+  const { dataDir, workflowRunRepoId, topLevelRunId, runtime } = args;
   return async (runId) => {
     if (runId === topLevelRunId) return;
-    try {
-      await fs.promises.rm(
-        runStepStorageRoot({ dataDir, workflowRunRepoId, runId }),
-        { recursive: true, force: true },
-      );
-    } catch (cause) {
+    const root = runStepStorageRoot({ dataDir, workflowRunRepoId, runId });
+    const report = (where: string) => (cause: unknown) => {
       const message = cause instanceof Error ? cause.message : String(cause);
-      logger.warn`workflow-step-state cleanup failed for runId=${runId}: ${message}`;
-    }
+      logger.warn`workflow-step-state cleanup ${where} failed for runId=${runId}: ${message}`;
+    };
+    await fs.promises
+      .rm(root, { recursive: true, force: true })
+      .catch(report("on the host"));
+    await runtime.fs
+      .remove(root, { recursive: true, force: true })
+      .then(() => flushRuntime(runtime))
+      .catch(report("in the storage runtime"));
   };
 }
 
@@ -619,6 +640,8 @@ function findApprovalSnapshot(
  */
 type StepStateArgs = {
   dataDir: string;
+  /** Storage the step's local store lives in. */
+  isogit: IsogitStorage;
   substrate: RepoStore;
   workflowRunRepoId: RepoId;
   workflowRunRef: string;
@@ -726,6 +749,7 @@ export async function commitRecoveredPark(
   // nothing here records the gate the crashed turn resumed. So an unstamped
   // park commits a guessed turn start.
   const store = await createDurableConversationStore({
+    isogit: args.isogit,
     localStoreDir: stepStorageRoot(args),
     signer: args.signer,
     substrate: args.substrate,
@@ -766,6 +790,8 @@ function holdsPendingOperation(
  */
 async function readLocalState(args: {
   dataDir: string;
+  /** Storage the step's local store lives in. */
+  isogit: IsogitStorage;
   workflowRunRepoId: RepoId;
   runId: string;
   stepId: string;
@@ -775,14 +801,17 @@ async function readLocalState(args: {
   pendingOperations: PersistedPendingOperation[];
 } | null> {
   const storeDir = stepStorageRoot(args);
-  if (!(await directoryExists(storeDir))) return null;
-  const store = await createIsogitStore(storeDir);
+  if (!(await directoryExists(args.isogit, storeDir))) return null;
+  const store = await args.isogit.createIsogitStore(storeDir);
   return store.load();
 }
 
-async function directoryExists(dir: string): Promise<boolean> {
+async function directoryExists(
+  isogit: IsogitStorage,
+  dir: string,
+): Promise<boolean> {
   try {
-    return (await fs.promises.stat(dir)).isDirectory();
+    return (await isogit.normalizedRuntime.fs.stat(dir)).isDirectory();
   } catch (cause) {
     if (isErrnoNotFound(cause)) return false;
     throw cause;
@@ -832,6 +861,8 @@ export interface ParkedApprovalHooks {
  */
 export function createParkedApprovalHooks(args: {
   dataDir: string;
+  /** Storage the step's local store lives in. */
+  isogit: IsogitStorage;
   substrate: RepoStore;
   workflowRunRepoId: RepoId;
   workflowRunRef: string;
@@ -854,7 +885,12 @@ export function createParkedApprovalHooks(args: {
 }
 
 export interface SidecarStepBuildEnvDeps {
+  /**
+   * Host path the step stores and workspaces are under: the stores in
+   * `isogit`'s runtime, the workspaces on the host.
+   */
   dataDir: string;
+  isogit: IsogitStorage;
   workflowRunRepoId: RepoId;
   /**
    * Proxy workflow-run substrate, ref, and principal a step's durable state
@@ -1051,6 +1087,7 @@ export function createSidecarStepBuildEnv(
     // invocation, continues the conversation that turn left. The workdir and
     // tools stay local.
     const store = await createDurableConversationStore({
+      isogit: deps.isogit,
       localStoreDir: storeDir,
       signer: deps.signer,
       substrate: deps.substrate,
@@ -1104,6 +1141,8 @@ export function createSidecarStepBuildEnv(
       }
     }
 
+    // The posix tools run in the workspace as host processes, so it is a host
+    // directory whatever runtime keeps the step's stores.
     const workdir = stepWorkspaceDir(attemptScratch);
     await fs.promises.mkdir(workdir, { recursive: true });
 
@@ -1327,7 +1366,7 @@ interface SidecarRunChildDeps {
    * spawn env. Each body path resolves its own table from here by definition id,
    * so the child never holds the sidecar cipher key. A body whose id is absent --
    * a deployment restored from a legacy record written before body sources moved
-   * into the record -- falls back to the on-disk `dataDir` file.
+   * into the record -- falls back to the `dataDir` file in the child's runtime.
    */
   bodySources: BodyInferenceSources;
   /**
@@ -1336,6 +1375,8 @@ interface SidecarRunChildDeps {
    * childWorkflow / body paths resolve per-step storage under it. Required.
    */
   dataDir?: string;
+  /** Storage the files under `dataDir` live in. */
+  isogit: IsogitStorage;
   /**
    * Grant evaluator the child's credentials-backed `authorize` delegates
    * each `(resource, action)` decision to. The parent factory owns the
@@ -2236,9 +2277,9 @@ async function buildChildRunEnv(args: {
  *
  * LEGACY FALLBACK: a body whose id is absent from the delivered set -- a
  * deployment restored from a record written before body sources moved into the
- * record -- reads its on-disk plaintext `sources.json`. That file predates the
- * change and is plaintext, so the fallback constructs no cipher and the child
- * stays key-free. Removable once no restorable record predates the
+ * record -- reads its plaintext `sources.json` from the runtime. That file
+ * predates the change and is plaintext, so the fallback constructs no cipher
+ * and the child stays key-free. Removable once no restorable record predates the
  * record-carried body sources.
  */
 async function resolveBodyStepSources(
@@ -2251,10 +2292,10 @@ async function resolveBodyStepSources(
   }
   if (deps.dataDir === undefined) {
     throw new Error(
-      `sidecar child: body ${definitionId} is absent from the delivered sources and deps.dataDir is missing, so its legacy on-disk sources cannot be read`,
+      `sidecar child: body ${definitionId} is absent from the delivered sources and deps.dataDir is missing, so its legacy sources cannot be read`,
     );
   }
-  return readChildStepInferenceSources(deps.dataDir, definitionId);
+  return readChildStepInferenceSources(deps.isogit, deps.dataDir, definitionId);
 }
 
 /**
@@ -2266,10 +2307,11 @@ async function resolveBodyStepSources(
  * missing or malformed file is a defect and surfaces loudly.
  */
 async function readChildStepInferenceSources(
+  isogit: IsogitStorage,
   dataDir: string,
   childRef: string,
 ): Promise<StepInferenceSourceTable> {
-  const sourcesPath = path.join(
+  const sourcesPath = isogit.normalizedRuntime.path.join(
     dataDir,
     "assets",
     "workflow",
@@ -2278,7 +2320,7 @@ async function readChildStepInferenceSources(
   );
   let raw: string;
   try {
-    raw = await fs.promises.readFile(sourcesPath, "utf8");
+    raw = await isogit.normalizedRuntime.fs.readTextFile(sourcesPath);
   } catch (cause) {
     const reason = cause instanceof Error ? cause.message : String(cause);
     throw new Error(
@@ -2340,8 +2382,8 @@ export function createDeploymentHostScheduler(args: {
  *   2. Open a bare `RepoStore` via `createAgentRepoStore` against the
  *      sidecar's data dir and Ed25519 keypair. This store backs the
  *      child's read-only operations against the workflow-run repo;
- *      the on-disk repo is shared with the supervisor's substrate so
- *      reads see whatever the supervisor has committed.
+ *      the injected runtime reaches the repositories the supervisor's
+ *      substrate writes, so reads see whatever it has committed.
  *   3. Construct a proxy `RepoStore` whose `writeTreePreservingPrefix`
  *      and `writeTreeDelta` forward over the upstream control channel
  *      via the substrate-write bridge. The supervisor's handler runs
@@ -2362,10 +2404,12 @@ export function createSidecarSubstrateFactory(
     deps.createBareRepoStore ??
     (({ dataDir, signingKey }) =>
       createAgentRepoStore({
-        runtime: createNodeStorageRuntime(),
+        runtime: deps.runtime,
         dataDir,
         signingKey,
       }).repoStore);
+
+  const isogit = createIsogitStorage(deps.runtime);
 
   return async (env: SubstrateFactoryEnv) => {
     const validated = SubstrateConfig(env.substrateConfig);
@@ -2415,7 +2459,7 @@ export function createSidecarSubstrateFactory(
     };
 
     // Proxy substrate: writes are forwarded over IPC into the
-    // supervisor's substrate; reads consult the bare on-disk store.
+    // supervisor's substrate; reads consult the bare store.
     // The supervisor is the sole writer of the workflow-run ref so
     // the child's writes never race against the supervisor's
     // claim-check writes (inbox / processing / consumed).
@@ -2481,6 +2525,7 @@ export function createSidecarSubstrateFactory(
     // supervisor through the same bundle a top-level step does.
     const stepBuildEnvBase: SidecarStepBuildEnvDeps = {
       dataDir: validated.SIDECAR_DATA_DIR,
+      isogit,
       workflowRunRepoId,
       substrate,
       workflowRunRef: validated.WORKFLOW_RUN_REF,
@@ -2649,6 +2694,7 @@ export function createSidecarSubstrateFactory(
     // through its own.
     const parkHooks = createParkedApprovalHooks({
       dataDir: validated.SIDECAR_DATA_DIR,
+      isogit,
       substrate,
       workflowRunRepoId,
       workflowRunRef: validated.WORKFLOW_RUN_REF,
@@ -2662,6 +2708,7 @@ export function createSidecarSubstrateFactory(
       dataDir: validated.SIDECAR_DATA_DIR,
       workflowRunRepoId,
       topLevelRunId,
+      runtime: isogit.normalizedRuntime,
     });
 
     const childRunDeps: SidecarRunChildDeps = {
@@ -2675,6 +2722,7 @@ export function createSidecarSubstrateFactory(
       // body path resolves its own table from here by definition id.
       bodySources: parseBodyInferenceSources(validated.WORKFLOW_BODY_SOURCES),
       dataDir: validated.SIDECAR_DATA_DIR,
+      isogit,
       evaluateGrants: evaluateGrantsAdapter,
       // Shared with the top level's `buildStepEnv`: a spawned child's build
       // combines it with the run's live material and capped grants.

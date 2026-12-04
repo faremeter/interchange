@@ -52,8 +52,11 @@ import {
   type DurableConversationLifetime,
   type DurableConversationStore,
 } from "@intx/workflow-host";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 const WORKFLOW_RUN_REF = "refs/heads/main";
 const RUN_ID = "run_durability";
 const STEP_ID = "step-1";
@@ -200,6 +203,7 @@ async function makeStore(
   lifetime: DurableConversationLifetime = invocation(1),
 ): Promise<DurableConversationStore> {
   return createDurableConversationStore({
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     localStoreDir: localDir,
     signer: h.signer,
     substrate: h.substrate,
@@ -504,6 +508,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
         },
       });
       return createDurableConversationStore({
+        isogit: createIsogitStorage(createNodeStorageRuntime()),
         localStoreDir: localDir,
         signer: h.signer,
         substrate,
@@ -784,6 +789,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     });
 
     const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir: localDir,
       signer: h.signer,
       substrate: wrappedSubstrate,
@@ -873,6 +879,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     });
 
     const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir: localDir,
       signer: h.signer,
       substrate: wrappedSubstrate,
@@ -1207,6 +1214,7 @@ describe("durable conversation store with a seed", () => {
       },
     });
     const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir: path.join(h.baseDir, "local"),
       signer: h.signer,
       substrate,
@@ -2046,6 +2054,7 @@ describe("an invocation's reply by mail", () => {
     lifetime: DurableConversationLifetime,
   ): Promise<DurableConversationStore> {
     return createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir: path.join(h.baseDir, name),
       signer: async (payload) => {
         if (localCommitsFail) throw new Error("local disk is full");

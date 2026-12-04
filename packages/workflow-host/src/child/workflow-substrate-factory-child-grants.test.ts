@@ -50,13 +50,16 @@ import {
   readRunGrants,
   runGrantsPath,
 } from "@intx/workflow-host";
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 
 import { createSnapshotGrantsReader } from "./credentials-backed-authorize";
 import {
   createSidecarRunChild,
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -255,6 +258,7 @@ function makeRunChild(
   },
 ): ReturnType<typeof createSidecarRunChild> {
   return createSidecarRunChild({
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     substrate,
     cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,

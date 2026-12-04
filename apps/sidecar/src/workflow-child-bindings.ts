@@ -1,13 +1,15 @@
 // Composition edge for the workflow child.
 //
-// Closes the child factory over the grant cap, and re-exports the substrate-config key list the binary
-// forwards. The binary imports this module and the workflow-host child entry.
+// Closes the child factory over the Node storage runtime and the grant cap,
+// and re-exports the substrate-config key list the binary forwards. The
+// binary imports this module and the workflow-host child entry.
 
 import {
   collectDeclaredCredentialConsumers,
   collectDeclaredResources,
   filterGrantsToDeclaredResources,
 } from "@intx/workflow-deploy/child-grants";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import {
   SIDECAR_SUBSTRATE_CONFIG_KEYS,
   createSidecarSubstrateFactory,
@@ -16,6 +18,7 @@ import {
 export { SIDECAR_SUBSTRATE_CONFIG_KEYS };
 
 export const createSubstrate = createSidecarSubstrateFactory({
+  runtime: createNodeStorageRuntime(),
   collectDeclaredResources,
   collectDeclaredCredentialConsumers,
   filterGrantsToDeclaredResources,

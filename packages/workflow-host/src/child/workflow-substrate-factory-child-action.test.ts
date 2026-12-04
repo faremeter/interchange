@@ -51,7 +51,10 @@ import {
 } from "@intx/workflow";
 
 import { createWorkflowRunRepoStore, runGrantsPath } from "@intx/workflow-host";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 
 import {
   createSnapshotGrantsReader,
@@ -307,6 +310,7 @@ function makeDeps(
   mailSigner: MailSigner = unavailableMailSigner,
 ): Parameters<typeof createSidecarRunChild>[0] {
   return {
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     substrate,
     cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,

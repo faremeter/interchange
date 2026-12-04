@@ -123,12 +123,10 @@
 // surfaces so a dropped durability write is visible rather than leaving
 // the next respawn to read a stale snapshot.
 
-import fs from "node:fs";
-
 import { getLogger } from "@intx/log";
 import { createConnectorRouter } from "@intx/harness";
 import type { ConnectorReplyParts, RouteDecision } from "@intx/harness";
-import { createIsogitStore } from "@intx/storage-isogit/node";
+import type { IsogitStorage } from "@intx/storage-isogit";
 import type {
   CommittedReads,
   Principal,
@@ -203,6 +201,8 @@ export interface DurableConversationStoreOpts {
    * store's conversation content.
    */
   localStoreDir: string;
+  /** Storage the local isogit store lives in. */
+  isogit: IsogitStorage;
   /** Commit signer for the local isogit store. */
   signer: (payload: string) => Promise<string>;
   /** Proxy workflow-run substrate (single-writer via the supervisor). */
@@ -346,8 +346,13 @@ export interface DurableConversationStore {
 export async function createDurableConversationStore(
   opts: DurableConversationStoreOpts,
 ): Promise<DurableConversationStore> {
-  await fs.promises.mkdir(opts.localStoreDir, { recursive: true });
-  const baseStorage = await createIsogitStore(opts.localStoreDir, opts.signer);
+  await opts.isogit.normalizedRuntime.fs.mkdir(opts.localStoreDir, {
+    recursive: true,
+  });
+  const baseStorage = await opts.isogit.createIsogitStore(
+    opts.localStoreDir,
+    opts.signer,
+  );
 
   // The turn's mirror takes the connector state from the router.
   const connectorRouter = createConnectorRouter({

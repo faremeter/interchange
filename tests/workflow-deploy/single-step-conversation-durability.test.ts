@@ -103,8 +103,11 @@ import {
   type StepBuild,
 } from "@intx/workflow-host";
 import { stepPlaceKey } from "@intx/types/step-place";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 const DEPLOYMENT_ID = "run_durability-deployment";
 const STEP_ID = "step-1";
 const MAILBOX = "durability-deployment@example.com";
@@ -538,6 +541,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
           throw new Error("the runtime stamps every step invocation");
         }
         const store = await createDurableConversationStore({
+          isogit: createIsogitStorage(createNodeStorageRuntime()),
           localStoreDir: path.join(
             localDataDir,
             "step-state",

@@ -471,8 +471,8 @@ from `@intx/workflow-host/child` and imports `createSubstrate` and
 `SIDECAR_SUBSTRATE_CONFIG_KEYS` from
 `apps/sidecar/src/workflow-child-bindings.ts`. That binding closes
 `createSidecarSubstrateFactory`
-(`packages/workflow-host/src/child/substrate-factory.ts`) over the grant
-cap. There is **no cross-process injection of tool
+(`packages/workflow-host/src/child/substrate-factory.ts`) over the Node
+storage runtime and the grant cap. There is **no cross-process injection of tool
 factories** — there could not be, because tool factories are closures and
 closures do not cross a process boundary. Tool materialization and tool
 _execution_ both happen **inside the child process**: the loader runs there,

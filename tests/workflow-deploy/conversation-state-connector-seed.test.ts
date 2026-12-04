@@ -49,8 +49,11 @@ import {
   readStepState,
   type DurableConversationStore,
 } from "@intx/workflow-host";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 const WORKFLOW_RUN_REF = "refs/heads/main";
 const RUN_ID = "run_connector_seed";
 const STEP_ID = "step-1";
@@ -124,6 +127,7 @@ async function makeStore(
   localDir: string,
 ): Promise<DurableConversationStore> {
   return createDurableConversationStore({
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     localStoreDir: localDir,
     signer: h.signer,
     substrate: h.substrate,

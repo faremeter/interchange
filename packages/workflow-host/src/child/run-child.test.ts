@@ -34,7 +34,10 @@ import {
   assembleSignedContent,
   type MessageHeaders,
 } from "@intx/mime";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import {
+  createIsogitStorage,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
@@ -3929,6 +3932,7 @@ async function setUpOneStepDeployment(opts: {
       throw new Error(`no sources pinned for step ${stepId}`);
     }
     const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
       localStoreDir: path.join(baseDir, "step-state", runId, String(attempt)),
       signer: (payload) => Promise.resolve(`sig:${String(payload.length)}`),
       substrate,

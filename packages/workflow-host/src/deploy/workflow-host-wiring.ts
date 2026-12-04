@@ -12,6 +12,7 @@ import { join as pathJoin } from "node:path";
 
 import { signEd25519 } from "@intx/crypto";
 import { getLogger } from "@intx/log";
+import { flushRuntime } from "@intx/storage-isogit";
 import { syncRemovedPathDurable } from "@intx/storage-isogit/node";
 import type { HubTransport } from "@intx/mail-memory";
 import {
@@ -759,7 +760,8 @@ export function createSidecarDeployRouter<
   transport: HubTransport;
   /**
    * The store the deployments' workflow-run repositories live in. Its
-   * runtime also holds their run records, so the router reaches those
+   * runtime also holds their run records, and the step stores and
+   * conversation copies the child keeps, so the router reaches those
    * through it rather than through a runtime of its own.
    */
   repoStore: RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
@@ -1522,13 +1524,14 @@ export function createSidecarDeployRouter<
         "sidecar deploy router: SIDECAR_DATA_DIR must be present in the multi-step substrate env; the legacy body-source staging is reclaimed against this data dir",
       );
     }
-    const bodyAssetDir = pathJoin(
+    const bodyAssetDir = storage.path.join(
       sidecarDataDir,
       "assets",
       "workflow",
       definitionId,
     );
-    await rm(bodyAssetDir, { recursive: true, force: true });
+    // The child reads this staging through the runtime, so it goes there too.
+    await storage.fs.remove(bodyAssetDir, { recursive: true, force: true });
   }
 
   /**
@@ -2751,34 +2754,53 @@ export function createSidecarDeployRouter<
           // interrupted deploy or a failed restore left is reclaimed too. No
           // child holds any of it: a live one was shut down above.
           if (dataDir !== undefined) {
-            const localState: [string, string][] = [
+            // The step stores and a leftover conversation copy live in the
+            // child's runtime; the workspaces and the rest live on the host.
+            const localState: [string, string, boolean][] = [
               // Also removes a leftover `warm/` workspace, which no current
               // step writes.
               [
                 "removing its step scratch",
                 pathJoin(dataDir, "workflow-step-state", runId),
+                true,
               ],
               [
                 "removing its closure",
                 pathJoin(dataDir, "workflow-definition-closures", runId),
+                false,
               ],
               [
                 "removing its source assets",
                 deploymentSourceAssetRoot(dataDir, runId),
+                false,
               ],
               [
                 "removing its source repository",
                 deploymentSourceGitRoot(dataDir, runId),
+                false,
               ],
               // Removes a leftover conversation copy, which no current code
               // writes.
               [
                 "removing its conversation copy",
                 conversationStateRoot(dataDir, runId),
+                true,
               ],
             ];
-            for (const [step, dir] of localState) {
-              await attempt(step, () => removeTree(dir));
+            for (const [step, dir, inRuntime] of localState) {
+              await attempt(step, async () => {
+                // The host removal goes first: it makes a directory a tool
+                // left read-only writable again.
+                await removeTree(dir);
+                if (inRuntime) {
+                  await storage.fs.remove(dir, {
+                    recursive: true,
+                    force: true,
+                  });
+                  await storage.syncRemovedPath(dir);
+                  await flushRuntime(storage);
+                }
+              });
             }
             // A teardown that did not finish keeps them, so a restart still
             // reports the incarnation and the next undeploy finishes it.
@@ -2926,8 +2948,8 @@ export function createSidecarDeployRouter<
               // The record's unsealed body sources, re-delivered to the run
               // child through the spawn env. `undefined` for a legacy record
               // written before body sources were persisted here; the child then
-              // falls back to that deployment's on-disk plaintext file for the
-              // missing bodies.
+              // falls back to that deployment's plaintext file in the runtime
+              // for the missing bodies.
               bodySources: record.bodySources,
               // The record's credential-material cell: the latest delivery the
               // deployment received before the restart, unsealed by the boot

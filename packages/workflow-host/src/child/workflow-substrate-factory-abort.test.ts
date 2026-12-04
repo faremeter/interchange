@@ -48,13 +48,16 @@ import {
   unavailableMailSigner,
 } from "@intx/workflow";
 import { waitForEvent } from "@intx/workflow/testing";
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 
 import {
   createSidecarRunChild,
   createSidecarSpawnSuspendableChild,
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -224,6 +227,7 @@ function sharedDeps(
   invokeStep: SidecarChildStepInvoker = parkForever,
 ) {
   return {
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     substrate,
     cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
