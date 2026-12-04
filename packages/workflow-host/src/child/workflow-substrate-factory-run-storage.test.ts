@@ -54,6 +54,12 @@ import {
 import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { createWorkflowRunRepoStore } from "@intx/workflow-host";
+import {
+  createIsogitStorage,
+  createNodeStorageRuntime,
+  normalizeRuntime,
+} from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 
 import {
   createRunStorageCleanup,
@@ -62,7 +68,8 @@ import {
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
 import { createSpawnedRunCleanup } from "./spawned-run-cleanup";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+
+const nodeRuntime = normalizeRuntime(createNodeStorageRuntime());
 
 const noWake = (): void => undefined;
 
@@ -297,6 +304,7 @@ function recordingCleanup(
     dataDir,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     topLevelRunId: TOP_LEVEL_RUN_ID,
+    runtime: nodeRuntime,
   });
   const reclaims: Reclaim[] = [];
   const waiters: (() => void)[] = [];
@@ -325,6 +333,7 @@ function makeDeps(
   cleanupRunStorage: (runId: string) => Promise<void>,
 ): Parameters<typeof createSidecarRunChild>[0] {
   return {
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     substrate,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: REF,
@@ -549,6 +558,7 @@ describe("a spawned run reclaims its local storage once its terminal is durable"
       dataDir,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: nodeRuntime,
     });
     const settled: string[] = [];
     let wake: (() => void) | undefined;
@@ -622,6 +632,7 @@ describe("a spawned run whose terminal never commits", () => {
       dataDir,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: nodeRuntime,
     });
     const reclaimed: string[] = [];
     const invokeStep: SidecarChildStepInvoker = async (req) => {
@@ -679,6 +690,7 @@ describe("createRunStorageCleanup", () => {
       dataDir,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: nodeRuntime,
     });
     for (const runId of [TOP_LEVEL_RUN_ID, BODY_RUN_ID]) {
       await fs.promises.mkdir(path.join(stepStateRuns(dataDir), runId), {
@@ -704,9 +716,68 @@ describe("createRunStorageCleanup", () => {
       dataDir,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: nodeRuntime,
     });
 
     expect(await cleanup(BODY_RUN_ID)).toBeUndefined();
+  });
+
+  test("removes a spawned run's stores from the runtime and its workspaces from the host, then flushes", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runtimeRoot = await makeTempDir("run-storage-runtime-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const inRuntime = path.join(runtimeRoot, runDir);
+    const log: string[] = [];
+    const rooted = createRootedStorageRuntime(runtimeRoot);
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: normalizeRuntime({
+        ...rooted,
+        flush: () => {
+          log.push(fs.existsSync(inRuntime) ? "flush before removal" : "flush");
+          return Promise.resolve();
+        },
+      }),
+    });
+    await fs.promises.mkdir(path.join(runDir, "workspace"), {
+      recursive: true,
+    });
+    await fs.promises.mkdir(inRuntime, { recursive: true });
+
+    await cleanup(BODY_RUN_ID);
+
+    expect(fs.existsSync(runDir)).toBe(false);
+    expect(fs.existsSync(inRuntime)).toBe(false);
+    expect(log).toEqual(["flush"]);
+  });
+
+  test("a failed host removal still removes the run from the runtime", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runtimeRoot = await makeTempDir("run-storage-runtime-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const inRuntime = path.join(runtimeRoot, runDir);
+    await fs.promises.mkdir(path.join(runDir, "workspace"), {
+      recursive: true,
+    });
+    await fs.promises.mkdir(inRuntime, { recursive: true });
+    // `rm` cannot remove an entry from a directory without write permission.
+    await fs.promises.chmod(stepStateRuns(dataDir), 0o500);
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+    });
+    try {
+      await cleanup(BODY_RUN_ID);
+    } finally {
+      await fs.promises.chmod(stepStateRuns(dataDir), 0o700);
+    }
+
+    expect(fs.existsSync(runDir)).toBe(true);
+    expect(fs.existsSync(inRuntime)).toBe(false);
   });
 });
 

@@ -29,6 +29,7 @@ import {
   createNodeStorageRuntime,
   normalizeRuntime,
 } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 import {
   createRepoDirectoryReads,
   type LocalRepoStore,
@@ -3908,6 +3909,59 @@ describe("createSidecarDeployRouter multi-step branch", () => {
 
     expect(removals).toEqual([{ runId, copyLeft: false, recordLeft: true }]);
     expect(await exists(record)).toBe(false);
+  });
+
+  test("undeploy removes the step stores and conversation copy from the child's runtime", async () => {
+    const dataDir = await createTempBaseDir("sidecar-undeploy-runtime-");
+    const runtimeRoot = await createTempBaseDir("sidecar-undeploy-rooted-");
+    const agentAddress = "run_undeploy_runtime@example.com";
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
+    const scratch = path.join(dataDir, "workflow-step-state", runId);
+    const copy = conversationStateRoot(dataDir, runId);
+    const inRuntime = (target: string) => path.join(runtimeRoot, target);
+    await fs.mkdir(path.join(scratch, "workspace"), { recursive: true });
+    await fs.mkdir(inRuntime(path.join(scratch, "store")), { recursive: true });
+    await fs.mkdir(inRuntime(copy), { recursive: true });
+    const rooted = createRootedStorageRuntime(runtimeRoot);
+    const log: string[] = [];
+    const { router } = await buildMultistepFixture({
+      spawner: makeReadyDrivingSpawner(9651).spawner,
+      multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      storageRuntime: {
+        ...rooted,
+        sync: async (target) => {
+          await rooted.sync?.(target);
+          log.push(`sync ${target}`);
+        },
+      },
+      removeRunRepository: async (id) => {
+        log.push("remove record");
+        await removeRunDirectory(dataDir)(id);
+      },
+    });
+    const undeploy = router.undeploy;
+    if (undeploy === undefined) {
+      throw new Error("router.undeploy is undefined");
+    }
+
+    await undeploy({
+      type: "agent.undeploy",
+      requestId: "undeploy-runtime",
+      agentAddress,
+      generation: 1,
+      reason: "test",
+    });
+
+    for (const target of [scratch, inRuntime(scratch), inRuntime(copy)]) {
+      await expect(fs.access(target)).rejects.toThrow();
+    }
+    // Both removals are durable in the runtime before the record goes.
+    const record = log.indexOf("remove record");
+    for (const removed of [scratch, copy]) {
+      const synced = log.indexOf(`sync ${path.dirname(removed)}`);
+      expect(synced).toBeGreaterThanOrEqual(0);
+      expect(synced).toBeLessThan(record);
+    }
   });
 
   test("undeploy removes a run record that is not valid JSON", async () => {

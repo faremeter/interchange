@@ -554,11 +554,11 @@ Example host binary (`apps/<host>/bin/workflow-child`):
 #!/usr/bin/env bun
 import {
   SIDECAR_SUBSTRATE_CONFIG_KEYS,
-  createSidecarSubstrateFactory,
+  createNodeSidecarSubstrateFactory,
   runWorkflowChildFromProcessEnv,
 } from "@intx/workflow-host/child";
 
-await runWorkflowChildFromProcessEnv(createSidecarSubstrateFactory(), {
+await runWorkflowChildFromProcessEnv(createNodeSidecarSubstrateFactory(), {
   substrateConfigKeys: SIDECAR_SUBSTRATE_CONFIG_KEYS,
 }).catch((cause) => {
   process.stderr.write(
@@ -569,9 +569,10 @@ await runWorkflowChildFromProcessEnv(createSidecarSubstrateFactory(), {
 ```
 
 The reference in-tree binary passes this package's
-`createSidecarSubstrateFactory()` and `SIDECAR_SUBSTRATE_CONFIG_KEYS`,
-both from the `/child` entry. The factory imports the grant cap from
-`@intx/workflow-deploy/child-grants`. The child
+`createNodeSidecarSubstrateFactory()`, which closes
+`createSidecarSubstrateFactory` over the Node storage runtime, and
+`SIDECAR_SUBSTRATE_CONFIG_KEYS`, both from the `/child` entry. The factory
+imports the grant cap from `@intx/workflow-deploy/child-grants`. The child
 binary path is resolved in
 `apps/sidecar/src/workflow-child-spawner.ts`. An alternative host
 follows the same pattern: write a substrate factory against its own

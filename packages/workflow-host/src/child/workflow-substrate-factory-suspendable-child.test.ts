@@ -52,12 +52,15 @@ import {
 } from "@intx/workflow";
 
 import { createWorkflowRunRepoStore } from "@intx/workflow-host";
+import {
+  createNodeStorageRuntime,
+  createIsogitStorage,
+} from "@intx/storage-isogit/node";
 
 import {
   createSidecarSpawnSuspendableChild,
   type SidecarChildStepInvoker,
 } from "./substrate-factory";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const noWake = (): void => undefined;
 
@@ -230,6 +233,7 @@ function makeSpawner(
   extra: Partial<Parameters<typeof createSidecarSpawnSuspendableChild>[0]> = {},
 ): ReturnType<typeof createSidecarSpawnSuspendableChild> {
   return createSidecarSpawnSuspendableChild({
+    isogit: createIsogitStorage(createNodeStorageRuntime()),
     substrate,
     cleanupRunStorage: async () => undefined,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,

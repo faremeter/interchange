@@ -1,8 +1,8 @@
 // Child-side proxy `RepoStore` for the workflow-run repo.
 //
 // Wraps a bare read-only substrate handle (the child constructs one
-// against the shared on-disk data dir for `getRepoDir` + other read
-// paths) and intercepts `writeTreePreservingPrefix` and `writeTreeDelta`
+// against the data dir in its injected runtime for `getRepoDir` + other
+// read paths) and intercepts `writeTreePreservingPrefix` and `writeTreeDelta`
 // so each write is proxied over the control IPC into the supervisor's
 // substrate. The supervisor is the sole writer of the workflow-run
 // repo's ref; the child has no write authority and would race the
@@ -14,7 +14,7 @@
 // supervisor's writes against its own substrate do not reach the
 // child's bare-store subscribers. The proxy therefore maintains its
 // own per-ref subscriber list and synthesizes a `ref.updated` event to
-// every subscriber after each successful proxied write -- the on-disk
+// every subscriber after each successful proxied write -- the shared
 // repo already carries the new commit (the supervisor's substrate
 // commits before responding to the IPC), so subscribers that follow
 // up with a tree read (via `subscribeKind`'s `getRepoDir` +
@@ -51,8 +51,8 @@ type SubscribeOpts = Parameters<RepoStore["subscribe"]>[3];
 
 export interface CreateProxyWorkflowRunRepoStoreOpts {
   /**
-   * Bare substrate handle the child opens against the shared on-disk
-   * data dir. Used for the read-only methods that consult the
+   * Bare substrate handle the child opens against the data dir in its
+   * injected runtime. Used for the read-only methods that consult the
    * substrate's local state -- `getRepoDir` (path computation, no
    * I/O), `resolveRef`, `listRefs`, `resolveHead`, `openCommittedReads`,
    * `openCommittedReadsAtCommit`, `createPack`. The bare store is never
