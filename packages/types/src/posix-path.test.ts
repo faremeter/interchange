@@ -1,10 +1,10 @@
-// Pure POSIX path helpers, with `join` also checked against
-// `path.posix.join`.
+// Pure POSIX path helpers, with `join` and `dirname` also checked against
+// `path.posix`.
 
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 
-import { join, normalize, relative, resolve } from "./posix-path";
+import { dirname, join, normalize, relative, resolve } from "./posix-path";
 
 describe("posix-path", () => {
   test.each([
@@ -24,6 +24,20 @@ describe("posix-path", () => {
     ["repo", "other/file", "../other/file"],
   ])("relative(%s, %s)", (from, to, expected) => {
     expect(relative(from, to)).toBe(expected);
+  });
+
+  test.each([
+    ["/repo/state/file", "/repo/state"],
+    ["/repo/link/../file", "/repo/link/.."],
+    ["/repo/state/", "/repo"],
+    ["/repo", "/"],
+    ["/", "/"],
+    ["repo/file", "repo"],
+    ["file", "."],
+    ["", "."],
+  ])("dirname(%s)", (filepath, expected) => {
+    expect(dirname(filepath)).toBe(expected);
+    expect(dirname(filepath)).toBe(path.posix.dirname(filepath));
   });
 
   test.each([

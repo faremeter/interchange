@@ -9,6 +9,12 @@ export function decodeUTF8(bytes: Uint8Array): string {
 }
 
 export interface StoragePath {
+  /**
+   * `filepath` without its last segment, keeping `..`: the runtime then finds
+   * the parent the way it found `filepath`, even through a symlink. The root
+   * is its own parent.
+   */
+  dirname(filepath: string): string;
   join(...parts: string[]): string;
   relative(from: string, to: string): string;
   resolve(filepath: string): string;
@@ -23,9 +29,11 @@ export interface StorageRuntime {
   /** Flush pending backend writes at a completed mutation boundary. */
   flush?(): Promise<void>;
   /**
-   * Make a file's contents, or a directory's entries, durable. A runtime
-   * whose writes are durable once they return, or that makes them durable
-   * in `flush`, leaves it out.
+   * Make what is at `path` durable: a file's contents, or a directory's
+   * entries (files created in it, renamed into it, or removed from it).
+   * When nothing is at `path`, it rejects with an error whose `code` is
+   * `ENOENT`. A runtime whose writes are durable once they return, or that
+   * makes them durable in `flush`, leaves it out.
    */
   sync?(path: string): Promise<void>;
 }
@@ -189,6 +197,12 @@ export interface NormalizedStorageRuntime {
   readonly path: StoragePath;
   flush?(): Promise<void>;
   sync?(path: string): Promise<void>;
+  /**
+   * Make the removal of `path` durable, including a prior removal whose
+   * sync failed. When its parent was removed too, sync the nearest
+   * surviving ancestor. Other failures propagate.
+   */
+  syncRemovedPath(path: string): Promise<void>;
 }
 
 function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
@@ -218,7 +232,7 @@ function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
     }
 
     const resolved = runtime.path.resolve(filepath);
-    const parent = runtime.path.resolve(runtime.path.join(resolved, ".."));
+    const parent = runtime.path.dirname(resolved);
     if (parent === resolved) {
       throw new Error(`Cannot create parent directory for ${filepath}`);
     }
@@ -300,6 +314,23 @@ function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
 export function normalizeRuntime(
   runtime: StorageRuntime,
 ): NormalizedStorageRuntime {
+  async function syncRemovedPath(path: string): Promise<void> {
+    const sync = runtime.sync?.bind(runtime);
+    if (sync === undefined) return;
+    let directory = runtime.path.dirname(path);
+    for (;;) {
+      try {
+        await sync(directory);
+        return;
+      } catch (cause) {
+        const parent = runtime.path.dirname(directory);
+        if (!hasCode(cause) || cause.code !== "ENOENT" || parent === directory)
+          throw cause;
+        directory = parent;
+      }
+    }
+  }
+
   return {
     fs: createStorageFileSystem(runtime),
     path: runtime.path,
@@ -309,6 +340,7 @@ export function normalizeRuntime(
     ...(runtime.sync === undefined
       ? {}
       : { sync: (path: string) => runtime.sync?.(path) ?? Promise.resolve() }),
+    syncRemovedPath,
   };
 }
 

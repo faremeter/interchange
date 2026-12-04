@@ -117,6 +117,77 @@ describe("normalizeRuntime", () => {
   });
 });
 
+describe("syncRemovedPath", () => {
+  test("syncs the nearest surviving ancestor of a removed path", async () => {
+    const dir = await tempDir();
+    const synced: string[] = [];
+    const node = createNodeStorageRuntime();
+    const runtime = normalizeRuntime({
+      ...node,
+      sync: async (target) => {
+        await fs.promises.stat(target);
+        synced.push(target);
+      },
+    });
+
+    await runtime.syncRemovedPath(path.join(dir, "removed", "tree", "file"));
+
+    expect(synced).toEqual([dir]);
+  });
+
+  test("propagates a directory sync failure other than a missing directory", async () => {
+    const runtime = normalizeRuntime({
+      ...runtimeWith(fs),
+      sync: () =>
+        Promise.reject(Object.assign(new Error("io"), { code: "EIO" })),
+    });
+
+    await expect(runtime.syncRemovedPath("/repo/file")).rejects.toThrow("io");
+  });
+
+  test("does nothing on a runtime without sync", async () => {
+    const runtime = normalizeRuntime(runtimeWith(fs));
+
+    await runtime.syncRemovedPath("/missing/tree/file");
+  });
+
+  test("propagates ENOENT after walking every missing ancestor to root", async () => {
+    const tried: string[] = [];
+    const runtime = normalizeRuntime({
+      ...runtimeWith(fs),
+      sync: (target) => {
+        tried.push(target);
+        return Promise.reject(
+          Object.assign(new Error(`missing: ${target}`), { code: "ENOENT" }),
+        );
+      },
+    });
+
+    await expect(
+      runtime.syncRemovedPath("/missing/tree/file"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(tried).toEqual(["/missing/tree", "/missing", "/"]);
+  });
+
+  test("walks relative paths up to '.' and stops there when every ancestor is missing", async () => {
+    const tried: string[] = [];
+    const runtime = normalizeRuntime({
+      ...runtimeWith(fs),
+      sync: (target) => {
+        tried.push(target);
+        return Promise.reject(
+          Object.assign(new Error(`missing: ${target}`), { code: "ENOENT" }),
+        );
+      },
+    });
+
+    await expect(
+      runtime.syncRemovedPath("relative/tree/file"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(tried).toEqual(["relative/tree", "relative", "."]);
+  });
+});
+
 test("storage flushes after completed mutation boundaries", async () => {
   const dir = await tempDir();
   let flushes = 0;
