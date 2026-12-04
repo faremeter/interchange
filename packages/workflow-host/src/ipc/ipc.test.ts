@@ -585,6 +585,47 @@ describe("Control channel", () => {
     expect(seqs).toEqual([1, 2]);
   });
 
+  // A hand-written reader, as a host that is not a process may pass: its
+  // read rejects, and only `return` drops what it holds.
+  function failingReader(closeFails: boolean) {
+    const calls: string[] = [];
+    const lines: AsyncIterableIterator<string> = {
+      [Symbol.asyncIterator]: () => lines,
+      next: () => {
+        calls.push("next");
+        return Promise.reject(new Error("the host's read failed"));
+      },
+      return: () => {
+        calls.push("return");
+        return closeFails
+          ? Promise.reject(new Error("the host's close failed"))
+          : Promise.resolve({ done: true, value: undefined });
+      },
+    };
+    return { calls, reader: { read: () => lines } };
+  }
+
+  test.each([
+    ["closes", false],
+    ["fails to close", true],
+  ])(
+    "a read that rejects closes the reader and is the error reported when the reader %s",
+    async (_outcome, closeFails) => {
+      const kp = await generateKeyPair();
+      const { calls, reader } = failingReader(closeFails);
+
+      const frames = receiveControlChannel({
+        publicKey: kp.publicKey,
+        channelId: generateChannelId(),
+        reader,
+        onCrash: () => undefined,
+      });
+
+      await expect(frames.next()).rejects.toThrow("the host's read failed");
+      expect(calls).toEqual(["next", "return"]);
+    },
+  );
+
   test("crashes on a forged frame whose signature does not verify", async () => {
     const kp = await generateKeyPair();
     const stream = createMemoryNdjsonStream();
