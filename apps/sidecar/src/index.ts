@@ -68,6 +68,7 @@ import {
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
 import { createWorkflowProbeExecutor } from "@intx/workflow-host/probe";
+import type { SidecarBootSubstrateEnv } from "@intx/workflow-host/child";
 
 import {
   readRegistries,
@@ -445,18 +446,10 @@ const sidecarToken = requireEnv("SIDECAR_TOKEN");
 // running as the sidecar's OS user can still read the sidecar's own
 // environment, token and credential encryption key included (see
 // docs/SIDECAR_PLACEMENT.md).
-//
-// `PATH`, `HOME`, and `TMPDIR` are propagated from the boot edge's own
-// environment so the child's `#!/usr/bin/env bun` shebang can resolve
-// `bun`, agent code can find a writable home, and tmp-file APIs land
-// on the same temp root the host uses. The substrate-config validator
-// ignores undeclared keys, so these are visible to the OS for binary
-// lookup but invisible to the typed `SubstrateConfig` shape.
-const multistepSubstrateEnv: Record<string, string> = {
+const sidecarBootSubstrateEnv: SidecarBootSubstrateEnv = {
   SIDECAR_DATA_DIR: dataDir,
   SIDECAR_SIGNING_PUBLIC_KEY: hexEncode(sidecarSigningKey.publicKey),
   SIDECAR_SIGNING_PRIVATE_KEY: hexEncode(sidecarSigningKey.privateKey),
-  PATH: requireEnv("PATH"),
   // Serialize the parent's ALREADY-VALIDATED manifest (the object
   // `readAdapterManifest` returned), not the raw env string, so the
   // child rebuilds the same custom-adapter set. Always present (defaults
@@ -466,6 +459,16 @@ const multistepSubstrateEnv: Record<string, string> = {
   // depth at the deserialization boundary, since the child env is
   // operator-controlled via Bun.spawn.
   SIDECAR_ADAPTER_MANIFEST: JSON.stringify(adapterManifest),
+};
+// `PATH`, `HOME`, and `TMPDIR` are propagated from the boot edge's own
+// environment so the child's `#!/usr/bin/env bun` shebang can resolve
+// `bun`, agent code can find a writable home, and tmp-file APIs land
+// on the same temp root the host uses. The substrate-config validator
+// ignores undeclared keys, so these are visible to the OS for binary
+// lookup but invisible to the typed `SubstrateConfig` shape.
+const multistepSubstrateEnv: Record<string, string> = {
+  ...sidecarBootSubstrateEnv,
+  PATH: requireEnv("PATH"),
 };
 const hostHome = process.env["HOME"];
 if (hostHome !== undefined) {
