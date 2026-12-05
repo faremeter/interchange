@@ -28,7 +28,7 @@ import {
   paginatedSchema,
 } from "@intx/types";
 import { eq } from "drizzle-orm";
-import { createDB } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { asset } from "@intx/db/schema";
 import { ensureWorkflowDefinitionForAsset } from "@intx/hub-sessions";
 import { catalogModels, catalogProviders } from "@intx/inference-catalog";

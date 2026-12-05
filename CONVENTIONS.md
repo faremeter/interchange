@@ -450,8 +450,8 @@ Use `index.ts` files to re-export from modules:
 
 ```typescript
 // packages/db/src/index.ts
-export { createDB, type DB } from "./client";
-export { createGrantStore } from "./grant-store";
+export { createGrantStore, type GrantStoreFactory } from "./grant-store";
+export { credentialSecretColumns } from "./credential-secret";
 export * as schema from "./schema";
 ```
 
