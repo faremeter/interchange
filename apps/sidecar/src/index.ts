@@ -24,7 +24,7 @@ import {
   sourceAssetGitDir,
 } from "@intx/hub-agent/node";
 import { hexDecode, hexEncode } from "@intx/types/hex";
-import { createAgentRepoStore } from "@intx/hub-sessions/agent-repo";
+import { createWorkflowRunLocalRepoStore } from "@intx/hub-sessions/substrate";
 import {
   applyFrozenWorkflowClosure,
   createTarballCache,
@@ -318,7 +318,7 @@ const sidecarSigningKey = await loadOrMintSidecarKeypair(SIDECAR_SIGNING_DIR);
 // store. The boot-edge facade below wraps the store so a successful
 // workflow-run write fires the pack push hook before its Promise
 // resolves.
-const agentRepoStore = createAgentRepoStore({
+const workflowRunRepoStore = createWorkflowRunLocalRepoStore({
   runtime: storageRuntime,
   dataDir,
   signingKey: sidecarSigningKey,
@@ -417,7 +417,7 @@ const transport = createInMemoryTransport({ relayOnly: true });
 // during its constructor, before the orchestrator handle is bound.
 let resolvedHubLink: HubLink | null = null;
 const workflowRunPackClient = createWorkflowRunPackClient({
-  substrate: agentRepoStore.repoStore,
+  substrate: workflowRunRepoStore,
   hubLink: {
     pushWorkflowRunPack(opts) {
       if (resolvedHubLink === null) {
@@ -433,7 +433,7 @@ const restoreWorkflowRunPack = createWorkflowRunPackRestorer({
   // Restore into the unwrapped substrate. Running Hub-authored history
   // through the push facade would echo the same pack straight back to the
   // Hub and incorrectly present it as a new supervisor write.
-  substrate: agentRepoStore.repoStore,
+  substrate: workflowRunRepoStore,
   markRestored: workflowRunPackClient.markRestored,
   deriveWorkflowRunRepoId,
 });
@@ -444,7 +444,7 @@ const restoreWorkflowRunPack = createWorkflowRunPackRestorer({
 // unchanged.
 const wrappedRepoStore = createWorkflowRunPackPushingRepoStore({
   isConnectionLost,
-  underlying: agentRepoStore.repoStore,
+  underlying: workflowRunRepoStore,
   packClient: workflowRunPackClient,
   registry: deploymentAddressRegistry,
   deriveWorkflowRunRepoId,
@@ -629,7 +629,7 @@ const orchestrator = createSidecarOrchestrator({
       // The run record lives in the repository and goes last, so a crash
       // partway through leaves it for the next boot to report.
       removeRunRepository: (runId) =>
-        agentRepoStore.repoStore.removeRepo(
+        workflowRunRepoStore.removeRepo(
           { kind: "workflow-run", id: runId },
           { last: WORKFLOW_RUN_RECORD_FILENAME },
         ),

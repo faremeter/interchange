@@ -1,4 +1,5 @@
 import { type } from "arktype";
+import { JSON_SCHEMA, load as parseYaml } from "js-yaml";
 import { getLogger } from "@intx/log";
 import {
   authorizeUserPrincipal,
@@ -95,7 +96,7 @@ function parseSkillMd(body: string): ParsedSkillMd {
     throw new Error("SKILL.md frontmatter has no closing delimiter");
   }
   const yamlText = lines.slice(1, endIdx).join("\n");
-  const parsed: unknown = Bun.YAML.parse(yamlText);
+  const parsed: unknown = parseYaml(yamlText, { schema: JSON_SCHEMA });
   const validated = YamlMapping(parsed);
   if (validated instanceof type.errors) {
     throw new Error(

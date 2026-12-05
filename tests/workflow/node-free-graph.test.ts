@@ -90,8 +90,20 @@ test("the workflow-deploy package root makes no unreviewed Node use", () => {
   );
 });
 
+test("the storage-isogit package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/storage-isogit/src/index.ts")).toEqual(
+    [],
+  );
+});
+
 test("the db package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/db/src/index.ts")).toEqual([]);
+});
+
+test("the hub-sessions substrate entry makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/hub-sessions/src/substrate.ts")).toEqual(
+    [],
+  );
 });
 
 test("the mime package root makes no unreviewed Node use", () => {

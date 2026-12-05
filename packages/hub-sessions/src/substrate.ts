@@ -106,5 +106,6 @@ export type {
 export type { LocalRepoStore } from "./repo-store/store";
 export { isPlainPathSegment, WriteNotDurableError } from "./repo-store/types";
 export { createRepoDirectoryReads } from "./repo-store/directory-reads";
+export { createWorkflowRunLocalRepoStore } from "./workflow-run-repo-store";
 
 export { WORKFLOW_RUN_RESTORE_REFS } from "./workflow-run-restore";
