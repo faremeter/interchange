@@ -39,7 +39,7 @@ import type {
 } from "@intx/types/runtime";
 import { createRuntimeCapabilities } from "@intx/types/runtime-capabilities";
 
-import type { MailToolEnv } from "./sidecar-bundle";
+import type { MailToolEnv } from "./index";
 import { mail } from "./sidecar-bundle";
 
 const SOURCE: InferenceSource = {

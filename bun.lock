@@ -671,6 +671,8 @@
         "arktype": "catalog:",
       },
       "devDependencies": {
+        "@intx/tools-mail": "workspace:*",
+        "@intx/tools-posix": "workspace:*",
         "isomorphic-git": "catalog:",
       },
     },
