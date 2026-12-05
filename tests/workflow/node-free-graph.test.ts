@@ -84,6 +84,16 @@ test("the sidecar orchestrator's package root makes no unreviewed Node use", () 
   expect(unreviewedNodeUses("packages/hub-agent/src/index.ts")).toEqual([]);
 });
 
+test("the workflow-host package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/workflow-host/src/index.ts")).toEqual([]);
+});
+
+test("the workflow child substrate factory makes no unreviewed Node use", () => {
+  expect(
+    unreviewedNodeUses("packages/workflow-host/src/child/substrate-factory.ts"),
+  ).toEqual([]);
+});
+
 test("the workflow-deploy package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/workflow-deploy/src/index.ts")).toEqual(
     [],

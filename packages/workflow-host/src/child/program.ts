@@ -8,8 +8,10 @@ export {
   SIDECAR_SUBSTRATE_CONFIG_KEYS,
   createSidecarSubstrateFactory,
   stepWorkspaceDir,
+  type SidecarSubstrateFactoryDeps,
 } from "./substrate-factory";
 export type { StepToolRuntime } from "./step-tools";
+export { removeTree } from "../deploy/remove-tree";
 
 export { runWorkflowChildFromProcessEnv } from "./from-process-env";
 export {

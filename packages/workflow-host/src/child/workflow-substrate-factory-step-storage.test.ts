@@ -198,6 +198,9 @@ function buildDeps(opts: {
     directors: createDefaultDirectorRegistry(),
     mailSigner: opts.mailSigner ?? unavailableMailSigner,
     inbound: stubInbound(),
+    prepareWorkspace: async (workdir) => {
+      await fs.mkdir(workdir, { recursive: true });
+    },
   };
 }
 

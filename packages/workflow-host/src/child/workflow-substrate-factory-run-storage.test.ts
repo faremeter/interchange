@@ -66,6 +66,7 @@ import {
 } from "./substrate-factory";
 import { createSpawnedRunCleanup } from "./spawned-run-cleanup";
 import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import { removeTree } from "../deploy/remove-tree";
 import type { WorkflowClosure } from "../workflow-closure";
 
 const nodeRuntime = normalizeRuntime(createNodeStorageRuntime());
@@ -742,6 +743,7 @@ describe("createRunStorageCleanup", () => {
           return Promise.resolve();
         },
       }),
+      removeHostTree: removeTree,
     });
     await fs.promises.mkdir(path.join(runDir, "workspace"), {
       recursive: true,
@@ -767,6 +769,7 @@ describe("createRunStorageCleanup", () => {
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
       runtime: nodeRuntime,
+      removeHostTree: removeTree,
     });
 
     await cleanup(BODY_RUN_ID);
@@ -791,6 +794,7 @@ describe("createRunStorageCleanup", () => {
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
       runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+      removeHostTree: removeTree,
     });
     try {
       await cleanup(BODY_RUN_ID);
@@ -799,6 +803,48 @@ describe("createRunStorageCleanup", () => {
     }
 
     expect(fs.existsSync(runDir)).toBe(true);
+    expect(fs.existsSync(inRuntime)).toBe(false);
+  });
+
+  test("without removeHostTree it touches only the storage runtime", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runtimeRoot = await makeTempDir("run-storage-runtime-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const inRuntime = path.join(runtimeRoot, runDir);
+    await fs.promises.mkdir(path.join(runDir, "workspace"), {
+      recursive: true,
+    });
+    await fs.promises.mkdir(inRuntime, { recursive: true });
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+    });
+
+    await cleanup(BODY_RUN_ID);
+
+    expect(fs.existsSync(runDir)).toBe(true);
+    expect(fs.existsSync(inRuntime)).toBe(false);
+  });
+
+  test("synchronous throw in removeHostTree resolves and still cleans the storage runtime", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runtimeRoot = await makeTempDir("run-storage-runtime-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const inRuntime = path.join(runtimeRoot, runDir);
+    await fs.promises.mkdir(inRuntime, { recursive: true });
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+      removeHostTree: () => {
+        throw new Error("sync host remove failure");
+      },
+    });
+
+    await expect(cleanup(BODY_RUN_ID)).resolves.toBeUndefined();
     expect(fs.existsSync(inRuntime)).toBe(false);
   });
 });

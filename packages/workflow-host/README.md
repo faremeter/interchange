@@ -101,16 +101,13 @@ with `runLocal` and the real step invoker, with no hub and no sidecar:
 
 Nothing this entry imports is a Node or Bun module, so it bundles for a
 browser; `tests/workflow/local-runtime-browser-bundle.test.ts` checks that.
-Some code it reaches uses the `Buffer` global at run time (MIME header
-encoding in `@intx/mime`), so a browser caller installs one, as
-`@intx/storage-isogit/browser` does. `/probe`, `/probe/child/core`,
-`/child/core` and `/deploy` load no Node module either: they take the host's
-pieces injected. `/child/core` and `/deploy` read the `Buffer` global too,
-through isomorphic-git and `@intx/mime`, so a host without one installs it
-the same way.
-The package root and the other subpaths are Node-only by design: the
-supervisor spawns processes, and the Node child wrappers, the substrate
-adapters and `/deploy/node` read and write the filesystem.
+The package root, `/probe`, `/probe/child/core`, `/child/core` and `/deploy`
+load no Node module either: they take the host's pieces injected. Code that
+reaches isomorphic-git still expects a `Buffer` polyfill (such as
+`@intx/storage-isogit/browser` or workerd's `nodejs_compat`).
+Node-only adapters live on dedicated subpaths: `/node` (on-disk closure
+opening and process-env child booting), `/child` (Node child process wrapper),
+`/probe/child`, and `/deploy/node`.
 
 ## Supervisor
 
