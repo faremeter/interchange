@@ -1,7 +1,6 @@
 export type { AwaitingSignal } from "./types";
 export { type Transport, ApiError, createBrowserTransport } from "./transport";
 export {
-  TERMINAL_RUN_EVENT_TYPES,
   isTerminalRunEvents,
   findAwaitingSignal,
   findAwaitingSignals,

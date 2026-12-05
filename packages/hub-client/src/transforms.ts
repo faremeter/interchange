@@ -1,25 +1,38 @@
 import { correlationIdFromSignalName } from "@intx/types/signals";
+import {
+  classifyTerminalEvent,
+  workflowEventKindOf,
+  type WorkflowEvent,
+} from "@intx/workflow/state-machine";
 
 import type { WorkflowRunEvent } from "./validators";
 import type { AwaitingSignal } from "./types";
 
-// The run-event types that seal a run: once one of these is committed the run
-// has settled and its event log will not grow.
-export const TERMINAL_RUN_EVENT_TYPES: readonly string[] = [
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-];
-
 export function isTerminalRunEvents(events: WorkflowRunEvent[]): boolean {
-  return events.some((e) => TERMINAL_RUN_EVENT_TYPES.includes(e.type));
+  return events.some((e) => classifyTerminalEvent(e.type).terminal);
 }
 
-const STEP_RETIRED_EVENT_TYPES: readonly string[] = [
+type EventKind = WorkflowEvent["kind"];
+
+// A body field name of the runtime event `K`, so that a field the runtime
+// renames fails the build here.
+type EventField<K extends EventKind> = keyof Extract<
+  WorkflowEvent,
+  { kind: K }
+> &
+  string;
+
+const STEP_RETIRED_EVENT_TYPES = [
   "StepCompleted",
   "StepFailed",
   "CancelPropagated",
-];
+] as const satisfies readonly EventKind[];
+
+function isStepRetired(
+  kind: EventKind,
+): kind is (typeof STEP_RETIRED_EVENT_TYPES)[number] {
+  return STEP_RETIRED_EVENT_TYPES.some((retired) => retired === kind);
+}
 
 /**
  * Every live author-signal park a caller can complete, in log order.
@@ -44,40 +57,43 @@ export function findAwaitingSignals(
   const pendingByCorrelation = new Map<string, number>();
   const timerStepId = new Map<string, string>();
   for (const event of events) {
-    if (TERMINAL_RUN_EVENT_TYPES.includes(event.type)) {
+    if (classifyTerminalEvent(event.type).terminal) {
       live.length = 0;
       continue;
     }
-    if (STEP_RETIRED_EVENT_TYPES.includes(event.type)) {
-      const stepId = readString(event.body, "stepId");
+    const kind = workflowEventKindOf(event.type);
+    if (kind === undefined) continue;
+    if (isStepRetired(kind)) {
+      const stepId = readString(event.body, kind, "stepId");
       if (stepId !== undefined) retireStep(live, stepId);
       continue;
     }
-    if (event.type === "TimerSet") {
-      const timerId = readString(event.body, "timerId");
-      const stepId = readString(event.body, "stepId");
+    if (kind === "TimerSet") {
+      const timerId = readString(event.body, kind, "timerId");
+      const stepId = readString(event.body, kind, "stepId");
       if (timerId !== undefined && stepId !== undefined) {
         timerStepId.set(timerId, stepId);
       }
       continue;
     }
-    if (event.type === "TimerFired") {
-      const timerId = readString(event.body, "timerId");
+    if (kind === "TimerFired") {
+      const timerId = readString(event.body, kind, "timerId");
       const stepId =
         timerId !== undefined ? timerStepId.get(timerId) : undefined;
       if (stepId !== undefined) retireStep(live, stepId);
       continue;
     }
-    if (event.type === "SignalAwaited") {
-      const signalName = event.body["signalName"];
+    if (kind === "SignalAwaited") {
+      const signalName =
+        event.body["signalName" satisfies EventField<typeof kind>];
       if (typeof signalName !== "string") {
         throw new Error(
           `SignalAwaited event at seq ${String(event.seq)} is missing a string signalName`,
         );
       }
       if (correlationIdFromSignalName(signalName) !== undefined) continue;
-      const stepId = readString(event.body, "stepId");
-      const correlationId = readString(event.body, "correlationId");
+      const stepId = readString(event.body, kind, "stepId");
+      const correlationId = readString(event.body, kind, "correlationId");
       const alreadySatisfied =
         correlationId !== undefined
           ? takePending(
@@ -94,15 +110,12 @@ export function findAwaitingSignals(
       });
       continue;
     }
-    if (
-      event.type === "SignalReceived" ||
-      event.type === "SignalAwaitAbandoned"
-    ) {
-      const signalName = readString(event.body, "signalName");
+    if (kind === "SignalReceived" || kind === "SignalAwaitAbandoned") {
+      const signalName = readString(event.body, kind, "signalName");
       if (signalName === undefined) continue;
-      const correlationId = readString(event.body, "correlationId");
-      if (event.type === "SignalReceived") {
-        const signalId = readString(event.body, "signalId");
+      const correlationId = readString(event.body, kind, "correlationId");
+      if (kind === "SignalReceived") {
+        const signalId = readString(event.body, kind, "signalId");
         if (signalId !== undefined) {
           if (seenSignalIds.has(signalId)) continue;
           seenSignalIds.add(signalId);
@@ -111,7 +124,7 @@ export function findAwaitingSignals(
       if (retireSlot(live, signalName, correlationId)) continue;
       // An abandon retires a park. It is not a delivery, so it must not
       // satisfy a later await of the same name.
-      if (event.type !== "SignalReceived") continue;
+      if (kind !== "SignalReceived") continue;
       if (correlationId !== undefined) {
         const heldByOtherName = live.some(
           (park) =>
@@ -143,9 +156,12 @@ export function findAwaitingSignal(
   return live[live.length - 1] ?? null;
 }
 
-function readString(
+// `_kind` is unused at run time. It lets each call site infer `K`, so that
+// `key` is checked against the body of the narrowed event.
+function readString<K extends EventKind>(
   body: Record<string, unknown>,
-  key: string,
+  _kind: K,
+  key: EventField<K>,
 ): string | undefined {
   const value = body[key];
   return typeof value === "string" ? value : undefined;
