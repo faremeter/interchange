@@ -14,9 +14,8 @@ import {
 
 // Node uses the walk accepts, each reviewed, by the module or package that
 // makes them. `safe-buffer` and `inherits` arrive through `sha.js` under
-// isomorphic-git; the browser bundle test allows the same pair and the same
-// `Buffer` use in `@intx/mime`, which browsers polyfill and workerd's
-// nodejs_compat serves.
+// isomorphic-git; the browser bundle test allows the same pair, which
+// browsers polyfill and workerd's nodejs_compat serves.
 const ALLOWED: readonly { owner: string; use: string }[] = [
   // `#util` maps to its Node file only under the `node` and `bun` conditions.
   { owner: "@logtape/logtape", use: "util" },
@@ -25,7 +24,6 @@ const ALLOWED: readonly { owner: string; use: string }[] = [
   { owner: "safe-buffer", use: "buffer" },
   // Its browser field swaps in a file without util.
   { owner: "inherits", use: "util" },
-  { owner: "packages/mime/src/mime.ts", use: "global Buffer.from" },
   // Guarded: a host without `process` reads as development.
   { owner: "packages/log/src/node-env.ts", use: "global process.env" },
   // Guarded: a host without `process.cwd` refuses a relative workdir.
@@ -84,6 +82,10 @@ test("the deploy program makes no unreviewed Node use", () => {
 
 test("the sidecar orchestrator's package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/hub-agent/src/index.ts")).toEqual([]);
+});
+
+test("the mime package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/mime/src/index.ts")).toEqual([]);
 });
 
 test("the walk sees a workspace module's node:fs import", () => {
