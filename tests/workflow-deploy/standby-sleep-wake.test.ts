@@ -12,7 +12,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { tenant as tenantTable } from "@intx/db/schema";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -23,6 +22,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -110,10 +110,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "a deployment in standby on a sleep",
   () => {
     test("runs past the sleep once its due timer wakes the child", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

@@ -17,7 +17,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { parseHeaderSection } from "@intx/mime";
 import { deriveWorkflowRunId } from "@intx/types";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -29,6 +28,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -100,10 +100,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("replies on the mail that triggered the body", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

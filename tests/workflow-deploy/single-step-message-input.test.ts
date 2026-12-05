@@ -27,11 +27,7 @@ import {
   type HarnessConfig,
   type InferenceSource,
 } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -43,6 +39,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -138,10 +135,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("the inbound mail body reaches agent.send as the step input, and a second mail is refused because the run is terminal", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
@@ -300,10 +297,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // message, so the non-text case must be that run's driving message, not a
     // second mail to an already-completed run).
     test("a non-text inbound message (no conversation body) completes the run", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID_2,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID_2,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",

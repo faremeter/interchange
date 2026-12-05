@@ -16,7 +16,6 @@ import os from "node:os";
 import path from "node:path";
 
 import type { HarnessConfig } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -28,6 +27,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -99,10 +99,7 @@ async function deployMarkingWorkflow(
     throwInWorkflowChild?: boolean;
   },
 ): Promise<string> {
-  const address = deriveRunAddress({
-    runId: params.runId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const address = formatRunAddress(params.runId, DEPLOYMENT_DOMAIN);
   const definitionAssetId = `ast_${params.runId}_wf`;
   await seedAsset(h.db, {
     id: definitionAssetId,

@@ -69,7 +69,7 @@ import {
   seedPrincipalKey,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -99,14 +99,8 @@ const D1_DEFINITION_ASSET_ID = "ast_inbound_enforce_default_wf";
 const D2_DEPLOYMENT_ID = "run_inbound-enforce-admit-missing-1";
 const D2_DEFINITION_ASSET_ID = "ast_inbound_enforce_admit_missing_wf";
 
-const d1MailAddress = deriveRunAddress({
-  runId: D1_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
-const d2MailAddress = deriveRunAddress({
-  runId: D2_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const d1MailAddress = formatRunAddress(D1_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
+const d2MailAddress = formatRunAddress(D2_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 // The hub-verified sender the scenarios stamp on the direct-injected unsigned
 // mail. Its key is co-delivered on the grants barrier so the recipient resolves

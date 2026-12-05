@@ -16,11 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { tenant as tenantTable } from "@intx/db/schema";
 import { type SidecarEventMap } from "@intx/hub-sessions";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -31,6 +27,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -96,10 +93,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "sidecar restart of a deployment the Hub put in standby",
   () => {
     test("the Hub still records the standby after the restore, and a wake it asks for resumes the run", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

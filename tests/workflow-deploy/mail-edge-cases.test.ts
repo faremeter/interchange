@@ -68,11 +68,7 @@ import {
 import { base64Encode, deriveWorkflowRunId, hexEncode } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -85,6 +81,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import type { RepoId, WorkflowRunEvent } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -661,10 +658,10 @@ async function deployEdgeWorkflow(
   deploymentMailAddress: string;
   workflowRunRepoId: RepoId;
 }> {
-  const deploymentMailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const definitionAssetId = DEFINITION_ASSET_IDS[anchorRunId];
   if (definitionAssetId === undefined) {

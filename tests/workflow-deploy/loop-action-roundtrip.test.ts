@@ -16,7 +16,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { isRunAddress } from "@intx/types";
 import type { HarnessConfig } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -28,6 +27,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -53,10 +53,7 @@ let deploymentMailAddress: string;
 
 beforeAll(async () => {
   if (!harnessDbEnvAvailable()) return;
-  deploymentMailAddress = deriveRunAddress({
-    runId: DEPLOYMENT_ID,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  deploymentMailAddress = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
   h = await createTestDb();
   await h.db.insert(tenantTable).values({

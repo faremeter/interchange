@@ -4,23 +4,21 @@ Use `@intx/workflow-deploy/capabilities` to import `walkCapabilities` and
 its grant projections without loading deployment orchestration or package
 materialization.
 
-Use `@intx/workflow-deploy/addresses` for run address derivation,
-and `@intx/workflow-deploy/child-grants` for collecting a child workflow's
+Use `@intx/workflow-deploy/child-grants` for collecting a child workflow's
 declared resources and credential consumers and filtering its inherited grants.
 
 Deploy-time validation, capability walk, operator-approval gating,
-address derivation, and per-step source pinning for the code-sourced
-deploy.
+and per-step source pinning for the code-sourced deploy.
 
 This package is the deploy-side counterpart to `@intx/workflow`. It
 takes a `WorkflowDefinition`, computes the per-step grant declarations
 the workflow will require, gates them against an operator-supplied
-`ApprovalSet`, and derives the deployment addresses the run occupies.
+`ApprovalSet`.
 
-Address derivation is a pure function of `(runId, domain)`: every step of a
-deployment runs under the deployment address (`deriveRunAddress`,
-`<runId>@<domain>`). Because the derivation carries no per-deploy state, the
-supervisor reconstructs the same address at spawn time.
+Every step of a deployment runs under the deployment address,
+`<runId>@<domain>`, which `formatRunAddress` in `@intx/types/agent-address`
+builds. The address carries no per-deploy state, so the supervisor
+reconstructs the same address at spawn time.
 
 Public surface:
 
@@ -130,7 +128,6 @@ Public surface:
   that closed set throws, as does a container kind carrying neither an inline
   body nor a `{ ref }`; a `{ ref }` body yields nothing, because the
   referenced asset is deployed and walked on its own.
-- `deriveRunAddress` — the pure address derivation helper.
 
 The capability walk emits the v1 grant-shape vocabulary: `tool:`,
 `director:`, `capability:`, `inference.source:`, `mail.address:`. The

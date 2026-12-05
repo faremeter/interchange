@@ -25,11 +25,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
 import type { WireGrantRule } from "@intx/types/grant-wire";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -55,6 +51,7 @@ import {
 import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_single-step-per-run-grants-1";
@@ -139,10 +136,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("a granted tool authorizes against the per-run pushed grants and the run completes", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",

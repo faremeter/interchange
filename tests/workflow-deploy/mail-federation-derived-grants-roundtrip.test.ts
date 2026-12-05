@@ -97,7 +97,8 @@ import {
 } from "@intx/test-harness/seed";
 import { defineWorkflow, step, type WorkflowDefinition } from "@intx/workflow";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
-import { deriveRunAddress, walkCapabilities } from "@intx/workflow-deploy";
+import { walkCapabilities } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const DOMAIN = "federation.example.test";
 const TENANT_ID = "tnt_mail_federation";
@@ -286,10 +287,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       anchorRunId: string;
       creatorHoldsGrant: boolean;
     }): Promise<ReturnType<typeof createApp>> {
-      const address = deriveRunAddress({
-        runId: opts.anchorRunId,
-        domain: DOMAIN,
-      });
+      const address = formatRunAddress(opts.anchorRunId, DOMAIN);
       const assetId = `ast_${opts.anchorRunId}`;
 
       await h.db.insert(tenantTable).values({

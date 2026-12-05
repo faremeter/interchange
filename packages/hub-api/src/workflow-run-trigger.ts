@@ -64,7 +64,7 @@ import {
   type WorkflowDispatchService,
 } from "@intx/hub-sessions";
 import { deriveRunPrincipalId, generateId } from "@intx/hub-common";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   admitCallerSignedMail,
@@ -227,10 +227,7 @@ export function createWorkflowRunTrigger(deps: TriggerWorkflowRunDeps) {
     tenantDomain: string,
     runId: string,
   ) {
-    const deploymentAddress = deriveRunAddress({
-      runId: anchorRunId,
-      domain: tenantDomain,
-    });
+    const deploymentAddress = formatRunAddress(anchorRunId, tenantDomain);
     return readDurableWorkflowRunLifecycle(repoStore, deploymentAddress, runId);
   }
 
@@ -239,10 +236,7 @@ export function createWorkflowRunTrigger(deps: TriggerWorkflowRunDeps) {
   ): Promise<TriggerWorkflowRunResult> {
     const { tenant, principal, anchorRunId, message: body } = args;
 
-    const address = deriveRunAddress({
-      runId: anchorRunId,
-      domain: tenant.domain,
-    });
+    const address = formatRunAddress(anchorRunId, tenant.domain);
     const runId = deriveWorkflowRunId(address);
     const topLevelRun = alias(workflowRun, "mail_top_level_run");
     // The address the caller's mail is signed and stamped under.
