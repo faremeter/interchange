@@ -5,7 +5,7 @@
 // the concrete implementation. This keeps @intx/hub-agent free of
 // dependencies on the concrete inference packages the check consults.
 
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 export type HarnessBuilder = {
   /**

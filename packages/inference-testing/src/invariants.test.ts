@@ -2,11 +2,11 @@ import { describe, test, expect } from "bun:test";
 
 import type {
   ContentBlock,
-  InferenceEvent,
   LastCycleSource,
   PartialMessage,
   TokenUsage,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import { INVARIANTS, formatEventBrief, type Invariant } from "./invariants";
 

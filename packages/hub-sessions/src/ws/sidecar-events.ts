@@ -13,10 +13,8 @@ import type {
 } from "@intx/types/sidecar";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { RepoId } from "@intx/types/repo";
-import type {
-  ApprovalSnapshot,
-  ConnectorThreadState,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { ConnectorThreadState } from "@intx/types/context-store";
 import type { SignalKind } from "@intx/types";
 import type { MatchedGrant } from "@intx/authz";
 import type { ResolvedSenderPrincipal } from "@intx/db";

@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import type { MailboxEvent, MessageHeaders } from "@intx/types/runtime";
+import type { MailboxEvent, MessageHeaders } from "@intx/types/mail-transport";
 
 import { createMailboxWatchRegistry } from "./mailbox-watch-registry";
 

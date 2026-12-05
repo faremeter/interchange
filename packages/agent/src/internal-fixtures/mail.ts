@@ -11,7 +11,8 @@
 // tests against its own surface; cross-importing harness here would
 // introduce a `@intx/agent <-> @intx/harness` cycle.
 
-import type { ContextStore, InferenceSource } from "@intx/types/runtime";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import { defineAgent, type AgentDefinition } from "../definition";
 import { createDefaultDirectorRegistry } from "../director-registry";

@@ -22,13 +22,13 @@ import type { ReactorEmittedEvent } from "@intx/inference";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
-  ContextStore,
-  InboundMessage,
-  InferenceSource,
   PersistedPendingOperation,
   ReactorDirector,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 import { waitUntil } from "@intx/types/testing";
 
 const SOURCE: InferenceSource = {

@@ -32,7 +32,7 @@ import {
   type RepoId,
   type SessionService,
 } from "@intx/hub-sessions";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import {
   createTestDb,

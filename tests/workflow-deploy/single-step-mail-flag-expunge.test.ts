@@ -37,7 +37,10 @@ import fs from "node:fs";
 import git from "isomorphic-git";
 import { type } from "arktype";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import type { RepoId } from "@intx/hub-sessions";
 import { tenant as tenantTable } from "@intx/db/schema";

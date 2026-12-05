@@ -14,12 +14,12 @@ import {
   test,
 } from "bun:test";
 
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
-  InferenceEvent,
   InboundMessage,
   OutboundMessage,
   SendReceipt,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 import { createLogCapture } from "@intx/log/testing";
 import { createInboundMessage } from "@intx/mime";

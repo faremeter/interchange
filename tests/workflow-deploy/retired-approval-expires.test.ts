@@ -25,7 +25,10 @@ import {
   createAssetService,
 } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

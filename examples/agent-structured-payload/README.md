@@ -153,7 +153,7 @@ import type {
   ReactorInboundEvent,
   ReactorState,
   ReactorCapabilities,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 
 const renderPayloadDirector: ReactorDirector = {
   async decide(event, _state, caps): Promise<ReactorAction | ReactorAction[]> {

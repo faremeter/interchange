@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { signalName } from "@intx/types";
-import type { ApprovalSnapshot } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type {
   RepoId,
   RepoStore as SubstrateRepoStore,

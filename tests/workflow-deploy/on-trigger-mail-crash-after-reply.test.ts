@@ -36,7 +36,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { parseHeaderSection } from "@intx/mime";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { deriveWorkflowRunId } from "@intx/types";
 import { sectionBodyRunId } from "@intx/workflow";
 import { tenant as tenantTable } from "@intx/db/schema";

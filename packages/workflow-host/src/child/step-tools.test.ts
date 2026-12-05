@@ -45,7 +45,7 @@ import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { noopAuditStore } from "@intx/agent/testing";
 import type { HostCredentialCapability } from "@intx/types";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import {
   createRuntimeCapabilities,
   type RuntimeCapabilities,

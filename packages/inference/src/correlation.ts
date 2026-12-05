@@ -5,7 +5,8 @@
 //
 // (INFERENCE.md § Correlation)
 
-import type { InboundMessage, PendingOperation } from "@intx/types/runtime";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type { PendingOperation } from "@intx/types/reactor";
 
 /**
  * Validates whether an inbound message is an authentic response to a

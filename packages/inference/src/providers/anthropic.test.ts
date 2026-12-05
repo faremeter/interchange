@@ -5,10 +5,10 @@ import type {
   AssistantTurn,
   ContentBlock,
   ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
   LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import { ProtocolMismatchError } from "../errors";
 import {
@@ -635,7 +635,7 @@ describe("Anthropic parser — citations_delta to inference.citation", () => {
   test("citation missing cited_text throws ProtocolMismatchError", () => {
     // CitationBlock.citedText is required ("Both providers emit it;
     // required for inspection and for fallback offset reconstruction"
-    // — runtime-core.ts). Surfacing a missing wire field as a thrown error
+    // — conversation.ts). Surfacing a missing wire field as a thrown error
     // is the load-bearing alternative to coalescing to an empty
     // string and silently emitting a content-free citation.
     const adapter = createAnthropicAdapter(TEST_SOURCE);

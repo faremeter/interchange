@@ -42,7 +42,10 @@ import {
 } from "@intx/mime";
 import { verifyDetachedSignature } from "@intx/crypto";
 import { base64Decode, hexDecode } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

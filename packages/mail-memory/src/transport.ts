@@ -16,9 +16,9 @@ import type {
   ListInfo,
   MailboxEvent,
   Unsubscribe,
-  CryptoProvider,
-} from "@intx/types/runtime";
-import { MessageTransportError } from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import { MessageTransportError } from "@intx/types/mail-transport";
+import type { CryptoProvider } from "@intx/types/key-pair";
 import {
   buildMessageHeaders,
   generateMessageId,
@@ -421,7 +421,7 @@ export class InMemoryTransport implements MessageTransport, HubTransport {
 
     const callbacks = entry.watchCallbacks.get("INBOX");
     if (callbacks !== undefined && callbacks.size > 0) {
-      const event: import("@intx/types/runtime").MailboxEvent = {
+      const event: import("@intx/types/mail-transport").MailboxEvent = {
         type: "exists",
         uid,
         headers: msgHeaders,
@@ -828,7 +828,7 @@ class ScopedMessageTransport implements MessageTransport {
 
   #buildMessageHeaders(
     headers: Map<string, string>,
-  ): import("@intx/types/runtime").MessageHeaders {
+  ): import("@intx/types/mail-transport").MessageHeaders {
     return buildMessageHeaders(headers);
   }
 }

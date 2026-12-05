@@ -15,7 +15,7 @@
 // types alone do not enforce this — it is a composition-layer concern.
 
 import type { AuditRecord, AuditAuthz } from "@intx/types/audit";
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import { getLogger } from "@intx/log";
 import type { AuthzDecision } from "./authz-extension";
 

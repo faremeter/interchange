@@ -72,7 +72,7 @@ import {
 import { MAIL_SEND_ACTION, MAIL_SEND_NAMESPACE } from "@intx/types/mail-send";
 import { reservedGrantNamespace } from "@intx/types/reserved-namespaces";
 import { RunGrantsFrame } from "@intx/types/sidecar";
-import { ToolDefinition } from "@intx/types/runtime";
+import { ToolDefinition } from "@intx/types/tool-execution";
 import {
   MAIL_ADMISSION_DENIED_CODE,
   type MailTriggeredRunGrantsResult,

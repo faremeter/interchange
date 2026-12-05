@@ -9,7 +9,7 @@ import {
   createRuntimeCapabilities,
   type RuntimeCapabilities,
 } from "@intx/types/runtime-capabilities";
-import type { MessageTransport } from "@intx/types/runtime";
+import type { MessageTransport } from "@intx/types/mail-transport";
 import type { MailSigner } from "@intx/types/mail-signer";
 
 export interface HarnessRuntimeCapabilitiesOptions {

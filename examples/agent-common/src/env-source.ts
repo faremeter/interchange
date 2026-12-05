@@ -12,7 +12,7 @@
 // than throwing: first-time users skim past stack traces, but they
 // will read a 5-line "set these variables to run me" block.
 
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 export const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5";

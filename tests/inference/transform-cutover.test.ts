@@ -22,14 +22,13 @@ import {
   type Dependencies,
 } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
-import type {
-  AuditStore,
-  ContextStore,
-  ReactorDirector,
-  ToolRunner,
-  TokenUsage,
-} from "@intx/types/runtime";
-import { createBlobReader, TransformRecord } from "@intx/types/runtime";
+import type { AuditStore } from "@intx/types/audit";
+import type { ContextStore } from "@intx/types/context-store";
+import type { ReactorDirector } from "@intx/types/reactor";
+import type { ToolRunner } from "@intx/types/tool-execution";
+import type { TokenUsage } from "@intx/types/conversation";
+import { createBlobReader } from "@intx/types/blob-reader";
+import { TransformRecord } from "@intx/types/context-strategy";
 import { createPosixTools } from "@intx/tools-posix";
 import { setupHarness, wire } from "@intx/inference-testing";
 import type { Harness } from "@intx/inference-testing";
@@ -105,7 +104,7 @@ function enqueueAnthropicTextResponse(
 
 function makeInboundMessage(
   text: string,
-): import("@intx/types/runtime").InboundMessage {
+): import("@intx/types/mail-transport").InboundMessage {
   return {
     ref: { uid: 1, mailbox: "INBOX" },
     headers: {

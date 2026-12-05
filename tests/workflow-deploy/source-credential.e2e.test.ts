@@ -31,7 +31,7 @@ import {
   tenant as tenantTable,
   workflowRun as workflowRunTable,
 } from "@intx/db/schema";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { generateId } from "@intx/hub-common";

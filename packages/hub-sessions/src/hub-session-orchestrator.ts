@@ -12,7 +12,7 @@
 
 import { type } from "arktype";
 import { parseMailToEmail } from "@intx/mime";
-import { parseInferenceEvent } from "@intx/types/runtime";
+import { parseInferenceEvent } from "@intx/types/inference-events";
 import { getLogger } from "@intx/log";
 
 import type { EventCollectorRegistry } from "./event-collector-registry";

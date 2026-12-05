@@ -16,7 +16,7 @@
 
 import { describe, test, expect } from "bun:test";
 
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 
 import {
   pickStepInferenceSource,

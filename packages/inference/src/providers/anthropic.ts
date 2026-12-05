@@ -4,13 +4,13 @@ import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
   ConversationTurn,
   ContentBlock,
-  InferenceOptions,
   LastCycleSource,
   MediaSource,
   PartialMessage,
   TokenUsage,
-} from "@intx/types/runtime-core";
-import { CitationBlock as CitationBlockType } from "@intx/types/runtime-core";
+} from "@intx/types/conversation";
+import { CitationBlock as CitationBlockType } from "@intx/types/conversation";
+import type { InferenceOptions } from "@intx/types/inference-config";
 import { formatSafetyRatingText } from "@intx/types/format-safety-rating";
 import type { ProviderAdapter, BuiltRequest } from "../adapter";
 import { CREDENTIAL_SENTINEL } from "../auth";

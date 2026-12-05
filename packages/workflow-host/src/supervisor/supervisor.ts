@@ -96,14 +96,14 @@ import {
 } from "@intx/mailbox";
 import {
   isMessageTransportError,
-  type ApprovalSnapshot,
   type InboundMessage,
   type Mail,
   type MessageHeaders,
   type MessagePart,
   type MessageTransportCondition,
   type OutboundMessage,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type { CancelOrigin, ConsumedMailIdentity } from "@intx/workflow";
 import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 

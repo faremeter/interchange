@@ -36,7 +36,7 @@ import type {
   ReactorDirector,
   ReactorInboundEvent,
   ReactorState,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 import {
   createTerminalChildHandle,
   createInMemoryBlobSubstrate,

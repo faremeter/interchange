@@ -34,7 +34,7 @@ import {
   createRuntimeCapabilities,
   type RuntimeCapabilities,
 } from "@intx/types/runtime-capabilities";
-import type { InferenceSource } from "@intx/types/runtime-core";
+import type { InferenceSource } from "@intx/types/inference-config";
 import {
   childWorkflow,
   defineWorkflow,

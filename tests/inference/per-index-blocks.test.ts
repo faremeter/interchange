@@ -26,14 +26,11 @@ import {
 } from "@intx/inference";
 import { createBuiltinRegistry } from "@intx/inference/providers";
 import { wire } from "@intx/inference-testing";
-import type {
-  ContentBlock,
-  ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
-} from "@intx/types/runtime";
+import type { ContentBlock, ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
-// ThinkingBlock is not exported from @intx/types/runtime, so narrow
+// ThinkingBlock is not exported from @intx/types/conversation, so narrow
 // to it via Extract on the ContentBlock union.
 type ThinkingBlock = Extract<ContentBlock, { type: "thinking" }>;
 

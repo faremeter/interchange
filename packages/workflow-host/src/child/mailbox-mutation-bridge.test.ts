@@ -2,7 +2,7 @@ import { describe, test, expect } from "bun:test";
 
 import { type } from "arktype";
 
-import { isMessageTransportError } from "@intx/types/runtime";
+import { isMessageTransportError } from "@intx/types/mail-transport";
 
 import { createChildMailboxMutationBridge } from "./mailbox-mutation-bridge";
 import {

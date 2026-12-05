@@ -2,11 +2,13 @@ import { type } from "arktype";
 import {
   BoundedApprovalSnapshot,
   ControlParkKind,
+} from "@intx/types/tool-execution";
+import {
   InterchangeType,
   MessageTransportCondition,
   SignatureStatus,
-} from "@intx/types/runtime-core";
-import type { BodyStructure, Thread } from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
+import type { BodyStructure, Thread } from "@intx/types/mail-transport";
 import type { AssertEqual } from "@intx/types/type-equality";
 import { CredentialDelivery } from "@intx/types/credential-delivery";
 import { AttachmentError } from "@intx/types/sessions";
@@ -71,7 +73,7 @@ export const ComposeAttachmentPayload = OutboundAttachmentPayload.omit(
 export type ComposeAttachmentPayload = typeof ComposeAttachmentPayload.infer;
 
 /**
- * Wire projection of `@intx/types/runtime`'s `OutboundMessage`. Mirrors
+ * Wire projection of `@intx/types/mail-transport`'s `OutboundMessage`. Mirrors
  * that type field-for-field with two adjustments for the NDJSON wire:
  * attachment bytes are base64 strings (see `OutboundAttachmentPayload`),
  * and every optional field is spelled with the `"?"` suffix so an
@@ -104,7 +106,7 @@ export type OutboundMessagePayload = typeof OutboundMessagePayload.infer;
 
 /**
  * Wire shape of the parsed `MessageHeaders` the supervisor rides inline on a
- * `mailbox.notify` frame. Mirrors `@intx/types/runtime`'s `MessageHeaders`
+ * `mailbox.notify` frame. Mirrors `@intx/types/mail-transport`'s `MessageHeaders`
  * field-for-field so a child watcher gets the arrived message's envelope for
  * its `exists` `MailboxEvent` without a substrate round-trip. Only `to` is
  * required; the rest are optional, matching the runtime type.

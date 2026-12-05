@@ -16,7 +16,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { parseHeaderSection } from "@intx/mime";
 import { deriveWorkflowRunId } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,

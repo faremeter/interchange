@@ -32,7 +32,7 @@ import {
   credentialAad,
   type CredentialCipher,
 } from "@intx/types/credential-cipher";
-import { InferenceSource } from "@intx/types/runtime";
+import { InferenceSource } from "@intx/types/inference-config";
 import { CredentialDelivery } from "@intx/types/credential-delivery";
 import {
   DeploymentRetention,

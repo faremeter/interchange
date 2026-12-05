@@ -29,7 +29,7 @@ import {
 } from "@intx/example-agent-common";
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { createInboundMessage } from "@intx/mime";
-import type { InboundMessage } from "@intx/types/runtime";
+import type { InboundMessage } from "@intx/types/mail-transport";
 
 const EXAMPLE_NAME = "agent-structured-payload";
 

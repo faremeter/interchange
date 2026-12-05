@@ -8,12 +8,12 @@ import { eq } from "drizzle-orm";
 
 import { inferenceTurn, turnPart } from "@intx/db/schema";
 import { getLogger } from "@intx/log";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
-  InferenceEvent,
   ContentBlock,
   TokenUsage,
   LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
 import { type DB, parseTurnPartType } from "@intx/db";
 
 import { generateId } from "@intx/hub-common";

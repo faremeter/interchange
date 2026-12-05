@@ -23,10 +23,12 @@
 
 import type {
   ApprovalSnapshot,
+  ToolDefinition,
+} from "@intx/types/tool-execution";
+import type {
   BeforeToolExtension,
   PendingOperation,
-  ToolDefinition,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 import type { Effect } from "@intx/types/authz";
 
 // Default deadline for an approval suspension when the caller does not supply

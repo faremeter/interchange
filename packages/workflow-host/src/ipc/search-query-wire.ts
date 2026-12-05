@@ -1,4 +1,4 @@
-import type { SearchQuery } from "@intx/types/runtime-core";
+import type { SearchQuery } from "@intx/types/mail-transport";
 import type { AssertEqual } from "@intx/types/type-equality";
 
 type SearchDateField =

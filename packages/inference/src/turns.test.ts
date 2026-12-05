@@ -1,10 +1,10 @@
 import { describe, test, expect } from "bun:test";
 import { base64Encode } from "@intx/types";
+import type { ConversationTurn } from "@intx/types/conversation";
 import type {
-  ConversationTurn,
   InboundMessage,
   MessageAttachment,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 import { assertWellFormedToolSequence, createInboundTurn } from "./turns";
 
 function att(contentType: string, bytes: number[]): MessageAttachment {

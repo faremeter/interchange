@@ -25,16 +25,15 @@ import { type } from "arktype";
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
+import type { Compactor, StrategyContext } from "@intx/types/context-strategy";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
-  Compactor,
-  ConversationTurn,
-  InferenceSource,
   ReactorCapabilities,
   ReactorDirector,
   ReactorInboundEvent,
   ReactorState,
-  StrategyContext,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 
 import { createAgent } from "./agent";
 import { defineAgent } from "./definition";

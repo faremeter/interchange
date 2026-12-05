@@ -17,8 +17,8 @@ import type {
 import type {
   ApprovalSnapshot,
   ControlParkKind,
-  PerCallInferenceOptions,
-} from "@intx/types/runtime";
+} from "@intx/types/tool-execution";
+import type { PerCallInferenceOptions } from "@intx/types/inference-config";
 
 import type {
   AuthorizeContext,

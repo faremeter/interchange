@@ -15,7 +15,10 @@ import { eq } from "drizzle-orm";
 
 import { tenant as tenantTable, workflowRun } from "@intx/db/schema";
 import { type RepoId, type SidecarEventMap } from "@intx/hub-sessions";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

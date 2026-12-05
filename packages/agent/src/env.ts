@@ -14,12 +14,10 @@
 
 import type { AuthzCallResult, Dependencies } from "@intx/inference";
 import type { CredentialMaterialResolver } from "@intx/types";
-import type {
-  AuditStore,
-  Compactor,
-  ContextStore,
-  InferenceSource,
-} from "@intx/types/runtime";
+import type { AuditStore } from "@intx/types/audit";
+import type { Compactor } from "@intx/types/context-strategy";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import type { DirectorRegistry } from "./director-types";
 

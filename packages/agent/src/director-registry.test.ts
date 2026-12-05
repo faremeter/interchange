@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { type } from "arktype";
 
-import type { ReactorDirector } from "@intx/types/runtime";
+import type { ReactorDirector } from "@intx/types/reactor";
 
 import { defineDirector } from "./director";
 import {

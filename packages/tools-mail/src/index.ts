@@ -10,7 +10,7 @@ import type {
   ToolDefinition,
   ToolRunner,
   ToolResult,
-} from "@intx/types/runtime";
+} from "@intx/types/tool-execution";
 import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
 
 import { TOOL_DEFINITIONS } from "./definitions";

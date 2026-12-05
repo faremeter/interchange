@@ -44,17 +44,21 @@ import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type {
   ConnectorThreadState,
+  TurnReplyTargets,
+} from "@intx/types/context-store";
+import type {
   InboundMessage,
-  InferenceSource,
   MessageRef,
   MessageTransport,
+  SearchQuery,
+} from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type {
   PersistedPendingOperation,
   ReactorCapabilities,
   ReactorInboundEvent,
   ReactorState,
-  SearchQuery,
-  TurnReplyTargets,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 
 import { createConnectorRouter } from "./connector-router";
 import {

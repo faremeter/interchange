@@ -10,7 +10,7 @@
 // posix without posix needing to know about LSP by name.
 
 import { defineTool, isToolPluginInstance } from "@intx/agent/authoring";
-import { createBlobReader } from "@intx/types/runtime";
+import { createBlobReader } from "@intx/types/blob-reader";
 
 import { createPosixTools, type PosixToolEnv } from "./index";
 import type { ToolPlugin } from "./plugin";

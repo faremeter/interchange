@@ -1,7 +1,10 @@
 import { type } from "arktype";
 import { describe, test, expect } from "bun:test";
 import { createBuiltinRegistry } from "@intx/inference/providers";
-import type { ConversationTurn, LastCycleSource } from "@intx/types/runtime";
+import type {
+  ConversationTurn,
+  LastCycleSource,
+} from "@intx/types/conversation";
 
 const OPENAI_SOURCE: LastCycleSource = {
   sourceId: "test-openai",

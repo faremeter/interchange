@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { upgradeWebSocket, websocket } from "hono/bun";
 
 import { createInMemoryTransport } from "@intx/mail-memory";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import {
   DEFAULT_SIDECAR_CAPACITY,
   DeploymentError,

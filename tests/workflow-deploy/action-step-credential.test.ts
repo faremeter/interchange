@@ -39,7 +39,7 @@ import { eq } from "drizzle-orm";
 import { actionConsumer } from "@intx/authz";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable, workflowRun } from "@intx/db/schema";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import { loopBodyRunId } from "@intx/workflow";
 import {

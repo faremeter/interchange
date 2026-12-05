@@ -6,7 +6,7 @@
 //
 // (INFERENCE.md § Gates, Gate Timeouts, Gate Behavior During Suspension)
 
-import type { GateType } from "@intx/types/runtime";
+import type { GateType } from "@intx/types/reactor";
 
 import { createDefaultScheduler, type Scheduler } from "./harness";
 

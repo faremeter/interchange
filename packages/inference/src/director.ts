@@ -11,9 +11,9 @@ import type {
   ReactorCapabilities,
   GateType,
   ForkMode,
-  InferenceOptions,
-  ToolCall,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
+import type { InferenceOptions } from "@intx/types/inference-config";
+import type { ToolCall } from "@intx/types/tool-execution";
 
 /**
  * Builds a frozen capabilities object. The same instance is reused across

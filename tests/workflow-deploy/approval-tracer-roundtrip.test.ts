@@ -112,12 +112,12 @@ import { stepWorkspaceDir } from "@intx/workflow-host/child";
 import { deriveWorkflowRunId, signalName } from "@intx/types";
 import type { GrantRule } from "@intx/types/authz";
 import { WireGrantRule } from "@intx/types/grant-wire";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { ConversationTurn } from "@intx/types/conversation";
 import type {
-  ApprovalSnapshot,
-  ConversationTurn,
   HarnessConfig,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

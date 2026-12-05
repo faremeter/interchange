@@ -5,12 +5,9 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import type { StepStateSnapshot } from "@intx/types";
-import type {
-  ConnectorThreadState,
-  ConversationTurn,
-  PendingOperation,
-  TokenUsage,
-} from "@intx/types/runtime";
+import type { ConnectorThreadState } from "@intx/types/context-store";
+import type { ConversationTurn, TokenUsage } from "@intx/types/conversation";
+import type { PendingOperation } from "@intx/types/reactor";
 
 import { createAgentRepoStore } from "./agent-repo";
 import type { RepoId, RepoStore } from "./repo-store/types";

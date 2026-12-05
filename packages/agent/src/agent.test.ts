@@ -7,14 +7,14 @@ import { type } from "arktype";
 
 import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
-  ContextStore,
-  InferenceSource,
   ReactorCapabilities,
   ReactorDirector,
   ReactorInboundEvent,
   ReactorState,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
 
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { waitUntil } from "@intx/types/testing";

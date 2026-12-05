@@ -17,7 +17,7 @@
 // committed fixture — the capture format does not persist the status line — so
 // it belongs to the probe, not to this offline replay.
 
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import { replayResponsesForParsing } from "./session-replay";
 import type { ParserReplayResult } from "./session-replay";
 import { INVARIANTS } from "./invariants";

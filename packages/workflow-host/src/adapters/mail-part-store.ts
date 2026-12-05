@@ -36,7 +36,7 @@ import type {
   MailPartReader,
   MessageHeaders,
   MessagePart,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 const REF_SCHEME = "mail-part:///";
 

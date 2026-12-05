@@ -20,7 +20,7 @@ import {
   resolveStdio,
   type SingleSourceMainOptions,
 } from "@intx/example-agent-common";
-import type { ConversationTurn } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 const EXAMPLE_NAME = "agent-resume";
 

@@ -1,10 +1,7 @@
 import { describe, test, expect } from "bun:test";
 
-import type {
-  InferenceEvent,
-  LastCycleSource,
-  PartialMessage,
-} from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { LastCycleSource, PartialMessage } from "@intx/types/conversation";
 
 import {
   expectEvents,

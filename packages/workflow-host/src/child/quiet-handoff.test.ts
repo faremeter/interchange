@@ -32,7 +32,7 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "@intx/hub-sessions";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   action,
   awaitSignal,

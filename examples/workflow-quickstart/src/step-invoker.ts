@@ -36,7 +36,7 @@ import { noopAuditStore } from "@intx/agent/testing";
 import { optional } from "@intx/example-agent-common";
 import type { Dependencies } from "@intx/inference";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
   AuthorizeContext,
   StepInvoker,

@@ -9,7 +9,7 @@
 // outside @intx/types is not the supported extension path; contribute
 // keys here so every host sees the same canonical map.
 
-import type { MessageTransport } from "./runtime";
+import type { MessageTransport } from "./mail-transport";
 import type { CredentialCapability } from "./mediated-credential";
 import type { MailSigner } from "./mail-signer";
 

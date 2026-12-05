@@ -36,7 +36,7 @@ import type {
   SyncState,
   Thread,
   Unsubscribe,
-} from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
 
 import { searchQueryToWire } from "../ipc/search-query-wire";
 import type { ChildMailboxCallBridge } from "./mailbox-call-bridge";

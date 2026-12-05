@@ -6,8 +6,7 @@
 // rather than the audit ledger. Production callers must supply a real
 // audit store.
 
-import type { AuditRecord, ErrorRecord } from "@intx/types/audit";
-import type { AuditStore } from "@intx/types/runtime";
+import type { AuditRecord, ErrorRecord, AuditStore } from "@intx/types/audit";
 
 /**
  * Construct a no-op AuditStore. Each call returns a fresh object so

@@ -14,7 +14,7 @@ import type { GetSession } from "@intx/hub-api";
 import { generateId } from "@intx/hub-common";
 import type { EventCollectorRegistry } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
-import type { ApprovalSnapshot } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type { TestDb } from "@intx/test-harness/db-harness";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 

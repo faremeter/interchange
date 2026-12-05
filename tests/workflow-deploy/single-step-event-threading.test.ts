@@ -48,12 +48,9 @@ import type {
   StepInvokeResult,
   WorkflowAuthorizeFn,
 } from "@intx/workflow";
-import type {
-  InferenceEvent,
-  InferenceSource,
-  ToolCall,
-  ToolResult,
-} from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 
 function outputOf(result: StepInvokeResult): unknown {
   if (!("output" in result)) {

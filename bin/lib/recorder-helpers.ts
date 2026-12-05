@@ -1,4 +1,4 @@
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 // Frame recorded SSE chunk bytes into a single text/event-stream Response —
 // the shape both recording scripts and the live-replay test feed back

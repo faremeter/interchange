@@ -65,7 +65,7 @@ import type {
   PackumentFetcher,
   RegistryConfig,
 } from "@intx/tool-packaging";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionRegistrySource } from "@intx/types/workflow-sources";
 import { generateId } from "@intx/hub-common";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";

@@ -8,7 +8,7 @@ import {
   parseHeaderSection,
   type MessageHeaders,
 } from "@intx/mime";
-import type { CryptoProvider } from "@intx/types/runtime";
+import type { CryptoProvider } from "@intx/types/key-pair";
 import {
   createInMemoryMailboxStore,
   executeSearch,

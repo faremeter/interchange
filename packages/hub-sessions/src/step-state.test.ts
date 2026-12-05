@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { TokenUsage } from "@intx/types/runtime";
+import type { TokenUsage } from "@intx/types/conversation";
 
 import {
   buildStepStateCheckpoint,

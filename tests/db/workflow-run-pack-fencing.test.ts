@@ -37,7 +37,7 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import { seedTenants, seedWorkflowRun } from "@intx/test-harness/seed";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { applyWorkflowRunPack } from "../hub-agent/lib/deploy-flow-env";

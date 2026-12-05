@@ -1,5 +1,5 @@
 import type { AuditRecord } from "@intx/types/audit";
-import type { ConversationTurn } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
 import { createBrowserIsogitStorage } from "@intx/storage-isogit/browser";
 
 const turns: ConversationTurn[] = [

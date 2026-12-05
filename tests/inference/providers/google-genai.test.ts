@@ -39,11 +39,13 @@ import type {
   AssistantTurn,
   ContentBlock,
   ConversationTurn,
-  InferenceEvent,
+  LastCycleSource,
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type {
   InferenceOptions,
   InferenceSource,
-  LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 
 const TEST_SOURCE: LastCycleSource = {
   sourceId: "test-google-genai",

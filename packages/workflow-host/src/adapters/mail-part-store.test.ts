@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair, MessageHeaders, MessagePart } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
+import type { MessageHeaders, MessagePart } from "@intx/types/mail-transport";
 import {
   createRepoStore,
   workflowRunKindHandler,

@@ -12,7 +12,8 @@ import {
 } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
 import { createInboundMessage } from "@intx/mime";
-import type { InferenceEvent, ToolCall } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { ToolCall } from "@intx/types/tool-execution";
 import { waitUntil } from "@intx/types/testing";
 
 import { createEventCollector } from "./event-collector";

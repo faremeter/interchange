@@ -27,7 +27,7 @@ import { createIsogitStore } from "@intx/storage-isogit/node";
 import { lsp } from "@intx/tools-lsp/sidecar-bundle";
 import type { PosixToolEnv } from "@intx/tools-posix";
 import { posix } from "@intx/tools-posix/sidecar-bundle";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import { CODING_AGENT_SYSTEM_PROMPT } from "./prompt";
 

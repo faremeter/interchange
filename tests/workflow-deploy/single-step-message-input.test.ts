@@ -22,11 +22,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type } from "arktype";
 
+import { isMail } from "@intx/types/mail-transport";
 import {
-  isMail,
   type HarnessConfig,
   type InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {

@@ -151,13 +151,10 @@ import {
   stepStateWalEntryPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions/substrate";
-import type {
-  AuditStore,
-  ContextStore,
-  InboundMessage,
-  SendReceipt,
-} from "@intx/types/runtime-core";
-import { emptyTokenUsage } from "@intx/types/runtime-core";
+import type { AuditStore } from "@intx/types/audit";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InboundMessage, SendReceipt } from "@intx/types/mail-transport";
+import { emptyTokenUsage } from "@intx/types/conversation";
 
 const logger = getLogger(["sidecar", "workflow-child", "conversation-state"]);
 

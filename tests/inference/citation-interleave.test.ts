@@ -29,10 +29,10 @@ import {
 import { wire } from "@intx/inference-testing";
 import type {
   ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
   LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const TEST_SOURCE: LastCycleSource = {
   sourceId: "test-anthropic",

@@ -2,7 +2,7 @@ import type {
   OutboundMessage,
   SendReceipt,
   MailboxEvent,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 import { composeOutbound, type ComposedMessage } from "@intx/mailbox";
 import {
   buildMessageHeaders,

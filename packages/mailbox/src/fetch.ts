@@ -7,10 +7,10 @@ import type {
   MessagePart,
   InboundMessage,
   SignatureStatus,
-  CryptoProvider,
   MessageRef,
-} from "@intx/types/runtime";
-import { InterchangeType } from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import { InterchangeType } from "@intx/types/mail-transport";
+import type { CryptoProvider } from "@intx/types/key-pair";
 import type { MailboxStore } from "./mailbox";
 import { requireMessage } from "./mailbox";
 import {

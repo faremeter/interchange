@@ -15,11 +15,9 @@ import {
 } from "./providers";
 import { createAdapterRegistry } from "./adapter";
 import type { AdapterFactory, AdapterRegistry } from "./adapter";
-import type {
-  ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
-} from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet-20240620",

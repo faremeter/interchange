@@ -19,7 +19,7 @@ import { generateKeyPair } from "@intx/crypto";
 import { configureSync, getConfig } from "@intx/log";
 import { signalName } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import type { DB } from "@intx/db";
 import {
   createSidecarAllocationStore,

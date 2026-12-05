@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { derivePublicKeyBytes, generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 const PRIVATE_KEY_FILENAME = "ed25519.private";
 const PUBLIC_KEY_FILENAME = "ed25519.public";

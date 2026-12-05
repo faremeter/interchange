@@ -6,7 +6,7 @@
 
 import fsp from "node:fs/promises";
 import { hasCode } from "@intx/types/has-code";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 import { keysDir, privateKeyPath, publicKeyPath } from "./agent-paths";
 

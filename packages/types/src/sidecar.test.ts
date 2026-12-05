@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { type } from "arktype";
-import { APPROVAL_SNAPSHOT_MAX_BYTES } from "./runtime";
+import { APPROVAL_SNAPSHOT_MAX_BYTES } from "./tool-execution";
 import {
   AgentDeployAckFrame,
   AgentDeployFrame,

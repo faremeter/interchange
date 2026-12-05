@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import {
   createSourceRegistry,

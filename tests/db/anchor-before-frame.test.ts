@@ -70,8 +70,8 @@ import {
 import type {
   HarnessConfig,
   InferenceSource,
-  KeyPair,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { KeyPair } from "@intx/types/key-pair";
 import { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";

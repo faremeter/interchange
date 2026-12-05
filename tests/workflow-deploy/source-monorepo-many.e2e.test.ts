@@ -48,7 +48,7 @@ import {
   tenant as tenantTable,
   workflowDefinition as workflowDefinitionTable,
 } from "@intx/db/schema";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import { generateId } from "@intx/hub-common";
 import { inlineBodyRef } from "@intx/workflow";
