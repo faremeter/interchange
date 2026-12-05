@@ -19,11 +19,12 @@ import {
   hasInboxEntries,
   markConsumed,
   NotInProcessingError,
-  parseEventSeq,
   readCommittedWorkflowRunLifecycle,
   readProcessingEntry,
   scanRunsForBoot,
   replayProcessingToInbox,
+} from "./workflow-run-kind";
+import {
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RUNS_PREFIX,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
@@ -40,7 +41,7 @@ import {
   WORKFLOW_RUN_STEPS_DIR,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import {
   buildStepStateCheckpoint,
   serializeStepStateWalEntry,
@@ -6262,41 +6263,6 @@ describe("claim-check API — a receive whose prior watermark the receiver lost"
     const tipSha = await ship(parentSha);
     expect(await hub.store.resolveRef(principal, repoId, REF)).toBe(tipSha);
     await git.readBlob({ fs, dir: hubDir, oid: lostWatermark });
-  });
-});
-
-describe("parseEventSeq", () => {
-  test("accepts canonical <seq>.json names", () => {
-    expect(parseEventSeq("0.json")).toBe(0);
-    expect(parseEventSeq("1.json")).toBe(1);
-    expect(parseEventSeq("42.json")).toBe(42);
-    expect(parseEventSeq("1000000.json")).toBe(1_000_000);
-  });
-
-  test("rejects leading zeros, wrong case, whitespace, and near-misses", () => {
-    // Every reader of the event log narrows filenames through this one
-    // function; these are the boundaries a naive `\d+` rewrite would
-    // silently break, so they are pinned by example.
-    for (const bad of [
-      "00.json",
-      "01.json",
-      "1.JSON",
-      " 1.json",
-      "1.json\n",
-      "-1.json",
-      "+1.json",
-      "1.5.json",
-      "1e3.json",
-      "0x1.json",
-      "1..json",
-      "1.json.bak",
-      "events.jsonl",
-      "1",
-      ".json",
-      "",
-    ]) {
-      expect(parseEventSeq(bad)).toBeNull();
-    }
   });
 });
 

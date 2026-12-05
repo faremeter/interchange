@@ -7,7 +7,8 @@ import { generateKeyPair } from "@intx/crypto";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createAgentRepoStore } from "./agent-repo";
-import { enqueueInbox, WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-kind";
+import { enqueueInbox } from "./workflow-run-kind";
+import { WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-layout";
 import type { Principal, RepoId } from "./repo-store";
 import type { SidecarAllocationRouter } from "./ws/sidecar-handler";
 import {

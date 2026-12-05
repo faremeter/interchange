@@ -89,7 +89,10 @@ for the authoritative type shapes.
 - `workflowRunKindHandler`, `createWorkflowRunReader`, and the
   `WORKFLOW_RUN_*` path constants — the workflow-run repo kind
   handler, its reader, and the on-disk layout constants for the
-  workflow-run substrate.
+  workflow-run substrate. One module, `workflow-run-layout.ts`, defines
+  the layout: the refs, the directory and file names, the path builders
+  and the event and mailbox file-name helpers. `@intx/hub-sessions/substrate`
+  exports all of it.
 
 ### Asset service
 

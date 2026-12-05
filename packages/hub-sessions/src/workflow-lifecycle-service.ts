@@ -71,7 +71,8 @@ import {
   type AllocatedSidecarTarget,
   type SidecarAllocationRouter,
 } from "./ws/sidecar-handler";
-import { latestApprovalWaits, WORKFLOW_RUN_REF } from "./workflow-run-kind";
+import { latestApprovalWaits } from "./workflow-run-kind";
+import { WORKFLOW_RUN_REF } from "./workflow-run-layout";
 import type { WorkflowDispatchProjection } from "./workflow-dispatch-projection";
 import { projectTerminalRun } from "./workflow-run-terminal-projection";
 import {

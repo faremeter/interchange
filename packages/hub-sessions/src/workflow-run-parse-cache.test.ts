@@ -2,11 +2,11 @@
 // validationScope, never lets a cached result stand in for a check that
 // depends on the path, the bytes, or the principal.
 import { describe, test, expect } from "bun:test";
+import { workflowRunKindHandler } from "./workflow-run-kind";
 import {
-  workflowRunKindHandler,
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import { validatePushArgs } from "./repo-store/validate-push.test-helpers";
 import type { Principal } from "./repo-store";
 

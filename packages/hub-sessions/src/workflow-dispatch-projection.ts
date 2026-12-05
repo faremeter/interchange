@@ -48,11 +48,11 @@ import {
   type DispatchOutcome,
   type UnsettledDispatch,
 } from "./workflow-dispatch-settlement";
+import { readCommittedWorkflowRunLifecycle } from "./workflow-run-kind";
 import {
-  readCommittedWorkflowRunLifecycle,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_REF,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const logger = getLogger(["hub", "workflow-dispatch-projection"]);
 export const DEFAULT_WORKFLOW_PROJECTION_CONCURRENCY = 8;

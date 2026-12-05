@@ -15,7 +15,7 @@ import {
   WORKFLOW_RUN_REF,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const HUB_PRINCIPAL = { kind: "hub" } as const;
 
