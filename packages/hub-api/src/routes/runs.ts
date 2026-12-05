@@ -21,7 +21,6 @@ import {
   runPrincipalActiveKeySql,
 } from "@intx/db";
 import { getLogger } from "@intx/log";
-import type { MailSendAuthorizer } from "@intx/authz";
 import type { ConditionRegistry, GrantStore } from "@intx/types/authz";
 import { extractPartByPath } from "@intx/mime";
 
@@ -50,6 +49,7 @@ import {
   resolveRunIdForSession,
   runRowToRoutableRecord,
   type EventCollectorRegistry,
+  type MailSendAuthorizer,
   type RepoStore,
   type RoutableRecord,
   type SessionService,

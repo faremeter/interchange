@@ -32,8 +32,10 @@ grouped by concern. A db-free repo substrate — the `RepoStore`, the
 workflow-run claim-check and event-log primitives, and the
 kind-subscription protocol — is additionally exported from the
 `@intx/hub-sessions/substrate` subpath, which the agent-runtime host
-consumes without linking the database layer. See the source modules
-for the authoritative type shapes.
+consumes without linking the database layer. The
+`@intx/hub-sessions/testing` subpath exports `permitAllMailSend`, a
+`MailSendAuthorizer` that allows every recipient, for tests only. See
+the source modules for the authoritative type shapes.
 
 ### Session orchestration
 
@@ -56,6 +58,11 @@ for the authoritative type shapes.
 - `SidecarLookups`, `SidecarMailPersistedPayload`,
   `SidecarMailPersistedRow` — router lookup and mail-persistence
   payload shapes.
+- `MailSendAuthorizer`, `MailSendSender`, `MailSendAuthorization`,
+  `MailSendDecision`, `MailSendResult` — the contract of the
+  `authorizeMailSend` lookup, which decides the recipients a relayed
+  mail's sender may send to. `@intx/hub-api` implements it against the
+  database.
 
 ### Event collection
 

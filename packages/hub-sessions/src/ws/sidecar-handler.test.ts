@@ -21,7 +21,7 @@ import {
   type SidecarAuthIdentity,
   type WsHandle,
 } from "./sidecar-handler";
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "../testing";
 import type { SidecarLookups } from "./sidecar-events";
 import {
   deployReply,

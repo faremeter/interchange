@@ -1,5 +1,5 @@
-// @intx/authz/testing -- permissive implementations of the authz contracts,
-// for tests.
+// @intx/hub-sessions/testing -- permissive implementations of the
+// hub-sessions contracts, for tests.
 //
 // The exports here allow every decision. They exist so a test that is not
 // about authorization can satisfy a required authorizer without a database

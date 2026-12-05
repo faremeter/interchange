@@ -8,13 +8,6 @@ export type {
 export { matchPattern } from "./patterns";
 export { patternSpecificity, grantSpecificity } from "./specificity";
 export { evaluateCoordinateGrants } from "./coord-evaluation";
-export type {
-  MailSendAuthorization,
-  MailSendAuthorizer,
-  MailSendDecision,
-  MailSendResult,
-  MailSendSender,
-} from "./mail-send";
 export { createConditionEvaluator } from "./condition-evaluator";
 export { evaluateConditions, validateConditions } from "./conditions";
 export {

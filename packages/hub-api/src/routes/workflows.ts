@@ -21,7 +21,6 @@ import {
   type PrincipalKeyStore,
   type RunTokenStore,
 } from "@intx/db";
-import type { MailSendAuthorizer } from "@intx/authz";
 import {
   correlationIdFromSignalName,
   DELIVERY_KEY_PREFIX,
@@ -41,6 +40,7 @@ import {
 } from "@intx/types";
 import {
   createWorkflowRunReader,
+  type MailSendAuthorizer,
   type RepoStore,
   type SidecarRouter,
   type WorkflowAllocationService,

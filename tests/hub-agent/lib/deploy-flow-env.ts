@@ -39,7 +39,7 @@ import { Hono } from "hono";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import type { Subprocess } from "bun";
 
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import { AgentDeployAckFrame } from "@intx/types/sidecar";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import {

@@ -5,10 +5,6 @@ import {
   matchPattern,
   timeWindowEvaluator,
   type GrantConditionCheck,
-  type MailSendAuthorizer,
-  type MailSendDecision,
-  type MailSendResult,
-  type MailSendSender,
 } from "@intx/authz";
 import { parseAddress } from "@intx/types/agent-address";
 import {
@@ -23,6 +19,12 @@ import {
   type MailSendCoordinate,
 } from "@intx/types/mail-send";
 import type { DB, GrantStoreFactory } from "@intx/db";
+import type {
+  MailSendAuthorizer,
+  MailSendDecision,
+  MailSendResult,
+  MailSendSender,
+} from "@intx/hub-sessions";
 import { resolveLocalMailParty, type LocalMailParty } from "@intx/db";
 import { principal } from "@intx/db/schema";
 import { getLogger } from "@intx/log";

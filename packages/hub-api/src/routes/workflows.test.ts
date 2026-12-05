@@ -9,9 +9,8 @@ import {
   createInMemoryGrantStore,
   evaluateGrants,
   toolConsumer,
-  type MailSendAuthorizer,
 } from "@intx/authz";
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import {
   TenantConfigInvalidError,
   WorkflowRunDispatchPayloadConflictError,
@@ -71,6 +70,7 @@ import {
   createSidecarEmitter,
   type AssetService,
   type EventCollectorRegistry,
+  type MailSendAuthorizer,
   type RepoStore,
   type SessionService,
   type SidecarRouter,
