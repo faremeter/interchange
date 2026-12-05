@@ -1,4 +1,5 @@
 import { type } from "arktype";
+import { JSON_SCHEMA, Type, load as parseYaml } from "js-yaml";
 import { getLogger } from "@intx/log";
 import {
   authorizeUserPrincipal,
@@ -78,6 +79,16 @@ type ParsedSkillMd = {
 };
 
 const YamlMapping = type("Record<string, unknown>");
+// Frontmatter relies on merge-key (`<<`) expansion, which this schema adds,
+// and on last-wins duplicate keys, which `json: true` gives.
+const SKILL_YAML_SCHEMA = JSON_SCHEMA.extend({
+  implicit: [
+    new Type("tag:yaml.org,2002:merge", {
+      kind: "scalar",
+      resolve: (data: unknown) => data === "<<" || data === null,
+    }),
+  ],
+});
 
 function parseSkillMd(body: string): ParsedSkillMd {
   const lines = body.split(/\r?\n/);
@@ -95,7 +106,10 @@ function parseSkillMd(body: string): ParsedSkillMd {
     throw new Error("SKILL.md frontmatter has no closing delimiter");
   }
   const yamlText = lines.slice(1, endIdx).join("\n");
-  const parsed: unknown = Bun.YAML.parse(yamlText);
+  const parsed: unknown = parseYaml(yamlText, {
+    schema: SKILL_YAML_SCHEMA,
+    json: true,
+  });
   const validated = YamlMapping(parsed);
   if (validated instanceof type.errors) {
     throw new Error(

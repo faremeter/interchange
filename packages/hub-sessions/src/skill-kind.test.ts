@@ -856,4 +856,53 @@ describe("skill per-commit pack walk", () => {
       targetStore.receivePack(PRINCIPAL, repoId, REF, pack, commitSha, null),
     ).rejects.toThrow(/path_violation:.*skill broken frontmatter parse failed/);
   });
+
+  test("accepts SKILL.md frontmatter with repeated keys and YAML merge keys", async () => {
+    const repoId = uniqueRepoId("yaml-compat");
+    const duplicateKeySkill = [
+      "---",
+      "name: dup-skill",
+      "description: first description",
+      "description: final description",
+      "---",
+      "body",
+    ].join("\n");
+    const mergeKeySkill = [
+      "---",
+      "defaults: &base",
+      "  description: merged description",
+      "<<: *base",
+      "name: merge-skill",
+      "---",
+      "body",
+    ].join("\n");
+    const files: Record<string, string> = {
+      "dup-skill/SKILL.md": duplicateKeySkill,
+      "merge-skill/SKILL.md": mergeKeySkill,
+    };
+
+    const result = await skillKindHandler.validatePush(
+      validatePushArgs({
+        repoId,
+        ref: REF,
+        principal: HUB_PRINCIPAL,
+        files,
+      }),
+    );
+
+    expect(result).toEqual({ ok: true });
+    await skillKindHandler.onRefUpdated({
+      repoId,
+      ref: REF,
+      oldSha: null,
+      newSha: "deadbeef",
+    });
+    const index = getSkillIndex(repoId.id, REF);
+    expect(
+      index.map((e) => ({ name: e.name, description: e.description })),
+    ).toEqual([
+      { name: "dup-skill", description: "final description" },
+      { name: "merge-skill", description: "merged description" },
+    ]);
+  });
 });
