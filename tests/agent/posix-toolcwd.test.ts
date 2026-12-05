@@ -25,7 +25,8 @@ import {
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import { posix, type PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
+import type { PosixToolEnv } from "@intx/tools-posix";
+import { posix } from "@intx/tools-posix/sidecar-bundle";
 import type { InferenceSource } from "@intx/types/runtime";
 
 const SOURCE: InferenceSource = {

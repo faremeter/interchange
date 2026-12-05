@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import type { BaseEnv } from "@intx/agent";
 import type {
   BlobReader,
   ToolRunner,
@@ -22,6 +23,21 @@ export type { WriteFileArgs } from "./write-file";
 export type { Middleware, ToolHandler, ToolPlugin, ExtraTool } from "./plugin";
 export { composeMiddleware } from "./plugin";
 export { TOOL_NAMES } from "./registry";
+
+/**
+ * Env contract for the posix sidecar bundle. `toolCwd` is the working
+ * tree the posix filesystem tools operate on: read, write, edit, shell,
+ * search, and grep resolve relative paths against it.
+ *
+ * It is independent of the `BaseEnv` `workdir` lock and storage
+ * boundary. Two agents may share one `toolCwd` while holding distinct
+ * `workdir` values; the posix tools apply no lock to `toolCwd`, so
+ * concurrent writes to a shared tree are the caller's corruption risk
+ * to own.
+ */
+export interface PosixToolEnv extends BaseEnv {
+  toolCwd: string;
+}
 
 export interface PosixToolsOptions {
   cwd: string;

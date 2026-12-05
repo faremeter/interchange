@@ -25,7 +25,8 @@ import {
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { lsp } from "@intx/tools-lsp/sidecar-bundle";
-import { posix, type PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
+import type { PosixToolEnv } from "@intx/tools-posix";
+import { posix } from "@intx/tools-posix/sidecar-bundle";
 import type { InferenceSource } from "@intx/types/runtime";
 
 import { CODING_AGENT_SYSTEM_PROMPT } from "./prompt";
