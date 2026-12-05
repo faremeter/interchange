@@ -345,8 +345,9 @@ export interface RunWorkflowChildBindings {
    * executor (the inherited env), NOT the sidecar's `buildChildRunEnv`, so it
    * is the one body birth path that does not otherwise stage its own grants
    * file -- and without it the body's `childWorkflow` grandchild spawn is
-   * refused as under-authorized. Wired by the sidecar (the grant-cap helpers
-   * live there); optional so a test or an in-process host that never spawns a
+   * refused as under-authorized. Wired by the sidecar substrate factory, which
+   * caps the grants with the `@intx/workflow-deploy/child-grants` helpers;
+   * optional so a test or an in-process host that never spawns a
    * grandchild from a loop body can omit it. `definition` MUST be the PRE-rewrite
    * loop body (grandchild still inline) so the cap keeps the grandchild's
    * declared resources.

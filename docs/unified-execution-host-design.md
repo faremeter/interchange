@@ -466,12 +466,10 @@ factories do not ride the wire definition.
 
 **The tool-execution locus — stated explicitly, because it determines the
 isolation model.** The child _is_ the sidecar binary.
-`apps/sidecar/bin/workflow-child` imports `runWorkflowChildFromProcessEnv`
-from `@intx/workflow-host/child` and imports `createSubstrate` and
-`SIDECAR_SUBSTRATE_CONFIG_KEYS` from
-`apps/sidecar/src/workflow-child-bindings.ts`. That binding closes
-`createSidecarSubstrateFactory`
-(`packages/workflow-host/src/child/substrate-factory.ts`) over the grant
+`apps/sidecar/bin/workflow-child` imports `runWorkflowChildFromProcessEnv`,
+`createSidecarSubstrateFactory` and `SIDECAR_SUBSTRATE_CONFIG_KEYS` from
+`@intx/workflow-host/child`. The factory
+(`packages/workflow-host/src/child/substrate-factory.ts`) imports the grant
 cap. There is **no cross-process injection of tool
 factories** — there could not be, because tool factories are closures and
 closures do not cross a process boundary. Tool materialization and tool
@@ -1411,9 +1409,9 @@ body itself declares rather than inheriting the whole run's flat grant set.
 `buildChildRunEnv`
 (`packages/workflow-host/src/child/substrate-factory.ts`) caps the child
 through `capAndStageChildGrants`. That helper hands the **pre-rewrite**
-definition — its childWorkflow grandchildren still inline — to the injected
+definition — its childWorkflow grandchildren still inline — to
 `collectDeclaredResources` and `collectDeclaredCredentialConsumers`, then
-filters the parent run's grants with the injected
+filters the parent run's grants with
 `filterGrantsToDeclaredResources`
 (`packages/workflow-deploy/src/child-grant-filter.ts`). Both collectors walk
 that same definition, so inline grandchildren fold in, with plugin tool
@@ -1854,16 +1852,15 @@ are explicitly **not** a go-live gate for INTR-209.
   child-runtime invoker (INTR-310), `buildChildRunEnv`,
   `capAndStageChildGrants`, `readChildStepInferenceSources`,
   `SIDECAR_SUBSTRATE_CONFIG_KEYS`, `STEP_INFERENCE_SOURCES`,
-  `listActiveDeployments`, sub-namespacing). The sidecar closes that factory
-  in `apps/sidecar/src/workflow-child-bindings.ts`.
+  `listActiveDeployments`, sub-namespacing).
 - Child grant cap: `packages/workflow-deploy/src/child-grant-filter.ts`
   (`collectDeclaredResources`, `collectDeclaredCredentialConsumers`,
-  `filterGrantsToDeclaredResources`). The factory calls all three as
-  injected bindings.
+  `filterGrantsToDeclaredResources`). The factory imports all three from
+  `@intx/workflow-deploy/child-grants`. Tests replace them through
+  `SidecarRunChildDeps`.
 - Child binary (the child _is_ the sidecar binary): `apps/sidecar/bin/workflow-child`
-  (imports `runWorkflowChildFromProcessEnv` from `@intx/workflow-host/child`, and
-  `createSubstrate` + `SIDECAR_SUBSTRATE_CONFIG_KEYS` from
-  `apps/sidecar/src/workflow-child-bindings.ts`).
+  (imports `runWorkflowChildFromProcessEnv`, `createSidecarSubstrateFactory` and
+  `SIDECAR_SUBSTRATE_CONFIG_KEYS` from `@intx/workflow-host/child`).
 - Deploy router: `packages/workflow-host/src/deploy/workflow-host-wiring.ts`
   (`createSidecarDeployRouter`, `deployMultiStep`, `deployments`,
   `publishWorkflowInferenceEvent` as an injected dependency). The workflow-run

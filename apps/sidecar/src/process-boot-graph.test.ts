@@ -37,10 +37,7 @@ const PROBE_BINARY = "apps/sidecar/bin/workflow-probe-child";
 // binary imports exactly these; a new root trips it so a human confirms the
 // addition (and the walk covers the new root regardless). The probe's roots
 // are its own list.
-const EXPECTED_CHILD_ROOTS = [
-  "../src/workflow-child-bindings",
-  "@intx/workflow-host/child",
-];
+const EXPECTED_CHILD_ROOTS = ["@intx/workflow-host/child"];
 const EXPECTED_PROBE_ROOTS = [
   "@intx/workflow-deploy/capabilities",
   "@intx/workflow-host/probe/child",
