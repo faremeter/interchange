@@ -82,11 +82,8 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -135,14 +132,8 @@ const SENDER_RUN_PRINCIPAL_ID = await deriveRunPrincipalId(
   SENDER_ID,
 );
 
-const receiverAddress = deriveRunAddress({
-  runId: RECEIVER_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
-const senderAddress = deriveRunAddress({
-  runId: SENDER_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const receiverAddress = formatRunAddress(RECEIVER_ID, DEPLOYMENT_DOMAIN);
+const senderAddress = formatRunAddress(SENDER_ID, DEPLOYMENT_DOMAIN);
 
 // The sender's grant to invoke the mail tool; hand-delivered with its
 // fixture trigger (the sender is a plain fixture-triggered run, unlike the

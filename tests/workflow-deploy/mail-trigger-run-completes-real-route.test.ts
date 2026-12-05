@@ -68,7 +68,7 @@ import {
   seedPrincipalKey,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -91,10 +91,10 @@ const CALLER_PRINCIPAL_ID = "prn_mail_trigger_completes_caller";
 const DEFINITION_ASSET_ID = "ast_mail_trigger_completes_wf";
 const STEP_ID = "step1";
 
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 // The trigger route's 202 body shape. Validated rather than cast so a
 // route response drift surfaces at the boundary.

@@ -38,7 +38,7 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import type { RepoId } from "@intx/hub-sessions";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { createApprovalSet, deriveRunAddress } from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -51,6 +51,7 @@ import {
   seedProvider,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -265,10 +266,7 @@ async function startCredentialRun(
   name: string,
 ): Promise<Deployed & { runId: string }> {
   const anchorRunId = `run_sleep-restart-${name}`;
-  const mailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule: actionCredentialWorkflowEntry({
       address: mailAddress,
@@ -434,10 +432,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const name = "tool";
       const anchorRunId = `run_sleep-restart-${name}`;
-      const mailAddress = deriveRunAddress({
-        runId: anchorRunId,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
       const source = mockSource(env);
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule: singleStepMailToolEntry({

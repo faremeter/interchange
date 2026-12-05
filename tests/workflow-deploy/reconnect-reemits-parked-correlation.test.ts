@@ -115,12 +115,9 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import { seedAsset, seedPrincipal, seedTenants } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -192,10 +189,10 @@ let h: TestDb;
 // co-write cross-checks that slug and resolves the anchor by address. The
 // anchor's own DB id -- the run id the source-ref deploy passed -- is what the
 // co-write keys the approval/correlation rows on.
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 // Approve-route scaffolding: a mock approver session plus the
 // `approval:<slug>`/`resolve` grant that authorizes the real approve route,

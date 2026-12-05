@@ -51,12 +51,9 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -225,10 +222,10 @@ async function deployGateWorkflow(opts: {
 }): Promise<{ workflowRunRepoId: RepoId }> {
   const { anchorRunId } = opts;
   const childWorkflowId = `wf_child_${anchorRunId}`;
-  const deploymentMailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",

@@ -42,8 +42,8 @@ import {
   approvalItemsFromSet,
   approvalSetFromItems,
   buildInertProjectionStepSources,
-  deriveRunAddress,
 } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import type { LocalRepoStore } from "./repo-store";
 import {
@@ -258,10 +258,10 @@ function createProvisionedHarnessConfig(args: {
   readonly sources: HarnessConfig["sources"];
   readonly defaultSource: string;
 }): HarnessConfig {
-  const deploymentAddress = deriveRunAddress({
-    runId: args.anchorRunId,
-    domain: args.deploymentDomain,
-  });
+  const deploymentAddress = formatRunAddress(
+    args.anchorRunId,
+    args.deploymentDomain,
+  );
   return {
     sessionId: args.sessionId,
     agentAddress: deploymentAddress,
@@ -455,10 +455,10 @@ export function createWorkflowAllocationService({
       );
     }
     const allocationId = adoptedProbe?.id ?? createAllocationId();
-    const deploymentAddress = deriveRunAddress({
-      runId: request.anchorRunId,
-      domain: request.deploymentDomain,
-    });
+    const deploymentAddress = formatRunAddress(
+      request.anchorRunId,
+      request.deploymentDomain,
+    );
     const frozenApprovalBundle: FrozenApprovalBundle = {
       source: request.source,
       entry: request.entry,
@@ -643,10 +643,10 @@ export function createWorkflowAllocationService({
       if (anchor !== undefined) return;
       await removeStepStateSeeds({
         repoStore: workflowRunRepoStore,
-        deploymentAddress: deriveRunAddress({
-          runId: request.anchorRunId,
-          domain: request.deploymentDomain,
-        }),
+        deploymentAddress: formatRunAddress(
+          request.anchorRunId,
+          request.deploymentDomain,
+        ),
       });
     } catch (cause) {
       logger.error`removing imported step state for ${request.anchorRunId} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -990,10 +990,10 @@ export function createWorkflowAllocationService({
         try {
           await writeStepStateSeeds({
             repoStore: workflowRunRepoStore,
-            deploymentAddress: deriveRunAddress({
-              runId: args.anchorRunId,
-              domain: args.deploymentDomain,
-            }),
+            deploymentAddress: formatRunAddress(
+              args.anchorRunId,
+              args.deploymentDomain,
+            ),
             files: stepStateSeeds.files,
           });
         } catch (cause) {

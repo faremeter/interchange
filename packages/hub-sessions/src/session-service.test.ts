@@ -23,9 +23,10 @@ import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { DB, SidecarAllocation } from "@intx/db";
 import { generateId } from "@intx/hub-common";
-import { createApprovalSet, deriveRunAddress } from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
+import { formatRunAddress } from "@intx/types/agent-address";
 import type { AgentRepoStore } from "./agent-repo";
 import type { RunCredentialsLoader } from "./run-credentials";
 import type { LocalRepoStore } from "./repo-store";
@@ -480,10 +481,7 @@ describe("deployCodeSourcedWorkflow", () => {
   // coherence guard in deployCodeSourcedWorkflow asserts they match, so the
   // successful-deploy test passes a consistent pair.
   const ANCHOR_RUN_ID = generateId("workflowRun");
-  const DEPLOY_ADDRESS = deriveRunAddress({
-    runId: ANCHOR_RUN_ID,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const DEPLOY_ADDRESS = formatRunAddress(ANCHOR_RUN_ID, DEPLOYMENT_DOMAIN);
   const CONFIG: HarnessConfig = {
     sessionId: "ses-composed",
     agentAddress: DEPLOY_ADDRESS,

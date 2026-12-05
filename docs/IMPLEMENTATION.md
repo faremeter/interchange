@@ -1133,8 +1133,8 @@ or restore.
 
 A frame without a `workflow` fails frame validation -- there is no in-process
 deploy path. A single agent deploys as a single-step workflow whose
-lone step IS the deployment head (`deriveRunAddress` in
-`packages/workflow-deploy/src/addresses.ts`), so single- and
+lone step IS the deployment head (`formatRunAddress` in
+`packages/types/src/agent-address.ts`), so single- and
 multi-step deployments run the same supervised-child topology and
 differ only in step count.
 

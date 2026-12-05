@@ -44,11 +44,7 @@ import { type } from "arktype";
 
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
 import type { WireGrantRule } from "@intx/types/grant-wire";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -61,6 +57,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -171,14 +168,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "parent -> child inherited grants round-trip",
   () => {
     test("the child inherits the parent's grants capped at what the child body declares", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",

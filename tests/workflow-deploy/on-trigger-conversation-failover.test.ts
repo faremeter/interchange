@@ -88,7 +88,6 @@ import {
   StepStateSnapshot,
   type StepStateImport,
 } from "@intx/types";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { loadEnvFile, REPO_ROOT, requireKey } from "@intx/test-harness/env";
 import {
   harnessHubEnvAvailable,
@@ -102,6 +101,7 @@ import {
   seedModelProvider,
   seedProvider,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import { startHub, type HubHandle } from "../hub-api/lib/git-harness";
 import {
@@ -385,7 +385,7 @@ async function deployConversation(
   }
   const anchorRunId = deployment.id;
   const runId = deriveWorkflowRunId(
-    deriveRunAddress({ runId: anchorRunId, domain: tenant.domain }),
+    formatRunAddress(anchorRunId, tenant.domain),
   );
 
   // The deployment's key, which commits when an initialization completes.
@@ -460,7 +460,7 @@ async function deployConversation(
     const from = `${tenant.user.userId}@${tenant.domain}`;
     const headers: MessageHeaders = {
       from,
-      to: [deriveRunAddress({ runId: anchorRunId, domain: tenant.domain })],
+      to: [formatRunAddress(anchorRunId, tenant.domain)],
       cc: undefined,
       date: new Date(),
       messageId: mail.messageId,

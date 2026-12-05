@@ -86,10 +86,7 @@ import {
   createNoopCredentialCipher,
   generateKeyPair,
 } from "@intx/crypto";
-import {
-  buildInertProjectionStepSources,
-  deriveRunAddress,
-} from "@intx/workflow-deploy";
+import { buildInertProjectionStepSources } from "@intx/workflow-deploy";
 import { decodeToolName } from "@intx/inference";
 import type {
   HarnessConfig,
@@ -112,6 +109,7 @@ import { stopServerBounded } from "@intx/test-harness/bun-server";
 import type { TestDb } from "@intx/test-harness/db-harness";
 import { seedWorkflowRunLaunchSpec } from "@intx/test-harness/seed";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import { bundleWorkflowEntry } from "./bundle-workflow-entry";
 
@@ -2237,7 +2235,7 @@ export type DeployWorkflowSourceForTestOpts = {
   sourceAuthorityPrincipalId?: string;
   /** The mail domain the run address lives under. Default `integration.interchange`. */
   deploymentDomain?: string;
-  /** The deployment's mail address. Default `deriveRunAddress({ runId, domain })`. */
+  /** The deployment's mail address. Default `formatRunAddress(runId, domain)`. */
   agentAddress?: string;
   /** Optional `workflow-run` ref override. Default `refs/heads/main`. */
   workflowRunRef?: string;
@@ -2356,8 +2354,7 @@ export async function deployWorkflowSourceForTest(
   const workflowRunRef = opts.workflowRunRef ?? DEFAULT_WORKFLOW_RUN_REF;
   const entry = opts.entry ?? DEFAULT_WORKFLOW_ENTRY;
   const agentAddress =
-    opts.agentAddress ??
-    deriveRunAddress({ runId: opts.anchorRunId, domain: deploymentDomain });
+    opts.agentAddress ?? formatRunAddress(opts.anchorRunId, deploymentDomain);
 
   const hubPrincipal: WorkflowRunHubPrincipal = { kind: "hub" };
   const sourceAssetId = `ast_${opts.anchorRunId.replace(/[^a-zA-Z0-9]/g, "_")}_src`;

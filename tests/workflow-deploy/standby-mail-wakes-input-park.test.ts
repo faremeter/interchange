@@ -34,7 +34,7 @@ import {
 } from "@intx/test-harness/seed";
 import { deriveWorkflowRunId } from "@intx/types";
 import { sectionBodyRunId } from "@intx/workflow";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -142,10 +142,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "mail that wakes a deployment in standby",
   () => {
     test("reaches the section parked on input as its next event, which continues the conversation", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

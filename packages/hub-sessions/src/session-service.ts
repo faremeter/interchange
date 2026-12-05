@@ -43,9 +43,10 @@ import {
   buildInertProjectionStepSources,
   collectAgentBearingStepIds,
   collectHubConsumers,
-  deriveRunAddress,
   WorkflowDefinitionInvalidError,
 } from "@intx/workflow-deploy";
+
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import type { AgentRepoStore } from "./agent-repo";
 import { recheckDeliveredCredentials } from "./credential-push";
@@ -473,14 +474,14 @@ async function prepareSourceRefDeploy(
   // frozen into the approved package bytes at authoring time, so its run id is
   // fixed before this runs and the caller owns `anchorRunId`. A mismatched
   // (anchorRunId, agentAddress) pair would let run-grant materialization find
-  // the anchor by `address` while `deriveRunAddress` from `anchorRunId` names a
+  // the anchor by `address` while `formatRunAddress` of `anchorRunId` names a
   // different run -- a silent grant-identity split. Fail closed here, before the
   // frame is sent or any row is persisted, rather than deploying an incoherent
   // pair.
-  const derivedAddress = deriveRunAddress({
-    runId: args.anchorRunId,
-    domain: args.deploymentDomain,
-  });
+  const derivedAddress = formatRunAddress(
+    args.anchorRunId,
+    args.deploymentDomain,
+  );
   if (derivedAddress !== args.agentAddress) {
     throw new Error(
       `deployCodeSourcedWorkflow: anchorRunId ${args.anchorRunId} derives address ${derivedAddress} but agentAddress is ${args.agentAddress}`,

@@ -28,11 +28,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { loopBodyRunId } from "@intx/workflow";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
@@ -45,6 +41,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -122,10 +119,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("loop body runs work, parks, crashes, resumes with work applied exactly once", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",

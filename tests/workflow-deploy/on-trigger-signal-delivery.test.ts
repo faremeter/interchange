@@ -53,11 +53,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sectionBodyRunId } from "@intx/workflow";
 
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -70,6 +66,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -228,10 +225,10 @@ async function deployAndPark(opts: {
   parked: (events: RunEvents) => boolean;
 }): Promise<{ workflowRunRepoId: RepoId; containerRunId: string }> {
   const { anchorRunId } = opts;
-  const deploymentMailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",
@@ -310,10 +307,10 @@ async function deployAndTriggerSection(opts: {
   definitionAssetId: string;
   body: OnTriggerBodyVariant;
 }): Promise<{ workflowRunRepoId: RepoId; containerRunId: string }> {
-  const deploymentMailAddress = deriveRunAddress({
-    runId: opts.anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    opts.anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
   return deployAndPark({
     anchorRunId: opts.anchorRunId,
     definitionAssetId: opts.definitionAssetId,
@@ -567,10 +564,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { late: true },
         abandoned,
       );
-      const turnAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID_TIMED,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const turnAddress = formatRunAddress(
+        DEPLOYMENT_ID_TIMED,
+        DEPLOYMENT_DOMAIN,
+      );
       await fireMailTrigger(env, turnAddress, {
         messageId: `<${DEPLOYMENT_ID_TIMED}-turn-2@integration.interchange>`,
         content: "second event",
@@ -628,10 +625,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     }, 120_000);
 
     test("two sections awaiting the same name do not share a delivery", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID_TWO,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID_TWO, DEPLOYMENT_DOMAIN);
       const { containerRunId } = await deployAndPark({
         anchorRunId: DEPLOYMENT_ID_TWO,
         definitionAssetId: TWO_SECTIONS_ASSET_ID,
@@ -759,10 +753,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     }, 120_000);
 
     test("a name-only delivery completes the top-level gate and the correlation completes the section", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID_GATE,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID_GATE, DEPLOYMENT_DOMAIN);
       const { containerRunId } = await deployAndPark({
         anchorRunId: DEPLOYMENT_ID_GATE,
         definitionAssetId: GATE_BESIDE_ASSET_ID,

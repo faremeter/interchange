@@ -39,7 +39,6 @@ import { parseHeaderSection } from "@intx/mime";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
 import { deriveWorkflowRunId } from "@intx/types";
 import { sectionBodyRunId } from "@intx/workflow";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -51,6 +50,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -220,10 +220,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "a workflow process that dies between a mail reply and its commit",
   () => {
     test("sends the reply once and leaves the turn out of the conversation", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const holdPath = path.join(holdDir, "hold");
       const markerPath = path.join(holdDir, "marker");
       const inferenceSource: InferenceSource = {

@@ -18,7 +18,6 @@ import {
 } from "@intx/hub-sessions";
 import type { GrantRequirement } from "@intx/types";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { createTestDb, type TestDb } from "@intx/test-harness/db-harness";
 import {
   seedAsset,
@@ -28,6 +27,7 @@ import {
   seedTenants,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -327,10 +327,7 @@ export async function startHubAccessEnv(args: {
         creatorPrincipalId: callerPrincipalId,
       });
       await grantCaller(`workflow-run:${anchorRunId}`, "manage");
-      const mailAddress = deriveRunAddress({
-        runId: anchorRunId,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
       const config: HarnessConfig = {
         sessionId: env.identity.sessionId,
         agentAddress: mailAddress,

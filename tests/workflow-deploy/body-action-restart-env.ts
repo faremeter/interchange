@@ -15,13 +15,13 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import type { RepoId } from "@intx/hub-sessions";
 import type { HarnessConfig } from "@intx/types/runtime";
 import { loopBodyRunId, sectionBodyRunId } from "@intx/workflow";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { createTestDb, type TestDb } from "@intx/test-harness/db-harness";
 import {
   seedAsset,
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -115,10 +115,7 @@ export async function startBodyActionRestartEnv(opts: {
     const startedEnv = await startDeployFlowEnv();
     env = startedEnv;
 
-    const mailAddress = deriveRunAddress({
-      runId: deploymentId,
-      domain: DEPLOYMENT_DOMAIN,
-    });
+    const mailAddress = formatRunAddress(deploymentId, DEPLOYMENT_DOMAIN);
     const config: HarnessConfig = {
       sessionId: startedEnv.identity.sessionId,
       agentAddress: mailAddress,

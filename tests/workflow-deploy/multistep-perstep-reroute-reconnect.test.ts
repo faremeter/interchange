@@ -30,11 +30,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { deriveWorkflowRunId, isRunAddress } from "@intx/types";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -46,6 +42,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -128,10 +125,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("the deployment address re-routes and inter-step routing survives reconnect", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       // The deployment address is a run address in the workflow routing family
       // restored by hello/welcome reconnect.
       expect(isRunAddress(deploymentMailAddress)).toBe(true);

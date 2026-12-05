@@ -18,7 +18,7 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import { type RepoId, type SidecarEventMap } from "@intx/hub-sessions";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
 import { sectionBodyRunId } from "@intx/workflow";
-import { createApprovalSet, deriveRunAddress } from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -29,6 +29,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -105,10 +106,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "an onTrigger section in standby between events",
   () => {
     test("is woken by the next event, whose body the new child runs to completion", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

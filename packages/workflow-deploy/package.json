@@ -15,11 +15,6 @@
       "types": "./dist/capability-walk.d.ts",
       "default": "./dist/capability-walk.js"
     },
-    "./addresses": {
-      "intx-src": "./src/addresses.ts",
-      "types": "./dist/addresses.d.ts",
-      "default": "./dist/addresses.js"
-    },
     "./child-grants": {
       "intx-src": "./src/child-grant-filter.ts",
       "types": "./dist/child-grant-filter.d.ts",

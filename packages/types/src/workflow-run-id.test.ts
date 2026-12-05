@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
+import { formatRunAddress } from "./agent-address";
 import {
   deriveWorkflowRunId,
   workflowRunRepoIdForAddress,
@@ -67,6 +68,16 @@ describe("workflowRunRepoIdForAddress", () => {
     // never crossed an address boundary is stable.
     expect(workflowRunRepoIdForAddress("run_safe-slug_1").id).toBe(
       "run_safe-slug_1",
+    );
+  });
+});
+
+describe("formatRunAddress / deriveWorkflowRunId round-trip", () => {
+  const domain = "workflow.interchange";
+
+  test("deriveWorkflowRunId recovers the runId from formatRunAddress", () => {
+    expect(deriveWorkflowRunId(formatRunAddress("run_abc", domain))).toBe(
+      "run_abc",
     );
   });
 });
