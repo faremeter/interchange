@@ -1,5 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference -- npm-team packages ship no types; declarations.d.ts must be visible to downstream typecheckers that import from this package's source.
-/// <reference path="./declarations.d.ts" />
 // Content-addressable tarball cache, shared across agent instances on
 // the sidecar.
 //

@@ -779,7 +779,7 @@ describe("resolveClosure top-level versions", () => {
     // Pin `shared` to the narrow `~1.2.0` range (>=1.2.0, <1.3.0) so
     // the top-level resolution is forced to 1.2.0. `other`'s
     // transitive depends on `shared@^1.0.0`, which alone would let
-    // npm-pick-manifest choose 1.6.0 — but the first-arrival
+    // version selection choose 1.6.0 — but the first-arrival
     // invariant must use the top-level's 1.2.0 (still satisfies
     // ^1.0.0) instead of overwriting the top-level slot with 1.6.0.
     const manifest = await resolver.resolveClosure([
@@ -1779,5 +1779,74 @@ describe("parsePin", () => {
     expect(() => parsePin("@INTX/tools-mail@1.0.0")).toThrow(
       /pin name must be lowercase/,
     );
+  });
+
+  test("defaults a bare package name or trailing @ to *", () => {
+    expect(parsePin("left-pad")).toEqual({ name: "left-pad", version: "*" });
+    expect(parsePin("@intx/tools-mail")).toEqual({
+      name: "@intx/tools-mail",
+      version: "*",
+    });
+    expect(parsePin("left-pad@")).toEqual({ name: "left-pad", version: "*" });
+  });
+
+  test("rejects empty, whitespace, path-like, and URL pin specs", () => {
+    expect(() => parsePin("")).toThrow(/unparseable pin spec/);
+    expect(() => parsePin(" left-pad@1.0.0")).toThrow(/unparseable pin spec/);
+    expect(() => parsePin("./local-pkg")).toThrow(/unparseable pin spec/);
+    expect(() => parsePin("file:../pkg")).toThrow(/unparseable pin spec/);
+    expect(() => parsePin("https://example.com/a.tgz")).toThrow(
+      /unparseable pin spec/,
+    );
+  });
+});
+
+describe("resolveClosure version selection", () => {
+  test("resolves exact semver versions with build metadata and x wildcards on prerelease latest", async () => {
+    const src = new HttpRegistrySource({
+      name: "r",
+      config: { url: "https://r.test" },
+      fetchPackument: async (name) => {
+        if (name === "with-build") {
+          return {
+            name,
+            versions: {
+              "1.0.0+build.1": {
+                name,
+                version: "1.0.0+build.1",
+                dist: {
+                  tarball: "https://r.test/with-build-1.0.0.tgz",
+                  integrity: "sha512-AAAA",
+                },
+              },
+            },
+          };
+        }
+        return {
+          name,
+          "dist-tags": { latest: "2.0.0-alpha.1" },
+          versions: {
+            "2.0.0-alpha.1": {
+              name,
+              version: "2.0.0-alpha.1",
+              dist: {
+                tarball: "https://r.test/pre-2.0.0-alpha.1.tgz",
+                integrity: "sha512-BBBB",
+              },
+            },
+          },
+        };
+      },
+    });
+    const resolver = createClosureResolver({ source: src });
+
+    const manifest = await resolver.resolveClosure([
+      { name: "with-build", version: "1.0.0+build.1" },
+      { name: "pre-only", version: "x" },
+    ]);
+    expect(manifest.topLevel).toEqual([
+      { name: "with-build", version: "1.0.0+build.1" },
+      { name: "pre-only", version: "2.0.0-alpha.1" },
+    ]);
   });
 });

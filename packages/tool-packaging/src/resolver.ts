@@ -1,5 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference -- npm-team packages ship no types; declarations.d.ts must be visible to downstream typecheckers that import from this package's source.
-/// <reference path="./declarations.d.ts" />
 // Hub-side npm closure resolver.
 //
 // Walks a list of pinned root packages, resolves each pin against
@@ -11,13 +9,13 @@
 //
 // Per-package responsibilities:
 //
-//   - Spec parsing via npm-package-arg.
+//   - Spec parsing via `parsePin`.
 //   - Packument fetching via a `RegistrySource`:
 //       - `HttpRegistrySource` fetches packuments over `fetch`.
 //       - `AssetRegistrySource` opens tarballs out of a
 //         `package-registry` asset via the asset service's in-process
 //         read API.
-//   - Version picking via npm-pick-manifest.
+//   - Version picking via semver + dist-tags (`pickManifest`).
 //   - Per-entry source materialization: the walker asks the
 //     `RegistrySource` for the entry's `source` and `tarballUrl`. HTTP
 //     sources emit `kind: "registry"` plus the picked tarball URL when
@@ -32,10 +30,7 @@
 //     network.
 
 import { type } from "arktype";
-import npmPickManifest from "npm-pick-manifest";
-import npmPackageArg from "npm-package-arg";
 import semver from "semver";
-import ssri from "ssri";
 
 import { getLogger } from "@intx/log";
 import { hasCode } from "@intx/types/has-code";
@@ -45,6 +40,13 @@ import {
   type PackageJSON,
   lenientDependencyField,
 } from "@intx/types/package-json";
+import { sha512Integrity } from "@intx/types/sri";
+import {
+  type ToolPackageManifest,
+  type ToolPackageManifestEntry,
+  type ToolPackagePin,
+  type ToolPackageSource,
+} from "@intx/types/tool-packages";
 
 import { extractTarballPackageJSON } from "./package-json-extract";
 import {
@@ -57,13 +59,6 @@ import {
 } from "./registry-http";
 
 const logger = getLogger(["hub", "tool-packaging", "resolver"]);
-
-import {
-  type ToolPackageManifest,
-  type ToolPackageManifestEntry,
-  type ToolPackagePin,
-  type ToolPackageSource,
-} from "@intx/types/tool-packages";
 
 /**
  * One HTTP registry. `url` is the actual endpoint; `auth.token` is sent
@@ -106,8 +101,8 @@ export interface PackumentVersion {
 }
 
 /**
- * The packument document a registry serves for one package. Shape
- * matches what `npm-pick-manifest` accepts.
+ * The packument document a registry serves for one package, carrying its
+ * `versions` map and optional `dist-tags`.
  */
 export interface Packument {
   name: string;
@@ -389,9 +384,7 @@ export class AssetRegistrySource implements RegistrySource {
       if (!filename.endsWith(".tgz")) continue;
       const repoPath = `tarballs/${filename}`;
       const bytes = await this.#readBlob(repoPath);
-      const integrity = ssri
-        .fromData(bytes, { algorithms: ["sha512"] })
-        .toString();
+      const integrity = await sha512Integrity(bytes);
       const extracted = await extractPackageJSON(this.name, filename, bytes);
       const validated = extracted.parsed;
       const packument = byName.get(validated.name);
@@ -927,9 +920,8 @@ function checkPeerDependencies(
  * structural so the poison-reason log can route accordingly: a
  * `RegistryTransportError` (no usable response, or a body cut short) or a
  * 5xx is transport, and everything else -- a 404 or other non-2xx, a
- * malformed packument or version, an illegal dependency name,
- * npm-pick-manifest's missing version or unsatisfiable range -- is
- * structural.
+ * malformed packument or version, an illegal dependency name, or a
+ * missing version or unsatisfiable range -- is structural.
  */
 function classifyResolveError(err: unknown): "transport" | "structural" {
   if (err instanceof RegistryTransportError) return "transport";
@@ -973,8 +965,8 @@ function isPackument(value: unknown): value is Packument {
   );
 }
 
-// What npm's picker reads without checking: candidate versions and the
-// dist-tags it compares as versions.
+// Packument shape checked when `selectManifestFromPackument` hits a malformed
+// field, so the thrown error names the exact structural fault.
 const PickablePackument = type({
   name: "string",
   versions: type("Record<string, object>").narrow(
@@ -987,17 +979,158 @@ const PickablePackument = type({
   ),
 });
 
-// npm's picker reads only the entries a request needs, so a malformed entry
-// fails only the requests that read it. It throws its own verdicts with a
-// code; a bare error means it tripped on what it read, so the fault is named
-// from the packument's shape.
+function ownProperty(record: object, key: string): unknown {
+  return Object.hasOwn(record, key) ? Reflect.get(record, key) : undefined;
+}
+
+function isDeprecatedManifest(manifest: object): boolean {
+  return (
+    "deprecated" in manifest && Boolean(Reflect.get(manifest, "deprecated"))
+  );
+}
+
+// Picks a version by exact semver, semver range (preferring non-deprecated
+// `dist-tags.latest`, then highest non-deprecated semver), or dist-tag.
+// Intentionally ignores `engines` so resolution does not depend on the host's
+// `process.version`.
+function selectManifestFromPackument(
+  packument: Packument,
+  name: string,
+  wanted: string,
+): unknown {
+  const versions: unknown = packument.versions;
+  if (
+    typeof versions !== "object" ||
+    versions === null ||
+    Array.isArray(versions)
+  ) {
+    throw new TypeError(`packument for ${name} has invalid versions`);
+  }
+  const rawDistTags: unknown = packument["dist-tags"];
+  let distTags: object | undefined;
+  if (rawDistTags !== undefined) {
+    if (
+      typeof rawDistTags !== "object" ||
+      rawDistTags === null ||
+      Array.isArray(rawDistTags)
+    ) {
+      throw new TypeError(`packument for ${name} has invalid dist-tags`);
+    }
+    distTags = rawDistTags;
+  }
+
+  const trimmed = wanted.trim();
+  const exact =
+    trimmed.length > 0 ? semver.valid(trimmed, { loose: true }) : null;
+  if (exact !== null) {
+    // Check the raw spec first so versions with build metadata (which
+    // `semver.valid` strips) match their exact packument key; fall through to
+    // range matching if neither key is present.
+    const manifest =
+      ownProperty(versions, trimmed) ?? ownProperty(versions, exact);
+    if (manifest !== undefined) {
+      if (typeof manifest !== "object" || manifest === null) {
+        throw new TypeError(`packument version ${exact} is not an object`);
+      }
+      return manifest;
+    }
+  }
+
+  const isRange =
+    trimmed === "" ||
+    trimmed === "*" ||
+    semver.validRange(trimmed, { loose: true }) !== null;
+  if (!isRange) {
+    const tagged =
+      distTags === undefined ? undefined : ownProperty(distTags, trimmed);
+    if (tagged === undefined) {
+      throw Object.assign(
+        new Error(`No matching version found for ${name}@${wanted}.`),
+        { code: "ETARGET" },
+      );
+    }
+    if (typeof tagged !== "string") {
+      throw new TypeError(`dist-tag ${trimmed} is not a string`);
+    }
+    const manifest = ownProperty(versions, tagged);
+    if (manifest === undefined) {
+      throw Object.assign(
+        new Error(`No matching version found for ${name}@${wanted}.`),
+        { code: "ETARGET" },
+      );
+    }
+    if (typeof manifest !== "object" || manifest === null) {
+      throw new TypeError(`packument version ${tagged} is not an object`);
+    }
+    return manifest;
+  }
+
+  const range = trimmed === "" ? "*" : trimmed;
+  const isWildcard =
+    range === "*" || semver.validRange(range, { loose: true }) === "*";
+  if (distTags !== undefined) {
+    const latest = ownProperty(distTags, "latest");
+    if (latest !== undefined) {
+      if (typeof latest !== "string") {
+        throw new TypeError("dist-tags.latest is not a string");
+      }
+      if (isWildcard || semver.satisfies(latest, range, { loose: true })) {
+        const manifest = ownProperty(versions, latest);
+        if (manifest !== undefined) {
+          if (typeof manifest !== "object" || manifest === null) {
+            throw new TypeError(`packument version ${latest} is not an object`);
+          }
+          if (!isDeprecatedManifest(manifest)) {
+            return manifest;
+          }
+        }
+      }
+    }
+  }
+
+  const allEntries = Object.entries(versions);
+  if (allEntries.length === 0) {
+    throw Object.assign(new Error(`No versions available for ${name}`), {
+      code: "ENOVERSIONS",
+    });
+  }
+
+  const matching: [string, object][] = [];
+  for (const [version, manifest] of allEntries) {
+    if (!semver.satisfies(version, range, { loose: true })) continue;
+    if (typeof manifest !== "object" || manifest === null) {
+      throw new TypeError(`packument version ${version} is not an object`);
+    }
+    matching.push([version, manifest]);
+  }
+  matching.sort(([verA, maniA], [verB, maniB]) => {
+    const depDiff =
+      Number(isDeprecatedManifest(maniA)) - Number(isDeprecatedManifest(maniB));
+    if (depDiff !== 0) return depDiff;
+    return semver.rcompare(verA, verB, { loose: true });
+  });
+
+  const winner = matching[0];
+  if (winner === undefined) {
+    throw Object.assign(
+      new Error(`No matching version found for ${name}@${wanted}.`),
+      { code: "ETARGET" },
+    );
+  }
+  return winner[1];
+}
+
+// Reads only the packument entries a request needs, so a malformed entry
+// fails only the requests that read it. Missing/unsatisfiable targets throw
+// with an error code (`ETARGET`/`ENOVERSIONS`); a bare error means a read
+// entry had the wrong shape, so the fault is named from `PickablePackument`.
 function pickManifest(
   packument: Packument,
   name: string,
   range: string,
 ): unknown {
   try {
-    return npmPickManifest(packument, range);
+    return selectManifestFromPackument(packument, name, range);
   } catch (cause) {
     if (hasCode(cause)) throw cause;
     const checked = PickablePackument(packument);
@@ -1027,7 +1160,7 @@ const PickedVersion = type({
 }).onUndeclaredKey("ignore");
 
 /**
- * The version npm-pick-manifest picked for `name@range`, checked: the
+ * The version `selectManifestFromPackument` picked for `name@range`, checked: the
  * registry served it, so a version that lacks a field the walk reads, holds
  * one of the wrong type, names another package or carries no semver version
  * is refused here rather than read as if it were whole. The walk records a
@@ -1177,8 +1310,18 @@ async function extractPackageJSON(
  * deployments without any change to the pin.
  */
 export function parsePin(spec: string): ToolPackagePin {
-  const parsed = npmPackageArg(spec);
-  if (parsed.name === null) {
+  if (spec.length === 0 || spec.trim() !== spec) {
+    throw new Error(`unparseable pin spec: ${spec}`);
+  }
+  const atIdx = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  const name = atIdx === -1 ? spec : spec.slice(0, atIdx);
+  const rawRange = atIdx === -1 ? "*" : spec.slice(atIdx + 1);
+  if (
+    name.length === 0 ||
+    name.startsWith(".") ||
+    name.startsWith("_") ||
+    !isLegalPackageName(name)
+  ) {
     throw new Error(`unparseable pin spec: ${spec}`);
   }
   // npm itself rejects uppercase in package names; packuments arrive
@@ -1188,17 +1331,14 @@ export function parsePin(spec: string): ToolPackagePin {
   // packument produced. Reject loudly at the boundary rather than
   // lowercasing the input — pin sets that mix cases are a bug in the
   // caller and should surface as such.
-  if (parsed.name !== parsed.name.toLowerCase()) {
+  if (name !== name.toLowerCase()) {
     throw new Error(
-      `pin name must be lowercase (npm package-name rules): ${parsed.name}`,
+      `pin name must be lowercase (npm package-name rules): ${name}`,
     );
   }
-  const range = parsed.fetchSpec;
-  if (range === undefined || range === null) {
-    throw new Error(`pin spec is missing a version range: ${spec}`);
-  }
+  const range = rawRange.trim() === "" ? "*" : rawRange.trim();
   if (range !== "*" && semver.validRange(range) === null) {
-    throw new Error(`invalid version range for ${parsed.name}: ${range}`);
+    throw new Error(`invalid version range for ${name}: ${range}`);
   }
-  return { name: parsed.name, version: range };
+  return { name, version: range };
 }

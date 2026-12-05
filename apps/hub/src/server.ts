@@ -1,4 +1,7 @@
+import { upgradeWebSocket, websocket } from "hono/bun";
+
 import { HUB_CONDITION_REGISTRY } from "@intx/authz";
+import { createEnvKeyCredentialCipher, generateKeyPair } from "@intx/crypto";
 import {
   createGrantStore,
   createPrincipalKeyStore,
@@ -12,7 +15,6 @@ import {
   withExecutableWorkflowRun,
 } from "@intx/db";
 import { createDB } from "@intx/db/postgres";
-import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import {
   type AdapterManifest,
   hexDecode,
@@ -63,9 +65,7 @@ import {
   type SidecarProvisionerChooser,
   type WsHandle,
 } from "@intx/hub-sessions";
-import { generateKeyPair } from "@intx/crypto";
 import { MAX_SIDECAR_FRAME_BYTES } from "@intx/types/sidecar";
-import { upgradeWebSocket, websocket } from "hono/bun";
 import { setup, getLogger } from "@intx/log";
 import {
   createNodeStorageRuntime,
@@ -146,7 +146,18 @@ export async function createHubServer({
             { url: authBaseUrl, origin: new URL(authBaseUrl).origin },
           );
         });
-  const auth = createAuth(db, authBaseUrl);
+  const authSecret = process.env["BETTER_AUTH_SECRET"];
+  const googleClientId = process.env["GOOGLE_CLIENT_ID"];
+  const googleClientSecret = process.env["GOOGLE_CLIENT_SECRET"];
+  const auth = createAuth(db, authBaseUrl, {
+    ...(authSecret !== undefined ? { secret: authSecret } : {}),
+    google: {
+      ...(googleClientId !== undefined ? { clientId: googleClientId } : {}),
+      ...(googleClientSecret !== undefined
+        ? { clientSecret: googleClientSecret }
+        : {}),
+    },
+  });
 
   const hubDataDir = process.env["HUB_DATA_DIR"];
   if (!hubDataDir) {

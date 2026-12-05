@@ -1,9 +1,23 @@
-import type { DB } from "@intx/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 
-export function createAuth(db: DB["db"], baseURL: string) {
+import type { DB } from "@intx/db";
+
+export interface CreateAuthOpts {
+  readonly secret?: string;
+  readonly google?: {
+    readonly clientId?: string;
+    readonly clientSecret?: string;
+  };
+}
+
+export function createAuth(
+  db: DB["db"],
+  baseURL: string,
+  opts: CreateAuthOpts = {},
+) {
   return betterAuth({
+    ...(opts.secret !== undefined ? { secret: opts.secret } : {}),
     baseURL,
     database: drizzleAdapter(db, { provider: "pg" }),
     emailAndPassword: {
@@ -11,8 +25,8 @@ export function createAuth(db: DB["db"], baseURL: string) {
     },
     socialProviders: {
       google: {
-        clientId: process.env["GOOGLE_CLIENT_ID"] ?? "",
-        clientSecret: process.env["GOOGLE_CLIENT_SECRET"] ?? "",
+        clientId: opts.google?.clientId ?? "",
+        clientSecret: opts.google?.clientSecret ?? "",
       },
     },
   });

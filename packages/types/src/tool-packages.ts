@@ -33,8 +33,8 @@ export const ToolPackagePinName = type(
  * resolves this against configured registries at deploy-assembly time.
  *
  * `version` is an npm-style spec ("^1.2.3", "~1.2", "1.2.3", "*").
- * Resolution is performed by `npm-pick-manifest` against the registry
- * packument.
+ * Resolution is performed by the closure resolver's semver picker against
+ * the registry packument.
  *
  * `name` must match npm's documented package-name rules — lowercase,
  * optional scope prefix, URL-safe characters only. npm itself rejects
@@ -209,8 +209,8 @@ export type ToolPackageManifestEntry = typeof ToolPackageManifestEntry.infer;
  * dependencies materialized for runtime `require()` / `import` resolution.
  *
  * The `version` field of a `topLevel` entry is always a concrete version
- * (e.g. `"1.2.3"`), not a range. The resolver walks each pin's range through `npm-pick-manifest` and writes the
- * picked version. The sidecar finds a top-level package in the store by
+ * (e.g. `"1.2.3"`), not a range. The resolver picks a version for each pin's
+ * range and writes the concrete version. The sidecar finds a top-level package in the store by
  * this `${name}@${version}`, so a range-form `version` here would name a
  * directory that does not exist.
  *
