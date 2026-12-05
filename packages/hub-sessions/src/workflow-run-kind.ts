@@ -195,7 +195,18 @@ import { deriveDeliveryKey } from "@intx/types/message-id";
 import { ControlParkKind } from "@intx/types/runtime-core";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 import { StepStateSnapshot } from "@intx/types/step-state-snapshot";
-import { controlParkKindOf } from "@intx/workflow/state-machine";
+import type { AssertReadsSource } from "@intx/types/type-equality";
+import {
+  classifyTerminalEvent,
+  controlParkKindOf,
+  isCancelOrigin,
+  workflowEventKindOf,
+  type CancelOrigin,
+  type CancelRequested,
+  type SignalAwaitAbandoned,
+  type SignalAwaited,
+  type WorkflowEvent,
+} from "@intx/workflow/state-machine";
 import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy/addresses";
 import { parseMailboxIndex, type MailboxIndex } from "./mailbox-index";
 import {
@@ -723,52 +734,6 @@ function findQueueEntry<T extends { name: string }>(
 }
 
 /**
- * Terminal event discriminators mapped to the `workflow_run.status` value
- * each settles the run into. A run whose log contains an entry with one of
- * these `type` values must not receive any event with a strictly greater
- * seq.
- *
- * This map is a hand-rolled copy of the runtime's terminal-run vocabulary
- * (`isTerminalRunPhase` in `@intx/workflow` state-machine `state.ts`,
- * re-exported from the state-machine index and consumed by `transition.ts`),
- * duplicated here because `@intx/hub-sessions` must not depend on
- * `@intx/workflow`. It is the sole authority for that vocabulary and MUST
- * stay in sync with the canonical runtime definition:
- * if the runtime adds or removes a terminal run phase, update this map too.
- * Drift silently reopens the restore-time double-driver collision that
- * `scanRunsForBoot` (below) exists to prevent.
- */
-type TerminalRunStatus = "completed" | "failed" | "cancelled";
-
-const TERMINAL_EVENT_STATUS: ReadonlyMap<string, TerminalRunStatus> = new Map([
-  ["RunCompleted", "completed"],
-  ["RunFailed", "failed"],
-  ["RunCancelled", "cancelled"],
-]);
-
-/**
- * Membership set of terminal event types, derived from
- * `TERMINAL_EVENT_STATUS` so it always covers exactly the mapped types and
- * the two cannot drift apart.
- */
-const TERMINAL_EVENT_TYPES = new Set<string>(TERMINAL_EVENT_STATUS.keys());
-
-/**
- * Classify a workflow-run event type against the terminal-status vocabulary.
- * `TERMINAL_EVENT_STATUS` is the sole authority (see above), so a type absent
- * from it is by definition not terminal: no separate membership set is
- * consulted and no "unmapped terminal type" case can arise.
- */
-export function classifyTerminalEvent(
-  eventType: string,
-): { terminal: true; status: TerminalRunStatus } | { terminal: false } {
-  const status = TERMINAL_EVENT_STATUS.get(eventType);
-  return status === undefined
-    ? { terminal: false }
-    : { terminal: true, status };
-}
-
-/**
  * True when a blob is absent from the prior tree -- i.e. this commit is the
  * one that authored it. Consumers act only on a newly-added blob; a blob
  * already present in the prior tree was carried forward unchanged by a
@@ -782,18 +747,6 @@ async function blobIsNewlyAdded(
 }
 
 /**
- * Recognised CancelRequested origins. Mirrors the workflow package's
- * `CANCEL_ORIGINS` vocabulary; inlined here so the substrate does
- * not depend on `@intx/workflow`.
- */
-const CANCEL_REQUESTED_ORIGINS = new Set<string>([
-  "self",
-  "supervisor-drain",
-  "supervisor-operator",
-  "hub-admin",
-]);
-
-/**
  * Per-origin signing-principal kind. `hub-admin` is the only origin
  * a `hub` principal may mint; the other three originate inside the
  * supervisor's trust boundary (the supervisor signs `self` on behalf
@@ -802,12 +755,19 @@ const CANCEL_REQUESTED_ORIGINS = new Set<string>([
  * distinction
  * cases for itself). Lookup misses fail the push.
  */
-const CANCEL_ORIGIN_TO_PRINCIPAL_KIND: ReadonlyMap<string, string> = new Map([
-  ["self", "supervisor"],
-  ["supervisor-drain", "supervisor"],
-  ["supervisor-operator", "supervisor"],
-  ["hub-admin", "hub"],
-]);
+const CANCEL_ORIGIN_TO_PRINCIPAL_KIND = {
+  self: "supervisor",
+  "supervisor-drain": "supervisor",
+  "supervisor-operator": "supervisor",
+  "hub-admin": "hub",
+} as const satisfies Record<CancelOrigin, string>;
+
+/**
+ * The stored form of a workflow event in the repo: the event with `type` in
+ * place of `kind`.
+ */
+export type OnDiskEvent<E extends WorkflowEvent = WorkflowEvent> =
+  E extends WorkflowEvent ? Omit<E, "kind"> & { type: E["kind"] } : never;
 
 /**
  * Cross-event shape carried by every blob committed under
@@ -821,18 +781,31 @@ const EventEnvelope = type({
   "+": "ignore",
 });
 
+const _envelopeReadsEvents: AssertReadsSource<
+  OnDiskEvent,
+  typeof EventEnvelope.infer
+> = true;
+
 /**
  * Structural validator for the `CancelRequested` payload's
  * cancellation-specific fields. The kind handler verifies the origin
- * is a known CancelOrigin and the reason is a non-empty string; the
- * principal-vs-origin map collapses because every origin is
- * supervisor-signed in this design.
+ * is a known CancelOrigin and the reason is a non-empty string, then
+ * checks the signer against `CANCEL_ORIGIN_TO_PRINCIPAL_KIND`: a `hub`
+ * principal signs `hub-admin` and a `supervisor` principal signs every
+ * other origin.
  */
 const CancelRequestedFields = type({
   origin: "string",
+  // Stricter than the runtime's `CancelRequested.reason`, which may be
+  // empty. The hub refuses a cancellation that gives no reason.
   reason: "string > 0",
   "+": "ignore",
 });
+
+const _cancelFieldsReadCancelRequested: AssertReadsSource<
+  OnDiskEvent<CancelRequested>,
+  typeof CancelRequestedFields.infer
+> = true;
 
 const SidecarPrincipal = type({
   kind: "'sidecar'",
@@ -1284,7 +1257,7 @@ function checkCombinedStructure(
         reason: `combined event log ${combinedPath} has an event at seq ${String(validated.seq)} after terminal at seq ${String(terminalSeq)}`,
       };
     }
-    if (TERMINAL_EVENT_TYPES.has(validated.type)) {
+    if (classifyTerminalEvent(validated.type).terminal) {
       terminalSeq = validated.seq;
     }
   }
@@ -1916,6 +1889,24 @@ const SignalWaitFields = type({
   "+": "ignore",
 });
 
+const _waitFieldsReadSignalAwaited: AssertReadsSource<
+  OnDiskEvent<SignalAwaited>,
+  typeof SignalWaitFields.infer
+> = true;
+
+// A retire records no park kind, and `approvalWaitOf` reads none for it. So
+// the first check leaves `parkKind` out, and the second one still makes the
+// validator accept any park kind that the runtime gives a retire.
+const _waitFieldsReadSignalAwaitAbandoned: AssertReadsSource<
+  OnDiskEvent<SignalAwaitAbandoned>,
+  Omit<typeof SignalWaitFields.infer, "parkKind">
+> = true;
+const _waitFieldsAcceptSignalAwaitAbandoned: [
+  OnDiskEvent<SignalAwaitAbandoned>,
+] extends [typeof SignalWaitFields.infer]
+  ? true
+  : false = true;
+
 /** The approval a wait event names, and whether the run now waits on it. */
 type ApprovalWait = { correlationId: string; waiting: boolean };
 
@@ -1969,19 +1960,17 @@ export function latestApprovalWaits(
 ): Map<string, boolean> {
   const waits = new Map<string, boolean>();
   for (const event of events) {
-    if (
-      event.type !== "SignalAwaited" &&
-      event.type !== "SignalAwaitAbandoned"
-    ) {
+    const kind = workflowEventKindOf(event.type);
+    if (kind !== "SignalAwaited" && kind !== "SignalAwaitAbandoned") {
       continue;
     }
     const fields = SignalWaitFields(event.body);
     if (fields instanceof type.errors) {
       throw new Error(
-        `accepted ${event.type} event has an invalid payload: ${fields.summary}`,
+        `accepted ${kind} event has an invalid payload: ${fields.summary}`,
       );
     }
-    const wait = approvalWaitOf(event.type, fields);
+    const wait = approvalWaitOf(kind, fields);
     if (wait !== undefined) waits.set(wait.correlationId, wait.waiting);
   }
   return waits;
@@ -2049,7 +2038,8 @@ function summarizeEvent(
 ):
   | { ok: true; event: Omit<EventSummary, "dispatch"> }
   | { ok: false; reason: string } {
-  if (eventType === "CancelRequested") {
+  const kind = workflowEventKindOf(eventType);
+  if (kind === "CancelRequested") {
     const cancelFields = CancelRequestedFields(body);
     if (cancelFields instanceof type.errors) {
       return {
@@ -2057,7 +2047,7 @@ function summarizeEvent(
         reason: `event ${entry.blobPath} CancelRequested payload invalid: ${cancelFields.summary}`,
       };
     }
-    if (!CANCEL_REQUESTED_ORIGINS.has(cancelFields.origin)) {
+    if (!isCancelOrigin(cancelFields.origin)) {
       return {
         ok: false,
         reason: `event ${entry.blobPath} CancelRequested origin ${JSON.stringify(cancelFields.origin)} is not a recognised CancelOrigin`,
@@ -2072,12 +2062,12 @@ function summarizeEvent(
       },
     };
   }
-  if (eventType === "SignalAwaited" || eventType === "SignalAwaitAbandoned") {
+  if (kind === "SignalAwaited" || kind === "SignalAwaitAbandoned") {
     const waitFields = SignalWaitFields(body);
     if (waitFields instanceof type.errors) {
       return {
         ok: false,
-        reason: `event ${entry.blobPath} ${eventType} payload invalid: ${waitFields.summary}`,
+        reason: `event ${entry.blobPath} ${kind} payload invalid: ${waitFields.summary}`,
       };
     }
     return {
@@ -2085,7 +2075,7 @@ function summarizeEvent(
       event: {
         type: eventType,
         origin: undefined,
-        approvalWait: approvalWaitOf(eventType, waitFields),
+        approvalWait: approvalWaitOf(kind, waitFields),
       },
     };
   }
@@ -3072,7 +3062,11 @@ function checkCancelOriginPrincipal(
   origin: string,
   principal: Principal,
 ): ValidatePushResult {
-  const required = CANCEL_ORIGIN_TO_PRINCIPAL_KIND.get(origin);
+  const bindings: Readonly<Record<string, string>> =
+    CANCEL_ORIGIN_TO_PRINCIPAL_KIND;
+  const required = Object.hasOwn(bindings, origin)
+    ? bindings[origin]
+    : undefined;
   if (required === undefined) {
     return {
       ok: false,
@@ -3602,7 +3596,7 @@ export const workflowRunKindHandler: KindHandler = {
           logger.debug`workflow-run validatePush rejected ${repoId.kind}/${repoId.id} on ${ref}: ${parsed.reason}`;
           return { ok: false, reason: parsed.reason };
         }
-        if (parsed.event.type === "CancelRequested") {
+        if (workflowEventKindOf(parsed.event.type) === "CancelRequested") {
           const origin = parsed.event.origin;
           if (typeof origin !== "string") {
             return {
@@ -4905,11 +4899,12 @@ export async function scanRunsForBoot(
       }
       const type = parsed.type;
       if (typeof type !== "string") continue;
-      if (TERMINAL_EVENT_TYPES.has(type)) {
+      if (classifyTerminalEvent(type).terminal) {
         terminal = true;
         break;
       }
-      if (type === "RunStarted") {
+      const kind = workflowEventKindOf(type);
+      if (kind === "RunStarted") {
         const key =
           "consumedDeliveryKey" in parsed
             ? parsed.consumedDeliveryKey
@@ -4919,7 +4914,7 @@ export async function scanRunsForBoot(
         if (typeof key === "string") taken.push(key);
         else if (typeof mid === "string") taken.push(mid);
       }
-      if (type === "SignalReceived" && "signalId" in parsed) {
+      if (kind === "SignalReceived" && "signalId" in parsed) {
         const signalId = parsed.signalId;
         if (typeof signalId === "string") taken.push(signalId);
       }
@@ -4964,7 +4959,7 @@ async function classifyRunLifecycle<
       parsed !== null &&
       "type" in parsed &&
       typeof parsed.type === "string" &&
-      TERMINAL_EVENT_TYPES.has(parsed.type)
+      classifyTerminalEvent(parsed.type).terminal
     ) {
       return "terminal";
     }

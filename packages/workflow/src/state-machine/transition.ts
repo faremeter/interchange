@@ -25,7 +25,7 @@
 // name awaiter queues under that name for the next name-addressed
 // `SignalAwaited`.
 
-import { CANCEL_ORIGINS } from "./events";
+import { isCancelOrigin } from "./events";
 import type {
   AttemptScheduled,
   CancelPropagated,
@@ -668,7 +668,7 @@ function handleTimerFired(state: RunState, e: TimerFired): RunState {
 }
 
 function handleCancelRequested(state: RunState, e: CancelRequested): RunState {
-  if (!CANCEL_ORIGINS.includes(e.origin)) {
+  if (!isCancelOrigin(e.origin)) {
     throw new TransitionError(
       "cancel-origin",
       `CancelRequested unknown origin ${e.origin}`,
