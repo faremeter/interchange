@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import type { BaseEnv } from "@intx/agent";
+import type { BaseEnv } from "@intx/agent/authoring";
 import type {
   BlobReader,
   ToolRunner,

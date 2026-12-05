@@ -8,7 +8,7 @@
 // re-wrapping a raw transport it was handed separately. The env keys it
 // touches (`capabilities`, `address`) are declared in `requires`.
 
-import { defineTool } from "@intx/agent";
+import { defineTool } from "@intx/agent/authoring";
 
 import { createMailTools, type MailToolEnv } from "./index";
 import { TOOL_DEFINITIONS } from "./definitions";

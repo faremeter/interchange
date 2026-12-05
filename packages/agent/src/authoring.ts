@@ -10,6 +10,7 @@ export {
   defineTool,
   definePlugin,
   isAnnotatedPluginFactory,
+  isToolPluginInstance,
   toolApprovalEffect,
   toolFactoryMeta,
   type AnnotatedPluginFactory,
