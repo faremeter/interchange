@@ -52,4 +52,35 @@ export default defineConfig(
       },
     },
   },
+  {
+    files: ["packages/*/src/**/*.{ts,tsx}", "apps/*/src/**/*.{ts,tsx}"],
+    ignores: [
+      "**/*.test.{ts,tsx}",
+      "**/*.test-helpers.{ts,tsx}",
+      "packages/*/src/testing/**",
+      "packages/*/src/internal-fixtures/**",
+      "packages/inference-testing/**",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "@intx/*/testing",
+                "@intx/*/testing/*",
+                "@intx/inference-testing",
+                "@intx/inference-testing/*",
+                "**/testing",
+                "**/testing/*",
+              ],
+              message:
+                "A testing module allows every decision or reads internal state. Import it only from tests and test helpers.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 );
