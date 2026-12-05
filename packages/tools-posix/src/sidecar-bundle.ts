@@ -9,7 +9,7 @@
 // `createPosixTools`. This is how LSP (a plugin factory) plugs into
 // posix without posix needing to know about LSP by name.
 
-import { defineTool, isToolPluginInstance } from "@intx/agent";
+import { defineTool, isToolPluginInstance } from "@intx/agent/authoring";
 import { createBlobReader } from "@intx/types/runtime";
 
 import { createPosixTools, type PosixToolEnv } from "./index";

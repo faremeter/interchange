@@ -5,7 +5,7 @@
 // handlers around it. The returned MailTools satisfies the
 // ToolRunner contract the harness consumes.
 
-import type { BaseEnv } from "@intx/agent";
+import type { BaseEnv } from "@intx/agent/authoring";
 import type {
   ToolDefinition,
   ToolRunner,

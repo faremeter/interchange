@@ -4,9 +4,9 @@ In-process agent runtime built on `createReactorAssembly` from
 `@intx/inference`. Construct an agent, `send()` it a message,
 get a reply.
 
-Workflow packages can import `defineAgent`, tool and director declarations,
-and director registries from `@intx/agent/authoring`. That entry point keeps
-the reactor and agent execution runtime out of definition loading.
+Workflow and tool packages can import `defineAgent`, tool and director
+declarations, and director registries from `@intx/agent/authoring`. That entry
+point keeps the reactor and agent execution runtime out of definition loading.
 
 `@intx/agent/canonicalize` exports `canonicalizeForHash` and
 `CanonicalizationError` for deterministic serialization of deploy-hash inputs
