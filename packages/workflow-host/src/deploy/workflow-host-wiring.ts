@@ -62,6 +62,7 @@ import {
 } from "@intx/types/sidecar";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import { STEP_ID_PATTERN } from "@intx/workflow/definition";
+import type { RunSubstrateEnv } from "../child/substrate-factory";
 import { readRunGrants } from "../run-grants";
 import {
   wrapHubTransportAsMailBus,
@@ -835,9 +836,9 @@ export function createSidecarDeployRouter<
   }) => Promise<WorkflowRunRefTips>;
   /**
    * Substrate-config env keys the multi-step branch propagates into
-   * the workflow-process child's spawn-time env (see
-   * `SIDECAR_SUBSTRATE_CONFIG_KEYS` in `substrate-factory.ts`).
-   * The router adds `STEP_INFERENCE_SOURCES` per deploy. Defaults to an
+   * the workflow-process child's spawn-time env (the boot edge writes
+   * `SidecarBootSubstrateEnv` from `substrate-factory.ts`). The router
+   * adds the `RunSubstrateEnv` keys per deploy. Defaults to an
    * empty record so a router built without substrate config (e.g. a
    * test) needs no boot-edge threading.
    */
@@ -1784,8 +1785,8 @@ export function createSidecarDeployRouter<
 
       // Per-deployment substrate-config keys the substrate factory
       // validator requires. The boot edge's `multistepSubstrateEnv` carries
-      // the boot-edge constants; the two workflow-run identity keys are
-      // derived per-deploy here.
+      // the boot-edge constants; the `RunSubstrateEnv` keys are derived
+      // per-deploy here.
       // Spawned bodies' plaintext inference sources, serialized once for the
       // deployment's lifetime, like the top-level sources below. The child
       // looks each body up by definition id and never holds the sidecar's
@@ -1800,10 +1801,17 @@ export function createSidecarDeployRouter<
         );
       }
 
-      const substrateEnv: Record<string, string> = {
-        ...multistepSubstrateEnv,
+      const runSubstrateEnv: RunSubstrateEnv = {
         WORKFLOW_RUN_REPO_ID: runId,
         WORKFLOW_RUN_REF,
+        [WORKFLOW_BODY_SOURCES_ENV_KEY]: bodySourcesEnv,
+        // The per-step inference sources are fixed at deploy for every step.
+        // A change of sources is a redeploy.
+        [STEP_INFERENCE_SOURCES_ENV_KEY]: JSON.stringify(spec.sources),
+      };
+      const substrateEnv: Record<string, string> = {
+        ...multistepSubstrateEnv,
+        ...runSubstrateEnv,
         // Thread the materialized closure's sidecar-local package dir so the
         // run child EVALUATES the pinned code to a live definition and
         // re-verifies by project-then-hash against `DEFINITION_HASH`. Source-ref
@@ -1811,10 +1819,6 @@ export function createSidecarDeployRouter<
         // carried on the frozen substrate env because the value is fixed for the
         // deployment's lifetime.
         CLOSURE_PACKAGE_DIR: spec.closurePackageDir,
-        [WORKFLOW_BODY_SOURCES_ENV_KEY]: bodySourcesEnv,
-        // The per-step inference sources are fixed at deploy for every step.
-        // A change of sources is a redeploy.
-        [STEP_INFERENCE_SOURCES_ENV_KEY]: JSON.stringify(spec.sources),
       };
 
       // RunIds whose `run.grants` write was attempted and failed. The grants

@@ -36,6 +36,7 @@ import {
   type StepPlace,
 } from "@intx/types/step-place";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
+import type { AssertReadsSource } from "@intx/types/type-equality";
 import type {
   ApprovalSnapshot,
   ConversationTurn,
@@ -196,24 +197,6 @@ const logger = getLogger(["workflow-host", "child"]);
 // `RepoStore` forwards `writeTreePreservingPrefix` and `writeTreeDelta`
 // over IPC into the supervisor's wrapped substrate.
 
-/**
- * Required substrate-config keys the sidecar's binary forwards into
- * the factory's `substrateConfig` slot. Listed here so the binary
- * passes the same names to the helper; the helper enforces
- * presence-and-non-empty against this allowlist before the factory
- * runs.
- */
-export const SIDECAR_SUBSTRATE_CONFIG_KEYS = [
-  "SIDECAR_DATA_DIR",
-  "WORKFLOW_RUN_REPO_ID",
-  "WORKFLOW_RUN_REF",
-  "SIDECAR_SIGNING_PUBLIC_KEY",
-  "SIDECAR_SIGNING_PRIVATE_KEY",
-  "STEP_INFERENCE_SOURCES",
-  "WORKFLOW_BODY_SOURCES",
-  "SIDECAR_ADAPTER_MANIFEST",
-] as const;
-
 const SubstrateConfig = type({
   SIDECAR_DATA_DIR: "string > 0",
   WORKFLOW_RUN_REPO_ID: "string > 0",
@@ -235,6 +218,41 @@ const SubstrateConfig = type({
   // `parseAdapterManifest` before any module is imported.
   SIDECAR_ADAPTER_MANIFEST: "string > 0",
 }).onUndeclaredKey("ignore");
+type SubstrateConfig = typeof SubstrateConfig.infer;
+
+/**
+ * Required substrate-config keys the sidecar's binary forwards into
+ * the factory's `substrateConfig` slot. The binary passes this list to
+ * the helper, which enforces presence-and-non-empty against it before
+ * the factory runs.
+ */
+export const SIDECAR_SUBSTRATE_CONFIG_KEYS: readonly (keyof SubstrateConfig)[] =
+  SubstrateConfig.props.map(({ key }) => key);
+
+/** The substrate-config keys the sidecar's boot edge writes once. */
+export type SidecarBootSubstrateEnv = Pick<
+  SubstrateConfig,
+  | "SIDECAR_DATA_DIR"
+  | "SIDECAR_SIGNING_PUBLIC_KEY"
+  | "SIDECAR_SIGNING_PRIVATE_KEY"
+  | "SIDECAR_ADAPTER_MANIFEST"
+>;
+
+/** The substrate-config keys the deploy router writes for each deploy. */
+export type RunSubstrateEnv = Pick<
+  SubstrateConfig,
+  | "WORKFLOW_RUN_REPO_ID"
+  | "WORKFLOW_RUN_REF"
+  | "STEP_INFERENCE_SOURCES"
+  | "WORKFLOW_BODY_SOURCES"
+>;
+
+// The child reads each config key from one of the two writers. A key that
+// neither writer names fails the build here.
+const _writersCoverSubstrateConfig: AssertReadsSource<
+  SidecarBootSubstrateEnv & RunSubstrateEnv,
+  SubstrateConfig
+> = true;
 
 /**
  * Per-step inference-source table parsed from the spawn-time
