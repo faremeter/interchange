@@ -38,6 +38,8 @@ import {
   MailResponse,
   PauseWorkflowRequest,
   RecoverWorkflowCapacityRequest,
+  WorkflowRunEventsResponse,
+  WorkflowRunTriggerResponse,
   paginatedSchema,
 } from "@intx/types";
 import {
@@ -62,7 +64,7 @@ import {
   viewStatusOf,
   mapRunStatusToViewStatus,
 } from "./run-view";
-import { WorkflowRunEventsResponse, formatRunEvent } from "./run-events-view";
+import { formatRunEvent } from "./run-events-view";
 
 import type { TenantEnv } from "../context";
 import { errorResponse } from "../error-response";
@@ -73,7 +75,6 @@ import { workflowRunRepoId } from "../workflow-run-lifecycle";
 import {
   createWorkflowRunTrigger,
   MAX_MAIL_BODY_BYTES,
-  WorkflowRunTriggerResponse,
   type WorkflowDispatch,
 } from "../workflow-run-trigger";
 import {

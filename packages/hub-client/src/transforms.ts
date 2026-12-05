@@ -1,3 +1,4 @@
+import type { WorkflowRunEventResponse } from "@intx/types";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 import {
   classifyTerminalEvent,
@@ -5,10 +6,11 @@ import {
   type WorkflowEvent,
 } from "@intx/workflow/state-machine";
 
-import type { WorkflowRunEvent } from "./validators";
 import type { AwaitingSignal } from "./types";
 
-export function isTerminalRunEvents(events: WorkflowRunEvent[]): boolean {
+export function isTerminalRunEvents(
+  events: WorkflowRunEventResponse[],
+): boolean {
   return events.some((e) => classifyTerminalEvent(e.type).terminal);
 }
 
@@ -49,7 +51,7 @@ function isStepRetired(
  * input or approval channel and is omitted.
  */
 export function findAwaitingSignals(
-  events: WorkflowRunEvent[],
+  events: WorkflowRunEventResponse[],
 ): AwaitingSignal[] {
   const live: AwaitingSignal[] = [];
   const seenSignalIds = new Set<string>();
@@ -150,7 +152,7 @@ export function findAwaitingSignals(
  * Callers that must address every park use {@link findAwaitingSignals}.
  */
 export function findAwaitingSignal(
-  events: WorkflowRunEvent[],
+  events: WorkflowRunEventResponse[],
 ): AwaitingSignal | null {
   const live = findAwaitingSignals(events);
   return live[live.length - 1] ?? null;

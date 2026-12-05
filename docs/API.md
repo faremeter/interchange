@@ -610,7 +610,7 @@ Read a run's event log
 
 Returns the run's committed, seq-ordered event log (RunStarted, StepStarted, StepCompleted, SignalAwaited, RunCompleted, etc.). The full log is returned on every call; a client polling for live updates deduplicates on seq. A run that has not been triggered yet returns an empty list.
 
-200: unknown -- Seq-ordered run events
+200: WorkflowRunEventsResponse -- Seq-ordered run events
 404: ErrorResponse -- Run not found
 503: ErrorResponse -- Run event log unavailable
 
@@ -621,7 +621,7 @@ Delivers a fresh signed conversation message to the run, firing it through the r
 
 Body: SendMailRequest
 
-202: unknown -- Trigger accepted for delivery
+202: WorkflowRunTriggerResponse -- Trigger accepted for delivery
 400: ErrorResponse -- Attachment validation error. Each variant carries a structured code (too_many_attachments, oversize_attachment, disallowed_mime_type, invalid_attachment_name, malformed_base64, oversize_total) with the offending index and limits. A caller-signed message is refused with `malformed_raw_message`, `mail_header_invalid` (From, To, Cc, Bcc, Message-ID, Interchange-Type or Interchange-Tenant-ID) or `mail_signature_invalid`; a structured body from a caller whose key the hub does not hold is refused with `signed_mail_required`. A malformed request body that fails SendMailRequest validation returns the generic error shape instead.
 403: ErrorResponse -- The caller lacks `manage` on the run, (`insufficient_grants`) a delegator lacks a grant the definition requires, or (`mail_send_denied`) no `mail.send` grant of the caller allows mail to the run
 404: ErrorResponse -- Run not found
@@ -644,7 +644,7 @@ List a run's turns
 
 Returns the run's step and lifecycle events in seq order -- the same committed event log the events route serves, presented as the run's turns. A run that has not been triggered yet returns an empty list.
 
-200: unknown -- Seq-ordered run events
+200: WorkflowRunEventsResponse -- Seq-ordered run events
 404: ErrorResponse -- Run not found
 503: ErrorResponse -- Run event log unavailable
 
@@ -749,7 +749,7 @@ Delivers a fresh signed conversation message to the deployment's stable top-leve
 
 Body: SendMailRequest
 
-202: unknown -- Trigger accepted for delivery
+202: WorkflowRunTriggerResponse -- Trigger accepted for delivery
 400: ErrorResponse -- Attachment validation error. Each variant carries a structured code (too_many_attachments, oversize_attachment, disallowed_mime_type, invalid_attachment_name, malformed_base64, oversize_total) with the offending index and limits. A caller-signed message is refused with `malformed_raw_message`, `mail_header_invalid` (From, To, Cc, Bcc, Message-ID, Interchange-Type or Interchange-Tenant-ID) or `mail_signature_invalid`; a structured body from a caller whose key the hub does not hold is refused with `signed_mail_required`. A malformed request body that fails SendMailRequest validation returns the generic error shape instead.
 403: ErrorResponse -- The caller lacks `manage` on the deployment, (`insufficient_grants`) a delegator lacks a grant the definition requires, or (`mail_send_denied`) no `mail.send` grant of the caller allows mail to the deployment
 404: ErrorResponse -- Workflow deployment not found
@@ -762,7 +762,7 @@ List workflow runs
 
 Lists the run ids present in the deployment's workflow-run event log. Returns an empty list when no run has committed events yet.
 
-200: unknown -- List of run ids
+200: WorkflowRunListResponse -- List of run ids
 404: ErrorResponse -- Workflow deployment not found
 
 ### GET /api/tenants/:tenantId/workflows/:runId/runs/:eventRunId/events
@@ -770,7 +770,7 @@ Read a workflow run's event log
 
 Returns the seq-ordered event projection (RunStarted, StepStarted, StepCompleted, SignalAwaited, RunCompleted, etc.) for a single run. The full event log is returned in ascending seq order; an unknown run returns an empty list.
 
-200: unknown -- Seq-ordered run events
+200: WorkflowRunEventsResponse -- Seq-ordered run events
 404: ErrorResponse -- Workflow deployment not found
 
 ## Approvals
@@ -1795,9 +1795,17 @@ Source: packages/types/src/workflow-lifecycle.ts
 `{ version: string }`
 Source: packages/types/src/workflows.ts
 
+### WorkflowRunEventsResponse
+`{ events: { body: { [string]: unknown }, seq: number, type: string }[], runId: string }`
+Source: packages/types/src/instances.ts
+
 ### WorkflowRunHealth
 `{ liveness: "ok" | "unhealthy", readiness: "not_ready" | "ok" | "unhealthy", lastCheckedAt?: string | null }`
 Source: packages/types/src/instances.ts
+
+### WorkflowRunListResponse
+`{ runIds: string[] }`
+Source: packages/types/src/workflows.ts
 
 ### WorkflowRunResponse
 `{ address: string, createdAt: string, definitionId: string, definitionName: string, id: string, status: "deployed" | "error" | "running" | "stopped" | "updating", tenantId: string, updatedAt: string, endedAt?: string | null, failureCode?: string | null, failureMessage?: string | null, kernelId?: string | null, publicKey?: string | null, runtimeStatus?: "busy" | "idle" | "waiting_approval", sidecarId?: string | null }`
@@ -1807,4 +1815,8 @@ Source: packages/types/src/instances.ts
 **failureCode**: Why the Hub failed this run's deployment, such as `sidecar_connect_failed`; null for a run the Hub did not fail.
 **failureMessage**: The detail of `failureCode`, such as the error the sidecar reported.
 **runtimeStatus**: Runtime operational state of the live run: `idle` (ready), `busy` (processing a turn), or `waiting_approval` (blocked on an interactive approval before a tool call can proceed). Present only on the run detail, and only while the Hub tracks the run's events.
+
+### WorkflowRunTriggerResponse
+`{ address: string, messageId: string, runId: string }`
+Source: packages/types/src/workflows.ts
 

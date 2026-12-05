@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { WorkflowRunEvent } from "@intx/hub-client";
+import type { WorkflowRunEventResponse } from "@intx/types";
 
 import { RunEventList } from "./run-event-list";
 
@@ -8,11 +8,11 @@ function event(
   seq: number,
   type: string,
   body: Record<string, unknown> = {},
-): WorkflowRunEvent {
+): WorkflowRunEventResponse {
   return { seq, type, body };
 }
 
-function render(events: WorkflowRunEvent[]) {
+function render(events: WorkflowRunEventResponse[]) {
   return renderToStaticMarkup(<RunEventList events={events} />);
 }
 

@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { type CredentialType, credentialTypes } from "@intx/types";
+import {
+  type CredentialType,
+  credentialTypes,
+  type CreateCredential,
+} from "@intx/types";
 
 import { TenantNav } from "@/components/tenant-nav";
 import { MutationError } from "@/components/mutation-error";
@@ -10,7 +14,6 @@ import { PaginatedListSentinel } from "@/components/paginated-list-sentinel";
 import { usePaginatedList } from "@/lib/hooks/use-paginated-list";
 import {
   createCredentialMutation,
-  type CreateCredentialBody,
   tenantProvidersQuery,
   tenantCredentialsInfiniteQuery,
 } from "@/lib/queries/tenants";
@@ -188,7 +191,7 @@ export function TenantCredentialsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const body: CreateCredentialBody = {
+              const body: typeof CreateCredential.infer = {
                 providerId: selectedProviderId,
                 name: createName.trim(),
                 type: createType,

@@ -2,9 +2,10 @@
 
 Browser-side client for talking to the Interchange hub. Provides a
 typed `Transport` for the hub REST API, a `RunSession` that polls a
-workflow run's committed event log and exposes a seq-ordered
-`WorkflowRunEvent` timeline, and a small library of transforms over
-that event log (terminal detection, awaited-signal resolution).
+workflow run's committed event log and exposes a seq-ordered timeline
+of `WorkflowRunEventResponse` events from `@intx/types`, and a small
+library of transforms over that event log (terminal detection,
+awaited-signal resolution).
 
 `apps/admin-ui` is the only consumer today. The package is
 side-effect-free at import time so it is safe to bundle into other

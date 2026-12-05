@@ -23,6 +23,9 @@ import {
   ErrorResponse,
   signalName,
   WorkflowDeploymentResponse,
+  WorkflowRunEventsResponse,
+  WorkflowRunListResponse,
+  WorkflowRunTriggerResponse,
 } from "@intx/types";
 import type {
   GrantWalkSnapshot,
@@ -1018,19 +1021,6 @@ async function errorCode(res: Response): Promise<string> {
   }
   return parsed.error.code;
 }
-
-const TriggerBody = type({
-  runId: "string",
-  address: "string",
-  messageId: "string",
-});
-
-const RunListBody = type({ runIds: "string[]" });
-
-const RunEventsBody = type({
-  runId: "string",
-  events: type({ seq: "number", type: "string", body: "object" }).array(),
-});
 
 // Shapes the trigger route inserts. Validated at the test boundary rather
 // than cast so the mock DB's `unknown` insert values are narrowed safely.
@@ -2872,7 +2862,7 @@ describe("POST /workflows/:anchorRunId/mail", () => {
     );
 
     expect(res.status).toBe(202);
-    const json = assertBody(TriggerBody, await res.json());
+    const json = assertBody(WorkflowRunTriggerResponse, await res.json());
     expect(json.runId).toBe(DEPLOYMENT_ID);
     expect(json.address).toBe(`${DEPLOYMENT_ID}@${DOMAIN}`);
     expect(json.messageId.length).toBeGreaterThan(0);
@@ -3387,7 +3377,7 @@ describe("POST /workflows/:anchorRunId/mail", () => {
     );
 
     expect(res.status).toBe(202);
-    const json = assertBody(TriggerBody, await res.json());
+    const json = assertBody(WorkflowRunTriggerResponse, await res.json());
     // The route keys the run on the deployment's local part, returned as the
     // response `runId`.
     expect(json.runId).toBe(DEPLOYMENT_ID);
@@ -3922,7 +3912,7 @@ describe("GET /workflows/:anchorRunId/runs", () => {
       new Request(`http://localhost${base()}/${DEPLOYMENT_ID}/runs`),
     );
     expect(res.status).toBe(200);
-    const json = assertBody(RunListBody, await res.json());
+    const json = assertBody(WorkflowRunListResponse, await res.json());
     expect([...json.runIds].sort()).toEqual(["run-a", "run-b"]);
   });
 
@@ -4023,7 +4013,7 @@ describe("GET /workflows/:anchorRunId/runs/:runId/events", () => {
       ),
     );
     expect(res.status).toBe(200);
-    const json = assertBody(RunEventsBody, await res.json());
+    const json = assertBody(WorkflowRunEventsResponse, await res.json());
     expect(json.runId).toBe("run-1");
     expect(json.events.map((e) => [e.seq, e.type])).toEqual([
       [0, "RunStarted"],

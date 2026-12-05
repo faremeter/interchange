@@ -12,11 +12,47 @@ import {
   type DeliverSignalInput,
   type DeployWorkflowInput,
   type TriggerWorkflowRunInput,
-  type WorkflowDeployment,
-  type WorkflowRunEvent,
-  type WorkflowRunEvents,
 } from "@intx/hub-client";
-import type { ModelInfo } from "@intx/types";
+import type {
+  ApprovalResponse,
+  AssetResponse,
+  AssetWithOriginResponse,
+  CreateCredential,
+  CreateGrant,
+  CreateModel,
+  CreateModelOffering,
+  CreateModelProvider,
+  CreateOffering,
+  CreatePricingRow,
+  CreateRole,
+  CreateWallet,
+  CredentialResponse,
+  GrantResponse,
+  InviteMember,
+  ModelInfo,
+  ModelOfferingResponse,
+  ModelProviderResponse,
+  ModelResponse,
+  OfferingDetail,
+  PricingRowResponse,
+  PrincipalResponse,
+  ProviderResponse,
+  RoleResponse,
+  TenantResponse,
+  UpdateCredential,
+  UpdateGrant,
+  UpdateModel,
+  UpdateModelOffering,
+  UpdateModelProvider,
+  UpdateOffering,
+  UpdatePrincipal,
+  UpdateRole,
+  UpdateTenant,
+  UpdateWallet,
+  WalletResponse,
+  WorkflowDefinitionResponse,
+  WorkflowRunResponse,
+} from "@intx/types";
 
 import { api } from "@/lib/api";
 import { infiniteListQuery } from "@/lib/queries/pagination";
@@ -33,155 +69,11 @@ const transport = createBrowserTransport();
 // have to avoid this value.
 const INFINITE_LIST_KEY = "infinite";
 
-type TenantResponse = {
-  id: string;
-  name: string;
-  slug: string;
-  domain: string;
-  parentId: string | null;
-  config?: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type PrincipalResponse = {
-  id: string;
-  tenantId: string;
-  kind: "user" | "agent" | "workflow";
-  refId: string;
-  displayName: string;
-  email?: string;
-  status: "active" | "suspended" | "invited" | "deactivated";
-  roles: { id: string; name: string }[];
-  createdAt: string;
-  updatedAt: string;
-};
-
-type RoleResponse = {
-  id: string;
-  tenantId: string;
-  name: string;
-  description: string | null;
-  isSystem: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type WorkflowRunResponse = {
-  id: string;
-  definitionId: string;
-  definitionName: string;
-  tenantId: string;
-  address: string;
-  status: "deployed" | "running" | "updating" | "error" | "stopped";
-  publicKey: string | null;
-  kernelId: string | null;
-  sidecarId: string | null;
-  runtimeStatus?: "idle" | "busy" | "waiting_approval";
-  createdAt: string;
-  updatedAt: string;
-  endedAt: string | null;
-};
-
-type GrantResponse = {
-  id: string;
-  tenantId: string;
-  roleId: string | null;
-  roleName: string | null;
-  principalId: string | null;
-  principalName: string | null;
-  resource: string;
-  action: string;
-  effect: "allow" | "deny" | "ask";
-  origin: "system" | "role" | "creator" | "invoker";
-  createdAt: string;
-  updatedAt: string;
-};
-
-type CredentialResponse = {
-  id: string;
-  tenantId: string;
-  name: string;
-  type: "api_key" | "oauth_token" | "certificate" | "other";
-  description: string | null;
-  metadata: Record<string, unknown> | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type WalletResponse = {
-  id: string;
-  tenantId: string;
-  name: string;
-  backendType: "crypto" | "fiat" | "credits";
-  currency: string;
-  balance: string;
-  config?: Record<string, unknown>;
-  createdAt: string;
-  updatedAt: string;
-};
-
-type OfferingResponse = {
-  id: string;
-  agentId: string;
-  agentName: string;
-  tenantId: string;
-  name: string;
-  description: string | null;
-  pricing?: {
-    base?: { amount: string; currency: string };
-    methods?: string[];
-    negotiable?: boolean;
-    bounds?: { min?: string; max?: string };
-  };
-  schema: Record<string, unknown> | null;
-};
-
-type ProviderResponse = {
-  id: string;
-  tenantId: string;
-  name: string;
-  plugin: string;
-  scopes: string[] | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type WorkflowAssetResponse = {
-  id: string;
-  tenantId: string;
-  kind: string;
-  name: string;
-  displayName: string | null;
-  creatorPrincipalId: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type WorkflowDefinitionResponse = WorkflowAssetResponse & {
-  origin: { tenantId: string; direct: boolean };
-};
-
-// A row from GET /workflows/definitions -- a first-class workflow_definition,
-// distinct from the workflow *asset* WorkflowDefinitionResponse above describes.
-export type WorkflowDefinitionListItem = {
-  id: string;
-  tenantId: string;
-  name: string;
-  description: string | null;
-  currentVersion: string;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type { WorkflowDeployment, WorkflowRunEvent, WorkflowRunEvents };
-
 export function tenantProvidersQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "providers"],
     queryFn: async () => {
-      const res = await api<{ data: ProviderResponse[] }>(
+      const res = await api<{ data: (typeof ProviderResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/providers?inherited=true`,
       );
@@ -193,7 +85,8 @@ export function tenantProvidersQuery(tenantId: string) {
 export function tenantDetailQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId],
-    queryFn: () => api<TenantResponse>("GET", `/api/tenants/${tenantId}`),
+    queryFn: () =>
+      api<typeof TenantResponse.infer>("GET", `/api/tenants/${tenantId}`),
   });
 }
 
@@ -201,7 +94,7 @@ export function tenantPrincipalsQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "principals"],
     queryFn: async () => {
-      const res = await api<{ data: PrincipalResponse[] }>(
+      const res = await api<{ data: (typeof PrincipalResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/principals`,
       );
@@ -211,7 +104,7 @@ export function tenantPrincipalsQuery(tenantId: string) {
 }
 
 export function tenantPrincipalsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<PrincipalResponse>(
+  return infiniteListQuery<typeof PrincipalResponse.infer>(
     ["tenants", tenantId, "principals", INFINITE_LIST_KEY],
     `/api/tenants/${tenantId}/principals`,
   );
@@ -221,7 +114,7 @@ export function tenantRolesQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "roles"],
     queryFn: async () => {
-      const res = await api<{ data: RoleResponse[] }>(
+      const res = await api<{ data: (typeof RoleResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/roles`,
       );
@@ -231,7 +124,7 @@ export function tenantRolesQuery(tenantId: string) {
 }
 
 export function tenantRolesInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<RoleResponse>(
+  return infiniteListQuery<typeof RoleResponse.infer>(
     ["tenants", tenantId, "roles", INFINITE_LIST_KEY],
     `/api/tenants/${tenantId}/roles`,
   );
@@ -241,36 +134,16 @@ export function tenantDefinitionsQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "definitions"],
     queryFn: async () => {
-      const res = await api<{ data: WorkflowDefinitionListItem[] }>(
-        "GET",
-        `/api/tenants/${tenantId}/workflows/definitions`,
-      );
+      const res = await api<{
+        data: (typeof WorkflowDefinitionResponse.infer)[];
+      }>("GET", `/api/tenants/${tenantId}/workflows/definitions`);
       return res.data;
     },
   });
 }
 
-export type ApprovalResponse = {
-  id: string;
-  tenantId: string;
-  anchorRunId: string;
-  runId: string;
-  agentAddress: string;
-  correlationId: string;
-  // Opaque records on the wire: the API validates them as `Record<string,
-  // unknown>`, not a structured shape. Narrow before reading fields.
-  toolDefinition: Record<string, unknown>;
-  toolArguments: Record<string, unknown>;
-  scope: "once" | "always" | null;
-  status: "pending" | "approved" | "rejected" | "timeout" | "expired";
-  timeoutAt: string | null;
-  resolvedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
 export function tenantApprovalsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<ApprovalResponse>(
+  return infiniteListQuery<typeof ApprovalResponse.infer>(
     ["tenants", tenantId, "approvals"],
     `/api/tenants/${tenantId}/approvals`,
   );
@@ -280,7 +153,7 @@ export function approvalDetailQuery(tenantId: string, approvalId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "approvals", approvalId],
     queryFn: () =>
-      api<ApprovalResponse>(
+      api<typeof ApprovalResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/approvals/${approvalId}`,
       ),
@@ -291,7 +164,7 @@ export function tenantRunsQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "runs", { status: "running" }],
     queryFn: async () => {
-      const res = await api<{ data: WorkflowRunResponse[] }>(
+      const res = await api<{ data: (typeof WorkflowRunResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/workflows/runs?status=running`,
       );
@@ -301,7 +174,7 @@ export function tenantRunsQuery(tenantId: string) {
 }
 
 export function tenantRunsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<WorkflowRunResponse>(
+  return infiniteListQuery<typeof WorkflowRunResponse.infer>(
     ["tenants", tenantId, "runs", INFINITE_LIST_KEY],
     `/api/tenants/${tenantId}/workflows/runs?status=running`,
   );
@@ -311,7 +184,7 @@ export function runDetailQuery(tenantId: string, runId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "runs", runId],
     queryFn: () =>
-      api<WorkflowRunResponse>(
+      api<typeof WorkflowRunResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/workflows/runs/${runId}`,
       ),
@@ -323,7 +196,7 @@ export function tenantWorkflowsQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "workflows"],
     queryFn: () =>
-      api<WorkflowDefinitionResponse[]>(
+      api<(typeof AssetWithOriginResponse.infer)[]>(
         "GET",
         `/api/tenants/${tenantId}/assets?kind=workflow`,
       ),
@@ -334,7 +207,7 @@ export function workflowDetailQuery(tenantId: string, assetId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "workflows", assetId],
     queryFn: () =>
-      api<WorkflowAssetResponse>(
+      api<typeof AssetResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/assets/${assetId}`,
       ),
@@ -388,7 +261,7 @@ export function offeringDetailQuery(tenantId: string, offeringId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "offerings", offeringId],
     queryFn: () =>
-      api<OfferingResponse>(
+      api<typeof OfferingDetail.infer>(
         "GET",
         `/api/tenants/${tenantId}/offerings/${offeringId}`,
       ),
@@ -399,7 +272,10 @@ export function roleDetailQuery(tenantId: string, roleId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "roles", roleId],
     queryFn: () =>
-      api<RoleResponse>("GET", `/api/tenants/${tenantId}/roles/${roleId}`),
+      api<typeof RoleResponse.infer>(
+        "GET",
+        `/api/tenants/${tenantId}/roles/${roleId}`,
+      ),
   });
 }
 
@@ -407,7 +283,7 @@ export function principalDetailQuery(tenantId: string, principalId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "principals", principalId],
     queryFn: () =>
-      api<PrincipalResponse>(
+      api<typeof PrincipalResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/principals/${principalId}`,
       ),
@@ -418,7 +294,10 @@ export function grantDetailQuery(tenantId: string, grantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "grants", grantId],
     queryFn: () =>
-      api<GrantResponse>("GET", `/api/tenants/${tenantId}/grants/${grantId}`),
+      api<typeof GrantResponse.infer>(
+        "GET",
+        `/api/tenants/${tenantId}/grants/${grantId}`,
+      ),
   });
 }
 
@@ -426,7 +305,7 @@ export function credentialDetailQuery(tenantId: string, credentialId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "credentials", credentialId],
     queryFn: () =>
-      api<CredentialResponse>(
+      api<typeof CredentialResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/credentials/${credentialId}`,
       ),
@@ -437,7 +316,7 @@ export function walletDetailQuery(tenantId: string, walletId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "wallets", walletId],
     queryFn: () =>
-      api<WalletResponse>(
+      api<typeof WalletResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/wallets/${walletId}`,
       ),
@@ -445,7 +324,7 @@ export function walletDetailQuery(tenantId: string, walletId: string) {
 }
 
 export function tenantGrantsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<GrantResponse>(
+  return infiniteListQuery<typeof GrantResponse.infer>(
     ["tenants", tenantId, "grants"],
     `/api/tenants/${tenantId}/grants`,
   );
@@ -455,7 +334,7 @@ export function tenantCredentialsQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "credentials"],
     queryFn: async () => {
-      const res = await api<{ data: CredentialResponse[] }>(
+      const res = await api<{ data: (typeof CredentialResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/credentials`,
       );
@@ -465,21 +344,21 @@ export function tenantCredentialsQuery(tenantId: string) {
 }
 
 export function tenantCredentialsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<CredentialResponse>(
+  return infiniteListQuery<typeof CredentialResponse.infer>(
     ["tenants", tenantId, "credentials", INFINITE_LIST_KEY],
     `/api/tenants/${tenantId}/credentials`,
   );
 }
 
 export function tenantWalletsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<WalletResponse>(
+  return infiniteListQuery<typeof WalletResponse.infer>(
     ["tenants", tenantId, "wallets"],
     `/api/tenants/${tenantId}/wallets`,
   );
 }
 
 export function tenantOfferingsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<OfferingResponse>(
+  return infiniteListQuery<typeof OfferingDetail.infer>(
     ["tenants", tenantId, "offerings"],
     `/api/tenants/${tenantId}/offerings`,
   );
@@ -497,8 +376,12 @@ function invalidate(qc: QueryClient, tenantId: string, segment: string) {
 
 export function updateTenantMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: { name?: string; config?: Record<string, unknown> }) =>
-      api<TenantResponse>("PATCH", `/api/tenants/${tenantId}`, body),
+    mutationFn: (body: typeof UpdateTenant.infer) =>
+      api<typeof TenantResponse.infer>(
+        "PATCH",
+        `/api/tenants/${tenantId}`,
+        body,
+      ),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["tenants", tenantId] });
       void qc.invalidateQueries({ queryKey: ["me", "principals"] });
@@ -510,8 +393,12 @@ export function updateTenantMutation(tenantId: string, qc: QueryClient) {
 
 export function createRoleMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: { name: string; description?: string }) =>
-      api<RoleResponse>("POST", `/api/tenants/${tenantId}/roles`, body),
+    mutationFn: (body: typeof CreateRole.infer) =>
+      api<typeof RoleResponse.infer>(
+        "POST",
+        `/api/tenants/${tenantId}/roles`,
+        body,
+      ),
     onSuccess: () => invalidate(qc, tenantId, "roles"),
   };
 }
@@ -522,8 +409,8 @@ export function updateRoleMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: { name?: string; description?: string }) =>
-      api<RoleResponse>(
+    mutationFn: (body: typeof UpdateRole.infer) =>
+      api<typeof RoleResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/roles/${roleId}`,
         body,
@@ -580,8 +467,8 @@ export function removeRoleMutation(
 
 export function inviteMemberMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: { email: string; roleId?: string }) =>
-      api<PrincipalResponse>(
+    mutationFn: (body: typeof InviteMember.infer) =>
+      api<typeof PrincipalResponse.infer>(
         "POST",
         `/api/tenants/${tenantId}/members/invite`,
         body,
@@ -596,8 +483,8 @@ export function updatePrincipalMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: { status: "active" | "suspended" | "deactivated" }) =>
-      api<PrincipalResponse>(
+    mutationFn: (body: typeof UpdatePrincipal.infer) =>
+      api<typeof PrincipalResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/principals/${principalId}`,
         body,
@@ -660,27 +547,14 @@ export function deliverWorkflowSignalMutation(
 
 // Grants
 
-type CreateGrantBody = {
-  resource: string;
-  action: string;
-  effect: "allow" | "deny" | "ask";
-  origin: "system" | "role" | "creator" | "invoker";
-  roleId?: string | null;
-  principalId?: string | null;
-  conditions?: Record<string, unknown> | null;
-  expiresAt?: string | null;
-};
-
-type UpdateGrantBody = {
-  effect?: "allow" | "deny" | "ask";
-  conditions?: Record<string, unknown> | null;
-  expiresAt?: string | null;
-};
-
 export function createGrantMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateGrantBody) =>
-      api<GrantResponse>("POST", `/api/tenants/${tenantId}/grants`, body),
+    mutationFn: (body: typeof CreateGrant.infer) =>
+      api<typeof GrantResponse.infer>(
+        "POST",
+        `/api/tenants/${tenantId}/grants`,
+        body,
+      ),
     onSuccess: () => invalidate(qc, tenantId, "grants"),
   };
 }
@@ -691,8 +565,8 @@ export function updateGrantMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateGrantBody) =>
-      api<GrantResponse>(
+    mutationFn: (body: typeof UpdateGrant.infer) =>
+      api<typeof GrantResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/grants/${grantId}`,
         body,
@@ -715,26 +589,10 @@ export function deleteGrantMutation(
 
 // Credentials
 
-export type CreateCredentialBody = {
-  providerId: string;
-  name: string;
-  type: "api_key" | "oauth_token" | "certificate" | "other";
-  secret: string;
-  description?: string;
-  metadata?: Record<string, unknown>;
-};
-
-type UpdateCredentialBody = {
-  name?: string;
-  description?: string;
-  secret?: string;
-  metadata?: Record<string, unknown>;
-};
-
 export function createCredentialMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateCredentialBody) =>
-      api<CredentialResponse>(
+    mutationFn: (body: typeof CreateCredential.infer) =>
+      api<typeof CredentialResponse.infer>(
         "POST",
         `/api/tenants/${tenantId}/credentials`,
         body,
@@ -749,8 +607,8 @@ export function updateCredentialMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateCredentialBody) =>
-      api<CredentialResponse>(
+    mutationFn: (body: typeof UpdateCredential.infer) =>
+      api<typeof CredentialResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/credentials/${credentialId}`,
         body,
@@ -776,22 +634,14 @@ export function deleteCredentialMutation(
 
 // Wallets
 
-type CreateWalletBody = {
-  name: string;
-  backendType: "crypto" | "fiat" | "credits";
-  currency: string;
-  config?: Record<string, unknown>;
-};
-
-type UpdateWalletBody = {
-  name?: string;
-  config?: Record<string, unknown>;
-};
-
 export function createWalletMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateWalletBody) =>
-      api<WalletResponse>("POST", `/api/tenants/${tenantId}/wallets`, body),
+    mutationFn: (body: typeof CreateWallet.infer) =>
+      api<typeof WalletResponse.infer>(
+        "POST",
+        `/api/tenants/${tenantId}/wallets`,
+        body,
+      ),
     onSuccess: () => invalidate(qc, tenantId, "wallets"),
   };
 }
@@ -802,8 +652,8 @@ export function updateWalletMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateWalletBody) =>
-      api<WalletResponse>(
+    mutationFn: (body: typeof UpdateWallet.infer) =>
+      api<typeof WalletResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/wallets/${walletId}`,
         body,
@@ -826,30 +676,14 @@ export function deleteWalletMutation(
 
 // Offerings
 
-type CreateOfferingBody = {
-  agentId: string;
-  name: string;
-  description?: string;
-  pricing?: {
-    base?: { amount: string; currency: string };
-    methods?: string[];
-    negotiable?: boolean;
-    bounds?: { min?: string; max?: string };
-  };
-  schema?: Record<string, unknown>;
-};
-
-type UpdateOfferingBody = {
-  name?: string;
-  description?: string;
-  pricing?: CreateOfferingBody["pricing"];
-  schema?: Record<string, unknown>;
-};
-
 export function createOfferingMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateOfferingBody) =>
-      api<OfferingResponse>("POST", `/api/tenants/${tenantId}/offerings`, body),
+    mutationFn: (body: typeof CreateOffering.infer) =>
+      api<typeof OfferingDetail.infer>(
+        "POST",
+        `/api/tenants/${tenantId}/offerings`,
+        body,
+      ),
     onSuccess: () => invalidate(qc, tenantId, "offerings"),
   };
 }
@@ -860,8 +694,8 @@ export function updateOfferingMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateOfferingBody) =>
-      api<OfferingResponse>(
+    mutationFn: (body: typeof UpdateOffering.infer) =>
+      api<typeof OfferingDetail.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/offerings/${offeringId}`,
         body,
@@ -896,65 +730,11 @@ export function tenantResolvedModelsQuery(tenantId: string) {
   });
 }
 
-export type CatalogModelResponse = {
-  id: string;
-  tenantId: string;
-  canonicalName: string;
-  displayName: string | null;
-  description: string | null;
-  disabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type CatalogModelProviderResponse = {
-  id: string;
-  tenantId: string;
-  name: string;
-  plugin: string;
-  baseURL: string;
-  credentialId: string | null;
-  walletId: string | null;
-  disabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type CatalogModelOfferingResponse = {
-  id: string;
-  tenantId: string;
-  modelId: string;
-  providerId: string;
-  priority: number;
-  deploymentTags: string[];
-  capabilities: string[];
-  disabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type CatalogPricingRowResponse = {
-  id: string;
-  tenantId: string;
-  offeringId: string;
-  currency: string;
-  inputTokenPrice: string | null;
-  outputTokenPrice: string | null;
-  cacheReadTokenPrice: string | null;
-  cacheWriteTokenPrice: string | null;
-  thinkingTokenPrice: string | null;
-  perRequestFee: string | null;
-  perImageFee: string | null;
-  perAudioFee: string | null;
-  effectiveFrom: string;
-  createdAt: string;
-};
-
 export function tenantCatalogModelsQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "catalog-models"],
     queryFn: async () => {
-      const res = await api<{ data: CatalogModelResponse[] }>(
+      const res = await api<{ data: (typeof ModelResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/catalog/models`,
       );
@@ -964,7 +744,7 @@ export function tenantCatalogModelsQuery(tenantId: string) {
 }
 
 export function tenantCatalogModelsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<CatalogModelResponse>(
+  return infiniteListQuery<typeof ModelResponse.infer>(
     ["tenants", tenantId, "catalog-models", INFINITE_LIST_KEY],
     `/api/tenants/${tenantId}/catalog/models`,
   );
@@ -974,7 +754,7 @@ export function catalogModelDetailQuery(tenantId: string, modelId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "catalog-models", modelId],
     queryFn: () =>
-      api<CatalogModelResponse>(
+      api<typeof ModelResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/catalog/models/${modelId}`,
       ),
@@ -985,7 +765,7 @@ export function tenantModelProvidersQuery(tenantId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "model-providers"],
     queryFn: async () => {
-      const res = await api<{ data: CatalogModelProviderResponse[] }>(
+      const res = await api<{ data: (typeof ModelProviderResponse.infer)[] }>(
         "GET",
         `/api/tenants/${tenantId}/catalog/providers`,
       );
@@ -995,7 +775,7 @@ export function tenantModelProvidersQuery(tenantId: string) {
 }
 
 export function tenantModelProvidersInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<CatalogModelProviderResponse>(
+  return infiniteListQuery<typeof ModelProviderResponse.infer>(
     ["tenants", tenantId, "model-providers", INFINITE_LIST_KEY],
     `/api/tenants/${tenantId}/catalog/providers`,
   );
@@ -1005,7 +785,7 @@ export function modelProviderDetailQuery(tenantId: string, providerId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "model-providers", providerId],
     queryFn: () =>
-      api<CatalogModelProviderResponse>(
+      api<typeof ModelProviderResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/catalog/providers/${providerId}`,
       ),
@@ -1013,7 +793,7 @@ export function modelProviderDetailQuery(tenantId: string, providerId: string) {
 }
 
 export function tenantModelOfferingsInfiniteQuery(tenantId: string) {
-  return infiniteListQuery<CatalogModelOfferingResponse>(
+  return infiniteListQuery<typeof ModelOfferingResponse.infer>(
     ["tenants", tenantId, "model-offerings"],
     `/api/tenants/${tenantId}/catalog/offerings`,
   );
@@ -1023,7 +803,7 @@ export function modelOfferingDetailQuery(tenantId: string, offeringId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "model-offerings", offeringId],
     queryFn: () =>
-      api<CatalogModelOfferingResponse>(
+      api<typeof ModelOfferingResponse.infer>(
         "GET",
         `/api/tenants/${tenantId}/catalog/offerings/${offeringId}`,
       ),
@@ -1034,29 +814,17 @@ export function offeringPricingQuery(tenantId: string, offeringId: string) {
   return queryOptions({
     queryKey: ["tenants", tenantId, "model-offerings", offeringId, "pricing"],
     queryFn: () =>
-      api<CatalogPricingRowResponse[]>(
+      api<(typeof PricingRowResponse.infer)[]>(
         "GET",
         `/api/tenants/${tenantId}/catalog/offerings/${offeringId}/pricing`,
       ),
   });
 }
 
-export type CreateModelBody = {
-  canonicalName: string;
-  displayName?: string | null;
-  description?: string | null;
-};
-
-export type UpdateModelBody = {
-  displayName?: string | null;
-  description?: string | null;
-  disabled?: boolean;
-};
-
 export function createCatalogModelMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateModelBody) =>
-      api<CatalogModelResponse>(
+    mutationFn: (body: typeof CreateModel.infer) =>
+      api<typeof ModelResponse.infer>(
         "POST",
         `/api/tenants/${tenantId}/catalog/models`,
         body,
@@ -1071,8 +839,8 @@ export function updateCatalogModelMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateModelBody) =>
-      api<CatalogModelResponse>(
+    mutationFn: (body: typeof UpdateModel.infer) =>
+      api<typeof ModelResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/catalog/models/${modelId}`,
         body,
@@ -1096,24 +864,10 @@ export function deleteCatalogModelMutation(
   };
 }
 
-export type CreateModelProviderBody = {
-  name: string;
-  plugin: string;
-  baseURL: string;
-  credentialId?: string | null;
-  walletId?: string | null;
-};
-
-export type UpdateModelProviderBody = {
-  name?: string;
-  baseURL?: string;
-  disabled?: boolean;
-};
-
 export function createModelProviderMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateModelProviderBody) =>
-      api<CatalogModelProviderResponse>(
+    mutationFn: (body: typeof CreateModelProvider.infer) =>
+      api<typeof ModelProviderResponse.infer>(
         "POST",
         `/api/tenants/${tenantId}/catalog/providers`,
         body,
@@ -1128,8 +882,8 @@ export function updateModelProviderMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateModelProviderBody) =>
-      api<CatalogModelProviderResponse>(
+    mutationFn: (body: typeof UpdateModelProvider.infer) =>
+      api<typeof ModelProviderResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/catalog/providers/${providerId}`,
         body,
@@ -1153,25 +907,10 @@ export function deleteModelProviderMutation(
   };
 }
 
-export type CreateModelOfferingBody = {
-  modelId: string;
-  providerId: string;
-  priority?: number;
-  deploymentTags?: string[];
-  capabilities?: string[];
-};
-
-export type UpdateModelOfferingBody = {
-  priority?: number;
-  deploymentTags?: string[];
-  capabilities?: string[];
-  disabled?: boolean;
-};
-
 export function createModelOfferingMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (body: CreateModelOfferingBody) =>
-      api<CatalogModelOfferingResponse>(
+    mutationFn: (body: typeof CreateModelOffering.infer) =>
+      api<typeof ModelOfferingResponse.infer>(
         "POST",
         `/api/tenants/${tenantId}/catalog/offerings`,
         body,
@@ -1186,8 +925,8 @@ export function updateModelOfferingMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: UpdateModelOfferingBody) =>
-      api<CatalogModelOfferingResponse>(
+    mutationFn: (body: typeof UpdateModelOffering.infer) =>
+      api<typeof ModelOfferingResponse.infer>(
         "PATCH",
         `/api/tenants/${tenantId}/catalog/offerings/${offeringId}`,
         body,
@@ -1211,27 +950,14 @@ export function deleteModelOfferingMutation(
   };
 }
 
-export type CreatePricingRowBody = {
-  currency: string;
-  effectiveFrom?: string;
-  inputTokenPrice?: string | null;
-  outputTokenPrice?: string | null;
-  cacheReadTokenPrice?: string | null;
-  cacheWriteTokenPrice?: string | null;
-  thinkingTokenPrice?: string | null;
-  perRequestFee?: string | null;
-  perImageFee?: string | null;
-  perAudioFee?: string | null;
-};
-
 export function createPricingRowMutation(
   tenantId: string,
   offeringId: string,
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (body: CreatePricingRowBody) =>
-      api<CatalogPricingRowResponse>(
+    mutationFn: (body: typeof CreatePricingRow.infer) =>
+      api<typeof PricingRowResponse.infer>(
         "POST",
         `/api/tenants/${tenantId}/catalog/offerings/${offeringId}/pricing`,
         body,

@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { CAPABILITIES } from "@intx/types";
+import {
+  CAPABILITIES,
+  type Capability,
+  type CreateModelOffering,
+} from "@intx/types";
 
 import { TenantNav } from "@/components/tenant-nav";
 import { MutationError } from "@/components/mutation-error";
@@ -10,7 +14,6 @@ import { PaginatedListSentinel } from "@/components/paginated-list-sentinel";
 import { usePaginatedList } from "@/lib/hooks/use-paginated-list";
 import {
   createModelOfferingMutation,
-  type CreateModelOfferingBody,
   tenantModelOfferingsInfiniteQuery,
   tenantCatalogModelsQuery,
   tenantModelProvidersQuery,
@@ -74,7 +77,7 @@ export function TenantModelOfferingsPage() {
   const [createProviderId, setCreateProviderId] = useState("");
   const [createPriority, setCreatePriority] = useState("0");
   const [createTags, setCreateTags] = useState("");
-  const [createCaps, setCreateCaps] = useState<string[]>([]);
+  const [createCaps, setCreateCaps] = useState<Capability[]>([]);
 
   const selectedModelId = createModelId || models?.[0]?.id || "";
   const selectedProviderId = createProviderId || providers?.[0]?.id || "";
@@ -95,7 +98,7 @@ export function TenantModelOfferingsPage() {
     if (p && !createProviderId) setCreateProviderId(p);
   }, [createOpen, models, providers, createModelId, createProviderId]);
 
-  function toggleCap(cap: string) {
+  function toggleCap(cap: Capability) {
     setCreateCaps((prev) =>
       prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap],
     );
@@ -198,7 +201,7 @@ export function TenantModelOfferingsPage() {
                 .map((t) => t.trim())
                 .filter((t) => t.length > 0);
               const priority = Number.parseInt(createPriority, 10);
-              const body: CreateModelOfferingBody = {
+              const body: typeof CreateModelOffering.infer = {
                 modelId: selectedModelId,
                 providerId: selectedProviderId,
                 priority: Number.isNaN(priority) ? 0 : priority,
