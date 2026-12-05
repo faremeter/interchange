@@ -23,8 +23,15 @@ export type {
 } from "./mail-send";
 export { createConditionEvaluator } from "./condition-evaluator";
 export { evaluateConditions, validateConditions } from "./conditions";
-export { validateGrantConditions } from "./grant-conditions";
-export type { GrantConditionTarget } from "./grant-conditions";
+export {
+  CREDENTIAL_USE_CONDITIONS_CHECK,
+  RUN_CHILD_CONDITIONS_CHECK,
+  validateGrantConditions,
+} from "./grant-conditions";
+export type {
+  GrantConditionCheck,
+  GrantConditionTarget,
+} from "./grant-conditions";
 export { HUB_CONDITION_REGISTRY } from "./hub-condition-registry";
 export { RUN_CHILD_CONDITION_REGISTRY } from "./run-child-condition-registry";
 export { MAIL_SEND_CONDITION_REGISTRY } from "./mail-send-condition-registry";
