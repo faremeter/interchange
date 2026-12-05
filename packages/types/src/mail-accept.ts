@@ -1,6 +1,14 @@
 import { type } from "arktype";
 
-import { isNamespaceResource } from "./authz";
+import {
+  coordResource,
+  defineCoordGrammar,
+  isGrammarCoordType,
+  isNamespaceResource,
+  isValidCoordId,
+  parseCoordResource,
+  type Coordinate,
+} from "./authz";
 
 export const MAIL_ACCEPT_NAMESPACE = "mail.accept";
 
@@ -10,21 +18,6 @@ export const MAIL_ACCEPT_NAMESPACE = "mail.accept";
  */
 export function isMailAcceptNamespaceResource(resource: string): boolean {
   return isNamespaceResource(MAIL_ACCEPT_NAMESPACE, resource);
-}
-
-/**
- * A coordinate id is valid when it is a non-empty string with no `:` and no
- * `*`. The colon is the segment separator of a `<namespace>:<type>:<id>`
- * coordinate resource, so an id that carries one would split into extra
- * segments and make the shape ambiguous. The `*` is the wildcard of grant
- * matching, so an id that carries one would be a pattern that matches many
- * targets, not one concrete target. This owns that rule for every
- * coordinate namespace: the resource builder in `@intx/authz` imports it, and
- * the `MailAccept` schema narrows on it, so the authoring boundary and the
- * resource builder share one definition.
- */
-export function isValidCoordId(id: string): boolean {
-  return id.length > 0 && !id.includes(":") && !id.includes("*");
 }
 
 /**
@@ -108,3 +101,94 @@ export type MailAcceptRelation = {
     ? K
     : never;
 }[keyof MailAccept];
+
+export const MAIL_ACCEPT_ACTION = "accept";
+
+/**
+ * In `mail.accept` an `asset` coordinate names a workflow asset, not one
+ * workflow definition. One asset backs many definitions (one per wire hash),
+ * so a grant on an asset trusts every definition that the asset backs. The
+ * grant stays valid when a definition's content changes.
+ */
+export const MAIL_ACCEPT_GRAMMAR = defineCoordGrammar({
+  namespace: MAIL_ACCEPT_NAMESPACE,
+  action: MAIL_ACCEPT_ACTION,
+  coordTypes: ["tenant", "asset", "principal"],
+});
+
+/** The coordinate types the hub resolves for a local principal. */
+export type MailAcceptCoordType =
+  (typeof MAIL_ACCEPT_GRAMMAR.coordTypes)[number];
+
+export type MailAcceptCoordinate = Coordinate<MailAcceptCoordType>;
+
+export function isMailAcceptCoordType(
+  value: string,
+): value is MailAcceptCoordType {
+  return isGrammarCoordType(MAIL_ACCEPT_GRAMMAR, value);
+}
+
+export function mailAcceptResource(
+  coordType: MailAcceptCoordType,
+  id: string,
+): string {
+  return coordResource(MAIL_ACCEPT_GRAMMAR, coordType, id);
+}
+
+export function parseMailAcceptResource(
+  resource: string,
+): MailAcceptCoordinate | null {
+  return parseCoordResource(MAIL_ACCEPT_GRAMMAR, resource);
+}
+
+/*
+ * The RELATIONAL `mail.accept:<relation>` approval markers.
+ *
+ * A relation names one class of counterparty that a `mail.accept` policy may
+ * approve at deploy time: the workflow invoker, the workflow itself, the
+ * tenant, or an established correspondent. The deploy-time
+ * marker string is OPAQUE: the approval gate compares it by exact set
+ * membership and nothing parses it. Only the concrete coordinate grammar
+ * above (`mail.accept:<coord-type>:<id>`) is parsed and matched at run
+ * time. For relations, this module therefore provides a formatter (relation
+ * to marker string), the relation enum, and the shared default resolver — but
+ * no relation parser and no relation predicate, because nothing consumes
+ * them.
+ *
+ * The relation token space is unambiguous against the concrete-coordinate
+ * space: a concrete coordinate has three segments with a
+ * `MailAcceptCoordType` in segment two, while a relation token has two
+ * segments with a relation word in segment two. Segment count is the
+ * disambiguator; `tenant` is a member of both sets, so the two never overlap
+ * only because the segment counts differ.
+ */
+
+// Keyed by every relation the `MailAccept` schema declares, so a relation added
+// to the schema fails the type check here until the resolver lists it.
+const MAIL_ACCEPT_RELATIONS: Record<MailAcceptRelation, MailAcceptRelation> = {
+  invoker: "invoker",
+  self: "self",
+  tenant: "tenant",
+  correspondent: "correspondent",
+};
+
+export function mailAcceptRelationToken(relation: MailAcceptRelation): string {
+  return `${MAIL_ACCEPT_NAMESPACE}:${relation}`;
+}
+
+/**
+ * The single authoritative home for the relational enablement rule. Callers
+ * must never re-derive it: a relation is enabled only when authored `true`. A
+ * wholly absent authored value yields the empty set -- a definition accepts
+ * nothing on the relational axis unless it opts in, matching the admission
+ * gate's default-deny.
+ */
+export function resolveMailAcceptRelations(
+  authored: MailAccept | undefined,
+): Set<MailAcceptRelation> {
+  const enabled = new Set<MailAcceptRelation>();
+  for (const relation of Object.values(MAIL_ACCEPT_RELATIONS)) {
+    if (authored?.[relation] === true) enabled.add(relation);
+  }
+  return enabled;
+}

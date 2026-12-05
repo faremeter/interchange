@@ -19,7 +19,8 @@ import type {
 } from "@intx/types/runtime";
 import type { SignalKind } from "@intx/types";
 import type { MailSendAuthorizer } from "@intx/authz";
-import type { MailAcceptCoordinate, ResolvedSenderPrincipal } from "@intx/db";
+import type { ResolvedSenderPrincipal } from "@intx/db";
+import type { MailAcceptCoordinate } from "@intx/types/mail-accept";
 import { getLogger } from "@intx/log";
 
 const logger = getLogger(["hub", "ws", "sidecar", "events"]);

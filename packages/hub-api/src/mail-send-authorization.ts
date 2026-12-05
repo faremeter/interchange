@@ -5,10 +5,10 @@ import {
   MAIL_SEND_CONDITION_REGISTRY,
   mailAddressDomain,
   type MailSendAuthorizer,
-  type MailSendCoordinate,
   type MailSendDecision,
   type MailSendSender,
 } from "@intx/authz";
+import type { MailSendCoordinate } from "@intx/types/mail-send";
 import type { DB, GrantStoreFactory } from "@intx/db";
 import { resolveLocalMailParty, type LocalMailParty } from "@intx/db";
 import { principal } from "@intx/db/schema";

@@ -8,7 +8,7 @@ import {
   HUB_CONDITION_REGISTRY,
   toolConsumer,
 } from "@intx/authz";
-import type { MailAcceptCoordinate } from "@intx/authz";
+import type { MailAcceptCoordinate } from "@intx/types/mail-accept";
 import { filterGrantsToDeclaredResources } from "@intx/workflow-deploy";
 import type { GrantRule } from "@intx/types/authz";
 import {

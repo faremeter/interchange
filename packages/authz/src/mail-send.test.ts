@@ -1,15 +1,16 @@
 import { describe, test, expect } from "bun:test";
 
 import {
+  MAIL_SEND_ACTION,
+  mailSendResource,
+  type MailSendCoordinate,
+} from "@intx/types/mail-send";
+
+import {
   evaluateMailSend,
   mailAddressDomain,
   mailSendResourceProblem,
 } from "./mail-send";
-import {
-  MAIL_SEND_ACTION,
-  mailSendResource,
-  type MailSendCoordinate,
-} from "./coord";
 import { HUB_CONDITION_REGISTRY } from "./hub-condition-registry";
 import { MAIL_SEND_CONDITION_REGISTRY } from "./mail-send-condition-registry";
 import type { GrantRule } from "./types";

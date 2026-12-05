@@ -71,15 +71,14 @@ import {
   toolApprovalEffect,
   UnknownDirectorIdError,
 } from "@intx/agent/authoring";
+import { actionConsumer, toolConsumer } from "@intx/authz";
+import type { GrantEffect, GrantOrigin, GrantWalkSnapshot } from "@intx/types";
 import {
-  actionConsumer,
   mailAcceptRelationToken,
   mailAcceptResource,
   resolveMailAcceptRelations,
-  toolConsumer,
-} from "@intx/authz";
-import type { GrantEffect, GrantOrigin, GrantWalkSnapshot } from "@intx/types";
-import type { MailAccept } from "@intx/types/mail-accept";
+  type MailAccept,
+} from "@intx/types/mail-accept";
 import {
   EXECUTABLE_STEP_DESCENT,
   extractAgent,
