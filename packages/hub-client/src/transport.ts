@@ -11,6 +11,10 @@ export class ApiError extends Error {
   }
 }
 
+// Lenient on purpose, in place of the strict `ErrorResponse` from
+// `@intx/types`: a proxy between the browser and the hub can send an error
+// body without a code or a message, and the caller still gets an `ApiError`
+// with the parts that are present.
 const ErrorBody = type({
   "error?": {
     "code?": "string",
