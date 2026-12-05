@@ -9,9 +9,6 @@ import {
   listWorkflowRuns,
   readWorkflowRunEvents,
   triggerWorkflowRun,
-  type DeliverSignalInput,
-  type DeployWorkflowInput,
-  type TriggerWorkflowRunInput,
 } from "@intx/hub-client";
 import type {
   ApprovalResponse,
@@ -27,6 +24,8 @@ import type {
   CreateRole,
   CreateWallet,
   CredentialResponse,
+  DeliverSignalRequest,
+  DeployWorkflowRequest,
   GrantResponse,
   InviteMember,
   ModelInfo,
@@ -38,6 +37,7 @@ import type {
   PrincipalResponse,
   ProviderResponse,
   RoleResponse,
+  SendMessage,
   TenantResponse,
   UpdateCredential,
   UpdateGrant,
@@ -512,7 +512,7 @@ export function deletePrincipalMutation(
 
 export function deployWorkflowMutation(tenantId: string, qc: QueryClient) {
   return {
-    mutationFn: (input: DeployWorkflowInput) =>
+    mutationFn: (input: DeployWorkflowRequest) =>
       deployWorkflow(transport, tenantId, input),
     onSuccess: () => invalidate(qc, tenantId, "workflow-deployments"),
   };
@@ -524,7 +524,7 @@ export function triggerWorkflowRunMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (input: TriggerWorkflowRunInput) =>
+    mutationFn: (input: SendMessage) =>
       triggerWorkflowRun(transport, tenantId, runId, input),
     onSuccess: () =>
       qc.invalidateQueries({
@@ -539,7 +539,7 @@ export function deliverWorkflowSignalMutation(
   qc: QueryClient,
 ) {
   return {
-    mutationFn: (input: DeliverSignalInput) =>
+    mutationFn: (input: DeliverSignalRequest) =>
       deliverWorkflowSignal(transport, tenantId, runId, input),
     onSuccess: () => invalidate(qc, tenantId, "workflow-deployments"),
   };
