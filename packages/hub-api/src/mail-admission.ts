@@ -3,8 +3,8 @@ import {
   type MailAcceptCoordinate,
 } from "@intx/types/mail-accept";
 
-import type { ConditionRegistry, GrantRule } from "./types";
-import { evaluateCoordinateGrants } from "./coord-evaluation";
+import { evaluateCoordinateGrants } from "@intx/authz";
+import type { ConditionRegistry, GrantRule } from "@intx/types/authz";
 
 /**
  * Outcome of an inbound-mail admission decision.

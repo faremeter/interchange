@@ -64,6 +64,12 @@ evaluation is fail-closed.
   `ConditionRegistry` evaluates each condition, and `"pessimistic"`
   applies a conditioned `deny` or `ask` as if it held and skips a
   conditioned `allow`, for a check that has no request.
+- `evaluateCoordinateGrants` — pick the grant that decides a check in a
+  coordinate namespace, given the namespace's `CoordGrammar` and the
+  coordinates of the request. The winner is the grant with the highest
+  coordinate tier, then the most specific pattern, then the strongest
+  effect. A caller with a namespace of its own, such as the hub's mail
+  checks, uses it in place of `evaluateGrants`.
 - `createConditionEvaluator` — build a `ConditionEvaluator` from a
   condition name, an arktype schema for the condition body, and an
   evaluation callback. The evaluator's `validate` reports what the
