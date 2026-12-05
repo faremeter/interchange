@@ -2,13 +2,13 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
+import type { UpdateModel } from "@intx/types";
 
 import { MutationError } from "@/components/mutation-error";
 import {
   catalogModelDetailQuery,
   deleteCatalogModelMutation,
   updateCatalogModelMutation,
-  type UpdateModelBody,
 } from "@/lib/queries/tenants";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -105,7 +105,7 @@ export function TenantModelDetailPage() {
   function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!model) return;
-    const body: UpdateModelBody = {};
+    const body: typeof UpdateModel.infer = {};
     if (editDisplayName.trim() !== (model.displayName ?? ""))
       body.displayName = editDisplayName.trim() || null;
     if (editDescription.trim() !== (model.description ?? ""))

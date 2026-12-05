@@ -5,7 +5,6 @@ export {
   findAwaitingSignal,
   findAwaitingSignals,
 } from "./transforms";
-export { WorkflowRunEvent, WorkflowRunEvents } from "./validators";
 export { createRunSession, type RunSession } from "./session";
 export {
   listWorkflowDeployments,
@@ -14,8 +13,6 @@ export {
   triggerWorkflowRun,
   listWorkflowRuns,
   readWorkflowRunEvents,
-  WorkflowDeployment,
-  WorkflowRunTrigger,
   type DeployWorkflowInput,
   type DeliverSignalInput,
   type TriggerWorkflowRunInput,

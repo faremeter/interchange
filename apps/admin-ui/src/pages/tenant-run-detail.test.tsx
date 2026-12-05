@@ -1,9 +1,9 @@
 import { describe, test, expect, mock } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { WorkflowRunResponse } from "@intx/types";
 
 import { runDetailQuery } from "@/lib/queries/tenants";
-import type { WorkflowRunResponse } from "@/lib/queries/tenants";
 
 // The page reads its route params and renders a back-link through the router.
 // Neither needs real routing here: the params are fixed and the link is a plain
@@ -20,8 +20,8 @@ await mock.module("@tanstack/react-router", () => ({
 const { TenantRunDetailPage } = await import("./tenant-run-detail");
 
 function makeRun(
-  overrides: Partial<WorkflowRunResponse> = {},
-): WorkflowRunResponse {
+  overrides: Partial<typeof WorkflowRunResponse.infer> = {},
+): typeof WorkflowRunResponse.infer {
   return {
     id: "run_1",
     definitionId: "def_1",
@@ -47,7 +47,7 @@ function renderClient(qc: QueryClient) {
   );
 }
 
-function renderRun(run: WorkflowRunResponse) {
+function renderRun(run: typeof WorkflowRunResponse.infer) {
   const qc = new QueryClient();
   qc.setQueryData(runDetailQuery("tnt_1", "run_1").queryKey, run);
   return renderClient(qc);

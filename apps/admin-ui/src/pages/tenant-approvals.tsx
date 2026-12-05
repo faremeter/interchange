@@ -1,12 +1,10 @@
 import { useNavigate, useParams } from "@tanstack/react-router";
+import type { ApprovalResponse } from "@intx/types";
 
 import { TenantNav } from "@/components/tenant-nav";
 import { PaginatedListSentinel } from "@/components/paginated-list-sentinel";
 import { usePaginatedList } from "@/lib/hooks/use-paginated-list";
-import {
-  tenantApprovalsInfiniteQuery,
-  type ApprovalResponse,
-} from "@/lib/queries/tenants";
+import { tenantApprovalsInfiniteQuery } from "@/lib/queries/tenants";
 import { parseApprovalSnapshot } from "@/lib/approval-snapshot";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -18,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-function toolName(approval: ApprovalResponse): string {
+function toolName(approval: typeof ApprovalResponse.infer): string {
   const snapshot = parseApprovalSnapshot(
     approval.toolDefinition,
     approval.toolArguments,
@@ -30,7 +28,7 @@ function ApprovalRow({
   approval,
   tenantId,
 }: {
-  approval: ApprovalResponse;
+  approval: typeof ApprovalResponse.infer;
   tenantId: string;
 }) {
   const navigate = useNavigate();
