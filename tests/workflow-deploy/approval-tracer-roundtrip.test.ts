@@ -532,6 +532,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           runId: deriveWorkflowRunId(deploymentMailAddress),
           stepId: STEP_ID,
           attempt: 1,
+          path,
         }),
         SENTINEL_FILENAME,
       );

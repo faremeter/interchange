@@ -275,6 +275,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         runId,
         stepId: STEP_ID,
         attempt: 1,
+        path,
       });
       const sentinelPath = path.join(stepWorkspace, SENTINEL_FILENAME);
       if (!fs.existsSync(sentinelPath)) {

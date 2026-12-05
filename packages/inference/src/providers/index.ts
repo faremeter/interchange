@@ -3,6 +3,7 @@ import type { AdapterFactory, AdapterRegistry } from "../adapter";
 import { createDependencies, type Dependencies } from "../harness";
 import { loadAdapterFactories } from "../manifest";
 import type { ModuleImporter } from "../manifest";
+export type { ModuleImporter };
 import type { AdapterManifest } from "@intx/types";
 import { createAnthropicAdapter } from "./anthropic";
 import { createGoogleGenAIAdapter } from "./google-genai";

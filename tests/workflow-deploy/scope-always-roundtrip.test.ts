@@ -349,6 +349,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         runId: deriveWorkflowRunId(deploymentMailAddress),
         stepId: STEP_ID,
         attempt: 1,
+        path,
       });
       const firstCallSentinel = path.join(workspaceDir, FIRST_CALL.body);
       const secondCallSentinel = path.join(workspaceDir, SECOND_CALL.body);

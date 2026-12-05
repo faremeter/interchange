@@ -13,9 +13,7 @@
 //
 // Nothing this entry imports is a Node or Bun module, so it bundles for a
 // browser. A browser caller pairs it with `@intx/storage-isogit/browser`,
-// which installs the `Buffer` global isomorphic-git needs. The package root
-// also exports the supervisor, the run child and the substrate adapters,
-// which assume a Node filesystem and process.
+// which installs the `Buffer` global isomorphic-git needs.
 export {
   createWorkflowStepInvoker,
   type StepBuild,

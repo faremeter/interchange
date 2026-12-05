@@ -22,6 +22,7 @@
 // store cannot clobber the run-event tree.
 
 import fs from "node:fs";
+import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
@@ -239,6 +240,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         runId,
         stepId: STEP_ID,
         attempt: 1,
+        path,
       });
       expect(fs.existsSync(stepWorkspace)).toBe(true);
 

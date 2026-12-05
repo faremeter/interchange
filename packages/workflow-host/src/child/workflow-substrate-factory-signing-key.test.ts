@@ -32,6 +32,7 @@ async function decodedPublicKey(publicKey: string): Promise<Uint8Array> {
   let received: Uint8Array | undefined;
   const factory = createSidecarSubstrateFactory({
     runtime: createNodeStorageRuntime(),
+    hostWorkspaces: null,
     createBareRepoStore: ({ signingKey }) => {
       received = signingKey.publicKey;
       throw new Error(STOP_AFTER_DECODE);
@@ -61,6 +62,7 @@ describe("sidecar substrate factory signing key", () => {
     let reachedBareStore = false;
     const factory = createSidecarSubstrateFactory({
       runtime: createNodeStorageRuntime(),
+      hostWorkspaces: null,
       createBareRepoStore: () => {
         reachedBareStore = true;
         throw new Error(STOP_AFTER_DECODE);

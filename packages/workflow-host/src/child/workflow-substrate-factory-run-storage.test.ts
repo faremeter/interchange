@@ -69,6 +69,7 @@ import {
 } from "./substrate-factory";
 import { createSpawnedRunCleanup } from "./spawned-run-cleanup";
 import { openNodeWorkflowClosure } from "../node-workflow-closure";
+import { removeTree } from "../deploy/remove-tree";
 import type { WorkflowClosure } from "../workflow-closure";
 
 const nodeRuntime = normalizeRuntime(createNodeStorageRuntime());
@@ -743,6 +744,7 @@ describe("createRunStorageCleanup", () => {
           return Promise.resolve();
         },
       }),
+      removeHostTree: removeTree,
     });
     await fs.promises.mkdir(path.join(runDir, "workspace"), {
       recursive: true,
@@ -756,6 +758,26 @@ describe("createRunStorageCleanup", () => {
     expect(log).toEqual(["flush"]);
   });
 
+  test("removes a spawned run's workspace that a tool left read-only", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const locked = path.join(runDir, "workspace", "locked");
+    await fs.promises.mkdir(locked, { recursive: true });
+    await fs.promises.writeFile(path.join(locked, "f"), "x");
+    await fs.promises.chmod(locked, 0o500);
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: nodeRuntime,
+      removeHostTree: removeTree,
+    });
+
+    await cleanup(BODY_RUN_ID);
+
+    expect(fs.existsSync(runDir)).toBe(false);
+  });
+
   test("a failed host removal still removes the run from the runtime", async () => {
     const dataDir = await makeTempDir("run-storage-data-");
     const runtimeRoot = await makeTempDir("run-storage-runtime-");
@@ -765,13 +787,15 @@ describe("createRunStorageCleanup", () => {
       recursive: true,
     });
     await fs.promises.mkdir(inRuntime, { recursive: true });
-    // `rm` cannot remove an entry from a directory without write permission.
+    // The host removal makes the run's tree writable, not the directory
+    // that holds it.
     await fs.promises.chmod(stepStateRuns(dataDir), 0o500);
     const cleanup = createRunStorageCleanup({
       dataDir,
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       topLevelRunId: TOP_LEVEL_RUN_ID,
       runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+      removeHostTree: removeTree,
     });
     try {
       await cleanup(BODY_RUN_ID);
@@ -780,6 +804,48 @@ describe("createRunStorageCleanup", () => {
     }
 
     expect(fs.existsSync(runDir)).toBe(true);
+    expect(fs.existsSync(inRuntime)).toBe(false);
+  });
+
+  test("without removeHostTree it touches only the storage runtime", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runtimeRoot = await makeTempDir("run-storage-runtime-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const inRuntime = path.join(runtimeRoot, runDir);
+    await fs.promises.mkdir(path.join(runDir, "workspace"), {
+      recursive: true,
+    });
+    await fs.promises.mkdir(inRuntime, { recursive: true });
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+    });
+
+    await cleanup(BODY_RUN_ID);
+
+    expect(fs.existsSync(runDir)).toBe(true);
+    expect(fs.existsSync(inRuntime)).toBe(false);
+  });
+
+  test("synchronous throw in removeHostTree resolves and still cleans the storage runtime", async () => {
+    const dataDir = await makeTempDir("run-storage-data-");
+    const runtimeRoot = await makeTempDir("run-storage-runtime-");
+    const runDir = path.join(stepStateRuns(dataDir), BODY_RUN_ID);
+    const inRuntime = path.join(runtimeRoot, runDir);
+    await fs.promises.mkdir(inRuntime, { recursive: true });
+    const cleanup = createRunStorageCleanup({
+      dataDir,
+      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+      topLevelRunId: TOP_LEVEL_RUN_ID,
+      runtime: normalizeRuntime(createRootedStorageRuntime(runtimeRoot)),
+      removeHostTree: () => {
+        throw new Error("sync host remove failure");
+      },
+    });
+
+    await expect(cleanup(BODY_RUN_ID)).resolves.toBeUndefined();
     expect(fs.existsSync(inRuntime)).toBe(false);
   });
 });

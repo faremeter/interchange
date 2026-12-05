@@ -332,6 +332,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           runId: firstRunId,
           stepId: STEP_ID,
           attempt: 1,
+          path,
         }),
         SENTINEL_FILENAME_FIRST,
       );

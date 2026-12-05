@@ -30,3 +30,11 @@ export {
   type WorkflowClosureOpener,
   type WorkflowRootManifest,
 } from "../workflow-closure";
+export {
+  SIDECAR_SUBSTRATE_CONFIG_KEYS,
+  createSidecarSubstrateFactory,
+  stepWorkspaceDir,
+  type HostWorkspaces,
+  type SidecarSubstrateFactoryDeps,
+} from "./substrate-factory";
+export type { StepToolRuntime } from "./step-tools";
