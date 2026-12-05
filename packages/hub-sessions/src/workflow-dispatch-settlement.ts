@@ -1,5 +1,3 @@
-import { type } from "arktype";
-
 import { DELIVERY_KEY_PREFIX } from "@intx/types/message-id";
 import { SignalDeliverFrame } from "@intx/types/sidecar";
 
@@ -16,6 +14,7 @@ import {
 } from "./workflow-run-event-log";
 import {
   addressSegmentFor,
+  decodeConsumedEnvelopeOrThrow,
   parseQueueFilename,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_CONSUMED_DIR,
@@ -23,17 +22,6 @@ import {
   WORKFLOW_RUN_PROCESSING_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
 } from "./workflow-run-kind";
-
-const ConsumedEnvelope = type({
-  messageId: "string",
-  "deliveryKey?": "string",
-  address: "string",
-  "rejection?": {
-    code: "string > 0",
-    message: "string > 0",
-  },
-  "+": "ignore",
-});
 
 export type ReceivedWorkflowSignal = {
   readonly runId: string;
@@ -59,20 +47,7 @@ function consumedDispatchOf(
   raw: Uint8Array,
   path: string,
 ): ConsumedWorkflowDispatch {
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(new TextDecoder().decode(raw));
-  } catch (cause) {
-    throw new Error(`workflow_dispatch_consumed_invalid_json: ${path}`, {
-      cause,
-    });
-  }
-  const envelope = ConsumedEnvelope(decoded);
-  if (envelope instanceof type.errors) {
-    throw new Error(
-      `workflow_dispatch_consumed_invalid: ${path}: ${envelope.summary}`,
-    );
-  }
+  const envelope = decodeConsumedEnvelopeOrThrow(raw, path);
   return {
     messageId: envelope.messageId,
     ...(envelope.deliveryKey !== undefined

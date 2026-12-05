@@ -43,6 +43,8 @@ describe("readConsumedWorkflowDispatches", () => {
             messageId: "message-1",
             address: "workflow@tenant",
             receivedAt: 1,
+            runId: "run-1",
+            consumedAt: 2,
           }),
         ],
       ]),
@@ -67,6 +69,9 @@ describe("readConsumedWorkflowDispatches", () => {
           JSON.stringify({
             messageId: "message-1",
             address: "workflow@tenant",
+            receivedAt: 1,
+            runId: "run-1",
+            consumedAt: 2,
             rejection: {
               code: "workflow_run_terminal",
               message: "run is terminal",
@@ -105,7 +110,7 @@ describe("readConsumedWorkflowDispatches", () => {
         "workflow@tenant",
         named("message-1"),
       ),
-    ).rejects.toThrow("workflow_dispatch_consumed_invalid");
+    ).rejects.toThrow("claim_check_consumed_invalid");
   });
 
   test("reads only the blobs of the entries it names", async () => {
@@ -113,7 +118,13 @@ describe("readConsumedWorkflowDispatches", () => {
       ["message-1.json", "not read"],
       [
         "message-2.json",
-        JSON.stringify({ messageId: "message-2", address: "workflow@tenant" }),
+        JSON.stringify({
+          messageId: "message-2",
+          address: "workflow@tenant",
+          receivedAt: 1,
+          runId: "run-1",
+          consumedAt: 2,
+        }),
       ],
     ]);
     const reads = committedReads(files);
