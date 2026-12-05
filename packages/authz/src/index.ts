@@ -7,24 +7,6 @@ export type {
 } from "./authorize-action";
 export { matchPattern } from "./patterns";
 export { patternSpecificity, grantSpecificity } from "./specificity";
-export {
-  isCoordType,
-  mailAcceptResource,
-  parseMailAcceptResource,
-  MAIL_ACCEPT_ACTION,
-  mailSendResource,
-  MAIL_SEND_ACTION,
-} from "./coord";
-export type {
-  CoordType,
-  MailAcceptCoordinate,
-  MailSendCoordType,
-  MailSendCoordinate,
-} from "./coord";
-export {
-  mailAcceptRelationToken,
-  resolveMailAcceptRelations,
-} from "./mail-accept-relation";
 export { evaluateMailAdmission } from "./mail-admission";
 export type { MailAdmissionResult } from "./mail-admission";
 export {

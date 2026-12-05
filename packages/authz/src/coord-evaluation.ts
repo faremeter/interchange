@@ -1,14 +1,14 @@
-import { isNamespaceResource } from "@intx/types/authz";
+import {
+  coordResource,
+  coordTypeTier,
+  isNamespaceResource,
+  type CoordGrammar,
+  type Coordinate,
+} from "@intx/types/authz";
 
 import type { ConditionRegistry, GrantRule, MatchedGrant } from "./types";
 import { EFFECT_PRIORITY, evaluateGrants } from "./evaluate";
 import { patternSpecificity } from "./specificity";
-import {
-  coordResource,
-  coordTypeTier,
-  type CoordGrammar,
-  type Coordinate,
-} from "./coord";
 
 /**
  * Pick the grant that decides a coordinate-namespace check.

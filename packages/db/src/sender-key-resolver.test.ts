@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { isCoordType } from "@intx/authz";
+import { isMailAcceptCoordType } from "@intx/types/mail-accept";
 
 import {
   senderCoordinates,
@@ -90,7 +90,7 @@ describe("senderCoordinates", () => {
       const coordinates = senderCoordinates(resolution);
       expect(coordinates).not.toBeNull();
       for (const coordinate of coordinates ?? []) {
-        expect(isCoordType(coordinate.coordType)).toBe(true);
+        expect(isMailAcceptCoordType(coordinate.coordType)).toBe(true);
         expect(coordinate.id.length).toBeGreaterThan(0);
       }
     }

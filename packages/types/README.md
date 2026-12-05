@@ -36,7 +36,15 @@ pull in the shapes they need:
   `SIDECAR_ADAPTER_MANIFEST`.
 - `@intx/types/authz` — grant rules, condition contexts, and
   authorization result shapes shared between `@intx/authz` and the
-  hub.
+  hub, and the `<namespace>:<coord-type>:<id>` coordinate grammar
+  (`CoordGrammar`, `defineCoordGrammar`, `coordResource`,
+  `parseCoordResource`, `isValidCoordId`).
+- `@intx/types/mail-accept` — the authored `MailAccept` schema, the
+  `mail.accept` coordinate grammar and resource helpers, and the
+  relational approval markers (`mailAcceptRelationToken`,
+  `resolveMailAcceptRelations`).
+- `@intx/types/mail-send` — the `mail.send` coordinate grammar and
+  `mailSendResource`.
 - `@intx/types/audit` — the `AuditAuthz`, `AuditRecord`, and
   `ErrorRecord` shapes for tool-authorization and error records.
 - `@intx/types/content-type` — `detectResponseKind`, which classifies a

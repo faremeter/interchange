@@ -1,15 +1,13 @@
 import { parseAddress } from "@intx/types/agent-address";
+import { isGrammarCoordType } from "@intx/types/authz";
 import {
+  MAIL_SEND_GRAMMAR,
   MAIL_SEND_NAMESPACE,
   isMailSendNamespaceResource,
+  type MailSendCoordinate,
 } from "@intx/types/mail-send";
 
 import type { ConditionRegistry, GrantRule, MatchedGrant } from "./types";
-import {
-  MAIL_SEND_GRAMMAR,
-  isGrammarCoordType,
-  type MailSendCoordinate,
-} from "./coord";
 import { evaluateCoordinateGrants } from "./coord-evaluation";
 import { matchPattern } from "./patterns";
 
