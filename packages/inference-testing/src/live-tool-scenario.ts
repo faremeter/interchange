@@ -3,7 +3,7 @@
 // request and the replayed request must declare the identical tool and prompt,
 // so both sides read them from here rather than each holding their own copy.
 
-import type { ToolDefinition } from "@intx/types/runtime";
+import type { ToolDefinition } from "@intx/types/tool-execution";
 
 export const LIVE_WEATHER_TOOL: ToolDefinition = {
   name: "weather",

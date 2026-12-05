@@ -16,7 +16,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { CredentialMaterialResolver } from "@intx/types";
-import type { InferenceEvent, InferenceSource } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import {
   createRecordingHarness,

@@ -4,16 +4,17 @@ import { createInboundMessage } from "@intx/mime";
 import type {
   AssistantTurn,
   ConversationTurn,
-  InferenceError,
   LastCycleSource,
   PartialMessage,
+  TokenUsage,
+} from "@intx/types/conversation";
+import type { InferenceError } from "@intx/types/inference-config";
+import type {
   ReactorAction,
   ReactorInboundEvent,
   ReactorState,
-  ToolCall,
-  ToolResult,
-  TokenUsage,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 
 import { createDefaultDirector } from "./default-director";
 import type {

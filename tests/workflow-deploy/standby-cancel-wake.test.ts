@@ -12,7 +12,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { tenant as tenantTable } from "@intx/db/schema";
 import { type RepoId, type SidecarEventMap } from "@intx/hub-sessions";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

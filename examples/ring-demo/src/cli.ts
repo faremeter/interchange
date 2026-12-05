@@ -24,7 +24,7 @@ import {
   type Harness,
   type MailEnv,
 } from "@intx/harness";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { MailSigner } from "@intx/types/mail-signer";
 
 await setup({ dev: true });

@@ -17,11 +17,9 @@ import { describe, test, expect } from "bun:test";
 import { runInference } from "@intx/inference";
 import type { Dependencies, Scheduler } from "@intx/inference";
 import { createBuiltinRegistry } from "@intx/inference/providers";
-import type {
-  ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
-} from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "openai:test-model",

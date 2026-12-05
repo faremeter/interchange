@@ -46,17 +46,33 @@ pull in the shapes they need:
 - `@intx/types/mail-send` — the `mail.send` coordinate grammar and
   `mailSendResource`.
 - `@intx/types/audit` — the `AuditAuthz`, `AuditRecord`, and
-  `ErrorRecord` shapes for tool-authorization and error records.
+  `ErrorRecord` shapes for tool-authorization and error records, and the
+  `AuditStore` interface that persists them.
 - `@intx/types/content-type` — `detectResponseKind`, which classifies a
   response's `Headers` as an SSE stream or a JSON body.
-- `@intx/types/runtime` — aggregate entry for runtime contracts and
-  inference-event wire schemas.
-- `@intx/types/runtime-core` — inference and harness contracts:
-  `ContextStore`, `ToolRunner`, `ToolDefinition`, `AuditStore`,
-  `InferenceSource` (the resolved provider/model/credential a call
-  executes against), retry policy, director and reactor types. Use this
-  lighter entry in child processes that need runtime contracts without
-  constructing the inference-event union.
+- `@intx/types/key-pair` — the Ed25519 `KeyPair`, `CryptoProvider`, and
+  `GenerateKeyPair`.
+- `@intx/types/mail-transport` — the `MessageTransport` interface and the
+  mail shapes it reads and writes: `Mail`, `InboundMessage`,
+  `OutboundMessage`, `Mailbox`, `SearchQuery`, `Thread`, `SyncState`, and
+  `MessageTransportError`.
+- `@intx/types/tool-execution` — `ToolCall`, `ToolResult`, `ToolRunner`,
+  `ToolDefinition`, `ApprovalSnapshot`, and `ControlParkKind`.
+- `@intx/types/conversation` — content blocks, `ConversationTurn`,
+  `AssistantTurn`, `PartialMessage`, `TokenUsage`, and `LastCycleSource`.
+- `@intx/types/reactor` — reactor state, actions, and inbound events, the
+  director, `PendingOperation`, `AbortReason`, and the before-tool and
+  after-tool hooks.
+- `@intx/types/context-strategy` — `ContextStrategy`, `TransformRecord`,
+  `ToolResultTransform`, `ContextTransform`, and `Compactor`.
+- `@intx/types/context-store` — the `ContextStore` interface,
+  `ContextCommit`, the connector thread state, and the
+  `TurnReplyTargetStore` interface with the turn reply targets.
+- `@intx/types/blob-reader` — `BlobReader`, `createBlobReader`, and
+  `parseToolOutputURI`.
+- `@intx/types/inference-config` — `InferenceSource` (the resolved
+  provider/model/credential a call executes against), `InferenceOptions`,
+  the retry policy types, `InferenceError`, and `HarnessConfig`.
 - `@intx/types/inference-events` — the `InferenceEvent` wire validator,
   its discriminated TypeScript type, and `parseInferenceEvent`.
 - `@intx/types/inbound-mail-policy` — `InboundMailOutcome`,

@@ -18,7 +18,7 @@ import {
   resolveStdio,
   type SingleSourceMainOptions,
 } from "@intx/example-agent-common";
-import type { ContentBlock, ConversationTurn } from "@intx/types/runtime";
+import type { ContentBlock, ConversationTurn } from "@intx/types/conversation";
 
 import { createNoisyTool, DEFAULT_PAYLOAD_CHARS } from "./noisy-tool";
 

@@ -11,7 +11,7 @@
  */
 
 import { createDetachedSignatureWithSigner } from "@intx/crypto";
-import type { CryptoProvider } from "@intx/types/runtime";
+import type { CryptoProvider } from "@intx/types/key-pair";
 
 /**
  * Produce a PGP/MIME detached signature using a CryptoProvider.

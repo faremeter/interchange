@@ -25,8 +25,8 @@ import type {
   MessageAttachment,
   MessageHeaders as ParsedMessageHeaders,
   MessagePart,
-} from "@intx/types/runtime-core";
-import { InterchangeType } from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
+import { InterchangeType } from "@intx/types/mail-transport";
 
 // ---------------------------------------------------------------------------
 // Types

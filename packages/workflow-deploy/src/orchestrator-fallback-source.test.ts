@@ -10,9 +10,10 @@
 
 import { describe, test, expect } from "bun:test";
 
-import type { HarnessConfig } from "@intx/types/runtime";
-
-import type { InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 
 import {
   isSourceApproved,

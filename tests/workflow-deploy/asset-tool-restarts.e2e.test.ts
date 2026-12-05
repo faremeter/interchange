@@ -41,7 +41,10 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import { createApprovalSet } from "@intx/workflow-deploy";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";

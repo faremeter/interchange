@@ -12,7 +12,7 @@ import {
   DEFAULT_ANTHROPIC_MODEL,
   resolveSource,
 } from "@intx/example-agent-common";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const STUB_SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet",

@@ -48,7 +48,7 @@ import {
   type SessionService,
 } from "@intx/hub-sessions";
 import { credentialAad, type CredentialCipher } from "@intx/types";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import {
   createTestDb,

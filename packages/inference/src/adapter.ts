@@ -1,9 +1,9 @@
 import type {
   ConversationTurn,
-  InferenceEvent,
-  InferenceOptions,
   LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceOptions } from "@intx/types/inference-config";
 
 // The request shape the harness passes to fetch.
 export type BuiltRequest = {

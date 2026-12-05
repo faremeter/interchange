@@ -13,7 +13,7 @@ import { expect } from "bun:test";
 
 import { tenant as tenantTable } from "@intx/db/schema";
 import type { RepoId } from "@intx/hub-sessions";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import { loopBodyRunId, sectionBodyRunId } from "@intx/workflow";
 import { createTestDb, type TestDb } from "@intx/test-harness/db-harness";
 import {

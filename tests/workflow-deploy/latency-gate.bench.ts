@@ -88,7 +88,10 @@ import {
   createIsogitStore,
   type CommitSigner,
 } from "@intx/storage-isogit/node";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,

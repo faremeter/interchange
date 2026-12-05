@@ -10,20 +10,23 @@
 
 import { getLogger } from "@intx/log";
 import type { CredentialMaterialResolver } from "@intx/types";
+import { createBlobReader, type BlobReader } from "@intx/types/blob-reader";
+import { type AuditStore } from "@intx/types/audit";
 import {
-  createBlobReader,
-  type BlobReader,
-  type AuditStore,
   type BeforeToolExtension,
-  type Compactor,
-  type ContextStore,
-  type ContextTransform,
-  type InferenceSource,
   type ReactorDirector,
-  type ToolDefinition,
+} from "@intx/types/reactor";
+import {
+  type Compactor,
+  type ContextTransform,
   type ToolResultTransform,
+} from "@intx/types/context-strategy";
+import { type ContextStore } from "@intx/types/context-store";
+import { type InferenceSource } from "@intx/types/inference-config";
+import {
+  type ToolDefinition,
   type ToolRunner,
-} from "@intx/types/runtime-core";
+} from "@intx/types/tool-execution";
 
 import { createAuditCollector, type AuditCollector } from "./audit-collector";
 import {

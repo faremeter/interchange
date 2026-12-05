@@ -2,7 +2,7 @@ import { describe, test, expect, afterEach } from "bun:test";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 import { createAgentKeyStore } from "./agent-key-store";
 

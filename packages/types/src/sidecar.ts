@@ -13,12 +13,10 @@ import { RepoId } from "./repo";
 import { GrantWalkSnapshot } from "./grant-snapshot";
 import { ApprovalItem } from "./grants";
 import { WireGrantRule } from "./grant-wire";
-import {
-  BoundedApprovalSnapshot,
-  ConnectorThreadState,
-  InferenceEvent,
-  InferenceSource,
-} from "./runtime";
+import { BoundedApprovalSnapshot } from "./tool-execution";
+import { ConnectorThreadState } from "./context-store";
+import { InferenceEvent } from "./inference-events";
+import { InferenceSource } from "./inference-config";
 import { SignalKind } from "./signals";
 import { ToolPackageManifest } from "./tool-packages";
 import { WorkflowDefinitionSource } from "./workflow-sources";

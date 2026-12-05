@@ -16,7 +16,7 @@ import path from "node:path";
 
 import { createEd25519Crypto, generateKeyPair } from "@intx/crypto";
 import { hexEncode } from "@intx/types";
-import type { ApprovalSnapshot } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import {
   createMemoryFrameStream,

@@ -29,7 +29,7 @@ import { describe, test, expect } from "bun:test";
 
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import { signalName } from "@intx/types";
-import type { ConversationTurn } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 import {
   createInMemoryBlobSubstrate,

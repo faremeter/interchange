@@ -20,15 +20,15 @@ import {
 } from "@intx/hub-sessions";
 import type { Principal, RepoId } from "@intx/hub-sessions";
 import { base64Encode } from "@intx/types";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
-  BlobReader,
-  ContextStore,
-  InferenceSource,
   InboundMessage,
   MailPartReader,
   MessageHeaders,
   MessagePart,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 import type {
   AuthorizeContext,
   StepInvokeRequest,

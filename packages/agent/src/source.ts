@@ -18,7 +18,7 @@ import {
   InferenceSource as InferenceSourceValidator,
   applyInferenceSourceFields,
   type InferenceSource,
-} from "@intx/types/runtime-core";
+} from "@intx/types/inference-config";
 
 export class InvalidInferenceSourceError extends Error {
   constructor(message: string) {

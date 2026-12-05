@@ -14,7 +14,7 @@ import { describe, test, expect } from "bun:test";
 
 import { type } from "arktype";
 import { defineAgent } from "@intx/agent";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import {
   action,

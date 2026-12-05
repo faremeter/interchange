@@ -5,7 +5,7 @@
 // reconstructs state from the log on resume; it never reads stale
 // in-memory state across process restart.
 
-import type { ControlParkKind } from "@intx/types/runtime";
+import type { ControlParkKind } from "@intx/types/tool-execution";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 
 import type {

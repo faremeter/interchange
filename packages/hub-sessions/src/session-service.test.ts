@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach } from "bun:test";
 import { type } from "arktype";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import {
   action,

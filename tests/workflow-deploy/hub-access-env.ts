@@ -17,7 +17,10 @@ import {
   type EventCollectorRegistry,
 } from "@intx/hub-sessions";
 import type { GrantRequirement } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { createTestDb, type TestDb } from "@intx/test-harness/db-harness";
 import {
   seedAsset,

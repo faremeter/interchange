@@ -15,7 +15,8 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPair, createEd25519Crypto } from "@intx/crypto";
 import { createInMemoryTransport } from "@intx/mail-memory";
-import type { MessageTransport, ToolResult } from "@intx/types/runtime";
+import type { MessageTransport } from "@intx/types/mail-transport";
+import type { ToolResult } from "@intx/types/tool-execution";
 
 import {
   makeMailExpungeHandler,

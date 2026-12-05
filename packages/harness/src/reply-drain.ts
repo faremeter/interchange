@@ -31,7 +31,7 @@
 
 import type { Agent } from "@intx/agent";
 import { getLogger } from "@intx/log";
-import type { OutboundMessage, SendReceipt } from "@intx/types/runtime";
+import type { OutboundMessage, SendReceipt } from "@intx/types/mail-transport";
 
 import type { ConnectorReplyParts, ConnectorRouter } from "./connector-router";
 

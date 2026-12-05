@@ -14,7 +14,7 @@ import {
   type AuthorizeFn,
   type RepoStore,
 } from "@intx/hub-sessions";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 export type CreateTestRepoStoreArgs = {
   dataDir: string;

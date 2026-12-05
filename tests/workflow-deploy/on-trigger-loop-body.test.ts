@@ -25,7 +25,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { sectionBodyRunId } from "@intx/workflow";
 
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,

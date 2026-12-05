@@ -36,10 +36,10 @@ import {
 } from "@intx/inference-discovery/catalog";
 import type {
   ConversationTurn,
-  InferenceEvent,
-  InferenceOptions,
   LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceOptions } from "@intx/types/inference-config";
 
 const OPENAI_SOURCE: LastCycleSource = {
   sourceId: "test-openai",

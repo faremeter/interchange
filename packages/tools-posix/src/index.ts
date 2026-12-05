@@ -1,10 +1,7 @@
 import { statSync } from "node:fs";
 import type { BaseEnv } from "@intx/agent/authoring";
-import type {
-  BlobReader,
-  ToolRunner,
-  ToolDefinition,
-} from "@intx/types/runtime";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ToolRunner, ToolDefinition } from "@intx/types/tool-execution";
 import { TOOL_DEFINITIONS, makeHandlerRegistry } from "./registry";
 import {
   composeMiddleware,

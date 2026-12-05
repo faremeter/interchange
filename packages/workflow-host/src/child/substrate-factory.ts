@@ -27,7 +27,7 @@ import path from "node:path";
 
 import { type } from "arktype";
 
-import { InferenceSource } from "@intx/types/runtime-core";
+import { InferenceSource } from "@intx/types/inference-config";
 import type { InferenceEvent } from "@intx/types/inference-events";
 import {
   MAX_STEP_PLACE_SEGMENT_BYTES,
@@ -38,12 +38,10 @@ import {
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
 import { hexDecode } from "@intx/types/hex";
 import type { AssertReadsSource } from "@intx/types/type-equality";
-import type {
-  ApprovalSnapshot,
-  ConversationTurn,
-  MessageTransport,
-  PersistedPendingOperation,
-} from "@intx/types/runtime-core";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { MessageTransport } from "@intx/types/mail-transport";
+import type { PersistedPendingOperation } from "@intx/types/reactor";
 import type { MailSigner } from "@intx/types/mail-signer";
 import {
   type AdapterManifest,

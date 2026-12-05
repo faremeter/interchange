@@ -25,8 +25,8 @@ import {
   deriveMessageId,
   type InboundDelivery,
 } from "@intx/types/message-id";
-import type { OutboundMessage } from "@intx/types/runtime";
-import { isMail } from "@intx/types/runtime";
+import type { OutboundMessage } from "@intx/types/mail-transport";
+import { isMail } from "@intx/types/mail-transport";
 import type { NewlyTerminalRun, RepoId, RepoStore } from "@intx/hub-sessions";
 import { claimCheckIdentity, StaleInboxEnqueueError } from "@intx/hub-sessions";
 import type { EnqueueInboxOutcome } from "@intx/hub-sessions";

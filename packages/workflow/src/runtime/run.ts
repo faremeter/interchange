@@ -10,7 +10,10 @@
 
 import type { StepPlace } from "@intx/types";
 import { correlationIdFromSignalName, signalName } from "@intx/types/signals";
-import type { ApprovalSnapshot, ControlParkKind } from "@intx/types/runtime";
+import type {
+  ApprovalSnapshot,
+  ControlParkKind,
+} from "@intx/types/tool-execution";
 
 import type {
   ActionPrimitive,

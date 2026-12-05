@@ -1,4 +1,4 @@
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { AgentDeployFrame, HostedIncarnation } from "@intx/types/sidecar";
 
 import type { SidecarCredentials } from "../sidecar-allocation/contracts";

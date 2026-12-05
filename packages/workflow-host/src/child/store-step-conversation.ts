@@ -1,7 +1,7 @@
 // The connector conversation of one step, bound to the durable conversation
 // store its env is built over (design §3c).
 
-import type { OutboundMessage, SendReceipt } from "@intx/types/runtime";
+import type { OutboundMessage, SendReceipt } from "@intx/types/mail-transport";
 
 import type { StepConversation } from "../adapters/step-conversation";
 import type { DurableConversationStore } from "../conversation-state";

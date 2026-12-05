@@ -31,7 +31,7 @@ import {
   createWorkflowLifecycleService,
   type SidecarRouterConfig,
 } from "@intx/hub-sessions";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import {
   type AgentDeployFrame,
   DEFAULT_SIDECAR_CAPACITY,

@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach } from "bun:test";
 
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import type { AgentRepoStore } from "./agent-repo";
 import type { LocalRepoStore } from "./repo-store";

@@ -27,7 +27,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { parseHeaderSection } from "@intx/mime";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {

@@ -51,7 +51,10 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { parseHeaderSection } from "@intx/mime";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import type { RepoId } from "@intx/hub-sessions";
 import { deriveWorkflowRunId } from "@intx/types";

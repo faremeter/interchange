@@ -7,7 +7,7 @@
 // model — it lives on the reactor's pending-operations table.
 
 import { tool, type AgentTool } from "@intx/agent";
-import type { ToolResult } from "@intx/types/runtime";
+import type { ToolResult } from "@intx/types/tool-execution";
 
 /**
  * Build the request_approval tool. `correlationIdFor(callId)` lets

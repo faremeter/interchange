@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { createRepoStore } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,

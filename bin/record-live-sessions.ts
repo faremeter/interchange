@@ -20,12 +20,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { CredentialMaterialResolver } from "@intx/types";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
-  ConversationTurn,
-  InferenceEvent,
   InferenceOptions,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import {
   adapterForCatalogProvider,
   baseURLForCatalogProvider,

@@ -62,7 +62,10 @@ import { type } from "arktype";
 
 import { generateKeyPair } from "@intx/crypto";
 import { isRunAddress } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { WireGrantRule } from "@intx/types/grant-wire";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { readStepState } from "@intx/workflow-host";

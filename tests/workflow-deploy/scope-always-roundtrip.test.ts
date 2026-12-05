@@ -84,7 +84,10 @@ import { createApp, createRunGrantsLoader } from "@intx/hub-api";
 import { createAssetService } from "@intx/hub-sessions";
 import { deriveWorkflowRunId, signalName } from "@intx/types";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

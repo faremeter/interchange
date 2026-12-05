@@ -18,9 +18,9 @@ import type {
   SendReceipt,
   SyncResult,
   Thread,
-  ToolResult,
   Unsubscribe,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import type { ToolResult } from "@intx/types/tool-execution";
 
 import { SearchQueryArgs, makeMailWaitHandler } from "./handlers";
 

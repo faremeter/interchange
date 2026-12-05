@@ -10,7 +10,10 @@
 
 import { type } from "arktype";
 
-import { parseInferenceEvent, type InferenceEvent } from "@intx/types/runtime";
+import {
+  parseInferenceEvent,
+  type InferenceEvent,
+} from "@intx/types/inference-events";
 
 /**
  * Per-replay context an invariant may consult. Empty today; expand with
@@ -370,7 +373,7 @@ const recognizedContentBlocks: Invariant = {
   name: "recognized_content_blocks",
   check(events) {
     // Known ContentBlock type discriminants. Keep this list in sync with
-    // ContentBlock's union in `packages/types/src/runtime-core.ts`.
+    // ContentBlock's union in `packages/types/src/conversation.ts`.
     const known = new Set([
       "text",
       "thinking",

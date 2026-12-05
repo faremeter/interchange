@@ -26,7 +26,8 @@ import { join } from "node:path";
 import { runInference } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
 import { base64Decode } from "@intx/types";
-import type { InferenceEvent, InferenceSource } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 export interface MainOptions {
   outputDir?: string;

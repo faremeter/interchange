@@ -5,9 +5,11 @@ import { createInboundMessage } from "@intx/mime";
 import {
   ConnectorThreadState as ConnectorThreadStateSchema,
   ParkedReplyTargets,
+} from "@intx/types/context-store";
+import {
   type InboundMessage,
   type SendReceipt,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 type ConnectorThreadState = typeof ConnectorThreadStateSchema.infer;
 

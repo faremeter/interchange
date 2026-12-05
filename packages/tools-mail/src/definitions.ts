@@ -4,7 +4,7 @@
 //
 // (MESSAGE.md § Mail Tools)
 
-import type { ToolDefinition } from "@intx/types/runtime";
+import type { ToolDefinition } from "@intx/types/tool-execution";
 
 export type MailToolName =
   | "mail_send"

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type } from "arktype";
 
-import type { SearchQuery } from "@intx/types/runtime-core";
+import type { SearchQuery } from "@intx/types/mail-transport";
 
 import { parseControlPayload } from "./control-payloads";
 import { reviveSearchDates, searchQueryToWire } from "./search-query-wire";

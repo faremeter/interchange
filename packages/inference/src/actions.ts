@@ -29,7 +29,8 @@
 //   `wait`, or `done`. Context-overflow recovery runs compaction in its own
 //   cycle and re-infers on the next director invocation.
 
-import type { ReactorAction, ToolCall } from "@intx/types/runtime";
+import type { ReactorAction } from "@intx/types/reactor";
+import type { ToolCall } from "@intx/types/tool-execution";
 
 export type ValidationResult =
   | { ok: true; normalized: ReactorAction[] }

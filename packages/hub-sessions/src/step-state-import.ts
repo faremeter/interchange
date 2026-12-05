@@ -28,7 +28,8 @@ import {
   transformMessages,
 } from "@intx/inference";
 import type { StepStateImport, StepStateSnapshot } from "@intx/types";
-import type { ConversationTurn, InferenceSource } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
   WorkflowProjectionDefinition,
   WorkflowProjectionWithSources,

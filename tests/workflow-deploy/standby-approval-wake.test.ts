@@ -13,11 +13,11 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import { type SidecarEventMap } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
 import type { WireGrantRule } from "@intx/types/grant-wire";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type {
-  ApprovalSnapshot,
   HarnessConfig,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

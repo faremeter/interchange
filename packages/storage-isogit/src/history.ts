@@ -1,5 +1,5 @@
 import git from "isomorphic-git";
-import type { ContextCommit } from "@intx/types/runtime";
+import type { ContextCommit } from "@intx/types/context-store";
 import { AUTHOR } from "./init";
 import { flushRuntime, type StorageRuntime } from "./runtime";
 

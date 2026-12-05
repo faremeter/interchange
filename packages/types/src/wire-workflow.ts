@@ -7,7 +7,7 @@
 import { type } from "arktype";
 
 import { CredentialBinding } from "./credentials";
-import { InferenceSource } from "./runtime";
+import { InferenceSource } from "./inference-config";
 import { InboundMailPolicy } from "./inbound-mail-policy";
 import { MailAccept } from "./mail-accept";
 import { SidecarCapabilityPolicy } from "./sidecar-capabilities";

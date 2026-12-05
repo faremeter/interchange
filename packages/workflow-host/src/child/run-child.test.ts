@@ -17,7 +17,8 @@ import {
 } from "@intx/workflow";
 import { beginDelivery, commitBuffered } from "@intx/workflow/runtime";
 import { loadWorkflowDefinitionFromClosure } from "@intx/workflow-host";
-import type { ApprovalSnapshot, KeyPair } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { KeyPair } from "@intx/types/key-pair";
 import type {
   AuthorizeFn,
   Principal,
@@ -45,13 +46,14 @@ import { createDurableConversationStore } from "../conversation-state";
 import { createDefaultDirectorRegistry } from "@intx/agent";
 import { noopAuditStore } from "@intx/agent/testing";
 import type { Agent, SendResult } from "@intx/agent";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ConversationTurn } from "@intx/types/conversation";
 import type {
-  BlobReader,
-  ConversationTurn,
   InboundMessage,
-  InferenceSource,
   Mail,
-} from "@intx/types/runtime";
+  MailboxEvent,
+} from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
 import { stepPlaceKey } from "@intx/types/step-place";
 
 import {
@@ -62,7 +64,6 @@ import {
   type ChildStepInvoker,
   type RunWorkflowChildBindings,
 } from "./index";
-import type { MailboxEvent } from "@intx/types/runtime";
 import { createParkReleases } from "./park-releases";
 import {
   emitParkNotify,

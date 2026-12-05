@@ -54,7 +54,10 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,

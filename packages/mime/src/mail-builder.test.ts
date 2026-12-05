@@ -3,7 +3,7 @@ import type {
   InboundMessage,
   MessageAttachment,
   OutboundMessage,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 import { createInboundMessage, createOutboundMessage } from "./mail-builder";
 import type {

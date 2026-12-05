@@ -36,7 +36,7 @@ import {
   DeploymentRejectedError,
   type FrozenApprovalBundle,
 } from "@intx/types/sidecar";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import {
   approvalItemsFromSet,

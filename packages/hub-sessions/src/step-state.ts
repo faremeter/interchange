@@ -55,11 +55,10 @@ import { type } from "arktype";
 
 import {
   ConnectorThreadState,
-  ConversationTurn,
   ParkedReplyTargets,
-  PersistedPendingOperation,
-  TokenUsage,
-} from "@intx/types/runtime-core";
+} from "@intx/types/context-store";
+import { ConversationTurn, TokenUsage } from "@intx/types/conversation";
+import { PersistedPendingOperation } from "@intx/types/reactor";
 
 import type { CommittedReads, CommittedTreeEntry } from "./repo-store/types";
 

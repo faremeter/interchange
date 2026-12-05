@@ -6,13 +6,9 @@ import {
   type AuthzDecision,
 } from "./authz-extension";
 
-import type {
-  BeforeToolContext,
-  ToolCall,
-  ToolDefinition,
-  ReactorState,
-  TokenUsage,
-} from "@intx/types/runtime";
+import type { BeforeToolContext, ReactorState } from "@intx/types/reactor";
+import type { ToolCall, ToolDefinition } from "@intx/types/tool-execution";
+import type { TokenUsage } from "@intx/types/conversation";
 
 // The before-tool context of a call no approver approved, and of a call
 // whose suspension an approver approved.

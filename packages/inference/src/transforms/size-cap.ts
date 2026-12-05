@@ -9,13 +9,13 @@
 // Within-cap results pass through unchanged (no blob is written) but still
 // produce a `TransformRecord` so the manifest captures every invocation.
 
+import type { ContextStore } from "@intx/types/context-store";
 import type {
-  ContextStore,
   StrategyContext,
   StrategyResult,
-  ToolResult,
   ToolResultTransform,
-} from "@intx/types/runtime";
+} from "@intx/types/context-strategy";
+import type { ToolResult } from "@intx/types/tool-execution";
 
 const SIZE_CAP_VERSION = "1";
 const SIZE_CAP_NAME = "size-cap";

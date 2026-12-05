@@ -26,7 +26,8 @@ import {
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { ConversationTurn, InferenceSource } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet",

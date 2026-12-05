@@ -20,7 +20,6 @@ import { createIsogitStore } from "@intx/storage-isogit/node";
 import type {
   BodyStructure,
   InboundMessage,
-  InferenceSource,
   Mailbox,
   MailboxEvent,
   MailboxStatus,
@@ -36,7 +35,8 @@ import type {
   Thread,
   ListInfo,
   Unsubscribe,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
 import { createRuntimeCapabilities } from "@intx/types/runtime-capabilities";
 
 import type { MailToolEnv } from "./index";

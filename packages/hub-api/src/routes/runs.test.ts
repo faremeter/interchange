@@ -8,7 +8,7 @@ import { createInMemoryGrantStore } from "@intx/authz";
 import { generateKeyPair } from "@intx/crypto";
 import type { GrantRule } from "@intx/types/authz";
 import type { SessionStatus } from "@intx/types";
-import type { ConnectorThreadState } from "@intx/types/runtime";
+import type { ConnectorThreadState } from "@intx/types/context-store";
 
 import { createApp } from "../app";
 import { agentSession, grant, workflowRun } from "@intx/db/schema";

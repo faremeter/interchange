@@ -12,13 +12,13 @@ import {
   type MessageHeaders,
 } from "@intx/mime";
 import { createInMemoryTransport } from "./index";
+import type { CryptoProvider } from "@intx/types/key-pair";
 import type {
-  CryptoProvider,
   MailboxEvent,
   MessageRef,
   MessageAttachment,
-} from "@intx/types/runtime";
-import { isMessageTransportError } from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import { isMessageTransportError } from "@intx/types/mail-transport";
 import { waitUntil } from "@intx/types/testing";
 
 function conversationHeaders(): MessageHeaders {

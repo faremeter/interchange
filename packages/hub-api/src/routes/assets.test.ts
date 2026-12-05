@@ -11,7 +11,7 @@ import {
   createSSHSignature,
   verifySSHSignature,
 } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import type { GrantRule } from "@intx/types/authz";
 import type { DB } from "@intx/db";
 import { asset as assetTable } from "@intx/db/schema";

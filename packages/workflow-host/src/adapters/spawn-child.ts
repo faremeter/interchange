@@ -66,7 +66,7 @@
 // childRunId, ... }`) is the seam that makes the scoping unambiguous
 // at the boundary.
 
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
   SpawnChildWorkflow,
   SpawnSuspendableChild,

@@ -1,4 +1,4 @@
-import type { SafetyRatingBlock } from "./runtime-core";
+import type { SafetyRatingBlock } from "./conversation";
 
 /**
  * Human-readable rendering of a SafetyRatingBlock for reply text,

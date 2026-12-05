@@ -15,10 +15,10 @@ import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
   ContentBlock,
   ConversationTurn,
-  InferenceOptions,
   LastCycleSource,
   TokenUsage,
-} from "@intx/types/runtime-core";
+} from "@intx/types/conversation";
+import type { InferenceOptions } from "@intx/types/inference-config";
 import { formatSafetyRatingText } from "@intx/types/format-safety-rating";
 import type { AdapterFactory, BuiltRequest, ProviderAdapter } from "../adapter";
 import { BEARER_CREDENTIAL_SENTINEL } from "../auth";

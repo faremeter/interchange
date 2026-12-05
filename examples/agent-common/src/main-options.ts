@@ -7,7 +7,7 @@
 // surface.
 
 import type { Dependencies } from "@intx/inference";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 /**
  * Test-seam options every agent-* example's `main()` accepts:

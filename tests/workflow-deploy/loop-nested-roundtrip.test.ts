@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { isRunAddress } from "@intx/types";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import { loopBodyRunId } from "@intx/workflow";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {

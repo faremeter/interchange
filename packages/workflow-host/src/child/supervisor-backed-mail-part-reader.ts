@@ -3,7 +3,7 @@
 // reader does not open the workflow-run repo.
 
 import { base64Decode } from "@intx/types/base64";
-import type { MailPartReader } from "@intx/types/runtime";
+import type { MailPartReader } from "@intx/types/mail-transport";
 
 import type { ChildMailboxCallBridge } from "./mailbox-call-bridge";
 

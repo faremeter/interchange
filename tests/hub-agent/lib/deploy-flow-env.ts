@@ -91,8 +91,8 @@ import { decodeToolName } from "@intx/inference";
 import type {
   HarnessConfig,
   InferenceSource,
-  MessageAttachment,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { MessageAttachment } from "@intx/types/mail-transport";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import type { ApprovalSet } from "@intx/workflow-deploy";
 import type { WorkflowDefinition } from "@intx/workflow";

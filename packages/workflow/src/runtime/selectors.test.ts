@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import type { InferenceEffort } from "@intx/types/runtime";
+import type { InferenceEffort } from "@intx/types/inference-config";
 
 import {
   evaluate,
