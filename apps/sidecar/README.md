@@ -16,9 +16,9 @@ The child assembles the step's runtime: `@intx/workflow-host` composes the POSIX
 per-step environment
 (`packages/workflow-host/src/child/substrate-factory.ts`) — the
 isomorphic-git context store and the supervisor-backed mail transport
-the tools bind to. The binary closes that factory over
-`@intx/workflow-deploy`'s grant cap in
-`src/workflow-child-bindings.ts`. `src/default-harness.ts` provides only
+the tools bind to. The factory imports `@intx/workflow-deploy`'s grant
+cap, and the binary imports the factory from `@intx/workflow-host/child`.
+`src/default-harness.ts` provides only
 the `HarnessBuilder` source-admission check (`canBuildSource`) the
 deploy router uses to reject an unbuildable inference source before
 spawning.
