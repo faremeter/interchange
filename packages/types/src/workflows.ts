@@ -13,7 +13,9 @@ export type WorkflowDefinitionVersionStatus =
   (typeof workflowDefinitionVersionStatuses)[number];
 
 import { type } from "arktype";
+import { StepStateImport } from "./step-state-snapshot";
 import { WorkflowLifecyclePolicy } from "./workflow-lifecycle";
+import { WorkflowDefinitionSource } from "./workflow-sources";
 
 const WorkflowDefinitionStatusType = type.enumerated(
   ...workflowDefinitionStatuses,
@@ -92,3 +94,47 @@ export const WorkflowRunListResponse = type({
   runIds: "string[]",
 });
 export type WorkflowRunListResponse = typeof WorkflowRunListResponse.infer;
+
+// Request body for the general workflow deploy. The definition is CODE-SOURCED:
+// `source` names where its bytes come from and `entry` the `interchange.workflow`
+// module the sidecar evaluates; the hub installs + probes + gates + freezes it
+// and deploys by source-ref. The caller supplies the ordered catalog offerings
+// from which the Hub resolves the inference chain. `pin` selects the definition
+// package for the `registry` and asset-`tarball` variants (asset-`source`
+// selects by `packageName`). The `source` union is validated at this boundary.
+// `stepState` starts agent steps from exported state, keyed by the key of
+// each step's place.
+const SourceOfferingIds = type("string > 0")
+  .array()
+  .atLeastLength(1)
+  .narrow(
+    (offeringIds, ctx) =>
+      new Set(offeringIds).size === offeringIds.length ||
+      ctx.mustBe("a list of unique catalog offering ids"),
+  );
+
+export const DeployWorkflowRequest = type({
+  source: WorkflowDefinitionSource,
+  entry: "string > 0",
+  sourceOfferingIds: SourceOfferingIds,
+  defaultSourceOfferingId: "string > 0",
+  "pin?": "string > 0",
+  "stepState?": StepStateImport,
+});
+export type DeployWorkflowRequest = typeof DeployWorkflowRequest.infer;
+
+// Request body for signal delivery. `signalId` is caller-supplied and
+// stable: the workflow-run state machine dedups on `observedSignalIds`,
+// so a server-generated id would defeat idempotent retries. Reject an
+// empty id at the boundary rather than letting a blank value reach the
+// supervisor.
+export const DeliverSignalRequest = type({
+  runId: "string > 0",
+  signalName: "string > 0",
+  signalId: "string > 0",
+  "payload?": "unknown",
+  // Addresses one onTrigger relay park. Absent, delivery stays
+  // name-FIFO and does not complete a correlated park.
+  "correlationId?": "string > 0",
+});
+export type DeliverSignalRequest = typeof DeliverSignalRequest.infer;
