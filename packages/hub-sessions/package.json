@@ -39,7 +39,11 @@
     "arktype": "catalog:",
     "drizzle-orm": "catalog:",
     "isomorphic-git": "catalog:",
+    "js-yaml": "^4.1.1",
     "tar": "catalog:"
+  },
+  "devDependencies": {
+    "@types/js-yaml": "^4.0.9"
   },
   "files": [
     "dist",
