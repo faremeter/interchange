@@ -18,7 +18,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { CommittedReads, RepoId, RepoStore } from "@intx/hub-sessions";
+import type {
+  CommittedReads,
+  RepoId,
+  RepoStore,
+} from "@intx/hub-sessions/substrate";
 
 export type StubRepoStoreOpts = {
   /**

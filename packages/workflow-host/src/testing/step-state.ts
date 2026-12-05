@@ -8,7 +8,7 @@ import {
   type RepoId,
   type RepoStore,
   type StepStateMetadata,
-} from "@intx/hub-sessions";
+} from "@intx/hub-sessions/substrate";
 
 /**
  * Commit step state with no invocation stamp: one WAL entry at boundary 0,
