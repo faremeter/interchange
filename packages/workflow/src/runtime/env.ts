@@ -87,6 +87,20 @@ export interface RepoStore {
    * Production wraps the substrate's `subscribeKind` typed helper
    * under the hood; runLocal serves events from the in-memory log.
    * The runtime body's contract is the same shape across both.
+   *
+   * Delivery count: in a process that answers quiet checks, a store
+   * counts committed input it holds for a subscriber with
+   * `beginDelivery`. A replay read counts from the moment it starts
+   * until the consumer comes back after the last replayed event, and a
+   * live commit counts from the moment the store has it until the
+   * consumer comes back for the next one. A wait on the live tail with
+   * nothing committed does not count. A store counts for every
+   * subscriber, including ones that are not runs, such as a test that
+   * watches a log: counting too much only delays quiet, while counting
+   * too little lets the process stop while a run is about to act. The
+   * store below this one may own the live count, as the substrate store
+   * does in a workflow child. runLocal answers no quiet check and does
+   * not count.
    */
   subscribe(
     runId: string,

@@ -408,6 +408,11 @@ async function childStack(
     nextTimer,
     fireTimer,
     deliverSignal,
+    // A tail on the runtime adapter, as a run's own wait takes it.
+    subscribe: (
+      runId: string,
+      opts: Parameters<RuntimeRepoStore["subscribe"]>[1],
+    ) => adapter.subscribe(runId, opts),
   };
 }
 
@@ -767,4 +772,40 @@ test("a loop that hands its body a signal counts as working until the next itera
       ).length;
   expect(relays()).toBe(1);
   expect(await stack.deliverSignal("run-loop-handed", "inner", relays)).toBe(2);
+});
+
+function timerFired(seq: number): WorkflowEvent {
+  return { kind: "TimerFired", seq, at: AT, timerId: `timer-${seq}` };
+}
+
+const idle = defineWorkflow({
+  id: "quiet-store",
+  trigger: { type: "manual" },
+  steps: { nap: sleep({ duration: 60_000 }) },
+});
+
+test("a live commit counts until its consumer comes back for the next one", async () => {
+  const stack = await childStack("quiet-live-", idle);
+  await stack.seed("run-live", [timerFired(1)]);
+
+  const abort = new AbortController();
+  const tail = stack.subscribe("run-live", {
+    signal: abort.signal,
+    from: { seq: 2 },
+  });
+  const first = tail.next();
+  // A tail that waits with nothing committed is not a delivery.
+  await whenQuiet();
+
+  await stack.seed("run-live", [timerFired(2)]);
+  // The write has returned and the consumer has not taken the commit.
+  expect(isQuiet()).toBe(false);
+  expect((await first).value?.seq).toBe(2);
+  // The consumer has the commit and has not come back for the next one.
+  expect(isQuiet()).toBe(false);
+
+  const second = tail.next();
+  await whenQuiet();
+  abort.abort();
+  await second;
 });
