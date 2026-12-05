@@ -2372,6 +2372,7 @@ export function createSidecarDeployRouter<
   function refusedStandby(
     cause: unknown,
     conditional: boolean,
+    notDone: string,
   ): WorkflowControlOutcome {
     // The Hub asks again for an attempt or check that was put off.
     if (cause instanceof StandbyDeferredError) {
@@ -2383,17 +2384,14 @@ export function createSidecarDeployRouter<
     ) {
       return {
         notIdle: {
-          reason: `The deployment was not put in standby: ${cause.message}`,
+          reason: `${notDone}: ${cause.message}`,
           quietForMs:
             cause instanceof StandbyNotIdleError ? cause.quietForMs : 0,
         },
       };
     }
     if (cause instanceof StandbyRefusedError) {
-      throw new Error(
-        `The deployment was not put in standby: ${cause.message}`,
-        { cause },
-      );
+      throw new Error(`${notDone}: ${cause.message}`, { cause });
     }
     throw cause;
   }
@@ -2405,9 +2403,17 @@ export function createSidecarDeployRouter<
     wired: SidecarWorkflowSupervisor,
   ): Promise<WorkflowControlOutcome> {
     try {
+      // Only a wake ends a pause, so the automatic standby this check leads to
+      // could never stop the child.
+      if (wired.supervisor.isPaused())
+        throw new StandbyRefusedError("the workflow child is paused");
       await wired.supervisor.checkIdle(minQuietMs);
     } catch (cause) {
-      return refusedStandby(cause, true);
+      return refusedStandby(
+        cause,
+        true,
+        "The deployment was not put in standby",
+      );
     }
     return {};
   }
@@ -2427,20 +2433,45 @@ export function createSidecarDeployRouter<
   ): Promise<WorkflowControlOutcome> {
     const minQuietMs =
       frame.action === "standby-if-idle" ? frame.minQuietMs : undefined;
+    const disconnected = "the Hub that asked for it disconnected";
     const abandon = (): void => {
-      wired.supervisor.abandonStandby("the Hub that asked for it disconnected");
+      wired.supervisor.abandonStandby(disconnected);
+    };
+    const callOffIfDisconnected = (): void => {
+      if (signal?.aborted === true)
+        throw new StandbyAbandonedError(disconnected);
     };
     signal?.addEventListener("abort", abandon, { once: true });
+    const notDone =
+      frame.action === "pause"
+        ? "The deployment was not paused"
+        : "The deployment was not put in standby";
     let outcome: StandbyOutcome;
     try {
-      const enteringStandby = wired.supervisor.enterStandby(
-        minQuietMs !== undefined ? { minQuietMs } : undefined,
+      // A pause holds back the input a standby wakes for, so a standby asked
+      // of a paused child ends the pause: the child runs again and stops once
+      // quiet. The Hub asks for it after a wake that never reached here.
+      if (frame.action === "standby" && wired.supervisor.isPaused())
+        await wakeDeployment(frame, wired);
+      // Only an attempt that exists can be called off, so a Hub gone before
+      // it starts gets none.
+      callOffIfDisconnected();
+      outcome = await wired.supervisor.enterStandby(
+        minQuietMs !== undefined
+          ? { minQuietMs }
+          : frame.action === "pause"
+            ? { pause: true }
+            : undefined,
       );
-      // Only an attempt that exists can be called off.
-      if (signal?.aborted === true) abandon();
-      outcome = await enteringStandby;
+      // A child already in standby, or one whose stop recorded it before the
+      // pause joined, is marked paused now. No attempt stands for that mark,
+      // so a Hub gone by then calls it off here.
+      if (frame.action === "pause") {
+        callOffIfDisconnected();
+        await wired.supervisor.holdStandby();
+      }
     } catch (cause) {
-      return refusedStandby(cause, minQuietMs !== undefined);
+      return refusedStandby(cause, minQuietMs !== undefined, notDone);
     } finally {
       signal?.removeEventListener("abort", abandon);
     }
@@ -2466,14 +2497,19 @@ export function createSidecarDeployRouter<
       throw new Error("The deployment changed while it was entering standby");
     // A wake reports itself only after a record write, so this answer reaches
     // the Hub before it. A child that already ran again ended its standby
-    // before the Hub heard of it.
-    if (hosted.inStandby !== true) {
-      const reason =
-        "The deployment was not put in standby: its child ran again before the standby attempt was answered";
+    // before the Hub heard of it, and another request answered meanwhile may
+    // have paused it or ended its pause.
+    const changed =
+      hosted.inStandby !== true
+        ? `${notDone}: its child ran again before the standby attempt was answered`
+        : wired.supervisor.isPaused() !== (frame.action === "pause")
+          ? `${notDone}: another request ${frame.action === "pause" ? "ended its pause" : "paused it"} before this one was answered`
+          : undefined;
+    if (changed !== undefined) {
       if (minQuietMs !== undefined) {
-        return { notIdle: { reason, quietForMs: 0 } };
+        return { notIdle: { reason: changed, quietForMs: 0 } };
       }
-      throw new Error(reason);
+      throw new Error(changed);
     }
     return {
       refTips,
@@ -2522,6 +2558,7 @@ export function createSidecarDeployRouter<
       frame.action === "standby" ||
       frame.action === "standby-if-idle" ||
       frame.action === "idle-check" ||
+      frame.action === "pause" ||
       frame.action === "wake"
     ) {
       if (stopping !== undefined) throw new Error("The deployment is stopping");
@@ -2535,7 +2572,7 @@ export function createSidecarDeployRouter<
         hosted.state !== "live"
       )
         throw new Error(
-          `The deployment has no workflow child to ${frame.action === "wake" ? "wake" : "put in standby"}`,
+          `The deployment has no workflow child to ${frame.action === "wake" ? "wake" : frame.action === "pause" ? "pause" : "put in standby"}`,
         );
       if (frame.action === "wake") return wakeDeployment(frame, wired);
       if (frame.action === "idle-check") {

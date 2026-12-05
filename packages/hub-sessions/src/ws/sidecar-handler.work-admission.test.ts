@@ -254,7 +254,7 @@ test.each(["standby", "wake"] as const)(
     const before = [...ws.sent];
     const sending =
       action === "standby"
-        ? router.putAllocationInStandby(TEST_TARGET, 7_000)
+        ? router.putAllocationInStandby(TEST_TARGET, "standby", 7_000)
         : router.wakeAllocation(TEST_TARGET, 7_000);
     await expect(sending).rejects.toBeInstanceOf(WorkflowRunNotExecutableError);
     expect(ws.sent).toEqual(before);
@@ -271,9 +271,14 @@ test("a standby command whose admission fails after it went out still takes its 
   });
   const ws = await connectAllocated(router, [address]);
   let answered = false;
-  const pending = router.putAllocationInStandby(TEST_TARGET, 7_000, () => {
-    answered = true;
-  });
+  const pending = router.putAllocationInStandby(
+    TEST_TARGET,
+    "standby",
+    7_000,
+    () => {
+      answered = true;
+    },
+  );
   await tick();
   const frame = WorkflowControlFrame.assert(
     parsedFrames(ws)

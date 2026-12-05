@@ -2,6 +2,7 @@ import { describe, test, expect } from "bun:test";
 
 import { createNoopCredentialCipher } from "@intx/crypto";
 import type { DB } from "@intx/db";
+import { workflowRun } from "@intx/db/schema";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 
 import {
@@ -49,12 +50,10 @@ describe("push error containment", () => {
   test("pushCredentialRotation resolves when the deployment scan fails", async () => {
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- minimal stand-in for the drizzle client
     const db = {
-      query: {
-        tenant: { findMany: async () => [] },
-        workflowRun: {
-          findMany: () => Promise.reject(new Error("db boom")),
-        },
-      },
+      query: { tenant: { findMany: async () => [] } },
+      select: () => ({
+        from: () => ({ where: () => Promise.reject(new Error("db boom")) }),
+      }),
     } as unknown as DB["db"];
     const result = await pushCredentialRotation(
       db,
@@ -164,7 +163,6 @@ describe("pushCredentialRotation", () => {
     return {
       query: {
         tenant: { findMany: async () => [] },
-        workflowRun: { findMany: deployments },
         credential: {
           findFirst: async () => ({
             id: "cred_x",
@@ -184,8 +182,11 @@ describe("pushCredentialRotation", () => {
       },
       // The post-send re-check finds the credential still live.
       select: () => ({
-        from: () => ({
-          where: async () => [{ id: "cred_x", status: "active" }],
+        from: (table: unknown) => ({
+          where: async () =>
+            table === workflowRun
+              ? await deployments()
+              : [{ id: "cred_x", status: "active" }],
         }),
       }),
     } as unknown as DB["db"];

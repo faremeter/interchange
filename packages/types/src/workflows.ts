@@ -57,6 +57,7 @@ export const WorkflowDeploymentStatus = type.enumerated(
   "deployed",
   "pending",
   "recovering",
+  "unlinked",
   "releasing",
   "released",
   "failed",
@@ -69,7 +70,7 @@ export const WorkflowDeploymentResponse = type({
   tenantId: "string",
   definitionAssetId: "string",
   status: WorkflowDeploymentStatus.describe(
-    "Deployment lifecycle status. `recovering` means the Hub is replacing deployment capacity. `failed` is a terminal allocation failure with no infrastructure. `destroy_failed` means automatic cleanup stopped. Read `GET /api/tenants/:tenantId/workflows/runs/:runId/lifecycle` for the allocation's failure code and message.",
+    "Deployment lifecycle status. `recovering` means the Hub is replacing deployment capacity, or removing the copy of a paused deployment. `unlinked` means a paused deployment holds no capacity until a wake places it again. `failed` is a terminal allocation failure with no infrastructure. `destroy_failed` means automatic cleanup stopped. Read `GET /api/tenants/:tenantId/workflows/runs/:runId/lifecycle` for the allocation's failure code and message.",
   ),
   createdAt: "string",
 });

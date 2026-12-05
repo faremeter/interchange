@@ -774,50 +774,54 @@ describe("SidecarRouter allocation control protocols", () => {
     expect(finalityReads).toBe(0);
   });
 
-  test("confirms a standby request once the Hub holds its history and keeps the route", async () => {
-    let hubRefTips: WorkflowRunRefTips = {
-      ...TEST_REF_TIPS,
-      "refs/heads/main": "b".repeat(40),
-    };
-    const router = createAllocatedRouter({
-      lookups: { readWorkflowRunRefTips: async () => hubRefTips },
-    });
-    const ws = await connectAllocated(router, [
-      TEST_IDENTITY.workflowRunAddress,
-    ]);
-    const acknowledgeStandby = async () => {
-      const pending = router.putAllocationInStandby(
-        TEST_IDENTITY,
-        CONTROL_TIMEOUT_MS,
-      );
-      await tick();
-      const frame = WorkflowControlFrame.assert(
-        framesOfType(ws, "workflow.control").at(-1),
-      );
-      expect(frame.action).toBe("standby");
-      router.handleMessage(
-        ws,
-        JSON.stringify({
-          type: "workflow.control.ack",
-          requestId: frame.requestId,
-          refTips: TEST_REF_TIPS,
-          wakeAt: "2026-10-02T00:00:00.000Z",
-        }),
-      );
-      return pending;
-    };
+  test.each(["standby", "pause"] as const)(
+    "confirms a %s request once the Hub holds its history and keeps the route",
+    async (mode) => {
+      let hubRefTips: WorkflowRunRefTips = {
+        ...TEST_REF_TIPS,
+        "refs/heads/main": "b".repeat(40),
+      };
+      const router = createAllocatedRouter({
+        lookups: { readWorkflowRunRefTips: async () => hubRefTips },
+      });
+      const ws = await connectAllocated(router, [
+        TEST_IDENTITY.workflowRunAddress,
+      ]);
+      const acknowledgeStandby = async () => {
+        const pending = router.putAllocationInStandby(
+          TEST_IDENTITY,
+          mode,
+          CONTROL_TIMEOUT_MS,
+        );
+        await tick();
+        const frame = WorkflowControlFrame.assert(
+          framesOfType(ws, "workflow.control").at(-1),
+        );
+        expect(frame.action).toBe(mode);
+        router.handleMessage(
+          ws,
+          JSON.stringify({
+            type: "workflow.control.ack",
+            requestId: frame.requestId,
+            refTips: TEST_REF_TIPS,
+            wakeAt: "2026-10-02T00:00:00.000Z",
+          }),
+        );
+        return pending;
+      };
 
-    await expect(acknowledgeStandby()).rejects.toThrow(
-      WorkflowControlHistoryPendingError,
-    );
-    hubRefTips = TEST_REF_TIPS;
-    expect(await acknowledgeStandby()).toEqual({
-      wakeAt: "2026-10-02T00:00:00.000Z",
-    });
-    expect(router.getRoutableAddresses()).toContain(
-      TEST_IDENTITY.workflowRunAddress,
-    );
-  });
+      await expect(acknowledgeStandby()).rejects.toThrow(
+        WorkflowControlHistoryPendingError,
+      );
+      hubRefTips = TEST_REF_TIPS;
+      expect(await acknowledgeStandby()).toEqual({
+        wakeAt: "2026-10-02T00:00:00.000Z",
+      });
+      expect(router.getRoutableAddresses()).toContain(
+        TEST_IDENTITY.workflowRunAddress,
+      );
+    },
+  );
 
   test("putAllocationInStandbyIfIdle sends minQuietMs without the work-admission lock, arms timeout, rejects a not-idle answer with quietForMs, and resolves an accepted one with wakeAt", async () => {
     const armed: number[] = [];
@@ -943,6 +947,7 @@ describe("SidecarRouter allocation control protocols", () => {
     ]);
     const pending = router.putAllocationInStandby(
       TEST_IDENTITY,
+      "standby",
       CONTROL_TIMEOUT_MS,
     );
     await tick();
@@ -1050,6 +1055,7 @@ describe("SidecarRouter allocation control protocols", () => {
     ]);
     const pending = router.putAllocationInStandby(
       TEST_IDENTITY,
+      "standby",
       CONTROL_TIMEOUT_MS,
     );
     await tick();
@@ -1079,7 +1085,11 @@ describe("SidecarRouter allocation control protocols", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const pending = router.putAllocationInStandby(TEST_IDENTITY, 7_000);
+    const pending = router.putAllocationInStandby(
+      TEST_IDENTITY,
+      "standby",
+      7_000,
+    );
     await tick();
     const frame = WorkflowControlFrame.assert(
       framesOfType(ws, "workflow.control").at(-1),
@@ -1117,7 +1127,11 @@ describe("SidecarRouter allocation control protocols", () => {
     ]);
     const before = framesOfType(ws, "workflow.control").length;
     stall = true;
-    const inStandby = router.putAllocationInStandby(TEST_IDENTITY, 7_000);
+    const inStandby = router.putAllocationInStandby(
+      TEST_IDENTITY,
+      "standby",
+      7_000,
+    );
     await checking.promise;
     const woken = router.wakeAllocation(TEST_IDENTITY, 7_000);
     await tick();
@@ -1162,10 +1176,12 @@ describe("SidecarRouter allocation control protocols", () => {
         TEST_IDENTITY.workflowRunAddress,
       ]);
       closeAfterLookup = () => router.handleClose(ws);
-      const outcome = router.putAllocationInStandby(TEST_IDENTITY, 7_000).then(
-        () => "answered",
-        () => "settled",
-      );
+      const outcome = router
+        .putAllocationInStandby(TEST_IDENTITY, "standby", 7_000)
+        .then(
+          () => "answered",
+          () => "settled",
+        );
       await new Promise((resolve) => setImmediate(resolve));
       expect(await Promise.race([outcome, Promise.resolve("pending")])).toBe(
         "settled",
@@ -1191,9 +1207,14 @@ describe("SidecarRouter allocation control protocols", () => {
     router.events.on("deployment.standby", ({ reason }) => {
       seen.push(reason ?? "hello");
     });
-    const pending = router.putAllocationInStandby(TEST_IDENTITY, 7_000, () => {
-      seen.push("answer");
-    });
+    const pending = router.putAllocationInStandby(
+      TEST_IDENTITY,
+      "standby",
+      7_000,
+      () => {
+        seen.push("answer");
+      },
+    );
     await tick();
     const frame = WorkflowControlFrame.assert(
       framesOfType(ws, "workflow.control").at(-1),
@@ -1231,6 +1252,7 @@ describe("SidecarRouter allocation control protocols", () => {
     ]);
     const pending = router.putAllocationInStandby(
       TEST_IDENTITY,
+      "standby",
       CONTROL_TIMEOUT_MS,
     );
     await tick();

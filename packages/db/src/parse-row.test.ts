@@ -322,6 +322,7 @@ function makeWorkflowRunRow(
     standbyStateAt: null,
     standbyWakeAt: null,
     standbyReason: null,
+    standbyReleaseCapacity: false,
     capacityReleaseAt: null,
     infrastructureFailedAt: null,
     failureCode: null,

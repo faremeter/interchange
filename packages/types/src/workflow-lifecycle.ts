@@ -100,8 +100,25 @@ export type WorkflowLifecycleDefaults = Omit<
   "standbyAfter"
 >;
 
-export const workflowStandbyStates = ["entering", "standby", "waking"] as const;
+export const workflowStandbyStates = [
+  "entering",
+  "standby",
+  "waking",
+  "pausing",
+  "paused",
+  "resuming",
+] as const;
 export type WorkflowStandbyState = (typeof workflowStandbyStates)[number];
+
+// Input for a deployment in one of these states waits on the Hub: nothing but
+// a wake request may run a paused child, and a wake may move it to a sidecar
+// that never saw input sent to the old one. A pause still being carried out
+// gets its input, since its child stops only once every run is quiet, and so
+// does a wake running a paused child again on its copy.
+export const workflowInputHoldStates = [
+  "paused",
+  "resuming",
+] as const satisfies readonly WorkflowStandbyState[];
 
 export const WorkflowLifecycleResponse = type({
   runId: "string",
@@ -120,7 +137,7 @@ export const WorkflowLifecycleResponse = type({
   })
     .or("null")
     .describe(
-      "Null once the run is terminal. `state` is `awake` while the workflow child runs and no standby is asked for, `entering` until the sidecar stops the child, whether a standby request or the policy's `standbyAfter` asked for it, `standby` once the Hub holds the history it left, and `waking` until the child runs again. `wakeAt` is the earliest timer a child in standby wakes for by itself. `reason` says why the state last changed other than as requested: the sidecar refused a standby or wake request, something other than a wake request woke the child in standby, such as mail or a restart that found new history, the sidecar reported the child running, it reported the child in standby though no standby was asked for, the Hub put the child in standby automatically because every run had waited for the policy's `standbyAfter`, a cancellation ended the standby, or the deployment moved to replacement capacity. While a request or an automatic standby is pending it says why the Hub's last attempt was put off. When none was, it is null for a request, which includes a sidecar that is not connected and history still on its way to the Hub, and a request stays pending for as long as that takes; for an automatic standby it says that every run waited long enough for the Hub to start it.",
+      "Null once the run is terminal. `state` is `awake` while the workflow child runs and no standby is asked for, `entering` until the sidecar stops the child, whether a standby request or the policy's `standbyAfter` asked for it, `standby` once the Hub holds the history it left, and `waking` until the child runs again. A pause goes through `pausing` to `paused`, where only a wake request runs the child again and input waits on the Hub. A paused deployment that kept its copy wakes through `waking` like one in standby. One whose capacity was released has its copy removed, leaving the allocation `unlinked`, and its wake is `resuming` until the deployment runs on the capacity the provisioner chooser placed it on, or back to `paused` when it could not be placed. `wakeAt` is the earliest pending timer of a child in standby, which wakes for it by itself, or of a paused one, which fires it only once a wake runs the child. `reason` says why the state last changed other than as requested: the sidecar refused a standby, pause or wake request, a wake could not place a paused deployment, something other than a wake request woke the child in standby, such as mail or a restart that found new history, the sidecar reported the child running, it reported the child in standby though no standby was asked for, the Hub put the child in standby automatically because every run had waited for the policy's `standbyAfter`, a cancellation ended the standby, or the deployment moved to replacement capacity. While a request or an automatic standby is pending it says why the Hub's last attempt was put off. When none was, it is null for a request, which includes a sidecar that is not connected and history still on its way to the Hub, and a request stays pending for as long as that takes; for an automatic standby it says that every run waited long enough for the Hub to start it.",
     ),
   allocation: type({
     id: "string",
@@ -130,6 +147,12 @@ export const WorkflowLifecycleResponse = type({
     failureMessage: "string | null",
   }).or("null"),
 });
+
+export const PauseWorkflowRequest = type({
+  "releaseCapacity?": type("boolean").describe(
+    "Also remove the deployment's copy from its sidecar and release its provider hold once it is paused; the Hub does not carry over files held only on the sidecar, and a wake restores the runs from the Hub's history only. Without it the copy stays, and a wake runs the deployment again on it.",
+  ),
+}).onUndeclaredKey("reject");
 
 // Names the allocation generation the caller inspected, so a request based on
 // an outdated status cannot release a later binding.

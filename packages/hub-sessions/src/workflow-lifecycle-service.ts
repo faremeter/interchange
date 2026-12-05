@@ -152,7 +152,54 @@ type ReleaseStoppedCleanupResult =
 // while the sweep is backing off; `stop` and `sweep` respect the backoff, and
 // only `sweep` leaves young rows to the receive that wrote them.
 type RecoveryTrigger = "request" | "stop" | "sweep";
-type StandbyAction = "standby" | "idle-check" | "idle-standby" | "wake";
+type StandbyAction =
+  | "standby"
+  | "pause"
+  | "idle-check"
+  | "idle-standby"
+  | "wake";
+
+// The state each command the Hub sends carries out, and what the Hub calls it.
+const STANDBY_COMMANDS = {
+  standby: { pending: "entering", phrase: "put the deployment in standby" },
+  pause: { pending: "pausing", phrase: "pause the deployment" },
+  "idle-standby": {
+    pending: "confirming",
+    phrase: "put the deployment in standby for the policy's standbyAfter",
+  },
+  wake: { pending: "waking", phrase: "wake the deployment" },
+} as const satisfies Record<
+  Exclude<StandbyAction, "idle-check">,
+  { pending: StoredWorkflowStandbyState; phrase: string }
+>;
+
+// The command that carries out a pending standby state.
+function standbyActionFor(
+  state: StoredWorkflowStandbyState | null,
+): Exclude<StandbyAction, "idle-check"> | null {
+  return state === "entering"
+    ? "standby"
+    : state === "pausing"
+      ? "pause"
+      : state === "waking"
+        ? "wake"
+        : state === "confirming"
+          ? "idle-standby"
+          : null;
+}
+
+// Why a paused deployment's allocation is unlinked from its sidecar, and why
+// a wake places it again.
+const PAUSE_UNLINK = {
+  reasonCode: "workflow_paused",
+  reasonMessage:
+    "The deployment was paused with its capacity released, so its copy is removed until a wake places it again",
+};
+const WAKE_PLACEMENT = {
+  reasonCode: "workflow_wake_requested",
+  reasonMessage:
+    "The paused deployment was woken and is being placed through its provisioner chooser",
+};
 
 export type WorkflowLifecycleServiceDeps = {
   db: DB["db"];
@@ -722,7 +769,7 @@ export function createWorkflowLifecycleService({
                 : (run.standbyState ?? ("awake" as const)),
             changedAt: run.standbyStateAt?.toISOString() ?? null,
             wakeAt:
-              run.standbyState === "standby"
+              run.standbyState === "standby" || run.standbyState === "paused"
                 ? (run.standbyWakeAt?.toISOString() ?? null)
                 : null,
             // The reason the last change left is not why the deployment
@@ -929,19 +976,18 @@ export function createWorkflowLifecycleService({
   async function requestStandbyState(
     tenantId: string,
     runId: string,
-    wanted: "standby" | "awake",
+    wanted: "standby" | "paused" | "awake",
+    releaseCapacity: boolean,
   ): Promise<
     | "pending"
     | "settled"
     | "terminal"
     | "cancelling"
     | "unallocated"
+    | "paused"
+    | "resuming"
     | "not_found"
   > {
-    const [settled, pending] =
-      wanted === "standby"
-        ? (["standby", "entering"] as const)
-        : ([null, "waking"] as const);
     // Not `withRun`, as for a cancellation: a pack receive and the sweep hold
     // the allocation row, and a request must not wait on either. The anchor
     // lock orders it against every `withRun`. History is not recovered here
@@ -978,20 +1024,67 @@ export function createWorkflowLifecycleService({
         !isSidecarAllocationDispatchable(allocation.status)
       )
         return "unallocated" as const;
-      if (run.standbyState === settled) return "settled" as const;
+      // A deployment being placed again has no copy to stop, and a paused one
+      // leaves that state only through a wake.
+      if (wanted !== "awake" && run.standbyState === "resuming")
+        return "resuming" as const;
+      if (
+        wanted === "standby" &&
+        (run.standbyState === "paused" || run.standbyState === "pausing")
+      )
+        return "paused" as const;
+      // A paused deployment whose copy is removed, or being removed, goes back
+      // through the provisioner chooser, which the sweep starts. Any other
+      // wake is a command to the sidecar, a paused copy's too.
+      const placed =
+        run.standbyState === "resuming" ||
+        (run.standbyState === "paused" && allocation.status !== "allocated");
+      const [settled, pending] =
+        wanted === "standby"
+          ? (["standby", "entering"] as const)
+          : wanted === "paused"
+            ? (["paused", "pausing"] as const)
+            : ([null, placed ? "resuming" : "waking"] as const);
+      // A pause under way keeps a release asked of it earlier. Anything else
+      // starts without one.
+      const release =
+        wanted === "paused" &&
+        (releaseCapacity ||
+          (run.standbyReleaseCapacity &&
+            (run.standbyState === "pausing" || run.standbyState === "paused")));
+      if (run.standbyState === settled) {
+        // A release asked of a paused deployment stays pending until its copy
+        // is gone. One that still has it starts its unlink, which the sweep
+        // carries out.
+        if (!release || allocation.status === "unlinked")
+          return "settled" as const;
+        if (!run.standbyReleaseCapacity && allocation.status === "allocated")
+          await tx
+            .update(workflowRun)
+            .set({ standbyReleaseCapacity: true })
+            .where(eq(workflowRun.id, runId));
+        return "pending" as const;
+      }
       if (run.standbyState !== pending) {
         // A JS date, since an answer is matched against this value read back,
-        // which drops microseconds.
+        // which drops microseconds. A wake that cannot place the deployment
+        // leaves it paused, with the timer it still has.
         await tx
           .update(workflowRun)
           .set({
             standbyState: pending,
             standbyStateAt: now(),
-            standbyWakeAt: null,
+            ...(pending === "resuming" ? {} : { standbyWakeAt: null }),
             standbyReason: null,
+            standbyReleaseCapacity: release,
           })
           .where(eq(workflowRun.id, runId));
         standbyRetries.delete(runId);
+      } else if (release !== run.standbyReleaseCapacity) {
+        await tx
+          .update(workflowRun)
+          .set({ standbyReleaseCapacity: release })
+          .where(eq(workflowRun.id, runId));
       }
       return "pending" as const;
     });
@@ -1003,10 +1096,13 @@ export function createWorkflowLifecycleService({
       inFlightAction === "idle-check" || inFlightAction === "idle-standby";
     if (
       result === "pending" &&
-      (automatic || (wanted === "awake" && inFlightAction === "standby"))
+      (automatic ||
+        (wanted === "awake" &&
+          (inFlightAction === "standby" || inFlightAction === "pause")) ||
+        (wanted === "paused" && inFlightAction === "standby"))
     ) {
       void driveStandbyState(runId).catch((cause: unknown) => {
-        logger.warn`Workflow ${wanted === "awake" ? "wake" : "standby"} for ${runId} waits for the sweep: ${cause instanceof Error ? cause.message : String(cause)}`;
+        logger.warn`Workflow ${wanted === "awake" ? "wake" : wanted === "paused" ? "pause" : "standby"} for ${runId} waits for the sweep: ${cause instanceof Error ? cause.message : String(cause)}`;
       });
     }
     return result;
@@ -1016,7 +1112,7 @@ export function createWorkflowLifecycleService({
     | {
         target: AllocatedSidecarTarget;
         runId: string;
-        action: "standby" | "wake";
+        action: "standby" | "pause" | "wake";
         // The request being carried out; an answer applies only while it
         // stands.
         stateAt: Date;
@@ -1087,6 +1183,79 @@ export function createWorkflowLifecycleService({
         : query.for("update"));
       if (allocation !== undefined) await write(tx, allocation.runId);
     });
+  }
+
+  // Unlinks a paused deployment from its sidecar when its pause asked for its
+  // capacity to be released, and places it again once a wake asks for that.
+  // Pausing left every run at a durable park with its history on the Hub, so
+  // the copy holds nothing a restore needs: the reconciler removes it and
+  // releases its provider hold, and a wake has the provisioner chooser place
+  // the deployment, on the same sidecar or another, where its runs are
+  // restored. The first deploy there ends `resuming`.
+  async function unlinkOrPlacePausedDeployment(
+    tenantId: string,
+    runId: string,
+  ): Promise<void> {
+    // Read before the locks, which a pack receive can hold: every sweep pass
+    // comes here, and only a release or a wake needs them.
+    const [read] = await db
+      .select({
+        standbyState: workflowRun.standbyState,
+        standbyReleaseCapacity: workflowRun.standbyReleaseCapacity,
+      })
+      .from(workflowRun)
+      .where(
+        and(eq(workflowRun.id, runId), eq(workflowRun.tenantId, tenantId)),
+      );
+    if (
+      read === undefined ||
+      !(
+        (read.standbyState === "paused" && read.standbyReleaseCapacity) ||
+        read.standbyState === "resuming"
+      )
+    )
+      return;
+    const moved = await withRun(
+      tenantId,
+      runId,
+      async (tx, run, allocation) => {
+        if (
+          (run.standbyState !== "paused" && run.standbyState !== "resuming") ||
+          !isLiveWorkflowRunStatus(run.status) ||
+          run.cancellationRequestedAt !== null ||
+          allocation === undefined
+        )
+          return null;
+        if (allocation.status === "allocated")
+          return allocations.beginUnlink(
+            {
+              allocationId: allocation.id,
+              expectedGeneration: allocation.generation,
+              ...PAUSE_UNLINK,
+              now: now(),
+            },
+            tx,
+          );
+        if (allocation.status === "unlinked" && run.standbyState === "resuming")
+          return allocations.beginResume(
+            {
+              allocationId: allocation.id,
+              expectedGeneration: allocation.generation,
+              ...WAKE_PLACEMENT,
+              now: now(),
+            },
+            tx,
+          );
+        return null;
+      },
+    );
+    if (moved === null || moved === undefined) return;
+    retentionRouter.fenceAllocation(moved.id, moved.generation, {
+      ...(moved.sidecarId === undefined
+        ? {}
+        : { cleanup: { sidecarId: moved.sidecarId } }),
+    });
+    logger.info`Paused deployment ${runId}: allocation ${moved.id} ${moved.sidecarId === undefined ? "is placed again for its wake" : "removes its copy"}`;
   }
 
   // A run's drives decide one at a time, each from a read taken after the one
@@ -1172,27 +1341,20 @@ export function createWorkflowLifecycleService({
     // now, such as a wake another Hub recorded over this Hub's automatic
     // standby.
     const wanted: StandbyAction =
-      run.standbyState === "entering"
-        ? "standby"
-        : run.standbyState === "waking"
-          ? "wake"
-          : run.standbyState === "confirming"
-            ? "idle-standby"
-            : "idle-check";
+      standbyActionFor(run.standbyState) ?? "idle-check";
     if (opts?.respectRetry === true && standbyRetryWaits(runId, wanted)) return;
 
-    if (run.standbyState === "entering" || run.standbyState === "waking") {
+    if (wanted === "standby" || wanted === "pause" || wanted === "wake") {
       if (run.standbyStateAt === null) return;
-      const action = run.standbyState === "entering" ? "standby" : "wake";
       if (
-        inFlight?.action === action &&
+        inFlight?.action === wanted &&
         inFlight.target.generation === row.generation
       )
         return;
       const command: StandbyCommand = {
         target,
         runId,
-        action,
+        action: wanted,
         stateAt: run.standbyStateAt,
       };
       standbyCommands.set(runId, command);
@@ -1398,14 +1560,15 @@ export function createWorkflowLifecycleService({
     try {
       let change: Parameters<typeof settleStandbyCommand>[1];
       try {
-        if (command.action === "standby") {
+        if (command.action === "standby" || command.action === "pause") {
           const { wakeAt } = await standbyRouter.putAllocationInStandby(
             command.target,
+            command.action,
             STANDBY_CONTROL_TIMEOUT_MS,
             onAnswered,
           );
           change = {
-            standbyState: "standby",
+            standbyState: command.action === "pause" ? "paused" : "standby",
             standbyWakeAt: wakeAt === undefined ? null : new Date(wakeAt),
             // It went as requested, so no earlier reason stands.
             standbyReason: null,
@@ -1450,7 +1613,7 @@ export function createWorkflowLifecycleService({
         clearStandbyRetry(command);
         await settleStandbyCommand(command, {
           standbyState: null,
-          standbyReason: `The sidecar refused to ${command.action === "standby" ? "put the deployment in standby" : "wake the deployment"}: ${message}`,
+          standbyReason: `The sidecar refused to ${STANDBY_COMMANDS[command.action].phrase}: ${message}`,
         }).catch((cause: unknown) => {
           logger.error`Could not record the refused ${command.action} for ${command.runId}: ${cause instanceof Error ? cause.message : String(cause)}`;
         });
@@ -1654,13 +1817,7 @@ export function createWorkflowLifecycleService({
         command.action === "idle-check" ||
         error instanceof WorkflowControlHistoryPendingError
           ? (previous?.note ?? null)
-          : `The Hub could not ${
-              command.action === "standby"
-                ? "put the deployment in standby"
-                : command.action === "idle-standby"
-                  ? "put the deployment in standby for the policy's standbyAfter"
-                  : "wake the deployment"
-            } yet and keeps asking${saysWhyStandbyWaits(error) ? `: ${message}` : ""}`,
+          : `The Hub could not ${STANDBY_COMMANDS[command.action].phrase} yet and keeps asking${saysWhyStandbyWaits(error) ? `: ${message}` : ""}`,
     });
   }
 
@@ -1693,14 +1850,7 @@ export function createWorkflowLifecycleService({
 
   // Why the request a run has pending got no answer yet, if this Hub knows.
   function standbyRetryNote(run: Run): string | null {
-    const pending =
-      run.standbyState === "entering"
-        ? "standby"
-        : run.standbyState === "waking"
-          ? "wake"
-          : run.standbyState === "confirming"
-            ? "idle-standby"
-            : null;
+    const pending = standbyActionFor(run.standbyState);
     const retry = standbyRetries.get(run.id);
     return retry !== undefined && retry.action === pending ? retry.note : null;
   }
@@ -1716,12 +1866,7 @@ export function createWorkflowLifecycleService({
       standbyReason?: string | null;
     },
   ): Promise<{ standbyAfterMs: number | undefined } | undefined> {
-    const expectedState: StoredWorkflowStandbyState =
-      command.action === "standby"
-        ? "entering"
-        : command.action === "idle-standby"
-          ? "confirming"
-          : "waking";
+    const expectedState = STANDBY_COMMANDS[command.action].pending;
     let settled: { standbyAfterMs: number | undefined } | undefined;
     await withReportingGeneration(command.target, async (tx, runId) => {
       const [updated] = await tx
@@ -1843,11 +1988,12 @@ export function createWorkflowLifecycleService({
       await driveStandbyState(anchor.id);
       return;
     }
-    // A running child ends a recorded standby, and an input that woke it
-    // also carried out a pending wake. A pending standby request stands: the
-    // sidecar carries it out next. An automatic standby still confirming
-    // stands too until its own answer clears it, so the reason of a wake
-    // that came first is not recorded, as for a request still entering.
+    // A running child ends a recorded standby. A pending request stands, a
+    // wake too: this report can predate a standby or pause the wake must call
+    // off on the sidecar, so only the wake's answer ends it. An automatic
+    // standby still confirming stands too until its own answer clears it, so
+    // the reason of a wake that came first is not recorded, as for a request
+    // still entering.
     let wokenPolicyStandbyAfterMs: number | undefined;
     let endedStandby = false;
     await withReportingGeneration(report, async (tx, runId) => {
@@ -1862,9 +2008,7 @@ export function createWorkflowLifecycleService({
         .where(
           and(
             eq(workflowRun.id, runId),
-            report.reason === undefined
-              ? eq(workflowRun.standbyState, "standby")
-              : inArray(workflowRun.standbyState, ["standby", "waking"]),
+            eq(workflowRun.standbyState, "standby"),
           ),
         )
         .returning({ lifecyclePolicy: workflowRun.lifecyclePolicy });
@@ -2163,6 +2307,7 @@ export function createWorkflowLifecycleService({
       // capacity, or has ended, so no sidecar could carry out a standby
       // request for it. A pending projection also brings a run here, which
       // must not cut a matching retry's wait short.
+      await unlinkOrPlacePausedDeployment(tenantId, runId);
       await driveStandbyState(runId, { respectRetry: true });
       return;
     }
@@ -2203,11 +2348,20 @@ export function createWorkflowLifecycleService({
             await markStopped(tx, run);
             return null;
           }
-          if (
-            allocation.status === "releasing" ||
-            allocation.status === "destroy_failed"
-          )
+          // Only a paused deployment keeps live runs through a stopped
+          // cleanup, for a wake after recovery. Cancelled, they end now.
+          if (allocation.status === "destroy_failed") {
+            await allocations.failStoppedCleanupRuns(
+              {
+                allocationId: allocation.id,
+                generation: allocation.generation,
+                now: now(),
+              },
+              tx,
+            );
             return null;
+          }
+          if (allocation.status === "releasing") return null;
           if (
             allocation.status !== "allocated" ||
             allocation.sidecarId === null ||
@@ -2426,11 +2580,13 @@ export function createWorkflowLifecycleService({
   // not hold its run back.
   function standbyCommandsInFlight() {
     const enterStandby: string[] = [];
+    const pause: string[] = [];
     const confirming: string[] = [];
     const wake: string[] = [];
     for (const [runId, { action, target }] of standbyCommands) {
       if (!standbyRouter.holdsAllocatedBinding(target)) continue;
       if (action === "standby") enterStandby.push(runId);
+      else if (action === "pause") pause.push(runId);
       else if (action === "idle-standby") confirming.push(runId);
       else if (action === "wake") wake.push(runId);
     }
@@ -2438,13 +2594,14 @@ export function createWorkflowLifecycleService({
     for (const [runId, retry] of standbyRetries) {
       if (at < retry.nextAt) {
         if (retry.action === "standby") enterStandby.push(runId);
+        else if (retry.action === "pause") pause.push(runId);
         else if (retry.action === "idle-standby") confirming.push(runId);
         else if (retry.action === "wake") wake.push(runId);
       } else if (at - retry.nextAt > STANDBY_RETRY_FORGET_MS) {
         standbyRetries.delete(runId);
       }
     }
-    return { enterStandby, confirming, wake };
+    return { enterStandby, pause, confirming, wake };
   }
 
   async function reconcileNext(): Promise<boolean> {
@@ -2467,9 +2624,15 @@ export function createWorkflowLifecycleService({
     releaseStoppedCleanup,
     requestCancellation,
     requestStandby: (tenantId: string, runId: string) =>
-      requestStandbyState(tenantId, runId, "standby"),
+      requestStandbyState(tenantId, runId, "standby", false),
+    requestPause: (
+      tenantId: string,
+      runId: string,
+      options: { readonly releaseCapacity: boolean },
+    ) =>
+      requestStandbyState(tenantId, runId, "paused", options.releaseCapacity),
     requestWake: (tenantId: string, runId: string) =>
-      requestStandbyState(tenantId, runId, "awake"),
+      requestStandbyState(tenantId, runId, "awake", false),
     noteDeploymentInStandby,
     reconcileNext,
   };
@@ -2504,6 +2667,7 @@ export function createLifecycleSweepQueries(
   getRetentionCandidates: SidecarAllocationRouter["getRetentionCandidates"],
   getStandbyCommandsInFlight: () => {
     enterStandby: string[];
+    pause: string[];
     confirming: string[];
     wake: string[];
   },
@@ -2603,7 +2767,7 @@ export function createLifecycleSweepQueries(
       )
       .where(
         and(
-          sql`${sidecarAllocation.status} in ('pending', 'provisioning', 'allocated', 'replacing')`,
+          sql`${sidecarAllocation.status} in ('pending', 'provisioning', 'allocated', 'replacing', 'unlinked')`,
           inPass(sidecarAllocation.anchorRunId),
         ),
       )
@@ -2622,6 +2786,14 @@ export function createLifecycleSweepQueries(
               sql.param(sql.placeholder("now"), workflowRun.expiresAt),
             ),
             sql`(${workflowRun.standbyState} = 'entering' and ${workflowRun.id} <> all(${sql.placeholder("standbyInFlight")}::text[]))`,
+            sql`(${workflowRun.standbyState} = 'pausing' and ${workflowRun.id} <> all(${sql.placeholder("pausesInFlight")}::text[]))`,
+            // A paused deployment whose capacity is to be released and whose
+            // copy is not removed yet, which retires its key.
+            and(
+              sql`${workflowRun.standbyState} = 'paused' and ${workflowRun.standbyReleaseCapacity}`,
+              runPrincipalHasActiveKey(workflowRun.tenantId, workflowRun.id),
+            ),
+            sql`(${workflowRun.standbyState} = 'resuming' and exists (select 1 from ${sidecarAllocation} where ${sidecarAllocation.anchorRunId} = ${workflowRun.id} and ${sidecarAllocation.status} = 'unlinked'))`,
             sql`(${workflowRun.standbyState} = 'confirming' and ${workflowRun.id} <> all(${sql.placeholder("confirmingInFlight")}::text[]))`,
             sql`(${workflowRun.standbyState} = 'waking' and ${workflowRun.id} <> all(${sql.placeholder("wakesInFlight")}::text[]))`,
           ),
@@ -2783,6 +2955,7 @@ export function createLifecycleSweepQueries(
         idleIds,
         idleGenerations,
         standbyInFlight: inFlight.enterStandby,
+        pausesInFlight: inFlight.pause,
         confirmingInFlight: inFlight.confirming,
         wakesInFlight: inFlight.wake,
         now: at,

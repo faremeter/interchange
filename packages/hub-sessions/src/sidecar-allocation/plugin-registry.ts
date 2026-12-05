@@ -34,7 +34,11 @@ export type SidecarProvisionerAttempt = {
 };
 
 export type SidecarProvisionerChoiceContext = {
-  readonly purpose: "probe" | "deployment";
+  /**
+   * `resume` places a paused deployment that a wake runs again; it has run
+   * before, and continues from the history the Hub holds.
+   */
+  readonly purpose: "probe" | "deployment" | "resume";
   readonly tenantId: string;
   /** The deployment's anchor run, also when its probe is being placed. */
   readonly anchorRunId: string;
@@ -48,8 +52,9 @@ export type SidecarProvisionerChoiceContext = {
  * Selects one provisioner from the capability-matched candidates. The Hub
  * asks again after each failed ensure, with that failure added to `attempts`.
  * Returning a provisioner that already failed retries it; returning null
- * fails the probe or deployment. State a chooser keeps belongs to one Hub
- * process, and a choice the Hub could not act on is asked for again.
+ * fails the probe or deployment, and leaves a resumed deployment paused. State
+ * a chooser keeps belongs to one Hub process, and a choice the Hub could not
+ * act on is asked for again.
  */
 export type SidecarProvisionerChooser = (
   candidates: readonly SidecarProvisioner[],
@@ -73,8 +78,8 @@ export type CreateSidecarPluginRegistryOpts = {
 
 /**
  * The first match in registration order. After a failed ensure it never moves
- * to another provisioner: a probe fails, and a deployment retries the
- * provisioner that failed if the failure was retryable.
+ * to another provisioner: a probe fails, and a deployment or a resume retries
+ * the provisioner that failed if the failure was retryable.
  */
 export function chooseFirstSidecarProvisioner(
   candidates: readonly SidecarProvisioner[],

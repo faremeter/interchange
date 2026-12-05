@@ -26,6 +26,7 @@ import {
   findRotatedCredentialIds,
   getDescendantTenants,
   reresolveCurrentMaterials,
+  runPrincipalHasActiveKey,
 } from "@intx/db";
 import type { DB } from "@intx/db";
 import type { CredentialCipher } from "@intx/types";
@@ -67,18 +68,27 @@ export async function pushCredentialRotation(
     return;
   }
   try {
-    // Only a deployment anchor carries `credentialRefs`, and it is cleared
-    // when the anchor's allocation generation advances. The refs hold few
-    // ids and no index covers them, so the credential filter runs here.
-    const runs = await db.query.workflowRun.findMany({
-      where: and(
-        inArray(workflowRun.tenantId, tenantIds),
-        inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
-        isNotNull(workflowRun.address),
-        isNotNull(workflowRun.credentialRefs),
-      ),
-      columns: { id: true, address: true, credentialRefs: true },
-    });
+    // Only a deployment anchor carries `credentialRefs`. A paused
+    // deployment keeps them after its copy is removed, and removing a copy
+    // retires the run key, so the key filter leaves out a deployment with no
+    // copy to push to. The refs hold few ids and no index covers them, so the
+    // credential filter runs here.
+    const runs = await db
+      .select({
+        id: workflowRun.id,
+        address: workflowRun.address,
+        credentialRefs: workflowRun.credentialRefs,
+      })
+      .from(workflowRun)
+      .where(
+        and(
+          inArray(workflowRun.tenantId, tenantIds),
+          inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
+          isNotNull(workflowRun.address),
+          isNotNull(workflowRun.credentialRefs),
+          runPrincipalHasActiveKey(workflowRun.tenantId, workflowRun.id),
+        ),
+      );
     const addresses = new Set<string>();
     for (const run of runs) {
       if (run.credentialRefs?.credentialIds.includes(credentialId) !== true) {
@@ -338,8 +348,8 @@ async function deliverThenRevokeRemoved(
  * between could land first and be undone; the send therefore goes through
  * `deliverThenRevokeRemoved`, which re-checks the upserted ids after it.
  *
- * No-op when the run persisted no credential refs (a folded run, or a
- * deployment with neither credentials nor hub consumers). Fire-and-forget
+ * No-op when the run has no credential refs recorded, or its refs name
+ * neither credentials nor hub consumers. Fire-and-forget
  * from the reconnect handler: it never rejects. A live-but-unresolvable credential (its provider vanished
  * or has no API base URL) makes `reresolveCurrentMaterials` throw, which aborts
  * the WHOLE reconcile (logged, not sent) so a partial set with a spurious
@@ -363,6 +373,8 @@ export async function pushCredentialReconcile(
     if (run === undefined) return;
     const refs = run.credentialRefs;
     if (refs === null) return;
+    const hubConsumers = hubConsumersOf(refs);
+    if (refs.credentialIds.length === 0 && hubConsumers.length === 0) return;
 
     const materials = await reresolveCurrentMaterials(
       db,
@@ -382,7 +394,6 @@ export async function pushCredentialReconcile(
     // tokens may not exist yet: the first trigger can mint them and deliver
     // them on its barrier after this read. A token the hub deleted is refused
     // by the hub, so the material a revoke would remove is already inert.
-    const hubConsumers = hubConsumersOf(refs);
     const hub =
       hubConsumers.length > 0 ? await loadRunCredentials(run.id) : null;
     const delivery = withRunCredentials({ bindings, materials }, hub);

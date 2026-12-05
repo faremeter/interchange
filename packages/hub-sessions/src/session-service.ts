@@ -678,20 +678,13 @@ async function prepareSourceRefDeploy(
  */
 // The non-secret projection of a delivery and the hub consumers, persisted on
 // the anchor run so the reconnect resync can re-resolve current materials and
-// the first trigger can mint the hub tokens. Secrets never land here.
-function credentialRefsField(
-  delivery: CredentialDelivery | undefined,
-  hubConsumers: readonly string[],
-): { credentialRefs?: WorkflowRunCredentialRefs } {
-  const credentialRefs = credentialRefsFor(delivery, hubConsumers);
-  return credentialRefs === undefined ? {} : { credentialRefs };
-}
-
+// the first trigger can mint the hub tokens. Secrets never land here. A
+// deployment given nothing records empty refs, since null refs mean its
+// resolution is not recorded yet.
 function credentialRefsFor(
   delivery: CredentialDelivery | undefined,
   hubConsumers: readonly string[],
-): WorkflowRunCredentialRefs | undefined {
-  if (delivery === undefined && hubConsumers.length === 0) return undefined;
+): WorkflowRunCredentialRefs {
   return {
     credentialIds:
       delivery?.materials.map((material) => material.credentialId) ?? [],
@@ -711,7 +704,7 @@ async function emitSourceRefDeployFrame(
 ): Promise<{
   publicKey: string;
   definitionId: string;
-  credentialRefs?: WorkflowRunCredentialRefs;
+  credentialRefs: WorkflowRunCredentialRefs;
   // The id and version of each credential-row material the frame carried,
   // and the cipher to re-resolve them, for the post-completion re-check.
   // Absent when the frame carried none. Hub tokens are not credential rows
@@ -798,7 +791,7 @@ async function emitSourceRefDeployFrame(
     return {
       publicKey: result.publicKey,
       definitionId,
-      ...credentialRefsField(sendArgs.credentials, hubConsumers),
+      credentialRefs: credentialRefsFor(sendArgs.credentials, hubConsumers),
       ...(deliveredCredentials !== undefined ? { deliveredCredentials } : {}),
     };
   } catch (cause) {
@@ -906,7 +899,7 @@ export async function deployCodeSourcedWorkflow(
         // Persist the non-secret shape of the delivery so the reconnect resync
         // can re-resolve current materials for these ids. Secrets never land
         // here.
-        ...credentialRefsField(sendArgs.credentials, hubConsumers),
+        credentialRefs: credentialRefsFor(sendArgs.credentials, hubConsumers),
       });
       const runPrincipalCreated = await insertRunPrincipal(tx, {
         id: runPrincipalId,
@@ -1341,7 +1334,7 @@ export function createSessionService(
     allocationTarget: AllocatedSidecarTarget;
     reconciliation: SidecarReconciliationContext;
     publicKey: string;
-    credentialRefs?: WorkflowRunCredentialRefs;
+    credentialRefs: WorkflowRunCredentialRefs;
   }): Promise<void> {
     if (db === undefined) {
       throw new Error("recordRunKeyUnderAllocationLock requires a db handle");
@@ -1358,9 +1351,7 @@ export function createSessionService(
         leaseId: args.reconciliation.leaseId,
         signal: args.reconciliation.signal,
         publicKey: args.publicKey,
-        ...(args.credentialRefs !== undefined
-          ? { credentialRefs: args.credentialRefs }
-          : {}),
+        credentialRefs: args.credentialRefs,
       });
       if (!updated) {
         throw new Error(
@@ -1483,9 +1474,7 @@ export function createSessionService(
         allocationTarget: params.allocationTarget,
         reconciliation: params.reconciliation,
         publicKey: result.publicKey,
-        ...(result.credentialRefs !== undefined
-          ? { credentialRefs: result.credentialRefs }
-          : {}),
+        credentialRefs: result.credentialRefs,
       });
 
       // The run principal's key is now durable. Wake any mail the run parked

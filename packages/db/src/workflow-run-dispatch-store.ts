@@ -22,6 +22,7 @@ import {
   type RunGrantsFrame as RunGrantsFrameType,
   type SignalDeliverFrame as SignalDeliverFrameType,
 } from "@intx/types/sidecar";
+import { workflowInputHoldStates } from "@intx/types";
 
 import type { DB, DBExecutor } from "./client";
 import {
@@ -360,6 +361,15 @@ export function createWorkflowRunDispatchStore(db: DBHandle) {
                       or(
                         isNull(workflowRun.expiresAt),
                         gt(workflowRun.expiresAt, sql`now()`),
+                      ),
+                      // A paused deployment's input waits here until a wake
+                      // runs it, so no attempt is spent on a child that must
+                      // not run.
+                      or(
+                        isNull(workflowRun.standbyState),
+                        notInArray(workflowRun.standbyState, [
+                          ...workflowInputHoldStates,
+                        ]),
                       ),
                     ),
                   ),

@@ -334,16 +334,15 @@ type MockDBOpts = {
   // launch spec. `null` models a spec with no snapshot (fail-closed);
   // `undefined` returns no launch spec (also fail-closed).
   grantSnapshot?: GrantWalkSnapshot | null;
+  /**
+   * Absent means a deployment given no credentials; null means its
+   * initialization has not recorded them.
+   */
   credentialRefs?: {
     credentialIds: string[];
     bindings: { handle: string; credentialId: string; consumer: string }[];
     hubConsumers?: string[];
-  };
-  /**
-   * The active key of the anchor's run principal. Null models an anchor whose
-   * initialization has not recorded a key.
-   */
-  runPrincipalKey?: string | null;
+  } | null;
   initializationLeaseId?: string | null;
   /**
    * The deployment's recorded deployer. Absent means an active deployer;
@@ -354,6 +353,10 @@ type MockDBOpts = {
 
 function createMockDB(opts: MockDBOpts) {
   const list = opts.deploymentList ?? [];
+  const credentialRefs =
+    opts.credentialRefs === undefined
+      ? { credentialIds: [], bindings: [] }
+      : opts.credentialRefs;
   const inserts = opts.inserts ?? [];
   // The mock records each insert and supports both call shapes the routes
   // use: a bare `.values(v)` (awaited directly) and the conflict-tolerant
@@ -396,19 +399,6 @@ function createMockDB(opts: MockDBOpts) {
           return inserts
             .filter((record) => record.table === principalTable)
             .map((record) => record.values);
-        }
-        // The initialization check reads the active key of the anchor's run
-        // principal.
-        if (
-          table === principalTable &&
-          fields !== undefined &&
-          "publicKey" in fields
-        ) {
-          const key =
-            opts.runPrincipalKey !== undefined
-              ? opts.runPrincipalKey
-              : "recorded-key";
-          return key === null ? [] : [{ publicKey: key }];
         }
         if (table === sidecarAllocationTable) {
           const status = opts.allocationStatus ?? "allocated";
@@ -475,9 +465,7 @@ function createMockDB(opts: MockDBOpts) {
                     : opts.topLevelRunStatus,
                 createdAt: opts.deploymentRow.createdAt,
                 legacyMailAccept: null,
-                ...(opts.credentialRefs !== undefined
-                  ? { credentialRefs: opts.credentialRefs }
-                  : {}),
+                credentialRefs,
               },
             ]
           : [
@@ -493,10 +481,7 @@ function createMockDB(opts: MockDBOpts) {
                   opts.topLevelRunStatus ?? opts.anchorStatus ?? "running",
                 cancellationRequestedAt: opts.cancellationRequestedAt ?? null,
                 expiresAt: opts.expiresAt ?? null,
-                credentialRefs:
-                  opts.credentialRefs !== undefined
-                    ? opts.credentialRefs
-                    : null,
+                credentialRefs,
               },
             ];
       };
@@ -3530,7 +3515,7 @@ describe("POST /workflows/:anchorRunId/mail", () => {
         deploymentRow,
         assetRow: workflowAssetRow,
         inserts,
-        runPrincipalKey: null,
+        credentialRefs: null,
       },
       workflowJson: WORKFLOW_JSON_WITH_TOOLS,
     });

@@ -863,8 +863,10 @@ export type AgentUndeployFrame = typeof AgentUndeployFrame.infer;
  * child is in standby already, otherwise refusing immediately with
  * `quietForMs`; `idle-check` answers whether `standby-if-idle` would go on to
  * stop the child, and stops or holds back nothing; `wake` answers once a
- * standby request in progress is abandoned or the child is running again. The
- * sidecar refuses a command for another generation.
+ * standby request in progress is abandoned or the child is running again.
+ * `pause` answers as `standby` does, and after it only `wake`, a `standby`
+ * that ends the pause, or a cancellation runs the child again. The sidecar
+ * refuses a command for another generation.
  */
 const workflowControlBase = {
   type: "'workflow.control'",
@@ -877,7 +879,7 @@ const workflowControlBase = {
 
 export const WorkflowControlFrame = type({
   ...workflowControlBase,
-  action: "'cancel' | 'stop' | 'retain' | 'standby' | 'wake'",
+  action: "'cancel' | 'stop' | 'retain' | 'standby' | 'wake' | 'pause'",
   "minQuietMs?": "undefined",
 }).or(
   type({

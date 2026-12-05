@@ -224,6 +224,21 @@ type ProvisioningAttemptsArgs = {
   readonly anchorRunId: string;
 };
 
+type HeldDeployment = {
+  readonly allocationId: string;
+  readonly anchorRunId: string;
+  readonly standbyState: "paused" | "resuming";
+  // Whether its pause asked for its copy to be removed.
+  readonly releaseCapacity: boolean;
+};
+
+type FailedAllocationArgs = Omit<BeginSidecarReleaseArgs, "expectedStatus"> & {
+  readonly expectedStatus: "provisioning" | "allocated" | "replacing";
+  readonly onlyIfInitializationIncomplete?: boolean;
+  readonly failureCode: string;
+  readonly failureMessage: string;
+};
+
 export type RecordSidecarProvisioningAttemptArgs = ProvisioningAttemptsArgs & {
   readonly attempt: SidecarProvisioningAttempt;
   readonly now?: Date;
@@ -293,12 +308,39 @@ export type BeginSidecarReplacementArgs = {
   readonly now?: Date;
 };
 
+/**
+ * Unlinks a paused deployment whose pause released its capacity from its
+ * sidecar. The caller holds no reconciliation lease.
+ */
+export type BeginSidecarUnlinkArgs = {
+  readonly allocationId: string;
+  readonly expectedGeneration: number;
+  readonly reasonCode: string;
+  readonly reasonMessage: string;
+  readonly now?: Date;
+};
+
+/** Places an unlinked deployment again, for a wake; the caller holds no lease. */
+export type BeginSidecarResumeArgs = {
+  readonly allocationId: string;
+  readonly expectedGeneration: number;
+  readonly reasonCode: string;
+  readonly reasonMessage: string;
+  readonly now?: Date;
+};
+
+export type UnlinkPausedSidecarAllocationArgs = {
+  readonly allocationId: string;
+  readonly generation: number;
+  readonly expectedLeaseId: string;
+  readonly now?: Date;
+};
+
 export type BeginSidecarReleaseArgs = {
   readonly allocationId: string;
-  readonly expectedStatus: Exclude<
-    (typeof activeStatuses)[number],
-    "releasing"
-  >;
+  readonly expectedStatus:
+    | Exclude<(typeof activeStatuses)[number], "releasing">
+    | "unlinked";
   readonly expectedGeneration: number;
   readonly failureCode?: string;
   readonly failureMessage?: string;
@@ -602,7 +644,7 @@ function buildSidecarAllocationStore(
     args: InitializationArgs,
     completion?: {
       readonly publicKey: string;
-      readonly credentialRefs?: WorkflowRunCredentialRefs;
+      readonly credentialRefs: WorkflowRunCredentialRefs;
     },
   ): Promise<boolean> {
     args.signal.throwIfAborted();
@@ -626,12 +668,29 @@ function buildSidecarAllocationStore(
           completion.publicKey,
         );
         if (!recorded) throw new Error("Initialization anchor is missing");
-        if (completion.credentialRefs !== undefined) {
-          await tx
-            .update(workflowRun)
-            .set({ credentialRefs: completion.credentialRefs })
-            .where(eq(workflowRun.id, args.anchorRunId));
-        }
+        // A woken deployment still holds its paused copy's refs, and this
+        // copy's replace them, empty ones included.
+        await tx
+          .update(workflowRun)
+          .set({ credentialRefs: completion.credentialRefs })
+          .where(eq(workflowRun.id, args.anchorRunId));
+        // A woken deployment runs again once the capacity its provisioner
+        // placed it on has deployed it, and its held input is delivered from
+        // then on. A JS date, as for every standby change.
+        await tx
+          .update(workflowRun)
+          .set({
+            standbyState: null,
+            standbyStateAt: new Date(),
+            standbyWakeAt: null,
+            standbyReason: null,
+          })
+          .where(
+            and(
+              eq(workflowRun.id, args.anchorRunId),
+              eq(workflowRun.standbyState, "resuming"),
+            ),
+          );
       }
       // Check the lease again: ownership can expire while the transaction holds
       // the allocation lock, such as while a completion waits on the anchor
@@ -653,9 +712,112 @@ function buildSidecarAllocationStore(
     });
   }
 
+  // Whether the deployment is paused or being placed again after a pause, so
+  // losing its capacity keeps it paused instead of failing its runs: every run
+  // is at rest, the Hub holds the history they stopped at, and a wake places
+  // the deployment again. Taken after the allocation lock and under the anchor
+  // lock, the order pack ingestion takes them in, so a pause answer or a wake
+  // request cannot commit in between.
+  async function heldForWake(
+    tx: DBExecutor,
+    allocationId: string,
+  ): Promise<HeldDeployment | null> {
+    const [locked] = await tx
+      .select({ anchorRunId: sidecarAllocation.anchorRunId })
+      .from(sidecarAllocation)
+      .where(eq(sidecarAllocation.id, allocationId))
+      .for("update");
+    if (locked === undefined) return null;
+    const [anchor] = await tx
+      .select({
+        status: workflowRun.status,
+        cancellationRequestedAt: workflowRun.cancellationRequestedAt,
+        standbyState: workflowRun.standbyState,
+        standbyReleaseCapacity: workflowRun.standbyReleaseCapacity,
+      })
+      .from(workflowRun)
+      .where(eq(workflowRun.id, locked.anchorRunId))
+      .for("no key update");
+    if (
+      anchor === undefined ||
+      !isLiveWorkflowRunStatus(anchor.status) ||
+      anchor.cancellationRequestedAt !== null
+    )
+      return null;
+    return anchor.standbyState === "paused" ||
+      anchor.standbyState === "resuming"
+      ? {
+          allocationId,
+          anchorRunId: locked.anchorRunId,
+          standbyState: anchor.standbyState,
+          releaseCapacity: anchor.standbyReleaseCapacity,
+        }
+      : null;
+  }
+
+  // A wake that could not place the deployment leaves it paused, saying why,
+  // so it can be woken again. The next wake places it anew. A JS date, as
+  // for every standby change.
+  async function endFailedWake(
+    tx: DBExecutor,
+    { allocationId, anchorRunId }: HeldDeployment,
+    failure: { readonly code: string; readonly message: string },
+    now: Date | undefined,
+  ): Promise<void> {
+    await clearProvisioningAttempts(tx, allocationId);
+    await tx
+      .update(workflowRun)
+      .set({
+        standbyState: "paused",
+        standbyStateAt: now ?? new Date(),
+        standbyReason: `The wake could not place the deployment, which stays paused: ${failure.message}`,
+      })
+      .where(
+        and(
+          eq(workflowRun.id, anchorRunId),
+          eq(workflowRun.standbyState, "resuming"),
+        ),
+      );
+  }
+
+  // Leaves a deployment with no capacity, holding nothing on any sidecar or
+  // provider, until a wake places it again.
+  async function writeUnlinked(
+    tx: DBExecutor,
+    condition: SQL | undefined,
+    reason: { readonly code: string; readonly message: string },
+    now: Date | SQL,
+  ): Promise<SidecarAllocationRow | undefined> {
+    const [updated] = await tx
+      .update(sidecarAllocation)
+      .set({
+        status: "unlinked",
+        sidecarId: null,
+        externalRef: null,
+        ensureAcceptedGeneration: null,
+        initializationLeaseId: null,
+        deploymentCleanupConfirmed: true,
+        providerHoldReleased: true,
+        nextAttemptAt: null,
+        reconciliationLeaseId: null,
+        reconciliationLeaseExpiresAt: null,
+        connectDeadline: null,
+        failureCode: reason.code,
+        failureMessage: reason.message,
+        updatedAt: now,
+      })
+      .where(condition)
+      .returning();
+    return updated;
+  }
+
   async function initializationCompleted(
     tx: DBExecutor,
-    args: BeginSidecarReplacementArgs | BeginUnrecoverableSidecarReleaseArgs,
+    args: {
+      readonly allocationId: string;
+      readonly expectedGeneration: number;
+      readonly expectedLeaseId?: string;
+    },
   ): Promise<boolean> {
     const [allocation] = await tx
       .select({
@@ -686,13 +848,21 @@ function buildSidecarAllocationStore(
   }
 
   // Null once the deployment has initialized: from then on its provisioner is
-  // kept, so its earlier failures no longer matter.
+  // kept, so its earlier failures no longer matter. A wake places a paused
+  // deployment anew, so until it initializes again its failures count.
   async function loadProvisioningAttempts(
     executor: DBExecutor,
     args: ProvisioningAttemptsArgs,
     record?: (executor: DBExecutor) => Promise<unknown>,
   ): Promise<readonly SidecarProvisioningAttempt[] | null> {
-    if (await runPrincipalHasHeldKey(executor, args.tenantId, args.anchorRunId))
+    if (
+      (await runPrincipalHasHeldKey(
+        executor,
+        args.tenantId,
+        args.anchorRunId,
+      )) &&
+      !(await isResuming(executor, args.anchorRunId))
+    )
       return null;
     await record?.(executor);
     return executor
@@ -707,6 +877,173 @@ function buildSidecarAllocationStore(
       .from(sidecarAllocationAttempt)
       .where(eq(sidecarAllocationAttempt.allocationId, args.allocationId))
       .orderBy(asc(sidecarAllocationAttempt.generation));
+  }
+
+  async function isResuming(
+    executor: DBExecutor,
+    anchorRunId: string,
+  ): Promise<boolean> {
+    const [anchor] = await executor
+      .select({ standbyState: workflowRun.standbyState })
+      .from(workflowRun)
+      .where(eq(workflowRun.id, anchorRunId));
+    return anchor?.standbyState === "resuming";
+  }
+
+  // The chooser hears of the failed ensures of the placement it is choosing
+  // for, and not of those of an earlier one.
+  async function clearProvisioningAttempts(
+    tx: DBExecutor,
+    allocationId: string,
+  ): Promise<void> {
+    await tx
+      .delete(sidecarAllocationAttempt)
+      .where(eq(sidecarAllocationAttempt.allocationId, allocationId));
+  }
+
+  // Removes the copy and releases its provider hold. For an awake deployment
+  // the reconciler then asks for capacity again; a paused one is left
+  // unlinked, and one being woken is placed through its provisioner chooser.
+  // `endWake` ends a wake whose new copy failed, which leaves the deployment
+  // paused.
+  async function replace(
+    tx: DBExecutor,
+    args: Omit<BeginSidecarReplacementArgs, "expectedLeaseId"> & {
+      readonly expectedLeaseId?: string;
+    },
+    endWake?: { readonly code: string; readonly message: string },
+  ): Promise<SidecarAllocation | null> {
+    const now = databaseTimestamp(args.now);
+    const initialized = await initializationCompleted(tx, args);
+    if (args.onlyIfInitializationIncomplete && initialized) return null;
+    const held = await heldForWake(tx, args.allocationId);
+    const endsWake = endWake !== undefined && held?.standbyState === "resuming";
+    // An unlink never asks for capacity, so the provisioning budget, its
+    // failed ensures and the first-deploy window start again with the wake
+    // that places it.
+    const restart = initialized || held?.standbyState === "paused" || endsWake;
+    // The digest stays: the row still names the sidecar being destroyed,
+    // which hosts it for reuse until `destroy` returns, and
+    // `bindReplacementSidecar` records the digest of the next sidecar.
+    const [updated] = await tx
+      .update(sidecarAllocation)
+      .set({
+        status: "replacing",
+        generation: args.expectedGeneration + 1,
+        destroyAttempts: 0,
+        // Provider acceptance alone does not complete a provisioning sequence.
+        // Preserve its budget until a worker has actually initialized.
+        ensureAttempts: restart ? 0 : sidecarAllocation.ensureAttempts,
+        // A deployed copy's next deploy is a restore, which gets its own time
+        // to fail before the Hub gives up on it.
+        firstDeployFailedAt: restart
+          ? null
+          : sidecarAllocation.firstDeployFailedAt,
+        deploymentCleanupConfirmed: sql`${sidecarAllocation.ensureAcceptedGeneration} is null`,
+        providerHoldReleased: false,
+        initializationLeaseId: null,
+        ensureAcceptedGeneration: null,
+        nextAttemptAt: initialized ? args.firstAttemptAt : args.nextAttemptAt,
+        reconciliationLeaseId: null,
+        reconciliationLeaseExpiresAt: null,
+        connectDeadline: null,
+        failureCode: args.failureCode,
+        failureMessage: args.failureMessage,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(sidecarAllocation.id, args.allocationId),
+          eq(sidecarAllocation.status, args.expectedStatus),
+          eq(sidecarAllocation.generation, args.expectedGeneration),
+          ...leaseCondition(args.expectedLeaseId),
+          // A caller without a lease cannot interrupt an active reconciler,
+          // but a proven refusal of the initialization it runs can.
+          ...(args.expectedLeaseId === undefined &&
+          args.expectedInitializationLeaseId === undefined
+            ? [
+                or(
+                  isNull(sidecarAllocation.reconciliationLeaseExpiresAt),
+                  lte(
+                    sidecarAllocation.reconciliationLeaseExpiresAt,
+                    sql`clock_timestamp()`,
+                  ),
+                ),
+              ]
+            : []),
+          ...(args.expectedInitializationLeaseId !== undefined
+            ? [
+                eq(
+                  sidecarAllocation.initializationLeaseId,
+                  args.expectedInitializationLeaseId,
+                ),
+              ]
+            : []),
+        ),
+      )
+      .returning();
+    if (updated === undefined) return null;
+    if (restart) await clearProvisioningAttempts(tx, updated.id);
+
+    // The run principal's active key is durable proof that this
+    // allocation generation completed restore and deployment. Retire
+    // the key and clear the credential refs with the generation advance
+    // so a replacement cannot mistake stale local sidecar state for a
+    // restored workflow. Leftover refs are the previous attempt, and a
+    // first grant commit would freeze them. The replacement records the
+    // key its sidecar reports, which is the retired key again when it
+    // reuses the replaced sidecar's disk. The refs update holds the
+    // anchor row lock that retiring the key requires, which `heldForWake`
+    // already holds for a paused deployment. That one keeps its refs, so a
+    // first trigger during the pause commits grants from the paused copy's
+    // resolution, as one just before the pause would have.
+    if (held === null)
+      await tx
+        .update(workflowRun)
+        .set({ credentialRefs: null })
+        .where(eq(workflowRun.id, updated.anchorRunId));
+    await retireRunPrincipalKey(tx, updated.tenantId, updated.anchorRunId);
+    // A paused deployment stays paused, and a wake places it once the copy
+    // is gone.
+    if (held !== null) {
+      if (endsWake) await endFailedWake(tx, held, endWake, args.now);
+      return parseSidecarAllocationRow(updated);
+    }
+    // The replacement copy starts awake: a standby or pause still wanted is
+    // carried out there, a wake has nothing left to do, and an automatic
+    // standby still being confirmed is dropped for a fresh check. A JS
+    // date, since an answer is matched against this value read back,
+    // which drops microseconds.
+    const standbyChangedAt = args.now ?? new Date();
+    await tx
+      .update(workflowRun)
+      .set({
+        standbyState: "entering",
+        standbyStateAt: standbyChangedAt,
+        standbyWakeAt: null,
+        standbyReason:
+          "The deployment moved to replacement capacity, which starts awake",
+      })
+      .where(
+        and(
+          eq(workflowRun.id, updated.anchorRunId),
+          eq(workflowRun.standbyState, "standby"),
+        ),
+      );
+    await tx
+      .update(workflowRun)
+      .set({
+        standbyState: null,
+        standbyStateAt: standbyChangedAt,
+      })
+      .where(
+        and(
+          eq(workflowRun.id, updated.anchorRunId),
+          inArray(workflowRun.standbyState, ["waking", "confirming"]),
+        ),
+      );
+
+    return parseSidecarAllocationRow(updated);
   }
 
   async function insertSidecarIdentity(
@@ -899,9 +1236,10 @@ function buildSidecarAllocationStore(
         destroyAttempts: 0,
         // Replacement clears ensure acceptance before removing the old copy.
         // Preserve that cleanup obligation when release interrupts replacement.
-        deploymentCleanupConfirmed: sql`case when ${sidecarAllocation.status} = 'replacing' then ${sidecarAllocation.deploymentCleanupConfirmed} else ${sidecarAllocation.ensureAcceptedGeneration} is null end`,
+        // An unlinked deployment holds nothing.
+        deploymentCleanupConfirmed: sql`case when ${sidecarAllocation.status} in ('replacing', 'unlinked') then ${sidecarAllocation.deploymentCleanupConfirmed} else ${sidecarAllocation.ensureAcceptedGeneration} is null end`,
         // Abandoning replacement does not create another provider hold.
-        providerHoldReleased: sql`case when ${sidecarAllocation.status} = 'replacing' then ${sidecarAllocation.providerHoldReleased} else false end`,
+        providerHoldReleased: sql`case when ${sidecarAllocation.status} in ('replacing', 'unlinked') then ${sidecarAllocation.providerHoldReleased} else false end`,
         initializationLeaseId: null,
         nextAttemptAt: now,
         reconciliationLeaseId: null,
@@ -959,11 +1297,10 @@ function buildSidecarAllocationStore(
 
   async function releaseFailedAllocation(
     tx: DBExecutor,
-    args: BeginSidecarReleaseArgs & {
-      readonly failureCode: string;
-      readonly failureMessage: string;
-    },
+    args: FailedAllocationArgs,
   ): Promise<SidecarAllocation | null> {
+    const held = await heldForWake(tx, args.allocationId);
+    if (held !== null) return removeHeldCopy(tx, args, held);
     const now = databaseTimestamp(args.now);
     let releasing: SidecarAllocation | null;
     if (args.expectedStatus === "replacing") {
@@ -1014,6 +1351,58 @@ function buildSidecarAllocationStore(
       tx,
     );
     return releasing;
+  }
+
+  // A paused deployment's runs are at rest with their history on the Hub, so
+  // a failure removes its copy as a pause does instead of failing them, and
+  // a wake in progress ends. A replacement already removing capacity carries
+  // on, with nothing left to place afterwards.
+  async function removeHeldCopy(
+    tx: DBExecutor,
+    args: FailedAllocationArgs,
+    held: HeldDeployment,
+  ): Promise<SidecarAllocation | null> {
+    const failure = { code: args.failureCode, message: args.failureMessage };
+    if (args.expectedStatus !== "replacing") {
+      const at = args.now ?? new Date();
+      return replace(
+        tx,
+        {
+          ...args,
+          expectedStatus: args.expectedStatus,
+          nextAttemptAt: at,
+          firstAttemptAt: at,
+          now: at,
+        },
+        failure,
+      );
+    }
+    const now = databaseTimestamp(args.now);
+    const [updated] = await tx
+      .update(sidecarAllocation)
+      .set({
+        ensureAttempts: 0,
+        firstDeployFailedAt: null,
+        failureCode: failure.code,
+        failureMessage: failure.message,
+        nextAttemptAt: now,
+        reconciliationLeaseId: null,
+        reconciliationLeaseExpiresAt: null,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(sidecarAllocation.id, args.allocationId),
+          eq(sidecarAllocation.status, "replacing"),
+          eq(sidecarAllocation.generation, args.expectedGeneration),
+          ...leaseCondition(args.expectedLeaseId),
+        ),
+      )
+      .returning();
+    if (updated === undefined) return null;
+    if (held.standbyState === "resuming")
+      await endFailedWake(tx, held, failure, args.now);
+    return parseSidecarAllocationRow(updated);
   }
 
   async function insertAdopted(
@@ -1077,7 +1466,7 @@ function buildSidecarAllocationStore(
     async completeInitialization(
       args: InitializationArgs & {
         readonly publicKey: string;
-        readonly credentialRefs?: WorkflowRunCredentialRefs;
+        readonly credentialRefs: WorkflowRunCredentialRefs;
       },
     ): Promise<boolean> {
       return writeInitialization(args, args);
@@ -1549,8 +1938,9 @@ function buildSidecarAllocationStore(
     },
 
     /**
-     * The failed ensures of a deployment that has never initialized, oldest
-     * first, or null for a deployment that has.
+     * The failed ensures of the placement under way, oldest first: a
+     * deployment's first, or a wake's. Null for a deployment that has
+     * initialized and is not being woken.
      */
     async listProvisioningAttempts(
       args: ProvisioningAttemptsArgs,
@@ -1660,104 +2050,118 @@ function buildSidecarAllocationStore(
     async beginReplacement(
       args: BeginSidecarReplacementArgs,
     ): Promise<SidecarAllocation | null> {
+      return db.transaction((tx) => replace(tx, args));
+    },
+
+    /**
+     * Begin removing the copy of a paused deployment whose pause asked for
+     * its capacity to be released. The reconciler removes it and releases the
+     * provider hold as for a replacement, and then leaves the deployment
+     * `unlinked`. Null when the deployment is not paused with a release asked
+     * of it, or the allocation is not an allocated generation of
+     * `expectedGeneration`. A wake's new copy is never removed here: the
+     * deployment is `resuming` while it is placed.
+     */
+    async beginUnlink(
+      args: BeginSidecarUnlinkArgs,
+      tx: DBExecutor,
+    ): Promise<SidecarAllocation | null> {
+      const held = await heldForWake(tx, args.allocationId);
+      if (held?.standbyState !== "paused" || !held.releaseCapacity) return null;
+      const at = args.now ?? new Date();
+      return replace(tx, {
+        allocationId: args.allocationId,
+        expectedStatus: "allocated",
+        expectedGeneration: args.expectedGeneration,
+        nextAttemptAt: at,
+        firstAttemptAt: at,
+        failureCode: args.reasonCode,
+        failureMessage: args.reasonMessage,
+        now: at,
+      });
+    },
+
+    /**
+     * Place an unlinked deployment again for its wake. It resumes as a
+     * replacement whose cleanup is done: the reconciler asks the chooser for
+     * a provisioner and restores the runs there from the Hub's history. Its
+     * earlier failed ensures are dropped, so the chooser sees only those of
+     * this wake.
+     */
+    async beginResume(
+      args: BeginSidecarResumeArgs,
+      tx: DBExecutor,
+    ): Promise<SidecarAllocation | null> {
       const now = databaseTimestamp(args.now);
+      const [updated] = await tx
+        .update(sidecarAllocation)
+        .set({
+          status: "replacing",
+          generation: args.expectedGeneration + 1,
+          ensureAttempts: 0,
+          destroyAttempts: 0,
+          firstDeployFailedAt: null,
+          deploymentCleanupConfirmed: true,
+          providerHoldReleased: true,
+          nextAttemptAt: now,
+          failureCode: args.reasonCode,
+          failureMessage: args.reasonMessage,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(sidecarAllocation.id, args.allocationId),
+            eq(sidecarAllocation.status, "unlinked"),
+            eq(sidecarAllocation.generation, args.expectedGeneration),
+          ),
+        )
+        .returning();
+      if (updated === undefined) return null;
+      await clearProvisioningAttempts(tx, updated.id);
+      return parseSidecarAllocationRow(updated);
+    },
+
+    /**
+     * Leave a paused deployment whose copy is removed and whose provider hold
+     * is released `unlinked`, keeping why it was removed. Returns
+     * `not_paused` when the deployment is no longer paused, and null when the
+     * allocation moved on.
+     */
+    async unlinkPausedDeployment(
+      args: UnlinkPausedSidecarAllocationArgs,
+    ): Promise<"unlinked" | "not_paused" | null> {
       return db.transaction(async (tx) => {
-        const initialized = await initializationCompleted(tx, args);
-        if (args.onlyIfInitializationIncomplete && initialized) return null;
-        // The digest stays: the row still names the sidecar being destroyed,
-        // which hosts it for reuse until `destroy` returns, and
-        // `bindReplacementSidecar` records the digest of the next sidecar.
-        const [updated] = await tx
-          .update(sidecarAllocation)
-          .set({
-            status: "replacing",
-            generation: args.expectedGeneration + 1,
-            destroyAttempts: 0,
-            // Provider acceptance alone does not complete a provisioning sequence.
-            // Preserve its budget until a worker has actually initialized.
-            ensureAttempts: initialized ? 0 : sidecarAllocation.ensureAttempts,
-            deploymentCleanupConfirmed: sql`${sidecarAllocation.ensureAcceptedGeneration} is null`,
-            providerHoldReleased: false,
-            initializationLeaseId: null,
-            ensureAcceptedGeneration: null,
-            nextAttemptAt: initialized
-              ? args.firstAttemptAt
-              : args.nextAttemptAt,
-            reconciliationLeaseId: null,
-            reconciliationLeaseExpiresAt: null,
-            connectDeadline: null,
-            failureCode: args.failureCode,
-            failureMessage: args.failureMessage,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(sidecarAllocation.id, args.allocationId),
-              eq(sidecarAllocation.status, args.expectedStatus),
-              eq(sidecarAllocation.generation, args.expectedGeneration),
-              ...leaseCondition(args.expectedLeaseId),
-              ...(args.expectedInitializationLeaseId !== undefined
-                ? [
-                    eq(
-                      sidecarAllocation.initializationLeaseId,
-                      args.expectedInitializationLeaseId,
-                    ),
-                  ]
-                : []),
-            ),
-          )
-          .returning();
-        if (updated === undefined) return null;
-
-        // The run principal's active key is durable proof that this
-        // allocation generation completed restore and deployment. Retire
-        // the key and clear the credential refs with the generation advance
-        // so a replacement cannot mistake stale local sidecar state for a
-        // restored workflow. Leftover refs are the previous attempt, and a
-        // first grant commit would freeze them. The replacement records the
-        // key its sidecar reports, which is the retired key again when it
-        // reuses the replaced sidecar's disk. The refs update holds the
-        // anchor row lock that retiring the key requires.
-        await tx
-          .update(workflowRun)
-          .set({ credentialRefs: null })
-          .where(eq(workflowRun.id, updated.anchorRunId));
-        await retireRunPrincipalKey(tx, updated.tenantId, updated.anchorRunId);
-        // The replacement copy starts awake: a standby request still wanted is
-        // carried out there, a wake has nothing left to do, and an automatic
-        // standby still being confirmed is dropped for a fresh check. A JS
-        // date, since an answer is matched against this value read back,
-        // which drops microseconds.
-        const standbyChangedAt = args.now ?? new Date();
-        await tx
-          .update(workflowRun)
-          .set({
-            standbyState: "entering",
-            standbyStateAt: standbyChangedAt,
-            standbyWakeAt: null,
-            standbyReason:
-              "The deployment moved to replacement capacity, which starts awake",
-          })
-          .where(
-            and(
-              eq(workflowRun.id, updated.anchorRunId),
-              eq(workflowRun.standbyState, "standby"),
-            ),
-          );
-        await tx
-          .update(workflowRun)
-          .set({
-            standbyState: null,
-            standbyStateAt: standbyChangedAt,
-          })
-          .where(
-            and(
-              eq(workflowRun.id, updated.anchorRunId),
-              inArray(workflowRun.standbyState, ["waking", "confirming"]),
-            ),
-          );
-
-        return parseSidecarAllocationRow(updated);
+        const condition = and(
+          eq(sidecarAllocation.id, args.allocationId),
+          eq(sidecarAllocation.status, "replacing"),
+          eq(sidecarAllocation.generation, args.generation),
+          eq(sidecarAllocation.deploymentCleanupConfirmed, true),
+          eq(sidecarAllocation.providerHoldReleased, true),
+          ...leaseCondition(args.expectedLeaseId),
+        );
+        const allocation = await lockAllocationWithSidecars(tx, condition);
+        if (allocation === undefined) return null;
+        const held = await heldForWake(tx, args.allocationId);
+        if (held?.standbyState !== "paused") return "not_paused";
+        // A cleanup that stopped and then resumed is not why the copy went.
+        const reason =
+          allocation.failureCode === null ||
+          CLEANUP_STOP_FAILURE_CODES.includes(allocation.failureCode)
+            ? {
+                code: "workflow_paused",
+                message: "The deployment was paused and its copy removed",
+              }
+            : {
+                code: allocation.failureCode,
+                message: allocation.failureMessage ?? allocation.failureCode,
+              };
+        const unlinked = await writeUnlinked(
+          tx,
+          condition,
+          reason,
+          databaseTimestamp(args.now),
+        );
+        return unlinked === undefined ? null : "unlinked";
       });
     },
 
@@ -1767,13 +2171,36 @@ function buildSidecarAllocationStore(
      * Fail the live runs of a deployment its sidecar reported stopped, and
      * keep the capacity: the stopped copy's files stay for inspection until
      * the retention for failed runs releases them. The allocation then rests
-     * on its connection as a ready one does, keeping the reason it failed.
+     * on its connection as a ready one does, keeping the reason it failed. A
+     * paused deployment's copy is removed instead and the deployment stays
+     * paused, as is one being woken, whose wake ends; its allocation comes
+     * back `replacing`, at its next generation. Null when the allocation is
+     * not the allocated generation the caller named.
      */
     async failStoppedDeployment(
       args: FailStoppedSidecarDeploymentArgs,
-    ): Promise<boolean> {
+    ): Promise<SidecarAllocation | null> {
       const now = databaseTimestamp(args.now);
       return db.transaction(async (tx) => {
+        if ((await heldForWake(tx, args.allocationId)) !== null) {
+          const at = args.now ?? new Date();
+          const replacing = await replace(
+            tx,
+            {
+              allocationId: args.allocationId,
+              expectedStatus: "allocated",
+              expectedGeneration: args.expectedGeneration,
+              expectedLeaseId: args.expectedLeaseId,
+              nextAttemptAt: at,
+              firstAttemptAt: at,
+              failureCode: args.failureCode,
+              failureMessage: args.failureMessage,
+              now: at,
+            },
+            { code: args.failureCode, message: args.failureMessage },
+          );
+          return replacing;
+        }
         const [updated] = await tx
           .update(sidecarAllocation)
           .set({
@@ -1790,7 +2217,7 @@ function buildSidecarAllocationStore(
             ),
           )
           .returning({ anchorRunId: sidecarAllocation.anchorRunId });
-        if (updated === undefined) return false;
+        if (updated === undefined) return null;
         await failRunningRuns(tx, updated.anchorRunId, now, {
           code: args.failureCode,
           message: args.failureMessage,
@@ -1828,7 +2255,13 @@ function buildSidecarAllocationStore(
               ...leaseCondition(args.expectedLeaseId),
             ),
           );
-        return true;
+        const [settled] = await tx
+          .select()
+          .from(sidecarAllocation)
+          .where(eq(sidecarAllocation.id, args.allocationId));
+        return settled === undefined
+          ? null
+          : parseSidecarAllocationRow(settled);
       });
     },
 
@@ -1913,6 +2346,29 @@ function buildSidecarAllocationStore(
           eq(sidecarAllocation.generation, args.generation),
         );
         const stopped = await lockAllocationWithSidecars(tx, condition);
+        // A paused deployment stays paused, its input held for its wake.
+        if (
+          stopped !== undefined &&
+          (await heldForWake(tx, stopped.id)) !== null
+        ) {
+          const unlinked = await writeUnlinked(
+            tx,
+            condition,
+            {
+              code: SIDECAR_CLEANUP_OPERATOR_RELEASED_FAILURE_CODE,
+              message: `Released by ${args.releasedBy} after cleanup stopped with ${stopped.failureCode ?? "no recorded code"}: ${stopped.failureMessage ?? "no recorded message"}`,
+            },
+            now,
+          );
+          if (unlinked === undefined)
+            throw new Error(
+              `Allocation ${stopped.id} changed while locked for release`,
+            );
+          return {
+            kind: "released",
+            allocation: parseSidecarAllocationRow(unlinked),
+          };
+        }
         if (stopped !== undefined) {
           const [updated] = await tx
             .update(sidecarAllocation)
@@ -1953,15 +2409,66 @@ function buildSidecarAllocationStore(
         if (current === undefined) return { kind: "not_found" };
         if (current.generation !== args.generation)
           return { kind: "generation_mismatch" };
-        // Released is terminal, so a repeated request finds the release
+        // Released is terminal, and an unlinked deployment's generation
+        // changes only with its wake, so a repeated request finds the release
         // already made.
         if (
-          current.status === "released" &&
+          (current.status === "released" || current.status === "unlinked") &&
           current.failureCode === SIDECAR_CLEANUP_OPERATOR_RELEASED_FAILURE_CODE
         )
           return { kind: "already_released" };
         return { kind: "not_stopped" };
       });
+    },
+
+    /**
+     * End the live runs of a paused deployment whose cleanup stopped, once it
+     * is cancelled or expires. They fail with the cleanup's reason, as the
+     * runs of any deployment whose cleanup stops do, and its input is
+     * abandoned; the capacity still waits for the sidecar or an operator.
+     */
+    async failStoppedCleanupRuns(
+      args: {
+        readonly allocationId: string;
+        readonly generation: number;
+        readonly now?: Date;
+      },
+      tx: DBExecutor,
+    ): Promise<boolean> {
+      const now = databaseTimestamp(args.now);
+      const [stopped] = await tx
+        .select({
+          anchorRunId: sidecarAllocation.anchorRunId,
+          failureCode: sidecarAllocation.failureCode,
+          failureMessage: sidecarAllocation.failureMessage,
+        })
+        .from(sidecarAllocation)
+        .where(
+          and(
+            eq(sidecarAllocation.id, args.allocationId),
+            eq(sidecarAllocation.status, "destroy_failed"),
+            eq(sidecarAllocation.generation, args.generation),
+          ),
+        )
+        .for("update");
+      if (stopped === undefined) return false;
+      if (stopped.failureCode === null)
+        throw new Error(
+          `Allocation ${args.allocationId} stopped its cleanup without a recorded reason`,
+        );
+      const failure = {
+        code: stopped.failureCode,
+        message: stopped.failureMessage ?? stopped.failureCode,
+      };
+      await failRunningRuns(tx, stopped.anchorRunId, now, failure);
+      await workflowRunDispatchStore.abandonUnsettled(
+        stopped.anchorRunId,
+        failure.code,
+        failure.message,
+        now,
+        tx,
+      );
+      return true;
     },
 
     async markDestroyFailed(
@@ -1977,6 +2484,7 @@ function buildSidecarAllocationStore(
         );
         const allocation = await lockAllocationWithSidecars(tx, condition);
         if (allocation === undefined) return null;
+        const held = await heldForWake(tx, args.allocationId);
         // Preserve the workflow's cause before the allocation code becomes
         // the cleanup outcome recorded on the allocation.
         const workflowFailure =
@@ -2009,6 +2517,14 @@ function buildSidecarAllocationStore(
           .returning();
         if (updated === undefined) return null;
 
+        // A paused deployment's runs are at rest with their history on the
+        // Hub, so it stays paused, holding its input, until an operator
+        // confirms the capacity is gone; a wake in progress ends.
+        if (held !== null) {
+          if (held.standbyState === "resuming")
+            await endFailedWake(tx, held, args, args.now);
+          return parseSidecarAllocationRow(updated);
+        }
         // Once removal is proven, lifecycle owns the requested cancellation
         // and its dispatches after accepted-history recovery. Provider cleanup
         // can still fail.
@@ -2053,6 +2569,16 @@ function buildSidecarAllocationStore(
           (await lockAllocationWithSidecars(executor, condition)) === undefined
         )
           return null;
+        // Nothing remains on a sidecar or provider, so a paused deployment,
+        // or one whose wake this ends, is left unlinked for its next wake.
+        const held = await heldForWake(executor, args.allocationId);
+        if (held !== null) {
+          const unlinked = await writeUnlinked(executor, condition, args, now);
+          if (unlinked === undefined) return null;
+          if (held.standbyState === "resuming")
+            await endFailedWake(executor, held, args, args.now);
+          return parseSidecarAllocationRow(unlinked);
+        }
         const [updated] = await executor
           .update(sidecarAllocation)
           .set({
@@ -2124,6 +2650,18 @@ function buildSidecarAllocationStore(
         },
       });
       return run !== undefined && canExecuteWorkflowRun(run, now);
+    },
+
+    /** The anchor run's standby state; null while it is awake or missing. */
+    async getAnchorStandbyState(anchorRunId: string) {
+      const run = await db.query.workflowRun.findFirst({
+        where: and(
+          eq(workflowRun.id, anchorRunId),
+          eq(workflowRun.anchorRunId, anchorRunId),
+        ),
+        columns: { standbyState: true },
+      });
+      return run?.standbyState ?? null;
     },
 
     async findById(id: string): Promise<SidecarAllocation | null> {
@@ -2395,58 +2933,68 @@ function buildSidecarAllocationStore(
       return updated !== undefined;
     },
 
-    /** Resume a timeout or an unchanged parked wait, without reviving its workflow. */
+    /**
+     * Resume a timeout or an unchanged parked wait, without reviving its
+     * workflow. A paused deployment's timed-out cleanup is its unlink, which
+     * resumes as one and leaves the deployment unlinked.
+     */
     async resumeCleanupAfterDisconnect(
       allocationId: string,
       generation: number,
       parked?: { readonly deadline: Date; readonly destroyAttempts: number },
     ): Promise<boolean> {
-      const [updated] = await db
-        .update(sidecarAllocation)
-        .set({
-          status: sql`case when ${sidecarAllocation.status} = 'replacing' then 'replacing' else 'releasing' end`,
-          connectDeadline: null,
-          nextAttemptAt: sql`now()`,
-          updatedAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(sidecarAllocation.id, allocationId),
-            eq(sidecarAllocation.generation, generation),
-            or(
-              and(
-                eq(sidecarAllocation.status, "destroy_failed"),
-                eq(
-                  sidecarAllocation.failureCode,
-                  SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
-                ),
+      return db.transaction(async (tx) => {
+        const condition = and(
+          eq(sidecarAllocation.id, allocationId),
+          eq(sidecarAllocation.generation, generation),
+          or(
+            and(
+              eq(sidecarAllocation.status, "destroy_failed"),
+              eq(
+                sidecarAllocation.failureCode,
+                SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
               ),
-              parked === undefined
-                ? undefined
-                : and(
-                    inArray(sidecarAllocation.status, [
-                      "releasing",
-                      "replacing",
-                    ]),
-                    eq(sidecarAllocation.connectDeadline, parked.deadline),
-                    eq(sidecarAllocation.nextAttemptAt, parked.deadline),
-                    eq(
-                      sidecarAllocation.destroyAttempts,
-                      parked.destroyAttempts,
-                    ),
-                    or(
-                      isNull(sidecarAllocation.reconciliationLeaseExpiresAt),
-                      lte(
-                        sidecarAllocation.reconciliationLeaseExpiresAt,
-                        sql`clock_timestamp()`,
-                      ),
+            ),
+            parked === undefined
+              ? undefined
+              : and(
+                  inArray(sidecarAllocation.status, ["releasing", "replacing"]),
+                  eq(sidecarAllocation.connectDeadline, parked.deadline),
+                  eq(sidecarAllocation.nextAttemptAt, parked.deadline),
+                  eq(sidecarAllocation.destroyAttempts, parked.destroyAttempts),
+                  or(
+                    isNull(sidecarAllocation.reconciliationLeaseExpiresAt),
+                    lte(
+                      sidecarAllocation.reconciliationLeaseExpiresAt,
+                      sql`clock_timestamp()`,
                     ),
                   ),
-            ),
+                ),
           ),
-        )
-        .returning({ id: sidecarAllocation.id });
-      return updated !== undefined;
+        );
+        const [stopped] = await tx
+          .select({ status: sidecarAllocation.status })
+          .from(sidecarAllocation)
+          .where(condition)
+          .for("update");
+        if (stopped === undefined) return false;
+        let status = stopped.status;
+        if (status === "destroy_failed") {
+          const held = await heldForWake(tx, allocationId);
+          status = held === null ? "releasing" : "replacing";
+        }
+        const [updated] = await tx
+          .update(sidecarAllocation)
+          .set({
+            status,
+            connectDeadline: null,
+            nextAttemptAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(condition)
+          .returning({ id: sidecarAllocation.id });
+        return updated !== undefined;
+      });
     },
 
     async wakeReconciliation(
