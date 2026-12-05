@@ -455,7 +455,7 @@ export interface WorkflowSupervisorBindings {
    * Workflow-run repo identity for the deployment. The supervisor
    * commits its own CancelRequested / drain events here.
    */
-  workflowRunRepoId: import("@intx/hub-sessions").RepoId;
+  workflowRunRepoId: RepoId;
   /** Workflow-run repo ref the supervisor commits events to. */
   workflowRunRef: string;
   /** Anchor run id baked into the supervisor's principal claims. */
