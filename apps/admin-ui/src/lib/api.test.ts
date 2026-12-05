@@ -1,5 +1,7 @@
 import { describe, test, expect } from "bun:test";
 
+import { ApiError } from "@intx/hub-client";
+
 import { api } from "./api";
 
 // The hub's async-accept routes return 202. A signal route returns 202 with
@@ -54,6 +56,35 @@ describe("api 202 handling", () => {
         { content: "kick off" },
       );
       expect(result).toEqual(ack);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("api error handling", () => {
+  test("rejects with an ApiError that carries the code from the error body", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = Object.assign(
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: { code: "not_found", message: "no such run" },
+            }),
+            { status: 404, headers: { "Content-Type": "application/json" } },
+          ),
+        ),
+      { preconnect: () => undefined },
+    );
+    try {
+      const rejection = api("GET", "/api/workflows/run_1");
+      await expect(rejection).rejects.toBeInstanceOf(ApiError);
+      await expect(rejection).rejects.toMatchObject({
+        status: 404,
+        code: "not_found",
+        message: "no such run",
+      });
     } finally {
       globalThis.fetch = originalFetch;
     }

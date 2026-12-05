@@ -1,4 +1,4 @@
-import { ApiError } from "@/lib/api";
+import { ApiError } from "@intx/hub-client";
 
 export function MutationError({ error }: { error: Error | null }) {
   if (!error) return null;
