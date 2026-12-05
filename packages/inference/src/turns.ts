@@ -2,12 +2,13 @@ import type {
   ConversationTurn,
   ContentBlock,
   AssistantTurn,
-  InboundMessage,
   MediaSource,
+} from "@intx/types/conversation";
+import type {
+  InboundMessage,
   MessageAttachment,
-  ToolCall,
-  ToolResult,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 import { attachmentCategory } from "@intx/types/attachments";
 import { base64Encode } from "@intx/types/base64";
 import { getLogger } from "@intx/log";

@@ -52,7 +52,10 @@ import {
 } from "@intx/hub-sessions";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable } from "@intx/db/schema";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import type { Packument, PackumentFetcher } from "@intx/tool-packaging";
 import { generateId } from "@intx/hub-common";

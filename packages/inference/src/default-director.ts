@@ -27,10 +27,9 @@ import type {
   ReactorState,
   ReactorCapabilities,
   ReactorAction,
-  AssistantTurn,
-  ToolCall,
-  ToolDefinition,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
+import type { AssistantTurn } from "@intx/types/conversation";
+import type { ToolCall, ToolDefinition } from "@intx/types/tool-execution";
 import { formatSafetyRatingText } from "@intx/types/format-safety-rating";
 
 const logger = getLogger(["interchange", "inference", "default-director"]);

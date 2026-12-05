@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { type } from "arktype";
 
-import { GateType } from "./runtime";
+import { GateType } from "./reactor";
 import {
   ControlSignal,
   correlationIdFromSignalName,

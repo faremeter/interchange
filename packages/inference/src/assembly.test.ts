@@ -6,23 +6,19 @@ import { createInboundMessage } from "@intx/mime";
 import type { AuthzCallResult } from "./authz-extension";
 import type { ReactorEmittedEvent } from "./reactor";
 
+import type { AuditStore, AuditRecord } from "@intx/types/audit";
 import type {
-  AuditStore,
   BeforeToolExtension,
-  ContextCommit,
-  ContextStore,
-  ConversationTurn,
-  InboundMessage,
-  InferenceSource,
   ReactorCapabilities,
   ReactorDirector,
   ReactorState,
-  TokenUsage,
-  ToolResultTransform,
-  ToolRunner,
-} from "@intx/types/runtime";
-
-import type { AuditRecord } from "@intx/types/audit";
+} from "@intx/types/reactor";
+import type { ContextCommit, ContextStore } from "@intx/types/context-store";
+import type { ConversationTurn, TokenUsage } from "@intx/types/conversation";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { ToolResultTransform } from "@intx/types/context-strategy";
+import type { ToolRunner } from "@intx/types/tool-execution";
 
 // Built-in-backed dependencies shared across the assembly tests. The
 // assembly used to default `deps` internally; now that the field is

@@ -23,11 +23,8 @@ import type {
 import type { SignedMessageBytes } from "@intx/mail-memory";
 import type { SignalKind } from "@intx/types";
 import type { InboundDelivery } from "@intx/types/message-id";
-import type {
-  ApprovalSnapshot,
-  OutboundMessage,
-  SendReceipt,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { OutboundMessage, SendReceipt } from "@intx/types/mail-transport";
 import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
 import type { FrameReader, NdjsonReader, NdjsonWriter } from "../ipc/index";

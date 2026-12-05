@@ -120,7 +120,8 @@ import {
   type WorkflowHostDrainController,
 } from "../drain-controller";
 
-import type { InferenceSource, MailPartReader } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { MailPartReader } from "@intx/types/mail-transport";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";

@@ -18,12 +18,12 @@ import { IsogitStore } from "./node";
 import { collectReachableObjects, initAgentRepo } from "./node";
 import type {
   AssistantTurn,
-  ContextStore,
   ConversationTurn,
-  PendingOperation,
   TokenUsage,
-  TransformRecord,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { ContextStore } from "@intx/types/context-store";
+import type { PendingOperation } from "@intx/types/reactor";
+import type { TransformRecord } from "@intx/types/context-strategy";
 import type { AuditRecord, ErrorRecord } from "@intx/types/audit";
 
 const ZERO_USAGE: TokenUsage = {

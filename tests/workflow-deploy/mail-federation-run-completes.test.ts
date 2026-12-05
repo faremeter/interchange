@@ -70,7 +70,10 @@ import {
   deriveRunMailSendGrantRow,
 } from "@intx/hub-api";
 import { deriveRunPrincipalId } from "@intx/hub-common";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import {
   createTestDb,

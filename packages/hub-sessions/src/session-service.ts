@@ -27,7 +27,10 @@ import type {
 } from "@intx/types/credential-delivery";
 import { DeploymentRejectedError } from "@intx/types/sidecar";
 import type { CredentialCipher } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { type RegistryConfig } from "@intx/tool-packaging";
 import type {
   SourceRefPin,

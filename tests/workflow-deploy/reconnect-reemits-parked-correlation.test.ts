@@ -103,11 +103,11 @@ import { createAgentRepoStore } from "@intx/hub-sessions";
 import { isRunAddress, signalName } from "@intx/types";
 import { readStepState } from "@intx/workflow-host";
 import type { GrantRule } from "@intx/types/authz";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type {
-  ApprovalSnapshot,
   HarnessConfig,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import { WireGrantRule } from "@intx/types/grant-wire";
 import {
   createTestDb,

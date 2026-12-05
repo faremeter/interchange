@@ -20,7 +20,7 @@ import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   createRepoStore,
   workflowRunKindHandler,

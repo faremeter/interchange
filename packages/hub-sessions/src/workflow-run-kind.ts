@@ -192,7 +192,7 @@ import { type } from "arktype";
 import { getLogger } from "@intx/log";
 import { RefNotDurableError } from "@intx/storage-isogit";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import { ControlParkKind } from "@intx/types/runtime-core";
+import { ControlParkKind } from "@intx/types/tool-execution";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 import { StepStateSnapshot } from "@intx/types/step-state-snapshot";
 import type { AssertReadsSource } from "@intx/types/type-equality";

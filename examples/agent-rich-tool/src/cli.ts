@@ -24,7 +24,7 @@ import {
 } from "@intx/example-agent-common";
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { createInboundMessage } from "@intx/mime";
-import type { ContentBlock, ConversationTurn } from "@intx/types/runtime";
+import type { ContentBlock, ConversationTurn } from "@intx/types/conversation";
 
 import { createApprovalTool } from "./approval-tool";
 

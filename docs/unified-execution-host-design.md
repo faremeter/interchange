@@ -1897,7 +1897,7 @@ are explicitly **not** a go-live gate for INTR-209.
   `packages/hub-sessions/src/hub-session-lookups.ts`
   (`resolveRoutableAddress`); sidecar reconnect identity and hosted bindings in
   `packages/hub-sessions/src/ws/sidecar-token-authenticator.ts`.
-- Transport interface: `packages/types/src/runtime-core.ts` (`MessageTransport`).
+- Transport interface: `packages/types/src/mail-transport.ts` (`MessageTransport`).
 - Tool packaging: `@intx/tool-packaging` (`applyFrozenWorkflowClosure`,
   `materializeClosure`, `createTarballCache`).
 - INTR-209 fixture: `tests/workflow-deploy/multistep-signal.test.ts`.

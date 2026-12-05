@@ -87,13 +87,12 @@ import { extractAddrSpec, isMessageId } from "@intx/mime";
 import type {
   ConnectorReplyParts,
   ConnectorThreadState,
-  InboundMessage,
   ParkedReplyTarget,
   ParkedReplyTargets,
-  SendReceipt,
   TurnReplyTarget,
   TurnReplyTargets,
-} from "@intx/types/runtime";
+} from "@intx/types/context-store";
+import type { InboundMessage, SendReceipt } from "@intx/types/mail-transport";
 
 export type { ConnectorReplyParts };
 

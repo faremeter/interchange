@@ -9,7 +9,14 @@ import {
 import { type } from "arktype";
 
 import { ApprovalDecision } from "@intx/types";
-import { isMail } from "@intx/types/runtime";
+import {
+  isMail,
+  type InboundMessage,
+  type Mail,
+  type MailPart,
+  type MailPartReader,
+  type OutboundMessage,
+} from "@intx/types/mail-transport";
 import {
   defineAgent,
   type Agent,
@@ -42,18 +49,13 @@ import {
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
 import { waitForEvent } from "@intx/workflow/testing";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
-  BlobReader,
-  ContextStore,
-  InboundMessage,
-  InferenceEvent,
   InferenceSource,
-  Mail,
-  MailPart,
-  MailPartReader,
-  OutboundMessage,
   PerCallInferenceOptions,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 
 import { createLogCapture } from "@intx/log/testing";
 import { createChangeNotifier } from "@intx/workflow-host/testing";

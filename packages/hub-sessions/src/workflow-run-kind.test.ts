@@ -9,7 +9,7 @@ import {
   RefNotDurableError,
 } from "@intx/storage-isogit/node";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { signalName } from "@intx/types/signals";
 import {
   workflowRunKindHandler,

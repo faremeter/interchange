@@ -14,7 +14,7 @@ import { createInMemoryTransport } from "@intx/mail-memory";
 import { createEd25519Crypto, generateKeyPair } from "@intx/crypto";
 import { base64Encode } from "@intx/types";
 import type { InboundDelivery } from "@intx/types/message-id";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 
 import {
   answerMalformedRequestFrame,

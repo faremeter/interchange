@@ -52,7 +52,7 @@ import {
   type AttachmentError,
   type GrantWalkSnapshot,
 } from "@intx/types";
-import type { MessageAttachment } from "@intx/types/runtime";
+import type { MessageAttachment } from "@intx/types/mail-transport";
 import type { RunGrantsFrame } from "@intx/types/sidecar";
 import {
   settleQueuedMailFromGit,

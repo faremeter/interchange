@@ -6,7 +6,7 @@
 
 import { type AdapterRegistry } from "@intx/inference";
 import type { HarnessBuilder } from "@intx/hub-agent";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 export interface DefaultHarnessBuilderConfig {
   /**

@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 import { DEFAULT_PAYLOAD_CHARS, main } from "@intx/example-agent-blob-spill";
 import { setupHarness, type Harness } from "@intx/inference-testing";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet",

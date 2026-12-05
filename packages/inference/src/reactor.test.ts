@@ -4,13 +4,21 @@ import { validateActions } from "./actions";
 import { createAuthzExtension } from "./authz-extension";
 import { createGateManager } from "./gates";
 import { createCorrelationRegistry } from "./correlation";
-import { createReactor, legacyTurnId, mergeInferenceOptions } from "./reactor";
+import {
+  createReactor,
+  legacyTurnId,
+  mergeInferenceOptions,
+  type ReactorConfig,
+  type Reactor,
+  type ReactorEmittedEvent,
+} from "./reactor";
 import { createDefaultDependencies } from "./providers";
 import { createDefaultDirector } from "./default-director";
 import { assertWellFormedToolSequence } from "./turns";
 import { createInboundMessage } from "@intx/mime";
 import { waitUntil } from "@intx/types/testing";
-import { PerCallInferenceOptions } from "@intx/types/runtime";
+import { PerCallInferenceOptions } from "@intx/types/inference-config";
+import type { InferenceError } from "@intx/types/inference-config";
 
 import type {
   ReactorDirector,
@@ -18,29 +26,37 @@ import type {
   ReactorInboundEvent,
   ReactorState,
   ReactorCapabilities,
-  ContextStore,
-  ToolCall,
-  ToolRunner,
-  InferenceEvent,
-  InboundMessage,
-  ConversationTurn,
   PendingOperation,
   PersistedPendingOperation,
-  TokenUsage,
-  ContextCommit,
-  AssistantTurn,
-  InferenceError,
-  PartialMessage,
   BeforeToolDecision,
   BeforeToolExtension,
-  Compactor,
   GateType,
-  LastCycleSource,
+} from "@intx/types/reactor";
+import type { ContextStore, ContextCommit } from "@intx/types/context-store";
+import type {
+  ToolCall,
+  ToolRunner,
   ToolResult,
+} from "@intx/types/tool-execution";
+import type {
+  InferenceEvent,
   TurnEndedData,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-events";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type {
+  ConversationTurn,
+  TokenUsage,
+  AssistantTurn,
+  PartialMessage,
+  LastCycleSource,
+} from "@intx/types/conversation";
+import type {
+  Compactor,
+  ToolResultTransform,
+  ContextTransform,
+  TransformRecord,
+} from "@intx/types/context-strategy";
 
-import type { ReactorConfig, Reactor, ReactorEmittedEvent } from "./reactor";
 import type {
   Dependencies,
   InferenceHarnessOptions,
@@ -5536,12 +5552,6 @@ describe("createReactor — onShutdown", () => {
 // ---------------------------------------------------------------------------
 // Transform chains and compaction (Phase 4)
 // ---------------------------------------------------------------------------
-
-import type {
-  ToolResultTransform,
-  ContextTransform,
-  TransformRecord,
-} from "@intx/types/runtime";
 
 function passthroughToolTransform(
   name: string,

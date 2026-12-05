@@ -52,7 +52,7 @@ import {
 } from "@intx/mime";
 import { base64Decode, base64Encode, hexEncode } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   createTestDb,
   harnessDbEnvAvailable,

@@ -25,13 +25,11 @@ import {
   type ConnectorReplyParts,
 } from "@intx/harness";
 import { createInboundMessage } from "@intx/mime";
-import type {
-  KeyPair,
-  InboundMessage,
-  PendingOperation,
-  TokenUsage,
-} from "@intx/types/runtime";
-import { emptyTokenUsage } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type { PendingOperation } from "@intx/types/reactor";
+import type { TokenUsage } from "@intx/types/conversation";
+import { emptyTokenUsage } from "@intx/types/conversation";
 import type {
   RepoId,
   RepoStore,

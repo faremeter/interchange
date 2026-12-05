@@ -252,7 +252,8 @@ Use `import type` for type-only imports (required by `verbatimModuleSyntax`):
 
 ```typescript
 import type { SidecarFrame, HubFrame } from "@intx/types/sidecar";
-import type { AbortReason, HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
+import type { AbortReason } from "@intx/types/reactor";
 
 // Mixed imports
 import {

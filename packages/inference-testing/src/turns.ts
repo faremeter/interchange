@@ -1,6 +1,6 @@
 // Shared ConversationTurn constructors for tests that build user turns.
 
-import type { ConversationTurn } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 export function userTurn(text: string): ConversationTurn {
   return {

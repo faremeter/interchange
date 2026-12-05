@@ -16,7 +16,7 @@ import { eq, sql } from "drizzle-orm";
 
 import { generateKeyPair } from "@intx/crypto";
 import { signalName } from "@intx/types";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import type { DB } from "@intx/db";
 import {
   createApprovalStore,

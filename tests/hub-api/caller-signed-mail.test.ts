@@ -23,7 +23,7 @@ import {
   type MessageHeaders,
 } from "@intx/mime";
 import { base64Encode, hexEncode } from "@intx/types";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   createTestDb,
   harnessDbEnvAvailable,

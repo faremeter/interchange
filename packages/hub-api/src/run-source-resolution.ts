@@ -12,7 +12,7 @@ import type {
   ModelRequirement,
   ProviderPreference,
 } from "@intx/types";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { CredentialMaterialEntry } from "@intx/types/credential-delivery";
 
 export type DefinitionSourceResolution =

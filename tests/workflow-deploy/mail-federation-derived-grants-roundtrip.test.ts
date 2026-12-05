@@ -79,7 +79,7 @@ import {
   type SidecarRouter,
 } from "@intx/hub-sessions";
 import { createSidecarEmitter } from "@intx/hub-sessions";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import type { GrantRequirement } from "@intx/types";
 import {
   createTestDb,

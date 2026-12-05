@@ -34,7 +34,7 @@
 import { getLogger } from "@intx/log";
 
 import { base64Encode } from "@intx/types/base64";
-import type { OutboundMessage, SendReceipt } from "@intx/types/runtime";
+import type { OutboundMessage, SendReceipt } from "@intx/types/mail-transport";
 
 import type {
   ControlChannelSender,

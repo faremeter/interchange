@@ -56,7 +56,7 @@ import {
 } from "@intx/types/sidecar";
 import { RepoId } from "@intx/types/repo";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
-import type { ConnectorThreadState } from "@intx/types/runtime";
+import type { ConnectorThreadState } from "@intx/types/context-store";
 import type {
   SidecarCredentialIdentity,
   SidecarCredentials,

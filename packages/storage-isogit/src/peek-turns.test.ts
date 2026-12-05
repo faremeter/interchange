@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createIsogitStore } from "./node";
-import type { ConversationTurn, TokenUsage } from "@intx/types/runtime";
+import type { ConversationTurn, TokenUsage } from "@intx/types/conversation";
 
 const ZERO_USAGE: TokenUsage = {
   input: 0,

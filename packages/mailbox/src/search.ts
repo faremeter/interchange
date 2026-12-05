@@ -1,4 +1,4 @@
-import type { SearchQuery, MessageRef } from "@intx/types/runtime";
+import type { SearchQuery, MessageRef } from "@intx/types/mail-transport";
 import type { MailboxStore, StoredMessage } from "./mailbox";
 import { parseHeaderSection } from "@intx/mime";
 

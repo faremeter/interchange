@@ -1,4 +1,4 @@
-import type { CryptoProvider, KeyPair } from "@intx/types/runtime";
+import type { CryptoProvider, KeyPair } from "@intx/types/key-pair";
 import { signEd25519, verifyEd25519 } from "./keys";
 import { createSSHSignature } from "./sshsig";
 

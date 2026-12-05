@@ -8,7 +8,7 @@ import { createDeployPack } from "@intx/storage-isogit/node";
 import { createAgentRepoStore } from "./agent-repo";
 import { applyWorkflowRunPack } from "./agent-repo.test-helpers";
 import type { WorkflowRunSupervisorPrincipal } from "./workflow-run-kind";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 const tempDirs: string[] = [];
 

@@ -1,13 +1,10 @@
 import { describe, test, expect } from "bun:test";
 
 import { createSizeCapTransform } from "./size-cap";
-import type {
-  ContextStore,
-  ReactorState,
-  StrategyContext,
-  ToolCall,
-  ToolResult,
-} from "@intx/types/runtime";
+import type { ContextStore } from "@intx/types/context-store";
+import type { ReactorState } from "@intx/types/reactor";
+import type { StrategyContext } from "@intx/types/context-strategy";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 
 function emptyState(): ReactorState {
   return {

@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 
 import { generateKeyPair } from "@intx/crypto";
 import { deriveWorkflowRunId } from "@intx/types";
-import type { MessageTransport } from "@intx/types/runtime";
+import type { MessageTransport } from "@intx/types/mail-transport";
 import { createMemoryNdjsonStream } from "@intx/workflow-host/testing";
 
 import { generateChannelId } from "../ipc/crypto";

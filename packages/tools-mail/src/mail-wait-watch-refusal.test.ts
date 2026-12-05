@@ -22,9 +22,9 @@ import type {
   MessageRef,
   MessageTransport,
   SearchQuery,
-  ToolResult,
-} from "@intx/types/runtime";
-import { isMessageTransportError } from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import { isMessageTransportError } from "@intx/types/mail-transport";
+import type { ToolResult } from "@intx/types/tool-execution";
 
 import { makeMailWaitHandler, type WaitScheduler } from "./handlers";
 

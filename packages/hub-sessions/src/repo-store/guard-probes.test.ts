@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { createRepoStore } from "./store";
 import type { AuthorizeFn, Principal, RepoId } from "./types";
 

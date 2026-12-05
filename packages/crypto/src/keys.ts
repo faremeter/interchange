@@ -1,4 +1,4 @@
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 const ED25519 = { name: "Ed25519" } as const;
 

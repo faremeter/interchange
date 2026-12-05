@@ -4,12 +4,14 @@ import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
   ConversationTurn,
   ContentBlock,
-  InferenceEffort,
-  InferenceOptions,
   LastCycleSource,
   PartialMessage,
   TokenUsage,
-} from "@intx/types/runtime-core";
+} from "@intx/types/conversation";
+import type {
+  InferenceEffort,
+  InferenceOptions,
+} from "@intx/types/inference-config";
 import { formatSafetyRatingText } from "@intx/types/format-safety-rating";
 import type { ProviderAdapter, BuiltRequest } from "../adapter";
 import { BEARER_CREDENTIAL_SENTINEL } from "../auth";

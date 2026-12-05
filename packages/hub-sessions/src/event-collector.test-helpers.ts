@@ -1,11 +1,9 @@
 // Fixtures for tests that feed a real reactor's events into the hub's
 // collector and status tracker.
 
-import type {
-  ContextStore,
-  InferenceSource,
-  TokenUsage,
-} from "@intx/types/runtime";
+import type { ContextStore } from "@intx/types/context-store";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { TokenUsage } from "@intx/types/conversation";
 
 export function emptyUsage(): TokenUsage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0 };

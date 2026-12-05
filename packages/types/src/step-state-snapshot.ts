@@ -1,10 +1,7 @@
 import { type } from "arktype";
 
-import {
-  ConnectorThreadState,
-  ConversationTurn,
-  TokenUsage,
-} from "./runtime-core";
+import { ConnectorThreadState } from "./context-store";
+import { ConversationTurn, TokenUsage } from "./conversation";
 import {
   MAX_STEP_PLACE_SEGMENT_BYTES,
   stepPlaceKeySegmentBytes,

@@ -37,7 +37,10 @@ import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable } from "@intx/db/schema";
 import type { RepoId } from "@intx/hub-sessions";
 import type { WireGrantRule } from "@intx/types/grant-wire";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { createApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,

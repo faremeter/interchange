@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import type { LastCycleSource } from "@intx/types/runtime";
+import type { LastCycleSource } from "@intx/types/conversation";
 import {
   createAdapterRegistry,
   type AdapterFactory,

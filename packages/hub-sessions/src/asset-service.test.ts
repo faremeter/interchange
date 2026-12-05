@@ -6,7 +6,7 @@ import path from "node:path";
 import type { DB } from "@intx/db";
 import { asset as assetTable } from "@intx/db/schema";
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 
 import {
   AssetServiceError,

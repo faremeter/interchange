@@ -31,7 +31,7 @@
 
 import { getLogger } from "@intx/log";
 
-import { MessageTransportError } from "@intx/types/runtime-core";
+import { MessageTransportError } from "@intx/types/mail-transport";
 
 import type {
   ControlChannelSender,

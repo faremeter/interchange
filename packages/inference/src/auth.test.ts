@@ -9,7 +9,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { CredentialMaterialResolver } from "@intx/types";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import {
   BEARER_CREDENTIAL_SENTINEL,

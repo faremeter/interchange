@@ -22,7 +22,7 @@ import {
   DEFAULT_ASSET_REF,
   type InstallAndApproveResult,
 } from "@intx/hub-sessions";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { AgentDeployFrame } from "@intx/types/sidecar";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";

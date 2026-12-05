@@ -23,18 +23,20 @@ import {
   type ToolDeclaration,
 } from "@intx/agent";
 import { getLogger } from "@intx/log";
+import type { BlobReader } from "@intx/types/blob-reader";
 import type {
-  BlobReader,
   ConnectorThreadState,
   ContextStore,
-  InboundMessage,
-  InferenceSource,
-  MessageRef,
-  MessageTransport,
-  PersistedPendingOperation,
   TurnReplyTargets,
   TurnReplyTargetStore,
-} from "@intx/types/runtime";
+} from "@intx/types/context-store";
+import type {
+  InboundMessage,
+  MessageRef,
+  MessageTransport,
+} from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { PersistedPendingOperation } from "@intx/types/reactor";
 
 import {
   createConnectorRouter,

@@ -21,12 +21,9 @@ import type {
   SidecarCapacity,
   WorkflowRunRefTips,
 } from "@intx/types/sidecar";
-import type {
-  ApprovalSnapshot,
-  CryptoProvider,
-  InferenceEvent,
-  KeyPair,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { CryptoProvider, KeyPair } from "@intx/types/key-pair";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import { createAgentKeyStore, type AgentKeyStore } from "./agent-key-store";
 import { createAgentRepoStore, type AgentRepoStore } from "./agent-repo-store";

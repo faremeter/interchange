@@ -62,7 +62,10 @@ import {
 } from "@intx/db/schema";
 import { createApp, createRunGrantsLoader } from "@intx/hub-api";
 import { createAssetService, type RepoId } from "@intx/hub-sessions";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,

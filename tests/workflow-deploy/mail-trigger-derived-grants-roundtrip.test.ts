@@ -78,8 +78,8 @@ import {
 import type {
   HarnessConfig,
   InferenceSource,
-  KeyPair,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   createTestDb,
   harnessDbEnvAvailable,

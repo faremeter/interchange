@@ -40,7 +40,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { toolConsumer } from "@intx/authz";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable } from "@intx/db/schema";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";

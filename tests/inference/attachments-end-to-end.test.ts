@@ -32,10 +32,12 @@ import type { ProviderAdapter } from "@intx/inference";
 import { base64Encode } from "@intx/types";
 import type {
   ConversationTurn,
-  InboundMessage,
   LastCycleSource,
+} from "@intx/types/conversation";
+import type {
+  InboundMessage,
   MessageAttachment,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 const SENDER = "alpha@test.interchange";
 const AGENT = "beta@test.interchange";

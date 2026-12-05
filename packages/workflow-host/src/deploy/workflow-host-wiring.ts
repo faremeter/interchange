@@ -31,14 +31,11 @@ import {
 import { workflowSourceAssetMountPath } from "@intx/types/workflow-sources";
 import type { CredentialCipher } from "@intx/types/credential-cipher";
 import type { SignalKind } from "@intx/types/signals";
-import type {
-  ApprovalSnapshot,
-  CryptoProvider,
-  InferenceEvent,
-  InferenceSource,
-  KeyPair,
-  SendReceipt,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { CryptoProvider, KeyPair } from "@intx/types/key-pair";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { SendReceipt } from "@intx/types/mail-transport";
 import type {
   InboundMailOutcome,
   InboundMailPolicy,

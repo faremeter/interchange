@@ -1,5 +1,5 @@
 import { getLogger } from "@intx/log";
-import type { ControlParkKind } from "@intx/types/runtime-core";
+import type { ControlParkKind } from "@intx/types/tool-execution";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 import type { RepoStore, WorkflowEvent } from "@intx/workflow";
 import { classifyTerminalEvent } from "@intx/workflow/state-machine";

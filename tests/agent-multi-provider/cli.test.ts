@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { main } from "@intx/example-agent-multi-provider";
 import { setupHarness, type Harness } from "@intx/inference-testing";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const PRIMARY: InferenceSource = {
   id: "anthropic:primary-cheap",

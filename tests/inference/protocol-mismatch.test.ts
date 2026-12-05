@@ -18,12 +18,12 @@ import { describe, test, expect } from "bun:test";
 import { runInference } from "@intx/inference";
 import type { Dependencies, Scheduler } from "@intx/inference";
 import { createBuiltinRegistry } from "@intx/inference/providers";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
-  InferenceEvent,
   InferenceError,
-  ConversationTurn,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 const inertScheduler: Scheduler = {
   setTimeout: () => () => {

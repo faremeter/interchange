@@ -16,7 +16,7 @@
 // Notification). Delivery re-checks registration at the microtask, so a watcher
 // that unsubscribes between `fire` and delivery observes no event.
 
-import type { MailboxEvent, Unsubscribe } from "@intx/types/runtime";
+import type { MailboxEvent, Unsubscribe } from "@intx/types/mail-transport";
 
 export interface MailboxWatchRegistry {
   /**

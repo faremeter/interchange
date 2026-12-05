@@ -9,7 +9,7 @@
 // legal in which states. See the design spec section 4 for the full
 // narrative of the cancellation, signal, and timer invariants.
 
-import type { ControlParkKind } from "@intx/types/runtime";
+import type { ControlParkKind } from "@intx/types/tool-execution";
 
 export type RunId = string;
 export type StepId = string;

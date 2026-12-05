@@ -65,11 +65,9 @@ import {
 import { base64Decode, base64Encode } from "@intx/types/base64";
 import type { InboundDelivery } from "@intx/types/message-id";
 import { isRunAddress } from "@intx/types/agent-address";
-import type {
-  ApprovalSnapshot,
-  CryptoProvider,
-  InferenceEvent,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { CryptoProvider } from "@intx/types/key-pair";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import { isSenderPublicKeyHex } from "../sender-key-cache";
 import type { SessionManager } from "../session-manager";

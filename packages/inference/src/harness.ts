@@ -21,18 +21,20 @@ import type {
   CodeExecutionResultBlock,
   ConversationTurn,
   ImageBlock,
-  InferenceError,
-  InferenceEvent,
-  InferenceOptions,
-  InferenceSource,
   LastCycleSource,
   PartialMessage,
-  RetryDecision,
   SafetyRatingBlock,
   TokenUsage,
   AssistantTurn,
   ContentBlock,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type {
+  InferenceError,
+  InferenceOptions,
+  InferenceSource,
+  RetryDecision,
+} from "@intx/types/inference-config";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import type { CredentialMaterialResolver } from "@intx/types";
 

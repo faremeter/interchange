@@ -22,7 +22,8 @@ import { describe, expect, test } from "bun:test";
 import { runInference } from "@intx/inference";
 import type { Dependencies, Scheduler } from "@intx/inference";
 import { createBuiltinRegistry } from "@intx/inference/providers";
-import type { InferenceEvent, InferenceSource } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 

@@ -16,7 +16,7 @@
 // double-deliver messages the transport itself routes.
 
 import type { InboundDelivery } from "@intx/types/message-id";
-import type { OutboundMessage, SendReceipt } from "@intx/types/runtime";
+import type { OutboundMessage, SendReceipt } from "@intx/types/mail-transport";
 
 import type { HubTransport, SignedMessageBytes } from "@intx/mail-memory";
 

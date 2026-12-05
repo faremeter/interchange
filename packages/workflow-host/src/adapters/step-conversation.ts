@@ -12,7 +12,7 @@ import type {
   InboundMessage,
   OutboundMessage,
   SendReceipt,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 /**
  * The connector conversation of one step. A turn that answers mail, of a

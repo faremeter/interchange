@@ -13,19 +13,20 @@
 //
 // (INFERENCE.md § Agent Reactor)
 
+import type { InboundMessage } from "@intx/types/mail-transport";
 import type {
-  InboundMessage,
   InferenceEvent,
+  TurnEndedData,
+  TurnFailureKind,
+} from "@intx/types/inference-events";
+import type {
   InferenceOptions,
   InferenceSource,
+} from "@intx/types/inference-config";
+import { PerCallInferenceOptions } from "@intx/types/inference-config";
+import type {
   ReactorDirector,
   ReactorInboundEvent,
-  ContextStore,
-  ToolRunner,
-  TokenUsage,
-  ConversationTurn,
-  ToolResult,
-  ToolCall,
   AbortReason,
   BeforeToolDecision,
   BeforeToolExtension,
@@ -33,19 +34,25 @@ import type {
   PendingOperation,
   PersistedPendingOperation,
   ReactorAction,
+} from "@intx/types/reactor";
+import type { ContextStore } from "@intx/types/context-store";
+import type {
+  ToolRunner,
+  ToolResult,
+  ToolCall,
+} from "@intx/types/tool-execution";
+import type { TokenUsage, ConversationTurn } from "@intx/types/conversation";
+import type {
   ToolResultTransform,
   ContextTransform,
   Compactor,
   TransformRecord,
   StrategyContext,
   StrategyResult,
-  TurnEndedData,
-  TurnFailureKind,
-} from "@intx/types/runtime";
+} from "@intx/types/context-strategy";
 
 import { getLogger } from "@intx/log";
 import { ApprovalDecision, signalKindToGateType } from "@intx/types/signals";
-import { PerCallInferenceOptions } from "@intx/types/runtime-core";
 import type { CredentialMaterialResolver } from "@intx/types";
 import { canonicalJsonStringify } from "@intx/types/wire-definition-hash";
 import { type } from "arktype";

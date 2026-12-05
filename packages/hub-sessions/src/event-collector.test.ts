@@ -3,7 +3,7 @@ import { inferenceTurn, turnPart } from "@intx/db/schema";
 import { createReactor, type ReactorEmittedEvent } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
 import { createInboundMessage } from "@intx/mime";
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import { waitUntil } from "@intx/types/testing";
 
 import {

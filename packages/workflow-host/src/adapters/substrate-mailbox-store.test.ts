@@ -14,7 +14,7 @@ import {
   parseHeaderSection,
 } from "@intx/mime";
 import type { MessageHeaders } from "@intx/mime";
-import type { CryptoProvider } from "@intx/types/runtime";
+import type { CryptoProvider } from "@intx/types/key-pair";
 import { createRepoStore, workflowRunAuthorize } from "@intx/hub-sessions";
 import type {
   KindHandler,

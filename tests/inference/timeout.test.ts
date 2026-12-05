@@ -15,12 +15,12 @@
 import { describe, test, expect } from "bun:test";
 
 import { runInference } from "@intx/inference";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type {
-  InferenceEvent,
   InferenceError,
-  ConversationTurn,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { ConversationTurn } from "@intx/types/conversation";
 import { setupHarness, wire } from "@intx/inference-testing";
 import type { Harness } from "@intx/inference-testing";
 

@@ -7,7 +7,7 @@ import { createDefaultDirectorRegistry, type BaseEnv } from "@intx/agent";
 import { noopAuditStore } from "@intx/agent/testing";
 import type { Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { InferenceSource } from "@intx/types/runtime-core";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { RunResult, WorkflowRun } from "@intx/workflow";
 
 /**

@@ -61,13 +61,10 @@ import {
   type SendResult,
 } from "@intx/agent";
 import { createSSHSignature } from "@intx/crypto";
-import type {
-  KeyPair,
-  ConversationTurn,
-  InboundMessage,
-  InferenceSource,
-  Mail,
-} from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InboundMessage, Mail } from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
   RepoId,
   RepoStore,

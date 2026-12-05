@@ -18,18 +18,15 @@ import type {
   ReactorInboundEvent,
   ReactorState,
   ReactorCapabilities,
-  ContextStore,
-  ToolRunner,
-  InferenceEvent,
-  InboundMessage,
-  ConversationTurn,
   PersistedPendingOperation,
-  TokenUsage,
-  ContextCommit,
   BeforeToolExtension,
-  Compactor,
-  TransformRecord,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
+import type { ContextStore, ContextCommit } from "@intx/types/context-store";
+import type { ToolRunner } from "@intx/types/tool-execution";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type { ConversationTurn, TokenUsage } from "@intx/types/conversation";
+import type { Compactor, TransformRecord } from "@intx/types/context-strategy";
 
 // ---------------------------------------------------------------------------
 // Helpers (duplicated from packages/inference/src/reactor.test.ts so that

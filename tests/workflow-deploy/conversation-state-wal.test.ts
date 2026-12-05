@@ -24,12 +24,9 @@ import { type } from "arktype";
 
 import { generateKeyPair } from "@intx/crypto";
 import { createSSHSignature } from "@intx/crypto";
-import type {
-  KeyPair,
-  ConversationTurn,
-  PendingOperation,
-  TokenUsage,
-} from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
+import type { ConversationTurn, TokenUsage } from "@intx/types/conversation";
+import type { PendingOperation } from "@intx/types/reactor";
 import type {
   RepoId,
   RepoStore,

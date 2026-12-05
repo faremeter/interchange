@@ -1,4 +1,4 @@
-import type { InferenceError } from "@intx/types/runtime";
+import type { InferenceError } from "@intx/types/inference-config";
 
 export type { InferenceError };
 

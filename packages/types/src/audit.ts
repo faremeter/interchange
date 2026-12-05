@@ -47,3 +47,33 @@ export const ErrorRecord = type({
   seq: "number.integer >= 0",
 });
 export type ErrorRecord = typeof ErrorRecord.infer;
+
+// ---------------------------------------------------------------------------
+// Audit Store (INTR-4 § Audit Trail)
+// ---------------------------------------------------------------------------
+
+/**
+ * Persistent store for tool invocation audit records. Separated from
+ * ContextStore so the audit capability is opt-in at the composition
+ * layer. The isogit implementation writes audit records as individual
+ * JSON files in the same git repo used for context storage.
+ */
+export interface AuditStore {
+  /**
+   * Persist a batch of audit records. Called at checkpoint boundaries
+   * with all records accumulated since the last checkpoint.
+   */
+  commitAudit(records: AuditRecord[], signal?: AbortSignal): Promise<void>;
+
+  /**
+   * Load audit records for a session. Returns all records matching
+   * the given sessionId, ordered by seq.
+   */
+  loadAudit(sessionId: string, signal?: AbortSignal): Promise<AuditRecord[]>;
+
+  /**
+   * Persist a batch of error records. Called at checkpoint boundaries
+   * and shutdown with all error records accumulated since the last flush.
+   */
+  commitErrors(records: ErrorRecord[], signal?: AbortSignal): Promise<void>;
+}

@@ -44,7 +44,7 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   createRepoStore,
   workflowRunKindHandler,

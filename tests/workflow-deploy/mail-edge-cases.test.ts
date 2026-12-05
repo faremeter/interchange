@@ -67,7 +67,10 @@ import {
 
 import { base64Encode, deriveWorkflowRunId, hexEncode } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {

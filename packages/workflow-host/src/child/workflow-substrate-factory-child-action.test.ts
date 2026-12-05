@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import type { MailSigner } from "@intx/types/mail-signer";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import { actionConsumer, evaluateGrants } from "@intx/authz";

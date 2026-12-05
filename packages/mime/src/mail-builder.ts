@@ -7,7 +7,7 @@
  * collapse that boilerplate behind two factories with sensible defaults.
  *
  * The builders use the parsed-shape MessageHeaders from
- * @intx/types/runtime (where date is an ISO string), NOT the
+ * @intx/types/mail-transport (where date is an ISO string), NOT the
  * wire-shape MessageHeaders local to this package (where date is a Date
  * object and headers are serialised to RFC 2822 bytes via assembleMessage).
  *
@@ -22,12 +22,12 @@ import type {
   MessageHeaders,
   MessageRef,
   OutboundMessage,
-} from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
 import {
   InterchangeType,
   SignatureStatus,
   isConversationType,
-} from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
 import { generateMessageId } from "./mime";
 
 /**

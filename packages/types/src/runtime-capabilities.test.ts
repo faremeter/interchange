@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import type { MessageTransport } from "./runtime";
+import type { MessageTransport } from "./mail-transport";
 import {
   createRuntimeCapabilities,
   type RuntimeCapabilityMap,

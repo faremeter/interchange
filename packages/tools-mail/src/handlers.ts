@@ -23,15 +23,14 @@ import type {
   InboundMessage,
   MessageAttachment,
   MessageTransport,
-  ToolCall,
-  ToolResult,
   OutboundMessage,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 import {
   InterchangeType,
   isConversationType,
   isMessageTransportError,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 
 import type { MailToolName } from "./definitions";
 import { errorResult, type MailToolErrorCode } from "./errors";

@@ -18,7 +18,7 @@ import {
   signalName,
   type StepPlace,
 } from "@intx/types";
-import type { ConversationTurn } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 import {
   action,

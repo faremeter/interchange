@@ -6,7 +6,7 @@
 // on top. That keeps the agent package's surface small and lets
 // users encode the policy that matches their billing/SLA story.
 
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 export type SourceEntry = {
   /** Stable identifier for the entry (e.g. "primary", "fallback"). */
