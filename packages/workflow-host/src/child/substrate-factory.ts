@@ -50,11 +50,7 @@ import {
 } from "@intx/types/adapter-manifest";
 import { createDependencies, type AdapterRegistry } from "@intx/inference";
 import { loadAdapterRegistry } from "@intx/inference/providers";
-import type {
-  AnnotatedPluginFactory,
-  DirectorRegistry,
-  ToolDeclaration,
-} from "@intx/agent";
+import type { AnnotatedPluginFactory, DirectorRegistry } from "@intx/agent";
 import {
   builtinCredentialProviders,
   createCredentialProviderRegistry,
@@ -102,6 +98,11 @@ import {
   type WorkflowDefinition,
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
+import {
+  collectDeclaredCredentialConsumers,
+  collectDeclaredResources,
+  filterGrantsToDeclaredResources,
+} from "@intx/workflow-deploy/child-grants";
 import { createWorkflowRunBlobSubstrate } from "../adapters/blob-substrate";
 import {
   createWorkflowRunRepoStore,
@@ -405,28 +406,8 @@ function hexDecode(hex: string, name: string): Uint8Array {
   return out;
 }
 
-/**
- * Dependencies `createSidecarSubstrateFactory` closes over. The child-grant
- * cap is required: this package does not import the modules that implement
- * it. `createBareRepoStore` stays
- * optional so tests can inject an in-memory store.
- */
+/** Dependencies `createSidecarSubstrateFactory` closes over. */
 interface SidecarSubstrateFactoryDeps {
-  collectDeclaredResources: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  collectDeclaredCredentialConsumers: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  filterGrantsToDeclaredResources: (
-    parentGrants: readonly unknown[],
-    declared: ReadonlySet<string>,
-    credentialConsumers: ReadonlySet<string>,
-  ) => readonly unknown[];
   /**
    * Override the bare-store constructor. Production callers omit this
    * to get the `createAgentRepoStore`-backed `RepoStore` against
@@ -1371,28 +1352,12 @@ interface SidecarRunChildDeps {
    */
   newId?: (prefix: string) => string;
   /**
-   * Collect the resources the child body declares, the credential consumers
-   * it instantiates, and narrow the parent grant array to that pair. The
-   * process that boots the child supplies all three. This factory persists
-   * the filter's array at the child's birth, applies the same filter to the
-   * parent's current grants on each read of a live child, and does not import
-   * the walk.
+   * The child-grant cap. Production passes the `child-grants` functions, and
+   * tests replace them to observe or fix the cap's inputs and output.
    */
-  collectDeclaredResources: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  collectDeclaredCredentialConsumers: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  filterGrantsToDeclaredResources: (
-    parentGrants: readonly unknown[],
-    declared: ReadonlySet<string>,
-    credentialConsumers: ReadonlySet<string>,
-  ) => readonly unknown[];
+  collectDeclaredResources: typeof collectDeclaredResources;
+  collectDeclaredCredentialConsumers: typeof collectDeclaredCredentialConsumers;
+  filterGrantsToDeclaredResources: typeof filterGrantsToDeclaredResources;
 }
 
 /**
@@ -2328,7 +2293,6 @@ export function createDeploymentHostScheduler(args: {
 
 /**
  * Build a `SubstrateFactory` closed over the supplied dependencies.
- * The sidecar binding passes the grant cap.
  *
  * Construction order:
  *   1. Narrow the `substrateConfig` record against the typed schema.
@@ -2353,7 +2317,7 @@ export function createDeploymentHostScheduler(args: {
  *      consumes, with the proxy store in the `substrate` slot.
  */
 export function createSidecarSubstrateFactory(
-  deps: SidecarSubstrateFactoryDeps,
+  deps: SidecarSubstrateFactoryDeps = {},
 ): SubstrateFactory {
   const createBareRepoStore =
     deps.createBareRepoStore ??
@@ -2675,10 +2639,9 @@ export function createSidecarSubstrateFactory(
       // The shared closure the child re-walks to cap its inherited grants at
       // its declared capabilities. Source-ref only, so always present here.
       closurePackageDir: env.spawn.closurePackageDir,
-      collectDeclaredResources: deps.collectDeclaredResources,
-      collectDeclaredCredentialConsumers:
-        deps.collectDeclaredCredentialConsumers,
-      filterGrantsToDeclaredResources: deps.filterGrantsToDeclaredResources,
+      collectDeclaredResources,
+      collectDeclaredCredentialConsumers,
+      filterGrantsToDeclaredResources,
       // A spawned child's steps resolve `director` refs against the same
       // closure-composed registry the parent's steps use.
       directors: stepDirectors,

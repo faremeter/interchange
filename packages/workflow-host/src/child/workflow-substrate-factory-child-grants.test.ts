@@ -12,7 +12,11 @@
 // top-level run loses, regains, or changes reaches the child on its next call.
 
 import { describe, test, expect, afterAll, beforeAll } from "bun:test";
-import { filterGrantsToDeclaredResources } from "@intx/workflow-deploy/child-grants";
+import {
+  filterGrantsToDeclaredResources,
+  type collectDeclaredCredentialConsumers,
+  type collectDeclaredResources,
+} from "@intx/workflow-deploy/child-grants";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -239,17 +243,9 @@ function makeRunChild(
   substrate: ReturnType<typeof createRepoStore>,
   invokeStep: SidecarChildStepInvoker,
   grantCap: {
-    collectDeclaredResources: (
-      definition: WorkflowDefinition,
-    ) => ReadonlySet<string>;
-    collectDeclaredCredentialConsumers: (
-      definition: WorkflowDefinition,
-    ) => ReadonlySet<string>;
-    filterGrantsToDeclaredResources: (
-      parentGrants: readonly unknown[],
-      declared: ReadonlySet<string>,
-      credentialConsumers: ReadonlySet<string>,
-    ) => readonly unknown[];
+    collectDeclaredResources: typeof collectDeclaredResources;
+    collectDeclaredCredentialConsumers: typeof collectDeclaredCredentialConsumers;
+    filterGrantsToDeclaredResources: typeof filterGrantsToDeclaredResources;
   },
 ): ReturnType<typeof createSidecarRunChild> {
   return createSidecarRunChild({
