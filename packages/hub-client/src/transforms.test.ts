@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
+import { TERMINAL_RUN_EVENT_KINDS } from "@intx/workflow/state-machine";
+
 import {
-  TERMINAL_RUN_EVENT_TYPES,
   findAwaitingSignal,
   findAwaitingSignals,
   isTerminalRunEvents,
@@ -27,7 +28,7 @@ describe("isTerminalRunEvents", () => {
     expect(isTerminalRunEvents([])).toBe(false);
   });
 
-  test.each([...TERMINAL_RUN_EVENT_TYPES])(
+  test.each([...TERMINAL_RUN_EVENT_KINDS])(
     "true once %s is committed",
     (terminalType) => {
       expect(
