@@ -106,14 +106,21 @@ test("the storage-isogit package root makes no unreviewed Node use", () => {
   );
 });
 
+test("the tool-packaging resolver entry makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/tool-packaging/src/resolve.ts")).toEqual(
+    [],
+  );
+});
+
 test("the db package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/db/src/index.ts")).toEqual([]);
 });
 
-test("the hub-sessions substrate entry makes no unreviewed Node use", () => {
+test("the hub-sessions entries make no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/hub-sessions/src/substrate.ts")).toEqual(
     [],
   );
+  expect(unreviewedNodeUses("packages/hub-sessions/src/index.ts")).toEqual([]);
 });
 
 test("the mime package root makes no unreviewed Node use", () => {
@@ -127,9 +134,9 @@ test("the walk sees a workspace module's node:fs import", () => {
 });
 
 test("the walk follows third-party packages and their unprefixed builtins", () => {
-  expect(
-    unreviewedNodeUses("packages/tool-packaging/src/resolve.ts"),
-  ).toContain("ssri: crypto");
+  expect(unreviewedNodeUses("packages/tool-packaging/src/cache.ts")).toContain(
+    "ssri: crypto",
+  );
 });
 
 test("the walk sees a workspace module read a Node global", () => {

@@ -1,11 +1,12 @@
 // @intx/tool-packaging — the single API boundary the rest of the tree
 // uses to flow tool packages through the system.
 //
-// Owns every npm-team dependency (`semver`, `tar`, `ssri`). No other
-// package in this monorepo imports those directly; consumers reach for
-// `@intx/tool-packaging`'s clean surface instead. If the underlying npm
-// tooling ever needs to be swapped or vendored, this package is the only
-// boundary that has to change.
+// Owns the npm-team dependencies (`semver`, `tar`, `ssri`) that remain on the
+// materialization side; `@intx/tool-packaging/resolve` uses only `semver`. No
+// other package in this monorepo imports those directly; consumers reach for
+// `@intx/tool-packaging`'s clean surface instead. If the underlying npm tooling
+// ever needs to be swapped or vendored, this package is the only boundary that
+// has to change.
 //
 // Two surface areas:
 //
