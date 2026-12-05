@@ -2,7 +2,7 @@ import type { Handler, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import { openAPIRouteHandler } from "hono-openapi";
 
-import { HUB_CONDITION_REGISTRY, type MailSendAuthorizer } from "@intx/authz";
+import { HUB_CONDITION_REGISTRY } from "@intx/authz";
 import { honoLogger, type HonoContext } from "@intx/log/hono";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { getLogger } from "@intx/log";
@@ -33,6 +33,7 @@ import type { GetSession } from "./session";
 import type {
   AssetService,
   EventCollectorRegistry,
+  MailSendAuthorizer,
   RepoStore,
   SessionService,
   SidecarRouter,

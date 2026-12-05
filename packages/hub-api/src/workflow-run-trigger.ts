@@ -14,7 +14,6 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import type { MailSendAuthorizer } from "@intx/authz";
 import {
   asset,
   hubConsumersOf,
@@ -57,6 +56,7 @@ import type { MessageAttachment } from "@intx/types/runtime";
 import type { RunGrantsFrame } from "@intx/types/sidecar";
 import {
   settleQueuedMailFromGit,
+  type MailSendAuthorizer,
   type RepoStore,
   type SidecarRouter,
   type WorkflowDispatchProjection,

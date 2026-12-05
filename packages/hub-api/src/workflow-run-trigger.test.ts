@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import { WorkflowRunDispatchPayloadConflictError } from "@intx/db";
 import { base64Encode } from "@intx/types";
 import { MAX_MAIL_OUTBOUND_BODY_BYTES } from "@intx/types/sidecar";
