@@ -6,9 +6,13 @@ import {
   MessageTransportCondition,
   SignatureStatus,
 } from "@intx/types/runtime-core";
+import type { BodyStructure, Thread } from "@intx/types/runtime-core";
+import type { AssertEqual } from "@intx/types/type-equality";
 import { CredentialDelivery } from "@intx/types/credential-delivery";
 import { AttachmentError } from "@intx/types/sessions";
 import { TERMINAL_RUN_EVENT_KINDS } from "@intx/workflow/state-machine";
+
+import type { WireSearchQuery } from "./search-query-wire";
 
 /**
  * Wire-shape of one per-step credentials entry the supervisor pushes
@@ -135,15 +139,19 @@ export type MailboxNotifyHeaders = typeof MailboxNotifyHeaders.infer;
 /**
  * Recursive mailbox values carried on `mailbox.call`. Date fields of a search
  * stay strings: reviving them here would turn a bad date into a control-channel
- * failure, and the handler revives the tree before it runs the query.
+ * failure, and the handler revives the tree before it runs the query. A search
+ * drops the keys it does not declare, so the converters, which copy every
+ * field they do not convert, pass the mailbox only the declared fields.
  */
 const mailboxCall = type.module({
   SearchQuery: {
+    "+": "delete",
     "from?": "string",
     "to?": "string",
     "cc?": "string",
     "bcc?": "string",
     "header?": {
+      "+": "delete",
       field: "string",
       contains: "string",
     },
@@ -177,6 +185,19 @@ const mailboxCall = type.module({
     "parts?": "BodyStructure[]",
   },
 });
+
+const _searchQueryMatchesWire: AssertEqual<
+  typeof mailboxCall.SearchQuery.infer,
+  WireSearchQuery
+> = true;
+const _threadMatchesShared: AssertEqual<
+  typeof mailboxCall.Thread.infer,
+  Thread
+> = true;
+const _bodyStructureMatchesShared: AssertEqual<
+  typeof mailboxCall.BodyStructure.infer,
+  BodyStructure
+> = true;
 
 const MailboxCallMessageRef = type({
   uid: "number >= 1",

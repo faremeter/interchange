@@ -103,7 +103,6 @@ import {
   type MessagePart,
   type MessageTransportCondition,
   type OutboundMessage,
-  type SearchQuery,
 } from "@intx/types/runtime";
 import type { CancelOrigin, ConsumedMailIdentity } from "@intx/workflow";
 import type { TerminalRunEvent } from "@intx/workflow/state-machine";
@@ -115,6 +114,7 @@ import {
 import { generateChannelId, generateHmacKey } from "../ipc/crypto";
 import { receiveControlChannel } from "../ipc/control-receiver";
 import { receiveEventChannel, type EventPayload } from "../ipc/event-channel";
+import { reviveSearchDates } from "../ipc/search-query-wire";
 import type {
   AuthoritySetData,
   ControlPayload,
@@ -670,60 +670,6 @@ type MailboxCallResponse = Extract<
 >["data"];
 
 type MailboxCallSuccess = Extract<MailboxCallResponse, { ok: true }>;
-
-type MailboxCallSearchQuery = Extract<
-  MailboxCallRequest,
-  { op: "search" }
->["query"];
-
-/**
- * Search dates arrive as strings. A bad one is a failed call, reported by the
- * handler, rather than a schema rejection of the control frame.
- */
-function reviveSearchDates(query: MailboxCallSearchQuery): SearchQuery {
-  const revived: SearchQuery = {};
-  if (query.from !== undefined) revived.from = query.from;
-  if (query.to !== undefined) revived.to = query.to;
-  if (query.cc !== undefined) revived.cc = query.cc;
-  if (query.bcc !== undefined) revived.bcc = query.bcc;
-  if (query.header !== undefined) {
-    revived.header = {
-      field: query.header.field,
-      contains: query.header.contains,
-    };
-  }
-  if (query.before !== undefined)
-    revived.before = reviveSearchDate(query.before);
-  if (query.after !== undefined) revived.after = reviveSearchDate(query.after);
-  if (query.on !== undefined) revived.on = reviveSearchDate(query.on);
-  if (query.sentBefore !== undefined) {
-    revived.sentBefore = reviveSearchDate(query.sentBefore);
-  }
-  if (query.sentAfter !== undefined) {
-    revived.sentAfter = reviveSearchDate(query.sentAfter);
-  }
-  if (query.sentOn !== undefined)
-    revived.sentOn = reviveSearchDate(query.sentOn);
-  if (query.hasFlags !== undefined) revived.hasFlags = query.hasFlags;
-  if (query.missingFlags !== undefined)
-    revived.missingFlags = query.missingFlags;
-  if (query.body !== undefined) revived.body = query.body;
-  if (query.text !== undefined) revived.text = query.text;
-  if (query.largerThan !== undefined) revived.largerThan = query.largerThan;
-  if (query.smallerThan !== undefined) revived.smallerThan = query.smallerThan;
-  if (query.and !== undefined) revived.and = query.and.map(reviveSearchDates);
-  if (query.or !== undefined) revived.or = query.or.map(reviveSearchDates);
-  if (query.not !== undefined) revived.not = reviveSearchDates(query.not);
-  return revived;
-}
-
-function reviveSearchDate(value: string): Date {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`Invalid search date ${JSON.stringify(value)}`);
-  }
-  return date;
-}
 
 function missingMailbox(name: string): string {
   return `Mailbox "${name}" does not exist`;
