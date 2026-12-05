@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
+import { createInMemoryRepoStore } from "../runlocal/repo-store";
 import {
   beginDelivery,
   beginWork,
   createIdleWait,
   isQuiet,
   quietFor,
+  settleActivity,
   waitIdle,
 } from "./activity";
+import { commit, commitBuffered, dropChain } from "./commit-chain";
 
 describe("quietFor", () => {
   test("is 0 while work or a delivery is in progress", () => {
@@ -114,5 +117,111 @@ describe("quietFor", () => {
     expect(isQuiet()).toBe(false);
     expect(quietFor()).toBe(0);
     endWork();
+  });
+});
+
+describe("settleActivity", () => {
+  // A run with one buffered event, whose flush waits in the repo store until
+  // the test lets it finish. What the test does meanwhile happens during the
+  // flush that `settleActivity` starts.
+  async function bufferedRun(runId: string) {
+    const store = createInMemoryRepoStore();
+    const flushing = Promise.withResolvers<undefined>();
+    const finishFlush = Promise.withResolvers<undefined>();
+    const env = {
+      repoStore: {
+        ...store,
+        async appendBatch(
+          id: Parameters<typeof store.appendBatch>[0],
+          events: Parameters<typeof store.appendBatch>[1],
+        ) {
+          flushing.resolve(undefined);
+          await finishFlush.promise;
+          return store.appendBatch(id, events);
+        },
+      },
+    };
+    const at = "2026-01-01T00:00:00.000Z";
+    await commit({ repoStore: store }, runId, {
+      kind: "RunStarted",
+      seq: 1,
+      at,
+      runId,
+      definitionHash: "definition",
+      trigger: { type: "manual", payload: null },
+    });
+    await commitBuffered(env, runId, {
+      kind: "StepStarted",
+      seq: 2,
+      at,
+      stepId: "work",
+      attempt: 1,
+      input: { ref: "inline:null" },
+    });
+    return {
+      flushing: flushing.promise,
+      finishFlush: () => finishFlush.resolve(undefined),
+      durable: () => store.read(runId),
+    };
+  }
+
+  test("does not hold once work starts and ends during the flush", async () => {
+    if (!isQuiet())
+      throw new Error("an earlier test left work or a delivery running");
+    const runId = "run_settle_work_during_flush";
+    try {
+      const run = await bufferedRun(runId);
+      const settling = settleActivity();
+      await run.flushing;
+      // Work that has already ended when the flush returns leaves the
+      // process quiet, but it may have buffered an event the flush missed.
+      beginWork()();
+      run.finishFlush();
+      const decision = await settling;
+      expect((await run.durable()).map(({ seq }) => seq)).toEqual([1, 2]);
+      expect(decision.quiet).toBe(true);
+      expect(decision.stillHolds()).toBe(false);
+    } finally {
+      dropChain(runId);
+    }
+  });
+
+  test("does not hold once a delivery starts during the flush", async () => {
+    if (!isQuiet())
+      throw new Error("an earlier test left work or a delivery running");
+    const runId = "run_settle_delivery_during_flush";
+    try {
+      const run = await bufferedRun(runId);
+      const settling = settleActivity();
+      await run.flushing;
+      const endDelivery = beginDelivery();
+      run.finishFlush();
+      endDelivery();
+      const decision = await settling;
+      expect(decision.quiet).toBe(true);
+      expect(decision.stillHolds()).toBe(false);
+    } finally {
+      dropChain(runId);
+    }
+  });
+
+  test("holds when nothing starts, until work starts after the decision", async () => {
+    if (!isQuiet())
+      throw new Error("an earlier test left work or a delivery running");
+    const runId = "run_settle_nothing_during_flush";
+    try {
+      const run = await bufferedRun(runId);
+      const settling = settleActivity();
+      await run.flushing;
+      run.finishFlush();
+      const decision = await settling;
+      expect((await run.durable()).map(({ seq }) => seq)).toEqual([1, 2]);
+      expect(decision.quiet).toBe(true);
+      expect(decision.stillHolds()).toBe(true);
+      beginWork()();
+      expect(decision.stillHolds()).toBe(false);
+    } finally {
+      dropChain(runId);
+    }
   });
 });

@@ -13,3 +13,8 @@ export {
   createObservedSignalChannel,
   type ObservedSignalChannel,
 } from "./signal-channel-observer";
+
+// Reads of the process activity count for tests. Production code decides
+// quiet through `settleActivity` and `activitySnapshot` in
+// `@intx/workflow/runtime`.
+export { isQuiet, whenDelivered } from "../runtime/activity";
