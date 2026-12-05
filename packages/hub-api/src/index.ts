@@ -1,4 +1,4 @@
-export { createAuth, type Auth } from "./auth";
+export { createAuth, type Auth, type CreateAuthOpts } from "./auth";
 export {
   createApp,
   createHubContextMiddleware,
