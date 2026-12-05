@@ -1,7 +1,9 @@
 export {
   CANCEL_ORIGINS,
+  isCancelOrigin,
   TERMINAL_RUN_EVENT_KINDS,
   WORKFLOW_EVENT_KINDS,
+  workflowEventKindOf,
   type AttemptScheduled,
   type CancelOrigin,
   type CancelPropagated,
@@ -14,6 +16,7 @@ export {
   type RunCompleted,
   type RunFailed,
   type RunStarted,
+  type SignalAwaitAbandoned,
   type SignalAwaited,
   type SignalReceived,
   type StepCompleted,

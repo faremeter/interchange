@@ -221,7 +221,6 @@ export {
   markConsumed,
   claimCheckIdentity,
   NotInProcessingError,
-  classifyTerminalEvent,
   scanRunsForBoot,
   readCommittedWorkflowRunLifecycle,
   workflowRunRepoIdForAddress,

@@ -49,6 +49,7 @@ import {
   isSidecarAllocationDispatchable,
   lifecycleDurationMs,
 } from "@intx/types";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import type { WorkflowHistoryReceiveTracker } from "./workflow-history-receives";
 import type { SidecarEventMap } from "./ws/sidecar-events";
@@ -70,7 +71,6 @@ import {
   type SidecarAllocationRouter,
 } from "./ws/sidecar-handler";
 import {
-  classifyTerminalEvent,
   latestApprovalWaits,
   workflowRunRepoIdForAddress,
   WORKFLOW_RUN_REF,

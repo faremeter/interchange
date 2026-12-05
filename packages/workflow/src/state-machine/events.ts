@@ -43,6 +43,10 @@ export const CANCEL_ORIGINS: readonly CancelOrigin[] = [
   "hub-admin",
 ];
 
+export function isCancelOrigin(value: string): value is CancelOrigin {
+  return CANCEL_ORIGINS.some((origin) => origin === value);
+}
+
 interface EventBase {
   /** Monotonically increasing per run, assigned at commit time. */
   seq: SequenceNumber;
@@ -313,6 +317,17 @@ const _everyWorkflowEventKindListed: Record<
   Exclude<WorkflowEvent["kind"], (typeof WORKFLOW_EVENT_KINDS)[number]>,
   never
 > = {};
+
+/**
+ * Narrow an on-disk `type` discriminator to a workflow event kind, or
+ * `undefined` when it names none. Comparing the narrowed value with a kind
+ * that does not exist then fails the build.
+ */
+export function workflowEventKindOf(
+  type: string,
+): WorkflowEvent["kind"] | undefined {
+  return WORKFLOW_EVENT_KINDS.find((kind) => kind === type);
+}
 
 export const TERMINAL_RUN_EVENT_KINDS = [
   "RunCompleted",

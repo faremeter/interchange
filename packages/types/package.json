@@ -219,6 +219,11 @@
       "intx-src": "./src/adapter-manifest.ts",
       "types": "./dist/adapter-manifest.d.ts",
       "default": "./dist/adapter-manifest.js"
+    },
+    "./type-equality": {
+      "intx-src": "./src/type-equality.ts",
+      "types": "./dist/type-equality.d.ts",
+      "default": "./dist/type-equality.js"
     }
   },
   "dependencies": {

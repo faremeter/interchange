@@ -101,3 +101,6 @@ pull in the shapes they need:
 - `@intx/types/base64` — byte encoding and decoding.
 - `@intx/types/concat` — `concatBytes` for combining byte arrays.
 - `@intx/types/has-code` — the `hasCode` error guard.
+- `@intx/types/type-equality` — `AssertReadsSource`, a compile-time check
+  that a reader accepts every value of a source type and names no field
+  the source lacks.
