@@ -14,11 +14,11 @@ import type {
   WorkflowRunSupervisorPrincipal,
 } from "@intx/hub-sessions/substrate";
 import {
-  classifyTerminalEvent,
   parseEventSeq,
   WORKFLOW_RUN_EVENTS_FILE,
   encodeCombinedEventLog,
 } from "@intx/hub-sessions/substrate";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { SUPERVISOR_PRINCIPAL_KIND } from "./cancel-signing";
 

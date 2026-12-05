@@ -26,11 +26,8 @@ import os from "node:os";
 import path from "node:path";
 
 import type { RepoId, RepoStore } from "@intx/hub-sessions";
-import type {
-  SignedPayload,
-  TerminalEventSource,
-  TerminalRunEvent,
-} from "./types";
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
+import type { SignedPayload, TerminalEventSource } from "./types";
 
 import { commitCancelRequested } from "./cancel-signing";
 import {

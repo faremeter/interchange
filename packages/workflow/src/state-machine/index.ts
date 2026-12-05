@@ -1,5 +1,7 @@
 export {
   CANCEL_ORIGINS,
+  TERMINAL_RUN_EVENT_KINDS,
+  WORKFLOW_EVENT_KINDS,
   type AttemptScheduled,
   type CancelOrigin,
   type CancelPropagated,
@@ -19,6 +21,8 @@ export {
   type StepStarted,
   type TimerFired,
   type TimerSet,
+  type TerminalRunEvent,
+  type TerminalRunEventKind,
   type AttemptId,
   type RunId,
   type SequenceNumber,
@@ -29,12 +33,15 @@ export {
 } from "./events";
 
 export {
+  classifyTerminalEvent,
   controlParkKindOf,
   decideTerminalRunFlip,
   isApprovalPark,
   emptyState,
+  isTerminalRunEvent,
   isTerminalRunPhase,
   isTerminalStepPhase,
+  TERMINAL_RUN_EVENT_PHASE,
   type ChildState,
   type CorrelatedQueuedSignal,
   type PendingTimer,

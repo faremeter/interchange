@@ -20,6 +20,7 @@ import { type } from "arktype";
 
 import { getLogger } from "@intx/log";
 import type { RunFailed } from "@intx/workflow";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 import type {
   RepoId,
   RepoStore as SubstrateRepoStore,
@@ -33,21 +34,6 @@ import {
 } from "../adapters/on-disk-event";
 
 const logger = getLogger(["workflow-host", "supervisor", "terminal-commit"]);
-
-/**
- * Terminal run-event kinds, mirroring the runtime's terminal vocabulary
- * (`RunCompleted`/`RunFailed`/`RunCancelled`). Inlined because the workflow
- * package exports only the phase-level `isTerminalRunPhase`, not an
- * event-kind set; the child runtime (`run-child`) and the substrate adapter
- * (`repo-store`) inline the same three kinds. Reducing the log to a phase to
- * reuse `isTerminalRunPhase` would be strictly heavier for a last-event
- * type check.
- */
-const TERMINAL_EVENT_KINDS = new Set<string>([
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-]);
 
 const SUPERVISOR_PRINCIPAL_KIND = "supervisor" as const;
 
@@ -139,7 +125,7 @@ export async function commitRunFailed(
             `commitRunFailed: event blob ${runEventPath(opts.runId, last.seq)} failed validation: ${parsed.summary}`,
           );
         }
-        if (TERMINAL_EVENT_KINDS.has(parsed.type)) return {};
+        if (classifyTerminalEvent(parsed.type).terminal) return {};
       }
       const nextSeq = last === undefined ? 1 : last.seq + 1;
       const event: RunFailed = {

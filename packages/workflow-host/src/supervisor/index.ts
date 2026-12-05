@@ -71,7 +71,6 @@ export type {
   SuspensionRegistration,
   SuspensionRelease,
   TerminalEventSource,
-  TerminalRunEvent,
   WorkflowSupervisorBindings,
   WorkflowSupervisorPrincipalKind,
 } from "./types";

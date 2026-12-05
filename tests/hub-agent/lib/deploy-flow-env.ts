@@ -100,6 +100,7 @@ import type {
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import type { ApprovalSet } from "@intx/workflow-deploy";
 import type { WorkflowDefinition } from "@intx/workflow";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 import {
   resolveFrameSenderKey,
   resolveSenderKey,
@@ -2639,7 +2640,7 @@ export async function readWorkflowRunEvents(
   // `waitForWorkflowRunComplete`) still reap the deployment's parked child
   // at the next deploy.
   const last = events.at(-1);
-  if (last !== undefined && WORKFLOW_RUN_TERMINAL_TYPES.has(last.type)) {
+  if (last !== undefined && classifyTerminalEvent(last.type).terminal) {
     terminalDeployments.set(handle, true);
   }
   return events;
@@ -2659,13 +2660,6 @@ export type WaitForWorkflowRunCompleteOpts = {
   timeoutMs?: number;
   diagnostics?: () => string;
 };
-
-/** Terminal event discriminators the kind handler recognises. */
-export const WORKFLOW_RUN_TERMINAL_TYPES: ReadonlySet<string> = new Set([
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-]);
 
 /**
  * `code` marker on the error `waitForWorkflowRunComplete` throws when its
@@ -2720,8 +2714,8 @@ export async function waitForWorkflowRunComplete(
     for (;;) {
       throwIfEnvTornDown(registration);
       const events = await readWorkflowRunEvents(env, anchorRunId, runId);
-      const terminal = events.find((e) =>
-        WORKFLOW_RUN_TERMINAL_TYPES.has(e.type),
+      const terminal = events.find(
+        (e) => classifyTerminalEvent(e.type).terminal,
       );
       if (terminal !== undefined) {
         const handle = env.deployments.get(anchorRunId);
