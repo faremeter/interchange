@@ -13,16 +13,19 @@ agent repo metadata).
 
 ## Surface
 
-- `@intx/db` -- the client (`createDB`), config validator, grant
+- `@intx/db` -- driver-agnostic `DB`/`AnyPgDatabase` types, grant
   store, credential resolution, tenant hierarchy helpers, and the
   `parseRow` functions.
+- `@intx/db/postgres` -- the `postgres-js` client (`createDB`), kept
+  off the root so hosts using another Postgres driver do not load
+  `postgres`.
 - `@intx/db/migrate` -- the migration runner, kept off the root so
   importers of the store do not load its filesystem code.
 - `@intx/db/schema` -- the Drizzle table exports, used by callers
   that compose queries against the schema directly.
 
 ```ts
-import { createDB } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { workflowRun } from "@intx/db/schema";
 import { eq } from "drizzle-orm";
 

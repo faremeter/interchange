@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 
-import { createDB } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { dropSchema, runMigrations } from "@intx/db/migrate";
 import { grant, principal, workflowDefinition } from "@intx/db/schema";
 import {

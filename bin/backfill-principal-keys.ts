@@ -19,11 +19,8 @@
 // with, so there is no noop fallback.
 
 import { setup, getLogger } from "@intx/log";
-import {
-  backfillPrincipalKeys,
-  createDB,
-  createPrincipalKeyStore,
-} from "@intx/db";
+import { backfillPrincipalKeys, createPrincipalKeyStore } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import { hexDecode } from "@intx/types";
 

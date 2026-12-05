@@ -15,7 +15,8 @@
 // landed, every row is already encrypted and it does nothing.
 
 import { setup, getLogger } from "@intx/log";
-import { createDB, rekeyCredentialSecrets } from "@intx/db";
+import { rekeyCredentialSecrets } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import { hexDecode } from "@intx/types";
 

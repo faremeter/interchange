@@ -17,7 +17,8 @@
 // non-zero when any sender is unresolvable.
 
 import { setup, getLogger } from "@intx/log";
-import { auditSenderKeys, createDB, createPrincipalKeyStore } from "@intx/db";
+import { auditSenderKeys, createPrincipalKeyStore } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import { hexDecode } from "@intx/types";
 

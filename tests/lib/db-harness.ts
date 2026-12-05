@@ -9,7 +9,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import { createDB, type DBConfig } from "@intx/db";
+import { createDB, type DBConfig } from "@intx/db/postgres";
 import { dropSchema, runMigrations } from "@intx/db/migrate";
 import { sql } from "drizzle-orm";
 

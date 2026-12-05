@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 
-import { createDB } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import {
   harnessDbEnvAvailable,
   loadHarnessDbConfig,
