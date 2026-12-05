@@ -90,10 +90,18 @@ describe("isTerminalRunEvent", () => {
 });
 
 describe("classifyTerminalEvent", () => {
-  test("returns the phase of a terminal event type", () => {
+  test("returns the phase of each terminal event type", () => {
+    expect(classifyTerminalEvent("RunCompleted")).toEqual({
+      terminal: true,
+      status: "completed",
+    });
     expect(classifyTerminalEvent("RunFailed")).toEqual({
       terminal: true,
       status: "failed",
+    });
+    expect(classifyTerminalEvent("RunCancelled")).toEqual({
+      terminal: true,
+      status: "cancelled",
     });
   });
 

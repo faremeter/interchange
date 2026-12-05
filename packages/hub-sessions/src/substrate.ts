@@ -16,7 +16,6 @@
 // module. The barrel still re-exports all of these for hub-side consumers.
 
 export {
-  classifyTerminalEvent,
   claimCheckIdentity,
   DEFAULT_CONSUMED_RETENTION_MS,
   dequeueToProcessing,
@@ -50,6 +49,7 @@ export type {
   EnqueueInboxResult,
   MarkConsumedArgs,
   MarkConsumedResult,
+  OnDiskEvent,
   WorkflowRunLifecycle,
   ReplayProcessingToInboxOpts,
   ReplayProcessingToInboxResult,
