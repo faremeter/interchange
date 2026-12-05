@@ -71,10 +71,7 @@ import {
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import type { WorkflowDefinition } from "@intx/workflow";
 import { projectLiveToInert } from "@intx/workflow/projection";
-import {
-  deriveWorkflowRunRepoId,
-  inertFlatNamespaceStepIds,
-} from "@intx/workflow-deploy";
+import { inertFlatNamespaceStepIds } from "@intx/workflow-deploy";
 import {
   createMemoryFrameStream,
   createMemoryNdjsonStream,
@@ -285,7 +282,6 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
-    deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds,
     sourceAssetGitDir: (gitDirRoot: string, assetId: string) =>
       path.join(gitDirRoot, assetId),

@@ -1151,8 +1151,8 @@ The workflow-run repo's substrate `repoId.id` is constrained to
 `packages/hub-sessions/src/repo-store/types.ts`), which the
 run-address shape (`run_<id>@<domain>`) does not satisfy. The sidecar
 wiring derives the deploy-phase repo slug by substituting disallowed
-characters with `-`; see `deriveWorkflowRunRepoId` in
-`packages/workflow-deploy/src/addresses.ts`. The supervisor principal's
+characters with `-`; see `workflowRunRepoIdForAddress` in
+`packages/types/src/workflow-run-id.ts`. The supervisor principal's
 `anchorRunId` and the workflow-run `repoId.id` are kept equal so the
 workflow-run kind handler's principal-vs-repo authz check holds for
 every supervisor-authored event commit.

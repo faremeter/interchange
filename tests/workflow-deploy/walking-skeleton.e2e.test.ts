@@ -71,7 +71,6 @@ import { generateId } from "@intx/hub-common";
 import {
   createApprovalSet,
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
   type ApprovalSet,
 } from "@intx/workflow-deploy";
 import {
@@ -84,6 +83,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   fireMailTrigger,
@@ -578,10 +578,9 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
 
     // Register the deployment so the fixture helpers resolve its workflow-run
     // repo, then wait for the deployment address to become routable.
-    const workflowRunRepoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(deploymentMailAddress),
-    };
+    const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+      deploymentMailAddress,
+    );
     // The live WorkflowDefinition never leaves the airlocked child, so the
     // handle carries an identity-bearing stand-in built from the inert
     // projection; the fixture helpers this test uses only read the repo
@@ -746,10 +745,9 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
     });
     expect(deployResult.publicKey.length).toBeGreaterThan(0);
 
-    const workflowRunRepoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(bodyDeploymentMailAddress),
-    };
+    const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+      bodyDeploymentMailAddress,
+    );
     env.registerDeployment({
       anchorRunId: BODY_DEPLOYMENT_ID,
       workflowDefinition: {

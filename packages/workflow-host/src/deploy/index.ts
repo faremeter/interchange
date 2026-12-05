@@ -2,8 +2,8 @@
 //
 // Stages a workflow deployment onto a supervised workflow-process child.
 // The process that boots this program supplies closure apply, asset
-// delivery, registry and platform resolution, repo-id derivation, and the
-// child spawner and binary. The workflow child does not load this entry.
+// delivery, registry and platform resolution, and the child spawner and
+// binary. The workflow child does not load this entry.
 export {
   createSidecarDeployRouter,
   createSidecarWorkflowSupervisor,

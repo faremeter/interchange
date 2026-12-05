@@ -38,7 +38,7 @@ import {
   loadHarnessDbConfig,
   type TestDb,
 } from "@intx/test-harness/db-harness";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
   seedAsset,
   seedTenants,
@@ -112,7 +112,7 @@ const WF_ADDR = "run_abc@wf.example";
 // onto the register frame's `anchorRunId` (address with every `@`/`.`
 // substituted). This is what the co-write's cross-check compares against, and
 // it is distinct from the raw deployment id above.
-const DEPLOYMENT_SLUG = deriveWorkflowRunRepoId(WF_ADDR);
+const DEPLOYMENT_SLUG = workflowRunRepoIdForAddress(WF_ADDR).id;
 
 // The register frame requires an approver-facing snapshot: the ask rail is its
 // only producer and always carries one. Frames built without it fail the union
@@ -128,7 +128,7 @@ const SNAPSHOT = {
 // address OTHER than WF_ADDR for the ownership-gate rejection case.
 const DEPLOYMENT_2 = "run_xyz456";
 const WF_ADDR_2 = "run_xyz@wf.example";
-const DEPLOYMENT_2_SLUG = deriveWorkflowRunRepoId(WF_ADDR_2);
+const DEPLOYMENT_2_SLUG = workflowRunRepoIdForAddress(WF_ADDR_2).id;
 
 describe.skipIf(!harnessDbEnvAvailable())(
   "signal.correlation.register co-write (real DB)",

@@ -46,7 +46,6 @@ import {
   createRepoStore,
   readStepStateSnapshot,
   workflowRunKindHandler,
-  workflowRunRepoIdForAddress,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
   writeStepStateSeeds,
@@ -80,6 +79,7 @@ import {
   unavailableMailSigner,
   type WorkflowAuthorizeFn,
 } from "@intx/workflow";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   createSidecarStepBuildEnv,

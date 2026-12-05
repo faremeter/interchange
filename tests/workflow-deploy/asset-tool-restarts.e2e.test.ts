@@ -43,11 +43,8 @@ import {
 } from "@intx/test-harness/seed";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, deriveRunAddress } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { bundleWorkflowEntry } from "../hub-agent/lib/bundle-workflow-entry";
@@ -377,10 +374,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         deploymentDomain: DEPLOYMENT_DOMAIN,
         credentialCipher: createNoopCredentialCipher(),
       });
-      const workflowRunRepoId: RepoId = {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(mailAddress),
-      };
+      const workflowRunRepoId: RepoId =
+        workflowRunRepoIdForAddress(mailAddress);
       env.registerDeployment({
         anchorRunId: DEPLOYMENT_ID,
         workflowDefinition: {

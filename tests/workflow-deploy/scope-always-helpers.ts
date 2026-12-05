@@ -16,7 +16,7 @@ import type { EventCollectorRegistry } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
 import type { ApprovalSnapshot } from "@intx/types/runtime";
 import type { TestDb } from "@intx/test-harness/db-harness";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 // --- two-call inference mock -----------------------------------------------
 //
@@ -293,7 +293,7 @@ export function createRegisterSignalCorrelation(db: TestDb["db"]) {
         `No live workflow run for address "${agentAddress}"; cannot register signal correlation ${correlationId}`,
       );
     }
-    const addressSlug = deriveWorkflowRunRepoId(agentAddress);
+    const addressSlug = workflowRunRepoIdForAddress(agentAddress).id;
     if (addressSlug !== anchorRunId) {
       throw new Error(
         `Anchor run id mismatch registering signal correlation ${correlationId}: frame claims "${anchorRunId}" but address "${agentAddress}" derives the workflow-run repo slug "${addressSlug}"`,

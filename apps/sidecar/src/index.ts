@@ -30,10 +30,7 @@ import {
   createTarballCache,
   createWorkflowClosureMaterializer,
 } from "@intx/tool-packaging";
-import {
-  deriveWorkflowRunRepoId,
-  inertFlatNamespaceStepIds,
-} from "@intx/workflow-deploy";
+import { inertFlatNamespaceStepIds } from "@intx/workflow-deploy";
 
 import { loadAdapterRegistry } from "@intx/inference/providers";
 
@@ -421,7 +418,6 @@ const restoreWorkflowRunPack = createWorkflowRunPackRestorer({
   // Hub and incorrectly present it as a new supervisor write.
   substrate: agentRepoStore.repoStore,
   markRestored: workflowRunPackClient.markRestored,
-  deriveWorkflowRunRepoId,
 });
 
 // Wrap the substrate's RepoStore with the boot-edge facade so a
@@ -433,7 +429,6 @@ const wrappedRepoStore = createWorkflowRunPackPushingRepoStore({
   underlying: agentRepoStore.repoStore,
   packClient: workflowRunPackClient,
   registry: deploymentAddressRegistry,
-  deriveWorkflowRunRepoId,
 });
 
 const hubWsUrl = requireEnv("HUB_WS_URL");
@@ -645,7 +640,6 @@ const orchestrator = createSidecarOrchestrator({
       resolveInboundMailPolicy,
       materializeWorkflowAssets,
       maxInlineAssetPayloadBytes: MAX_INLINE_ASSET_PAYLOAD_BYTES,
-      deriveWorkflowRunRepoId,
       inertFlatNamespaceStepIds,
       sourceAssetGitDir,
       publishWorkflowInferenceEvent,

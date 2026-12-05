@@ -38,7 +38,7 @@ import {
 } from "@intx/test-harness/db-harness";
 import { seedTenants, seedWorkflowRun } from "@intx/test-harness/seed";
 import type { KeyPair } from "@intx/types/runtime";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { applyWorkflowRunPack } from "../hub-agent/lib/deploy-flow-env";
 import {
@@ -50,7 +50,7 @@ const TENANT_ID = "tnt-pack-fence";
 const ANCHOR_RUN_ID = "dep-pack-fence";
 const ANCHOR_ADDRESS = "run_pack_fence@tenant.example";
 const ALLOCATION_ID = "alloc-pack-fence";
-const WORKFLOW_RUN_REPO_ID = deriveWorkflowRunRepoId(ANCHOR_ADDRESS);
+const WORKFLOW_RUN_REPO_ID = workflowRunRepoIdForAddress(ANCHOR_ADDRESS).id;
 const WORKFLOW_RUN_REPO = {
   kind: "workflow-run",
   id: WORKFLOW_RUN_REPO_ID,

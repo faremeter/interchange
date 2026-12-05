@@ -207,7 +207,6 @@ import {
   type SignalAwaited,
   type WorkflowEvent,
 } from "@intx/workflow/state-machine";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy/addresses";
 import { parseMailboxIndex, type MailboxIndex } from "./mailbox-index";
 import {
   acceptedDispatchOf,
@@ -257,13 +256,6 @@ export const WORKFLOW_RUN_REF = "refs/heads/main";
 // The claim-check subtree commits on its own ref, so subscribers see one
 // coherent claim-check commit stream apart from the run event log.
 export const WORKFLOW_RUN_CLAIM_CHECK_REF = "refs/heads/events";
-
-export function workflowRunRepoIdForAddress(agentAddress: string) {
-  return {
-    kind: "workflow-run",
-    id: deriveWorkflowRunRepoId(agentAddress),
-  } as const satisfies RepoId;
-}
 
 export type WorkflowRunHubPrincipal = { readonly kind: "hub" };
 

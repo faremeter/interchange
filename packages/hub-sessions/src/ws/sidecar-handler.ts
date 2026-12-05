@@ -23,7 +23,7 @@ import {
   parseRunAddress,
 } from "@intx/types";
 import type { DistributiveOmit, GrantWalkSnapshot } from "@intx/types";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { type } from "arktype";
 import {
   DeploymentRejectedError,
@@ -77,7 +77,6 @@ import {
   type PendingEntry,
   type WsHandle,
 } from "./pending-tracker";
-import { workflowRunRepoIdForAddress } from "../workflow-run-kind";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
 
@@ -319,7 +318,7 @@ function connCanPushRepo(
   if (binding?.generation !== frame.generation) return false;
   return (
     frame.repoId.kind === "workflow-run" &&
-    frame.repoId.id === deriveWorkflowRunRepoId(frame.agentAddress)
+    frame.repoId.id === workflowRunRepoIdForAddress(frame.agentAddress).id
   );
 }
 
