@@ -101,15 +101,13 @@ with `runLocal` and the real step invoker, with no hub and no sidecar:
 
 Nothing this entry imports is a Node or Bun module, so it bundles for a
 browser; `tests/workflow/local-runtime-browser-bundle.test.ts` checks that.
-A browser caller pairs it with `@intx/storage-isogit/browser`, which
-installs the `Buffer` global isomorphic-git needs. `/probe`,
-`/probe/child/core`, `/child/core` and `/deploy` load no Node module either:
-they take the host's pieces injected. `/child/core` and `/deploy` read the
-`Buffer` global too, through isomorphic-git, so a host without one installs
-it the same way.
-The package root and the other subpaths are Node-only by design: the
-supervisor spawns processes, and the Node child wrappers, the substrate
-adapters and `/deploy/node` read and write the filesystem.
+The package root, `/probe`, `/probe/child/core`, `/child/core` and `/deploy`
+load no Node module either: they take the host's pieces injected. Code that
+reaches isomorphic-git still expects a `Buffer` polyfill (such as
+`@intx/storage-isogit/browser` or workerd's `nodejs_compat`).
+Node-only adapters live on dedicated subpaths: `/node` (on-disk closure
+opening and process-env child booting), `/child` (Node child process wrapper),
+`/probe/child`, `/deploy/node`, and `/testing`.
 
 ## Supervisor
 
@@ -587,16 +585,17 @@ await runWorkflowChildFromProcessEnv(createNodeSidecarSubstrateFactory(), {
 });
 ```
 
-The reference in-tree binary passes this package's
-`createNodeSidecarSubstrateFactory()`, which closes
-`createSidecarSubstrateFactory` over the Node storage runtime, and
-`SIDECAR_SUBSTRATE_CONFIG_KEYS`, both from the `/child` entry. The factory
-imports the grant cap from `@intx/workflow-deploy/child-grants`. The child
+The reference in-tree binary passes `SIDECAR_SUBSTRATE_CONFIG_KEYS` and
+`createNodeSidecarSubstrateFactory()` from the `/child` entry. That closes
+`createSidecarSubstrateFactory` over the Node storage runtime and the Node
+workspace hooks, which both take host paths. The factory imports the grant
+cap from `@intx/workflow-deploy/child-grants`. The child
 binary path is resolved in
 `apps/sidecar/src/workflow-child-spawner.ts`. An alternative host
-follows the same pattern: write a substrate factory against its own
-infrastructure, ship a short entry script, and pass that script as
-`binaryPath`.
+follows the same pattern: build a substrate factory against its own
+infrastructure, such as `createSidecarSubstrateFactory({ runtime,
+hostWorkspaces })` over its own storage runtime, ship a short entry
+script, and pass that script as `binaryPath`.
 
 A host that does not run the child as a Node process boots it from
 `@intx/workflow-host/child/core` instead. It parses the spawn env with

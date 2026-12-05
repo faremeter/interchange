@@ -248,6 +248,7 @@ describe.skipIf(!harnessDbEnvAvailable())("single-step ask-marked tool", () => {
       runId,
       stepId: STEP_ID,
       attempt: 1,
+      path,
     });
     expect(fs.existsSync(path.join(stepWorkspace, SENTINEL_FILENAME))).toBe(
       false,

@@ -198,9 +198,11 @@ async function parkStep(
 describe("readParkedApprovalSnapshot", () => {
   async function coordinate(correlationId: string) {
     const dataDir = await makeTempDir();
+    const isogit = createIsogitStorage(createNodeStorageRuntime());
     return {
       dataDir,
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
+      isogit,
+      path: isogit.normalizedRuntime.path,
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,
@@ -375,9 +377,11 @@ describe("readParkedPendingOperations", () => {
     place: StepPlace = { stepPath: ["s"] },
   ) {
     const dataDir = await makeTempDir();
+    const isogit = createIsogitStorage(createNodeStorageRuntime());
     return {
       dataDir,
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
+      isogit,
+      path: isogit.normalizedRuntime.path,
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,

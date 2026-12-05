@@ -22,9 +22,6 @@
 // push fires as part of the supervisor's normal write path -- the child
 // does not open its own pack-push pipeline.
 
-import fs from "node:fs";
-import path from "node:path";
-
 import { type } from "arktype";
 
 import { InferenceSource } from "@intx/types/inference-config";
@@ -48,7 +45,10 @@ import {
   parseAdapterManifestEnv,
 } from "@intx/types/adapter-manifest";
 import { createDependencies, type AdapterRegistry } from "@intx/inference";
-import { loadAdapterRegistry } from "@intx/inference/providers";
+import {
+  loadAdapterRegistry,
+  type ModuleImporter,
+} from "@intx/inference/providers";
 import type { AnnotatedPluginFactory, DirectorRegistry } from "@intx/agent";
 import {
   builtinCredentialProviders,
@@ -73,6 +73,7 @@ import {
   createIsogitStorage,
   flushRuntime,
   type NormalizedStorageRuntime,
+  type StoragePath,
   type StorageRuntime,
   type IsogitStorage,
 } from "@intx/storage-isogit";
@@ -427,17 +428,47 @@ function createStepInferenceSourceResolver(
   };
 }
 
-/** Dependencies `createSidecarSubstrateFactory` closes over. */
-interface SidecarSubstrateFactoryDeps {
+/**
+ * Host-side workspace hooks for runtimes that materialize per-step working
+ * directories outside `StorageRuntime` (e.g. Node hosts running POSIX tools).
+ * Paired in one object so a host that creates workspaces also removes them.
+ */
+export interface HostWorkspaces {
+  prepare(workdir: string): Promise<void>;
+  remove(dir: string): Promise<void>;
+}
+
+/**
+ * Dependencies `createSidecarSubstrateFactory` closes over.
+ * `createBareRepoStore` stays optional so tests can inject an in-memory
+ * store.
+ */
+export interface SidecarSubstrateFactoryDeps {
   /**
    * Filesystem the child keeps its git state in: the bare store's
    * repositories, per-step stores and conversation copies under
    * `SIDECAR_DATA_DIR`. It must reach the same repositories the supervisor
-   * writes. `SIDECAR_DATA_DIR` stays a host path, since the closure imports,
-   * the step workspaces and the tools run there, so the runtime takes host
-   * paths. Node hosts pass `createNodeStorageRuntime()`.
+   * writes. Node hosts pass `createNodeStorageRuntime()`.
    */
   runtime: StorageRuntime;
+  /**
+   * Host-side workspace hooks, or `null` on a host without local workspaces.
+   * A Node sidecar prepares workspace directories on disk and removes
+   * spawned-run scratch trees (including directories a tool made read-only);
+   * passing `null` opts out explicitly rather than skipping them silently.
+   * The hooks get the same paths under `SIDECAR_DATA_DIR` as `runtime` does,
+   * since the step stores and workspaces share one tree, so with hooks set
+   * `runtime` must take host paths, as `createNodeStorageRuntime()` does.
+   */
+  hostWorkspaces: HostWorkspaces | null;
+  /**
+   * Custom module importer for loading entries listed in
+   * `SIDECAR_ADAPTER_MANIFEST`. Defaults to dynamic `import()`. Hosts without
+   * dynamic `import()` (such as Cloudflare Workers) supply an importer backed
+   * by their static module map so the manifest stays the single source of
+   * truth for which custom adapters the child loads.
+   */
+  importAdapter?: ModuleImporter;
   /**
    * Override the bare-store constructor. Production callers omit this
    * to get the `createWorkflowRunLocalRepoStore`-backed `RepoStore` against
@@ -509,8 +540,9 @@ export function stepStorageRoot(args: {
   runId: string;
   stepId: string;
   attempt: number;
+  path: Pick<StoragePath, "join">;
 }): string {
-  return path.join(
+  return args.path.join(
     args.dataDir,
     "workflow-step-state",
     args.workflowRunRepoId.id,
@@ -537,8 +569,9 @@ export function stepWorkspaceDir(args: {
   runId: string;
   stepId: string;
   attempt: number;
+  path: Pick<StoragePath, "join">;
 }): string {
-  return path.join(stepStorageRoot(args), STEP_WORKSPACE_DIRNAME);
+  return args.path.join(stepStorageRoot(args), STEP_WORKSPACE_DIRNAME);
 }
 
 /**
@@ -558,8 +591,9 @@ function runStepStorageRoot(args: {
   dataDir: string;
   workflowRunRepoId: RepoId;
   runId: string;
+  path: Pick<StoragePath, "join">;
 }): string {
-  return path.join(
+  return args.path.join(
     args.dataDir,
     "workflow-step-state",
     args.workflowRunRepoId.id,
@@ -570,7 +604,8 @@ function runStepStorageRoot(args: {
 
 /**
  * Reclaim a run's local storage, its `runStepStorageRoot` subtree: the
- * workspaces on the host and the stores in `runtime`, which hands the
+ * workspaces on the host, where a tool can leave a directory without write
+ * permission, and the stores in `runtime`, which hands the
  * removal to its storage before this resolves, or a restart brings back the
  * finished run's stores. The
  * callers are the `createSpawnedRunCleanup` teardowns. A spawned run's handle
@@ -600,23 +635,36 @@ export function createRunStorageCleanup(args: {
   workflowRunRepoId: RepoId;
   topLevelRunId: string;
   runtime: NormalizedStorageRuntime;
+  removeHostTree?: (dir: string) => Promise<void>;
 }): (runId: string) => Promise<void> {
-  const { dataDir, workflowRunRepoId, topLevelRunId, runtime } = args;
+  const { dataDir, workflowRunRepoId, topLevelRunId, runtime, removeHostTree } =
+    args;
   return async (runId) => {
     if (runId === topLevelRunId) return;
-    const root = runStepStorageRoot({ dataDir, workflowRunRepoId, runId });
+    const root = runStepStorageRoot({
+      dataDir,
+      workflowRunRepoId,
+      runId,
+      path: runtime.path,
+    });
     const report = (where: string) => (cause: unknown) => {
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`workflow-step-state cleanup ${where} failed for runId=${runId}: ${message}`;
     };
-    await fs.promises
-      .rm(root, { recursive: true, force: true })
-      .catch(report("on the host"));
-    await runtime.fs
-      .remove(root, { recursive: true, force: true })
-      .then(() => runtime.syncRemovedPath(root))
-      .then(() => flushRuntime(runtime))
-      .catch(report("in the storage runtime"));
+    if (removeHostTree !== undefined) {
+      try {
+        await removeHostTree(root);
+      } catch (cause) {
+        report("on the host")(cause);
+      }
+    }
+    try {
+      await runtime.fs.remove(root, { recursive: true, force: true });
+      await runtime.syncRemovedPath(root);
+      await flushRuntime(runtime);
+    } catch (cause) {
+      report("in the storage runtime")(cause);
+    }
   };
 }
 
@@ -747,7 +795,10 @@ export async function commitRecoveredPark(
   // park commits a guessed turn start.
   const store = await createDurableConversationStore({
     isogit: args.isogit,
-    localStoreDir: stepStorageRoot(args),
+    localStoreDir: stepStorageRoot({
+      ...args,
+      path: args.isogit.normalizedRuntime.path,
+    }),
     signer: args.signer,
     substrate: args.substrate,
     workflowRunRepoId: args.workflowRunRepoId,
@@ -797,7 +848,10 @@ async function readLocalState(args: {
   turns: ConversationTurn[];
   pendingOperations: PersistedPendingOperation[];
 } | null> {
-  const storeDir = stepStorageRoot(args);
+  const storeDir = stepStorageRoot({
+    ...args,
+    path: args.isogit.normalizedRuntime.path,
+  });
   if (!(await directoryExists(args.isogit, storeDir))) return null;
   const store = await args.isogit.createIsogitStore(storeDir);
   return store.load();
@@ -970,6 +1024,11 @@ export interface SidecarStepBuildEnvDeps {
    * silent built-ins fallback.
    */
   directors: DirectorRegistry;
+  /**
+   * Optional host-side workspace preparation (e.g. creating a host directory
+   * for POSIX tools). Omitted on hosts without local workspaces.
+   */
+  prepareWorkspace?: (workdir: string) => Promise<void>;
 }
 
 /**
@@ -1067,6 +1126,7 @@ export function createSidecarStepBuildEnv(
       runId,
       stepId,
       attempt,
+      path: deps.isogit.normalizedRuntime.path,
     };
     const storeDir = stepStorageRoot(attemptScratch);
     // Conversation storage. Every agent step's conversation is committed to
@@ -1137,10 +1197,10 @@ export function createSidecarStepBuildEnv(
       }
     }
 
-    // The posix tools run in the workspace as host processes, so it is a host
-    // directory whatever runtime keeps the step's stores.
     const workdir = stepWorkspaceDir(attemptScratch);
-    await fs.promises.mkdir(workdir, { recursive: true });
+    if (deps.prepareWorkspace !== undefined) {
+      await deps.prepareWorkspace(workdir);
+    }
 
     // Assemble the step's tool runtime from the step agent's OWN evaluated tool
     // factories. The child holds the live re-verified `WorkflowDefinition`, and
@@ -2417,6 +2477,9 @@ export function createSidecarSubstrateFactory(
     // one from the serialized-and-revalidated manifest.
     const childAdapterRegistry = await loadAdapterRegistry(
       parseAdapterManifest(validated.SIDECAR_ADAPTER_MANIFEST),
+      deps.importAdapter !== undefined
+        ? { import: deps.importAdapter }
+        : undefined,
     );
 
     const signingKey = {
@@ -2520,6 +2583,9 @@ export function createSidecarSubstrateFactory(
       closure: env.closure,
       directors: stepDirectors,
       inbound: transportInbound,
+      ...(deps.hostWorkspaces !== null
+        ? { prepareWorkspace: deps.hostWorkspaces.prepare }
+        : {}),
     };
 
     const buildStepEnv = createSidecarStepBuildEnv(stepBuildEnvBase);
@@ -2688,6 +2754,9 @@ export function createSidecarSubstrateFactory(
       workflowRunRepoId,
       topLevelRunId,
       runtime: isogit.normalizedRuntime,
+      ...(deps.hostWorkspaces !== null
+        ? { removeHostTree: deps.hostWorkspaces.remove }
+        : {}),
     });
 
     const childRunDeps: SidecarRunChildDeps = {

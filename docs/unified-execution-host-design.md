@@ -470,7 +470,8 @@ isolation model.** The child _is_ the sidecar binary.
 `createNodeSidecarSubstrateFactory` and `SIDECAR_SUBSTRATE_CONFIG_KEYS` from
 `@intx/workflow-host/child`. `createNodeSidecarSubstrateFactory` closes the
 factory (`packages/workflow-host/src/child/substrate-factory.ts`) over the
-Node storage runtime, and the factory imports the grant cap. There is **no cross-process injection of tool
+Node storage runtime and the Node workspace hooks, and the factory imports
+the grant cap. There is **no cross-process injection of tool
 factories** — there could not be, because tool factories are closures and
 closures do not cross a process boundary. Tool materialization and tool
 _execution_ both happen **inside the child process**: the loader runs there,

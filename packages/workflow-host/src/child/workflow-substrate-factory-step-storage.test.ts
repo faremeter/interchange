@@ -195,6 +195,9 @@ function buildDeps(opts: {
     directors: createDefaultDirectorRegistry(),
     mailSigner: opts.mailSigner ?? unavailableMailSigner,
     inbound: stubInbound(),
+    prepareWorkspace: async (workdir) => {
+      await fs.mkdir(workdir, { recursive: true });
+    },
   };
 }
 
@@ -311,6 +314,7 @@ describe("createSidecarStepBuildEnv per-step scratch keying", () => {
         runId: "run-1",
         stepId: STEP_ID,
         attempt: 1,
+        path,
       }),
     );
     await fs.writeFile(path.join(first.workdir, "attempt-1.txt"), "lost");
@@ -326,6 +330,7 @@ describe("createSidecarStepBuildEnv per-step scratch keying", () => {
         runId: "run-1",
         stepId: STEP_ID,
         attempt: 2,
+        path,
       }),
     );
     expect(await fs.readdir(retry.workdir)).toEqual([]);

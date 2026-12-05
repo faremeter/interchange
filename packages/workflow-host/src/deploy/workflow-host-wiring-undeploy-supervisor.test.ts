@@ -375,6 +375,7 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
           runId: deriveWorkflowRunId(frame.agentAddress),
           stepId: "step-1",
           attempt: 1,
+          path,
         }),
         "notes.txt",
       );
@@ -393,6 +394,7 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
           runId: "run-stale",
           stepId: "step-1",
           attempt: 1,
+          path,
         }),
         "scratch.txt",
       );
