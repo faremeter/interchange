@@ -138,7 +138,16 @@ export function createIdleWait(): IdleWait {
   };
 }
 
-/** Count a delivery of committed input until the returned release is called. */
+/**
+ * Count a delivery of committed input until the returned release is called.
+ *
+ * The count must cover the input with no gap, or a quiet check can stop the
+ * process while a run is about to act on it. Begin before the input becomes
+ * visible to the consumer, with no await between taking the input and the
+ * call. Release only after the consumer has resumed or come back for the next
+ * input. A writer that hands input to a store's subscribers releases only
+ * after its write returns; the store begins its own count during the write.
+ */
 export function beginDelivery(): () => void {
   delivering += 1;
   starts += 1;
