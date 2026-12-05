@@ -36,6 +36,7 @@ import {
   type StepPlace,
 } from "@intx/types/step-place";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
+import { hexDecode } from "@intx/types/hex";
 import type { AssertReadsSource } from "@intx/types/type-equality";
 import type {
   ApprovalSnapshot,
@@ -270,6 +271,19 @@ const StepInferenceSourceTable = type({
 });
 type StepInferenceSourceTable = typeof StepInferenceSourceTable.infer;
 
+// The shared decoder does not know which variable it reads, so the error
+// names it here: the two signing keys are otherwise indistinguishable.
+function decodeSigningKey(
+  config: SubstrateConfig,
+  key: "SIDECAR_SIGNING_PUBLIC_KEY" | "SIDECAR_SIGNING_PRIVATE_KEY",
+): Uint8Array {
+  try {
+    return hexDecode(config[key]);
+  } catch (cause) {
+    throw new Error(`${key} is not valid hex`, { cause });
+  }
+}
+
 /**
  * Parse and validate the JSON-encoded `STEP_INFERENCE_SOURCES` entry
  * the supervisor threaded through `substrateEnv`. A malformed JSON
@@ -406,23 +420,6 @@ function createStepInferenceSourceResolver(
     }
     return sources;
   };
-}
-
-function hexDecode(hex: string, name: string): Uint8Array {
-  if (hex.length % 2 !== 0) {
-    throw new Error(
-      `${name} must be even-length hex; got ${String(hex.length)} chars`,
-    );
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i += 1) {
-    const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) {
-      throw new Error(`${name} contains non-hex characters`);
-    }
-    out[i] = byte;
-  }
-  return out;
 }
 
 /** Dependencies `createSidecarSubstrateFactory` closes over. */
@@ -2366,14 +2363,8 @@ export function createSidecarSubstrateFactory(
     );
 
     const signingKey = {
-      publicKey: hexDecode(
-        validated.SIDECAR_SIGNING_PUBLIC_KEY,
-        "SIDECAR_SIGNING_PUBLIC_KEY",
-      ),
-      privateKey: hexDecode(
-        validated.SIDECAR_SIGNING_PRIVATE_KEY,
-        "SIDECAR_SIGNING_PRIVATE_KEY",
-      ),
+      publicKey: decodeSigningKey(validated, "SIDECAR_SIGNING_PUBLIC_KEY"),
+      privateKey: decodeSigningKey(validated, "SIDECAR_SIGNING_PRIVATE_KEY"),
     };
 
     const bareStore: RepoStore = createBareRepoStore({
