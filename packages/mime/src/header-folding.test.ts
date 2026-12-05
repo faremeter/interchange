@@ -292,6 +292,13 @@ describe("decoding what other senders produce", () => {
     expect(decodeHeaderText("=?UTF-8?B?YQ!!?=")).toBe("=?UTF-8?B?YQ!!?=");
   });
 
+  test("base64 encoded-words decode padded, under-padded, and unpadded canonical payloads consistently", () => {
+    expect(decodeHeaderText("=?UTF-8?B?QQ==?=")).toBe("A");
+    expect(decodeHeaderText("=?UTF-8?B?QQ=?=")).toBe("A");
+    expect(decodeHeaderText("=?UTF-8?B?QQ?=")).toBe("A");
+    expect(decodeHeaderText("=?UTF-8?B?QR==?=")).toBe("=?UTF-8?B?QR==?=");
+  });
+
   test("a word whose bytes contradict its charset keeps its encoded form", () => {
     // `/w==` is the single byte 0xFF, which is not valid UTF-8.
     const value = "=?UTF-8?B?/w==?=";

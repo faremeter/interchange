@@ -508,7 +508,7 @@ function encodeHeaderText(value: string): string {
       end -= 1;
     }
     const chunk = bytes.subarray(start, end);
-    words.push(`=?UTF-8?B?${Buffer.from(chunk).toString("base64")}?=`);
+    words.push(`=?UTF-8?B?${base64Encode(chunk)}?=`);
     start = end;
   }
 
@@ -584,18 +584,22 @@ export function decodeHeaderText(value: string): string {
 
 /**
  * Decode a base64 payload only when every character is in the alphabet and
- * the bytes re-encode to the same text. `Buffer` accepts illegal characters
- * by ignoring them, which would turn a corrupt encoded-word into different
- * text instead of leaving the word as it arrived.
+ * the bytes re-encode to the same text, so a corrupt encoded-word is left as
+ * it arrived rather than silently altered.
  */
 function decodeBase64Strict(payload: string): Uint8Array | undefined {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) return undefined;
   if (payload.length % 4 === 1) return undefined;
-  const bytes = Buffer.from(payload, "base64");
-  const canonical = Buffer.from(bytes).toString("base64").replace(/=+$/, "");
   const given = payload.replace(/=+$/, "");
+  let bytes: Uint8Array;
+  try {
+    bytes = base64Decode(given);
+  } catch {
+    return undefined;
+  }
+  const canonical = base64Encode(bytes).replace(/=+$/, "");
   if (canonical !== given) return undefined;
-  return new Uint8Array(bytes);
+  return bytes;
 }
 
 function decodeEncodedWord(

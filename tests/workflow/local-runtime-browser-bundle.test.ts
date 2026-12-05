@@ -12,9 +12,8 @@
 // serves with a complete browser polyfill. The hook sees static, CommonJS and
 // literal dynamic imports. It does not see a dynamic import of a computed
 // specifier, or a use of the `process` or `Buffer` globals. Code the entry
-// reaches guards `process`; MIME header encoding in `@intx/mime` uses
-// `Buffer`, so a browser caller installs one, as
-// `@intx/storage-isogit/browser` does.
+// reaches guards `process`, and `@intx/storage-isogit/browser` installs the
+// `Buffer` global required by isomorphic-git.
 
 import { builtinModules } from "node:module";
 import path from "node:path";
