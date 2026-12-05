@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import { describeRoute, validator } from "hono-openapi";
-import { ArkError, type } from "arktype";
+import { ArkError } from "arktype";
 
 import {
   asset,
@@ -29,8 +29,9 @@ import {
   deriveWorkflowRunId,
   findUnstorableStepState,
   isSidecarAllocationDispatchable,
+  DeliverSignalRequest,
+  DeployWorkflowRequest,
   SendMailRequest,
-  StepStateImport,
   WorkflowDeploymentResponse,
   WorkflowRunEventsResponse,
   WorkflowRunListResponse,
@@ -38,7 +39,6 @@ import {
   type SidecarAllocationStatus,
   type WorkflowDeploymentStatus,
 } from "@intx/types";
-import { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import {
   createWorkflowRunReader,
   type RepoStore,
@@ -77,33 +77,6 @@ import {
 } from "../workflow-run-trigger";
 import { jsonResponse } from "../openapi";
 
-// Request body for the general workflow deploy. The definition is CODE-SOURCED:
-// `source` names where its bytes come from and `entry` the `interchange.workflow`
-// module the sidecar evaluates; the hub installs + probes + gates + freezes it
-// and deploys by source-ref. The caller supplies the ordered catalog offerings
-// from which the Hub resolves the inference chain. `pin` selects the definition
-// package for the `registry` and asset-`tarball` variants (asset-`source`
-// selects by `packageName`). The `source` union is validated at this boundary.
-// `stepState` starts agent steps from exported state, keyed by the key of
-// each step's place.
-const SourceOfferingIds = type("string > 0")
-  .array()
-  .atLeastLength(1)
-  .narrow(
-    (offeringIds, ctx) =>
-      new Set(offeringIds).size === offeringIds.length ||
-      ctx.mustBe("a list of unique catalog offering ids"),
-  );
-
-const DeployWorkflow = type({
-  source: WorkflowDefinitionSource,
-  entry: "string > 0",
-  sourceOfferingIds: SourceOfferingIds,
-  defaultSourceOfferingId: "string > 0",
-  "pin?": "string > 0",
-  "stepState?": StepStateImport,
-});
-
 // A rejected deploy names at most this many issues, each by a path of at most
 // this many characters. A body at the size limit can hold issues by the
 // million, each repeating its step's key in its path.
@@ -125,21 +98,6 @@ function reportedPath(path: readonly PropertyKey[]): string {
   }
   return out;
 }
-
-// Request body for signal delivery. `signalId` is caller-supplied and
-// stable: the workflow-run state machine dedups on `observedSignalIds`,
-// so a server-generated id would defeat idempotent retries. Reject an
-// empty id at the boundary rather than letting a blank value reach the
-// supervisor.
-const DeliverSignal = type({
-  runId: "string > 0",
-  signalName: "string > 0",
-  signalId: "string > 0",
-  "payload?": "unknown",
-  // Addresses one onTrigger relay park. Absent, delivery stays
-  // name-FIFO and does not complete a correlated park.
-  "correlationId?": "string > 0",
-});
 
 // A deployment's API shape, assembled from its anchor run and the run's
 // definition. The old projection reported a constant "deployed" for every row
@@ -352,7 +310,7 @@ export function createWorkflowRoutes({
     // limit allows. The rejection names the first issues' fields and what
     // each must be, bounded by MAX_REPORTED_ISSUES and
     // MAX_REPORTED_PATH_LENGTH.
-    validator("json", DeployWorkflow, (result, c) => {
+    validator("json", DeployWorkflowRequest, (result, c) => {
       if (!result.success) {
         const reported = result.error
           .slice(0, MAX_REPORTED_ISSUES)
@@ -585,7 +543,7 @@ export function createWorkflowRoutes({
         ),
       },
     }),
-    validator("json", DeliverSignal),
+    validator("json", DeliverSignalRequest),
     async (c) => {
       const tenant = c.get("tenant");
       const anchorRunId = c.req.param("runId");

@@ -48,6 +48,7 @@ export const SendMessage = type({
     .onUndeclaredKey("reject")
     .array(),
 });
+export type SendMessage = typeof SendMessage.infer;
 
 // A message the caller composed and signed with its own key. A workflow run
 // must send this form: its key stays in its sidecar, so the hub cannot sign

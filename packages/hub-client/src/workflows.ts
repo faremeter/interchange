@@ -1,53 +1,18 @@
 import { type } from "arktype";
 
 import {
+  type DeliverSignalRequest,
+  type DeployWorkflowRequest,
+  type SendMessage,
   WorkflowDeploymentResponse,
   WorkflowRunEventsResponse,
   WorkflowRunListResponse,
   WorkflowRunTriggerResponse,
 } from "@intx/types";
-import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 
 import type { Transport } from "./transport";
 
 const WorkflowDeploymentList = WorkflowDeploymentResponse.array();
-
-export type TriggerRunAttachment = {
-  mimeType: string;
-  data: string;
-  name?: string;
-};
-
-export type TriggerWorkflowRunInput = {
-  content: string;
-  attachments?: TriggerRunAttachment[];
-};
-
-export type DeployWorkflowInput = {
-  /** Where the definition's bytes come from at apply time. */
-  source: WorkflowDefinitionSource;
-  /** The `interchange.workflow` entry-module path the sidecar evaluates. */
-  entry: string;
-  /** Ordered catalog offering ids for the deployment's inference chain. */
-  sourceOfferingIds: string[];
-  /** The default catalog offering id; normally the head of the chain. */
-  defaultSourceOfferingId: string;
-  /**
-   * A `name@range` pin selecting the definition package. Required for the
-   * `registry` and asset-`tarball` source variants; omitted for asset-`source`,
-   * whose member is selected by the source's `packageName`.
-   */
-  pin?: string;
-};
-
-export type DeliverSignalInput = {
-  runId: string;
-  signalName: string;
-  signalId: string;
-  payload?: unknown;
-  /** Set to address one correlated park. Omit for a name-only delivery. */
-  correlationId?: string;
-};
 
 function workflowsBasePath(tenantId: string): string {
   return `/api/tenants/${tenantId}/workflows`;
@@ -73,23 +38,8 @@ export async function listWorkflowDeployments(
 export async function deployWorkflow(
   transport: Transport,
   tenantId: string,
-  input: DeployWorkflowInput,
+  body: DeployWorkflowRequest,
 ): Promise<WorkflowDeploymentResponse> {
-  const body: {
-    source: WorkflowDefinitionSource;
-    entry: string;
-    sourceOfferingIds: string[];
-    defaultSourceOfferingId: string;
-    pin?: string;
-  } = {
-    source: input.source,
-    entry: input.entry,
-    sourceOfferingIds: input.sourceOfferingIds,
-    defaultSourceOfferingId: input.defaultSourceOfferingId,
-  };
-  if (input.pin !== undefined) {
-    body.pin = input.pin;
-  }
   const raw = await transport.fetch<unknown>(
     "POST",
     `${workflowsBasePath(tenantId)}/deployments`,
@@ -106,25 +56,8 @@ export async function deliverWorkflowSignal(
   transport: Transport,
   tenantId: string,
   runId: string,
-  input: DeliverSignalInput,
+  body: DeliverSignalRequest,
 ): Promise<void> {
-  const body: {
-    runId: string;
-    signalName: string;
-    signalId: string;
-    payload?: unknown;
-    correlationId?: string;
-  } = {
-    runId: input.runId,
-    signalName: input.signalName,
-    signalId: input.signalId,
-  };
-  if ("payload" in input) {
-    body.payload = input.payload;
-  }
-  if (input.correlationId !== undefined) {
-    body.correlationId = input.correlationId;
-  }
   await transport.fetch(
     "POST",
     `${workflowsBasePath(tenantId)}/${runId}/signals`,
@@ -136,12 +69,8 @@ export async function triggerWorkflowRun(
   transport: Transport,
   tenantId: string,
   runId: string,
-  input: TriggerWorkflowRunInput,
+  body: SendMessage,
 ): Promise<WorkflowRunTriggerResponse> {
-  const body: TriggerWorkflowRunInput = { content: input.content };
-  if ("attachments" in input) {
-    body.attachments = input.attachments;
-  }
   const raw = await transport.fetch<unknown>(
     "POST",
     `${workflowsBasePath(tenantId)}/${runId}/mail`,

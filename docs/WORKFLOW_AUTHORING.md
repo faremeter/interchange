@@ -628,8 +628,8 @@ the await.
 
 Where it lives today: `driveContainerSignalRelay`,
 `packages/workflow/src/runtime/run.ts`; `handleSignalReceived`,
-`packages/workflow/src/state-machine/transition.ts`; `DeliverSignal`,
-`packages/hub-api/src/routes/workflows.ts`
+`packages/workflow/src/state-machine/transition.ts`;
+`DeliverSignalRequest`, `packages/types/src/workflows.ts`
 
 **30.** Two `onTrigger` sections may await the same author signal name.
 A section may also share that name with a top-level `awaitSignal` or
