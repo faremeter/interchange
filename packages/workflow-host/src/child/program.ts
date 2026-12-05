@@ -8,6 +8,10 @@ export {
   createSidecarSubstrateFactory,
   stepWorkspaceDir,
 } from "./substrate-factory";
+export type {
+  RunSubstrateEnv,
+  SidecarBootSubstrateEnv,
+} from "./substrate-factory";
 export type { StepToolRuntime } from "./step-tools";
 
 export { runWorkflowChildFromProcessEnv } from "./from-process-env";
