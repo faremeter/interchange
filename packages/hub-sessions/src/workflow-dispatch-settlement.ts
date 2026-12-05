@@ -8,20 +8,20 @@ import {
   type ConsumedWorkflowDispatch,
   type WorkflowDispatchEvidence,
 } from "./workflow-dispatch-evidence";
-import {
-  splitCombinedEventLog,
-  WORKFLOW_RUN_EVENTS_FILE,
-} from "./workflow-run-event-log";
+import { splitCombinedEventLog } from "./workflow-run-event-log";
 import {
   addressSegmentFor,
   decodeConsumedEnvelopeOrThrow,
   parseQueueFilename,
+} from "./workflow-run-kind";
+import {
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_CONSUMED_DIR,
   WORKFLOW_RUN_EVENTS_DIR,
+  WORKFLOW_RUN_EVENTS_FILE,
   WORKFLOW_RUN_PROCESSING_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 export type ReceivedWorkflowSignal = {
   readonly runId: string;

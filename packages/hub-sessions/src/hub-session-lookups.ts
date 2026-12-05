@@ -52,7 +52,7 @@ import type { WorkflowHistoryReceiveTracker } from "./workflow-history-receives"
 import {
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_REF,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import { readWorkflowRunRefTips } from "./workflow-run-restore";
 import { projectTerminalRun } from "./workflow-run-terminal-projection";
 

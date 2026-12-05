@@ -29,7 +29,7 @@ import {
   WORKFLOW_RUN_MAILBOX_PREFIX,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const REF = "refs/heads/main";
 const RUN_ID = "run_snapshot";

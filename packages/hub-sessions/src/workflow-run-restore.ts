@@ -3,19 +3,11 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import type { AgentRepoStore } from "./agent-repo";
 import type { RepoStore } from "./repo-store";
-import {
-  WORKFLOW_RUN_CLAIM_CHECK_REF,
-  WORKFLOW_RUN_REF,
-} from "./workflow-run-kind";
+import { WORKFLOW_RUN_RESTORE_REFS } from "./workflow-run-layout";
 import type {
   AllocatedSidecarTarget,
   SidecarAllocationRouter,
 } from "./ws/sidecar-handler";
-
-export const WORKFLOW_RUN_RESTORE_REFS = [
-  WORKFLOW_RUN_REF,
-  WORKFLOW_RUN_CLAIM_CHECK_REF,
-] as const;
 
 /**
  * Read the Hub's tip of each authoritative ref of a deployment's history.

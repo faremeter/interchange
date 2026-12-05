@@ -65,6 +65,10 @@ import {
   NO_DISPATCH_EVIDENCE,
   type WorkflowDispatchEvidence,
 } from "../workflow-dispatch-evidence";
+import {
+  WORKFLOW_RUN_RUNS_PREFIX,
+  WORKFLOW_RUN_STEPS_DIR,
+} from "../workflow-run-layout";
 
 const DEFAULT_SUBSCRIBE_BUFFER_LIMIT = 1024;
 const DEFINITION_REF_NAMESPACE = `${HUB_REF_NAMESPACE}/workflow-definitions`;
@@ -1310,11 +1314,16 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const topNames = new Set<string>([...newTop.keys(), ...oldTop.keys()]);
     for (const name of topNames) {
       if (newTop.get(name) === oldTop.get(name)) continue;
-      if (name === "runs") {
+      if (name === WORKFLOW_RUN_RUNS_PREFIX) {
         const newRuns =
-          (await readTreeEntryMap(reads, treeOid, "runs")) ?? new Map();
+          (await readTreeEntryMap(reads, treeOid, WORKFLOW_RUN_RUNS_PREFIX)) ??
+          new Map();
         const oldRuns =
-          (await readTreeEntryMap(reads, parentTreeOid, "runs")) ?? new Map();
+          (await readTreeEntryMap(
+            reads,
+            parentTreeOid,
+            WORKFLOW_RUN_RUNS_PREFIX,
+          )) ?? new Map();
         const runNames = new Set<string>([
           ...newRuns.keys(),
           ...oldRuns.keys(),
@@ -1351,18 +1360,18 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     parentTreeOid: string,
     runId: string,
   ): Promise<string[]> {
-    const runPath = `runs/${runId}`;
+    const runPath = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
     const newRun = await readTreeEntryMap(reads, treeOid, runPath);
     const oldRun = await readTreeEntryMap(reads, parentTreeOid, runPath);
     if (newRun === null || oldRun === null) return [`${runPath}/`];
     let stepsChanged = false;
     for (const child of new Set([...newRun.keys(), ...oldRun.keys()])) {
       if (newRun.get(child) === oldRun.get(child)) continue;
-      if (child !== "steps") return [`${runPath}/`];
+      if (child !== WORKFLOW_RUN_STEPS_DIR) return [`${runPath}/`];
       stepsChanged = true;
     }
     if (!stepsChanged) return [`${runPath}/`];
-    const stepsPath = `${runPath}/steps`;
+    const stepsPath = `${runPath}/${WORKFLOW_RUN_STEPS_DIR}`;
     const newSteps = await readTreeEntryMap(reads, treeOid, stepsPath);
     const oldSteps = await readTreeEntryMap(reads, parentTreeOid, stepsPath);
     if (newSteps === null || oldSteps === null) return [`${stepsPath}/`];

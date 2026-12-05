@@ -3,7 +3,7 @@ import {
   requireEventSeq,
   WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
-} from "../workflow-run-kind";
+} from "../workflow-run-layout";
 import type { CommittedReads, Principal, RepoId, RepoStore } from "./types";
 
 /**
@@ -75,9 +75,9 @@ export type SubscribeKindEntry<T> = {
  * `{ seq, event }` entry per matching blob.
  *
  * The path-layout vocabulary (the `runs/`/`events/` prefixes and the
- * `<seq>.json` filename shape) lives in the workflow-run kind handler,
- * which is the authority for what may land under this prefix; this
- * helper imports it rather than re-encoding it. The substrate
+ * `<seq>.json` filename shape) lives in the workflow-run layout module,
+ * which the kind handler enforces at push time; this helper imports it
+ * rather than re-encoding it. The substrate
  * `subscribe` it wraps is a generic ref-tail primitive and knows
  * nothing about workflow-runs.
  *
