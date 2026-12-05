@@ -105,6 +105,11 @@
       "types": "./dist/hex.d.ts",
       "default": "./dist/hex.js"
     },
+    "./deep-equal": {
+      "intx-src": "./src/deep-equal.ts",
+      "types": "./dist/deep-equal.d.ts",
+      "default": "./dist/deep-equal.js"
+    },
     "./posix-path": {
       "intx-src": "./src/posix-path.ts",
       "types": "./dist/posix-path.d.ts",
