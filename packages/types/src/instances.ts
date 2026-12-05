@@ -1,6 +1,7 @@
 import { type } from "arktype";
 import { grantEffects } from "./grants";
 import { ApprovalResponse } from "./approvals";
+import { SessionStatus } from "./sessions";
 
 const Effect = type.enumerated(...grantEffects);
 
@@ -35,6 +36,9 @@ export const WorkflowRunResponse = type({
   ),
   "failureMessage?": type("string | null").describe(
     "The detail of `failureCode`, such as the error the sidecar reported.",
+  ),
+  "runtimeStatus?": SessionStatus.get("status").describe(
+    "Runtime operational state of the live run: `idle` (ready), `busy` (processing a turn), or `waiting_approval` (blocked on an interactive approval before a tool call can proceed). Present only on the run detail, and only while the Hub tracks the run's events.",
   ),
 });
 
