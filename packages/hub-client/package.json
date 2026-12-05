@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@intx/types": "workspace:*",
+    "@intx/workflow": "workspace:*",
     "arktype": "catalog:"
   }
 }
