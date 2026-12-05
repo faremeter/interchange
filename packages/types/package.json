@@ -105,6 +105,11 @@
       "types": "./dist/deep-equal.d.ts",
       "default": "./dist/deep-equal.js"
     },
+    "./sri": {
+      "intx-src": "./src/sri.ts",
+      "types": "./dist/sri.d.ts",
+      "default": "./dist/sri.js"
+    },
     "./posix-path": {
       "intx-src": "./src/posix-path.ts",
       "types": "./dist/posix-path.d.ts",

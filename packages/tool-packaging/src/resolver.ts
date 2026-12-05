@@ -31,7 +31,6 @@
 
 import { type } from "arktype";
 import semver from "semver";
-import ssri from "ssri";
 
 import { getLogger } from "@intx/log";
 import { hasCode } from "@intx/types/has-code";
@@ -41,6 +40,7 @@ import {
   type PackageJSON,
   lenientDependencyField,
 } from "@intx/types/package-json";
+import { sha512Integrity } from "@intx/types/sri";
 import {
   type ToolPackageManifest,
   type ToolPackageManifestEntry,
@@ -384,9 +384,7 @@ export class AssetRegistrySource implements RegistrySource {
       if (!filename.endsWith(".tgz")) continue;
       const repoPath = `tarballs/${filename}`;
       const bytes = await this.#readBlob(repoPath);
-      const integrity = ssri
-        .fromData(bytes, { algorithms: ["sha512"] })
-        .toString();
+      const integrity = await sha512Integrity(bytes);
       const extracted = await extractPackageJSON(this.name, filename, bytes);
       const validated = extracted.parsed;
       const packument = byName.get(validated.name);

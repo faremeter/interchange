@@ -29,8 +29,7 @@ import { Hono, type Context } from "hono";
 import { describeRoute, validator } from "hono-openapi";
 import { type } from "arktype";
 
-import ssri from "ssri";
-
+import { sha512Integrity } from "@intx/types/sri";
 import { asset as assetTable } from "@intx/db/schema";
 import {
   listAssetsForTenant,
@@ -593,9 +592,7 @@ export function createAssetRoutes({
       // metadata stripping) must re-derive integrity from the
       // post-commit blob; otherwise the value returned here lies
       // about what the asset will serve back on GET.
-      const integrity = ssri
-        .fromData(bytes, { algorithms: ["sha512"] })
-        .toString();
+      const integrity = await sha512Integrity(bytes);
 
       // Read-then-write happens inside the substrate's per-repo lock so
       // two concurrent PUTs against different filenames in the same
@@ -681,9 +678,7 @@ export function createAssetRoutes({
           assetId: lookup.resolved.asset.id,
           path: `${TARBALLS_PREFIX}${name}`,
         });
-        const integrity = ssri
-          .fromData(blob, { algorithms: ["sha512"] })
-          .toString();
+        const integrity = await sha512Integrity(blob);
         out.push({ filename: name, size: blob.byteLength, integrity });
       }
       return c.json(out);

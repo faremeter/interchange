@@ -25,6 +25,7 @@ pull in the shapes they need:
   hex and base64 helpers, and the `hasCode` error guard.
 - `@intx/types/hex` — hexadecimal byte encoding and decoding.
 - `@intx/types/deep-equal` — portable `deepStrictEqual` structural equality helper.
+- `@intx/types/sri` — Web Crypto `sha512Integrity` subresource integrity helper.
 - `@intx/types/posix-path` — pure POSIX path helpers (`normalize`,
   `resolve`, `join`, `relative`, `dirname`) for code that cannot import
   `node:path`.

@@ -28,13 +28,11 @@
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
     "hono-openapi": "^1.2.0",
-    "isomorphic-git": "catalog:",
-    "ssri": "catalog:"
+    "isomorphic-git": "catalog:"
   },
   "devDependencies": {
     "@intx/storage-isogit": "workspace:*",
     "@intx/workflow": "workspace:*",
-    "@types/ssri": "catalog:",
     "openapi-types": "^12.1.3",
     "tar": "catalog:"
   },
