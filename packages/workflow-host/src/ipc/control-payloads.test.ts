@@ -120,3 +120,16 @@ test("a quiet answer says how long the child has been quiet", () => {
   expect(answer({ quiet: true })).toBe(true);
   expect(answer({ quiet: false })).toBe(false);
 });
+
+test("a terminal notice names only a terminal run event", () => {
+  const notice = (kind: string) =>
+    parseControlPayload({
+      type: "terminal.event",
+      data: { runId: "run-1", seq: 1, kind, at: "2026-10-02T00:00:00.000Z" },
+    }) instanceof type.errors;
+  expect(notice("RunCompleted")).toBe(false);
+  expect(notice("RunFailed")).toBe(false);
+  expect(notice("RunCancelled")).toBe(false);
+  expect(notice("RunStarted")).toBe(true);
+  expect(notice("toString")).toBe(true);
+});

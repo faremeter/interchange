@@ -28,21 +28,12 @@ import type {
   OutboundMessage,
   SendReceipt,
 } from "@intx/types/runtime";
-import type { RunCancelled, RunCompleted, RunFailed } from "@intx/workflow";
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
 import type { FrameReader, NdjsonReader, NdjsonWriter } from "../ipc/index";
 import type { RecordedStandby } from "./recorded-standby";
 
 export type { RecordedStandby };
-
-/**
- * Terminal workflow-run event the supervisor's drain accumulators
- * consume to settle ahead of the drainTimeout deadline. The shape is
- * the discriminated union of every terminal kind the workflow-run
- * state machine emits; downstream wiring can switch on `kind` without
- * having to import the workflow package directly.
- */
-export type TerminalRunEvent = RunCompleted | RunFailed | RunCancelled;
 
 /**
  * Per-runId terminal-event source the supervisor consumes to settle

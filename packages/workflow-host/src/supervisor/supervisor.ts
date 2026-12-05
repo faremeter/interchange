@@ -105,6 +105,7 @@ import {
   type SearchQuery,
 } from "@intx/types/runtime";
 import type { CancelOrigin, ConsumedMailIdentity } from "@intx/workflow";
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
 import {
   createControlChannelSender,
@@ -167,7 +168,6 @@ import type {
   SubprocessHandle,
   SuspensionRelease,
   TerminalEventSource,
-  TerminalRunEvent,
   WorkflowSupervisorBindings,
 } from "./types";
 import {

@@ -48,10 +48,10 @@ import {
   deriveRunAddress,
   deriveWorkflowRunRepoId,
 } from "@intx/workflow-deploy";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { bundleWorkflowEntry } from "../hub-agent/lib/bundle-workflow-entry";
 import {
-  WORKFLOW_RUN_TERMINAL_TYPES,
   fireMailTrigger,
   injectSignal,
   killWorkflowHostChild,
@@ -184,7 +184,7 @@ async function hasParkedAt(
 
 async function hasTerminated(runId: string): Promise<boolean> {
   const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
-  return events.some((e) => WORKFLOW_RUN_TERMINAL_TYPES.has(e.type));
+  return events.some((e) => classifyTerminalEvent(e.type).terminal);
 }
 
 // `injectSignal` has no delivery ack, and a respawned child rejects signals
