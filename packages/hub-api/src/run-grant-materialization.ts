@@ -83,8 +83,8 @@ import {
   runtimeGrantRules,
 } from "@intx/workflow-deploy/capabilities";
 import { deriveRunPrincipalId } from "@intx/hub-common";
-import { evaluateMailAdmission } from "@intx/authz";
 
+import { evaluateMailAdmission } from "./mail-admission";
 import {
   INVOKER_GRANT_TTL_MS,
   makeGrantRow,

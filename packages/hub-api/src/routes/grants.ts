@@ -5,7 +5,6 @@ import { describeRoute, validator } from "hono-openapi";
 import {
   authorize,
   CREDENTIAL_USE_CONDITIONS_CHECK,
-  mailSendResourceProblem,
   matchPattern,
   RUN_CHILD_CONDITIONS_CHECK,
   validateGrantConditions,
@@ -49,7 +48,10 @@ import {
   changeDelegatorGrants,
   findRolePrincipalIds,
 } from "../run-delegated-grants";
-import { MAIL_SEND_CONDITIONS_CHECK } from "../mail-send-authorization";
+import {
+  MAIL_SEND_CONDITIONS_CHECK,
+  mailSendResourceProblem,
+} from "../mail-send-authorization";
 
 type ResolvedNames = {
   roleNames: Map<string, string>;
