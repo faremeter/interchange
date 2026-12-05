@@ -3951,6 +3951,62 @@ describe("claim-check API — resume-owned processing entries survive replay", (
     ).rejects.toThrow(/reading event 0\.json for run live failed/);
   });
 
+  test("scanRunsForBoot treats a file in a run's events that is not an event as unreadable", async () => {
+    const { store, repoId, principal } = await makeClaimCheckStore(
+      "cc-owned-foreign-name-",
+    );
+    await store.writeTree(principal, repoId, "refs/heads/main", {
+      files: {
+        [`${WORKFLOW_RUN_RUNS_PREFIX}/live/events/0.json`]:
+          runStartedBody("live"),
+      },
+      message: "seed one live run",
+    });
+    // The push validator refuses such a name, so the committed tree that
+    // holds one is served by a store whose reads add it.
+    const eventsPath = `${WORKFLOW_RUN_RUNS_PREFIX}/live/events`;
+    const corrupt: ReturnType<typeof createRepoStore> = {
+      ...store,
+      async openCommittedReads(...args) {
+        const reads = await store.openCommittedReads(...args);
+        if (reads === null) return null;
+        return {
+          ...reads,
+          async listDir(relPath) {
+            const entries = await reads.listDir(relPath);
+            if (relPath !== eventsPath) return entries;
+            const first = entries[0];
+            if (first === undefined) throw new Error("no seeded event");
+            return [...entries, { ...first, name: "notes.txt" }];
+          },
+        };
+      },
+    };
+
+    const { ownedIdentities } = await scanRunsForBoot(
+      corrupt,
+      principal,
+      repoId,
+      "refs/heads/main",
+    );
+    expect(ownedIdentities).toEqual(new Set(["live"]));
+
+    const rejection = scanRunsForBoot(
+      corrupt,
+      principal,
+      repoId,
+      "refs/heads/main",
+      { runId: "live" },
+    );
+    await expect(rejection).rejects.toThrow(
+      /reading event notes\.txt for run live failed/,
+    );
+    await expect(rejection).rejects.toHaveProperty(
+      "cause.message",
+      `event_filename_invalid: ${eventsPath}/notes.txt`,
+    );
+  });
+
   test("scanRunsForBoot counts each turn a live run received as owned", async () => {
     const { store, repoId, principal } =
       await makeClaimCheckStore("cc-owned-turns-");

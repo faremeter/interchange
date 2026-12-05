@@ -276,6 +276,35 @@ describe("listReceivedWorkflowSignals", () => {
       listReceivedWorkflowSignals(reads, "workflow@tenant"),
     ).rejects.toThrow("workflow_dispatch_signal_invalid");
   });
+
+  test("rejects a file in the selected run's events that is not an event", async () => {
+    const reads: CommittedReads = {
+      async treeOid() {
+        return null;
+      },
+      async listDir(path) {
+        if (path === "runs/workflow@tenant") {
+          return [{ name: "events", oid: "events", type: "tree" }];
+        }
+        if (path === "runs/workflow@tenant/events") {
+          return [
+            { name: "1.json", oid: "started", type: "blob" },
+            { name: "notes.txt", oid: "notes", type: "blob" },
+          ];
+        }
+        return [];
+      },
+      async readBlobByOid(oid) {
+        throw new Error(`unexpected read of ${oid}`);
+      },
+    };
+
+    await expect(
+      listReceivedWorkflowSignals(reads, "workflow@tenant"),
+    ).rejects.toThrow(
+      "event_filename_invalid: runs/workflow@tenant/events/notes.txt",
+    );
+  });
 });
 
 describe("listAcceptedWorkflowDispatches", () => {

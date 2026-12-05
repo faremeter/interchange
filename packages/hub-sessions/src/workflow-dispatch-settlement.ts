@@ -15,6 +15,7 @@ import {
   parseQueueFilename,
 } from "./workflow-run-kind";
 import {
+  requireEventSeq,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_CONSUMED_DIR,
   WORKFLOW_RUN_EVENTS_DIR,
@@ -60,7 +61,11 @@ function consumedDispatchOf(
   };
 }
 
-/** Enumerate dispatches durably accepted by one live or sealed run log. */
+/**
+ * Enumerate dispatches durably accepted by one live or sealed run log. Rejects
+ * on a file in the run's `events/` that is not an event file name, which the
+ * push validator refuses, so one in a committed tree is corruption.
+ */
 export async function listAcceptedWorkflowDispatches(
   reads: CommittedReads,
   runId: string,
@@ -100,12 +105,12 @@ export async function listAcceptedWorkflowDispatches(
 
   const eventsPath = `${runPath}/${WORKFLOW_RUN_EVENTS_DIR}`;
   const eventEntries = (await reads.listDir(eventsPath))
-    .filter((entry) => entry.type === "blob" && entry.name.endsWith(".json"))
-    .sort((left, right) =>
-      right.name.localeCompare(left.name, undefined, {
-        numeric: true,
-      }),
-    );
+    .filter((entry) => entry.type === "blob")
+    .map((entry) => ({
+      ...entry,
+      seq: requireEventSeq(entry.name, `${eventsPath}/${entry.name}`),
+    }))
+    .sort((left, right) => right.seq - left.seq);
   for (const eventEntry of eventEntries) {
     const raw = new TextDecoder().decode(
       await reads.readBlobByOid(eventEntry.oid),
