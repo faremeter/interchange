@@ -38,7 +38,7 @@ import {
   createWorkflowLifecycleService,
   createWorkflowRunReader,
 } from "@intx/hub-sessions";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -64,10 +64,7 @@ import {
 const TENANT = "tnt";
 const DEPLOYMENT = "dep";
 const DEPLOYMENT_ADDRESS = "run_dep@tnt.example";
-const REPO = {
-  kind: "workflow-run",
-  id: deriveWorkflowRunRepoId(DEPLOYMENT_ADDRESS),
-} as const;
+const REPO = workflowRunRepoIdForAddress(DEPLOYMENT_ADDRESS);
 const OTHER_DEPLOYMENT = "dep-other";
 const ALLOCATION = "allocation-approval-waits";
 const WFR_REF = "refs/heads/main";

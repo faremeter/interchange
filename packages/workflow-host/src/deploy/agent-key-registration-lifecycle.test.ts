@@ -44,6 +44,7 @@ import {
 import { type } from "arktype";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
 import { WorkflowRunRecord } from "./workflow-run-record";
 import {
@@ -51,10 +52,6 @@ import {
   createMultistepMailRouter,
   createMultistepSignalRouter,
 } from "./workflow-run-pack-client";
-
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
-}
 
 const resolvedInboundMailPolicy = {
   clean: "admit",
@@ -69,7 +66,6 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
-    deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
@@ -324,7 +320,7 @@ describe("agent signing-key registration lifecycle on the host transport", () =>
     // (b') The deploy persisted a schema-valid restore record for the
     // deployment, carrying the head address so a boot-time restore can
     // re-establish it.
-    const anchorRunId = deriveWorkflowRunRepoId(AGENT_ADDRESS);
+    const anchorRunId = workflowRunRepoIdForAddress(AGENT_ADDRESS).id;
     const recordFile = path.join(
       dataDir,
       "workflow-runs",

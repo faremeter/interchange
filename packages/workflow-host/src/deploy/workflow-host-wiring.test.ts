@@ -18,7 +18,10 @@ import {
   canonicalJsonStringify,
   computeWireDefinitionHash,
 } from "@intx/types/wire-definition-hash";
-import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
+import {
+  deriveWorkflowRunId,
+  workflowRunRepoIdForAddress,
+} from "@intx/types/workflow-run-id";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { syncRemovedPathDurable } from "@intx/storage-isogit/node";
 import type { RepoId, RepoStore } from "@intx/hub-sessions";
@@ -85,10 +88,6 @@ import {
   WorkflowRunRecord,
 } from "./workflow-run-record";
 
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
-}
-
 const resolvedInboundMailPolicy = {
   clean: "admit",
   error: "reject",
@@ -102,7 +101,6 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
-    deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
@@ -1323,7 +1321,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       sources,
       agentAddress: "run_concurrent@example.com",
     });
-    const anchorRunId = deriveWorkflowRunRepoId(frame.agentAddress);
+    const anchorRunId = workflowRunRepoIdForAddress(frame.agentAddress).id;
     const recordFile = path.join(
       multiDataDir,
       "workflow-runs",
@@ -1657,7 +1655,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
 
     // The write lands in the deployment's workflow-run repo at
     // `runs/<runId>/grants.json`, the run-owned sibling of `events/`.
-    const anchorRunId = deriveWorkflowRunRepoId(frame.agentAddress);
+    const anchorRunId = workflowRunRepoIdForAddress(frame.agentAddress).id;
     const grantsFile = path.join(
       tempBase,
       "workflow-run",
@@ -1752,7 +1750,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     return {
       grantsRouter,
       agentAddress: frame.agentAddress,
-      anchorRunId: deriveWorkflowRunRepoId(frame.agentAddress),
+      anchorRunId: workflowRunRepoIdForAddress(frame.agentAddress).id,
       tempBase,
       treeWrites,
     };
@@ -1886,7 +1884,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const recordFile = path.join(
       dataDir,
       "workflow-runs",
-      deriveWorkflowRunRepoId(agentAddress),
+      workflowRunRepoIdForAddress(agentAddress).id,
       "deployment.json",
     );
     expect(
@@ -1930,7 +1928,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       const recordFile = path.join(
         dataDir,
         "workflow-runs",
-        deriveWorkflowRunRepoId(agentAddress),
+        workflowRunRepoIdForAddress(agentAddress).id,
         "deployment.json",
       );
       const open = fs.open;
@@ -2964,7 +2962,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     }
     await markWorkflowRunRecordInStandby(
       dataDir,
-      deriveWorkflowRunRepoId(head),
+      workflowRunRepoIdForAddress(head).id,
       { parked: [], tip: HISTORY_TIP, definition },
     );
 
@@ -2990,9 +2988,13 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   }
 
   const standbyMark = async (dataDir: string, head: string) =>
-    (await waitForRecord(dataDir, deriveWorkflowRunRepoId(head), () => true))?.[
-      "standby"
-    ];
+    (
+      await waitForRecord(
+        dataDir,
+        workflowRunRepoIdForAddress(head).id,
+        () => true,
+      )
+    )?.["standby"];
 
   test("a deploy starts its child awake, and a record in standby over unchanged history restores it without a child", async () => {
     const dataDir = await createTempBaseDir("sidecar-standby-restore-");
@@ -3208,7 +3210,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       path.join(
         dataDir,
         "workflow-runs",
-        deriveWorkflowRunRepoId(head),
+        workflowRunRepoIdForAddress(head).id,
         "deployment.json",
       ),
     );
@@ -3603,7 +3605,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     // deployment's closure materialization fault (the pinned code no longer
     // resolves) so its restore soft-fails, while the good one materializes and
     // re-spawns.
-    const badDeploymentId = deriveWorkflowRunRepoId(badHead);
+    const badDeploymentId = workflowRunRepoIdForAddress(badHead).id;
     const second = makeReadyDrivingSpawner(9400);
     const freshTransport = createInMemoryTransport();
     const { router: routerB } = await buildMultistepFixture({
@@ -3656,7 +3658,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("restore holds a deployment whose child could not load its definition as stopped", async () => {
     const dataDir = await createTempBaseDir("sidecar-restore-validator-data-");
     const head = "run_validator@example.com";
-    const anchorRunId = deriveWorkflowRunRepoId(head);
+    const anchorRunId = workflowRunRepoIdForAddress(head).id;
 
     // A well-formed source-ref record: it clears the record schema and the
     // scan boundary, so restore reaches the spawn. The closure the child
@@ -3712,7 +3714,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("restore soft-skips a malformed source-ref record (missing sourceRef) at the scan boundary", async () => {
     const dataDir = await createTempBaseDir("sidecar-restore-srcref-bad-");
     const head = "run_srcref@example.com";
-    const deploymentId = deriveWorkflowRunRepoId(head);
+    const deploymentId = workflowRunRepoIdForAddress(head).id;
 
     // A source-ref record MUST carry a sourceRef pin + approvedWireHash -- the
     // record schema's discriminated union on `lineage` requires them. Write a
@@ -3801,7 +3803,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("undeploy removes the run repository and its record after the rest of the local state", async () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-repository-");
     const agentAddress = "run_undeploy_repo@example.com";
-    const runId = deriveWorkflowRunRepoId(agentAddress);
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
     const copy = conversationStateRoot(dataDir, runId);
     const record = path.join(
       dataDir,
@@ -3854,7 +3856,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("undeploy removes a run record that is not valid JSON", async () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-corrupt-");
     const agentAddress = "run_undeploy_corrupt@example.com";
-    const runId = deriveWorkflowRunRepoId(agentAddress);
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
     const record = path.join(
       dataDir,
       "workflow-runs",
@@ -3893,7 +3895,10 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const dataDir = await createTempBaseDir("sidecar-conversation-undeploy-");
     const agentAddress = "conversation-undeploy@example.com";
     const copy = path.join(
-      conversationStateRoot(dataDir, deriveWorkflowRunRepoId(agentAddress)),
+      conversationStateRoot(
+        dataDir,
+        workflowRunRepoIdForAddress(agentAddress).id,
+      ),
       "agent-key",
     );
     await fs.mkdir(copy, { recursive: true });
@@ -3926,7 +3931,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("an undeploy that cannot reclaim some local state stays listed as tearing down and names each failure", async () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-failures-");
     const head = "run_undeploy_failures@example.com";
-    const runId = deriveWorkflowRunRepoId(head);
+    const runId = workflowRunRepoIdForAddress(head).id;
     const spawner = makeReadyDrivingSpawner(9640);
     const { router, transport } = await buildMultistepFixture({
       spawner: spawner.spawner,
@@ -3995,7 +4000,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("an undeploy reclaims a step scratch a tool left without write permission", async () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-read-only-");
     const head = "run_undeploy_read_only@example.com";
-    const runId = deriveWorkflowRunRepoId(head);
+    const runId = workflowRunRepoIdForAddress(head).id;
     const spawner = makeReadyDrivingSpawner(9660);
     const { router } = await buildMultistepFixture({
       spawner: spawner.spawner,
@@ -4041,7 +4046,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("restore re-materializes a source-ref deployment's closure and re-spawns it as source-ref", async () => {
     const dataDir = await createTempBaseDir("sidecar-restore-srcref-ok-");
     const head = "run_srcref_ok@example.com";
-    const deploymentId = deriveWorkflowRunRepoId(head);
+    const deploymentId = workflowRunRepoIdForAddress(head).id;
 
     // A well-formed source-ref record: lineage source-ref with a sourceRef pin
     // (source + closure) + approvedWireHash, exactly what the deploy path
@@ -4182,7 +4187,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("a deploy of an address held here is refused without orphaning its restore record", async () => {
     const dataDir = await createTempBaseDir("sidecar-restore-conflict-data-");
     const head = "run_conflict@example.com";
-    const anchorRunId = deriveWorkflowRunRepoId(head);
+    const anchorRunId = workflowRunRepoIdForAddress(head).id;
 
     const spawner = makeReadyDrivingSpawner(9720);
     const { router, transport } = await buildMultistepFixture({
@@ -4227,7 +4232,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     expect(
       await recordExists(
         dataDir,
-        deriveWorkflowRunRepoId("run_cap_other@example.com"),
+        workflowRunRepoIdForAddress("run_cap_other@example.com").id,
       ),
     ).toBe(false);
     expect(spawner.spawnCount()).toBe(1);
@@ -4239,9 +4244,9 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     expect(duplicate).toMatchObject({
       message: expect.stringContaining("is live here"),
     });
-    expect(await recordExists(dataDir, deriveWorkflowRunRepoId(held))).toBe(
-      true,
-    );
+    expect(
+      await recordExists(dataDir, workflowRunRepoIdForAddress(held).id),
+    ).toBe(true);
     expect(spawner.spawnCount()).toBe(1);
   });
 
@@ -4567,7 +4572,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const recordDir = path.join(
       dataDir,
       "workflow-runs",
-      deriveWorkflowRunRepoId(head),
+      workflowRunRepoIdForAddress(head).id,
     );
     const syncing = Promise.withResolvers<undefined>();
     const failSync = Promise.withResolvers<undefined>();
@@ -4633,7 +4638,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const recordFile = path.join(
       dataDir,
       "workflow-runs",
-      deriveWorkflowRunRepoId(head),
+      workflowRunRepoIdForAddress(head).id,
       "deployment.json",
     );
     const record = await fs.readFile(recordFile);
@@ -4735,7 +4740,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     async (failure) => {
       const dataDir = await createTempBaseDir("sidecar-teardown-mark-");
       const head = "run_teardown_mark@example.com";
-      const runId = deriveWorkflowRunRepoId(head);
+      const runId = workflowRunRepoIdForAddress(head).id;
       const recordDir = path.join(dataDir, "workflow-runs", runId);
       const recordFile = path.join(recordDir, "deployment.json");
       const agentDir = path.join(dataDir, "agent-directory");
@@ -4835,7 +4840,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("a failed state-tree sync preserves the teardown record across restart", async () => {
     const dataDir = await createTempBaseDir("sidecar-state-tree-sync-");
     const head = "run_state_sync@example.com";
-    const runId = deriveWorkflowRunRepoId(head);
+    const runId = workflowRunRepoIdForAddress(head).id;
     const spawner = makeReadyDrivingSpawner(15420);
     const { router } = await buildMultistepFixture({
       spawner: spawner.spawner,
@@ -4989,7 +4994,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       const recordDir = path.join(
         dataDir,
         "workflow-runs",
-        deriveWorkflowRunRepoId(first),
+        workflowRunRepoIdForAddress(first).id,
       );
       const open = fs.open;
       const spy = spyOn(fs, "open").mockImplementation(
@@ -5074,7 +5079,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       const recordFile = path.join(
         dataDir,
         "workflow-runs",
-        deriveWorkflowRunRepoId(head),
+        workflowRunRepoIdForAddress(head).id,
         "deployment.json",
       );
       // The deploy fails after its child came up and its record was written:
@@ -5118,9 +5123,9 @@ describe("createSidecarDeployRouter multi-step branch", () => {
             singleStepFrame("run_another@example.com", "wf-failure"),
           ),
         ).rejects.toThrow("no active deployment slot");
-        expect(await recordExists(dataDir, deriveWorkflowRunRepoId(head))).toBe(
-          true,
-        );
+        expect(
+          await recordExists(dataDir, workflowRunRepoIdForAddress(head).id),
+        ).toBe(true);
         const records = await scanWorkflowRunRecords(
           dataDir,
           createNoopCredentialCipher(),
@@ -5168,15 +5173,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await spawner.awaitSpawnCount(1);
     // Until the child reports its definition, a restart finds nothing to
     // re-drive.
-    expect(await recordExists(dataDir, deriveWorkflowRunRepoId(head))).toBe(
-      false,
-    );
+    expect(
+      await recordExists(dataDir, workflowRunRepoIdForAddress(head).id),
+    ).toBe(false);
 
     await spawner.driveReadyFor(0);
     await deploying;
-    expect(await recordExists(dataDir, deriveWorkflowRunRepoId(head))).toBe(
-      true,
-    );
+    expect(
+      await recordExists(dataDir, workflowRunRepoIdForAddress(head).id),
+    ).toBe(true);
   });
 
   test("restore holds a deployment its record marks stopped or tearing down without spawning it", async () => {
@@ -5193,13 +5198,21 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       await first.driveReadyFor(index);
       await deployed;
     }
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(stoppedHead), {
-      state: "stopped",
-      error: "The child ended itself",
-    });
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(tearingHead), {
-      state: "tearing-down",
-    });
+    await markWorkflowRunRecord(
+      dataDir,
+      workflowRunRepoIdForAddress(stoppedHead).id,
+      {
+        state: "stopped",
+        error: "The child ended itself",
+      },
+    );
+    await markWorkflowRunRecord(
+      dataDir,
+      workflowRunRepoIdForAddress(tearingHead).id,
+      {
+        state: "tearing-down",
+      },
+    );
 
     const reports: unknown[] = [];
     const second = makeReadyDrivingSpawner(12100);
@@ -5255,11 +5268,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       await first.driveReadyFor(0);
       await deployed;
       const error = "The child ended itself";
-      await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-        state: "stopped",
-        error,
-        retention,
-      });
+      await markWorkflowRunRecord(
+        dataDir,
+        workflowRunRepoIdForAddress(head).id,
+        {
+          state: "stopped",
+          error,
+          retention,
+        },
+      );
       let reads = 0;
       const { router: restarted } = await buildMultistepFixture({
         spawner: makeReadyDrivingSpawner(19100).spawner,
@@ -5291,7 +5308,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const deployed = routerA.deploy(singleStepFrame(head, "wf-long-error"));
     await first.driveReadyFor(0);
     await deployed;
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
+    await markWorkflowRunRecord(dataDir, workflowRunRepoIdForAddress(head).id, {
       state: "stopped",
       error: "x".repeat(MAX_DEPLOYMENT_ERROR_LENGTH + 100),
     });
@@ -5333,7 +5350,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await deployed;
     // The bound falls between the two code units of the emoji.
     const kept = "x".repeat(MAX_DEPLOYMENT_ERROR_LENGTH - 4);
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
+    await markWorkflowRunRecord(dataDir, workflowRunRepoIdForAddress(head).id, {
       state: "stopped",
       error: `${kept}\u{1F600}${"x".repeat(100)}`,
     });
@@ -5352,7 +5369,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("keeps an agent-directory cleanup failure recoverable across a restart", async () => {
     const dataDir = await createTempBaseDir("sidecar-undeploy-agent-dir-");
     const head = "run_agent_cleanup@example.com";
-    const runId = deriveWorkflowRunRepoId(head);
+    const runId = workflowRunRepoIdForAddress(head).id;
     const agentDir = path.join(dataDir, "agent-directory");
     await fs.mkdir(agentDir);
     await fs.writeFile(path.join(agentDir, "key"), "deployment key");
@@ -5427,10 +5444,14 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       }
 
       for (const head of [removed, kept]) {
-        await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
-          state: "stopped",
-          error: "test workflow stopped",
-        });
+        await markWorkflowRunRecord(
+          dataDir,
+          workflowRunRepoIdForAddress(head).id,
+          {
+            state: "stopped",
+            error: "test workflow stopped",
+          },
+        );
       }
 
       const tips = Promise.withResolvers<typeof STOPPED_TIPS>();
@@ -5470,7 +5491,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
           const recordDir = path.join(
             dataDir,
             "workflow-runs",
-            deriveWorkflowRunRepoId(removed),
+            workflowRunRepoIdForAddress(removed).id,
           );
           const open = fs.open;
           const spy = spyOn(fs, "open").mockImplementation(
@@ -5561,7 +5582,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const deployed = routerA.deploy(singleStepFrame(head, "wf-no-tips"));
     await first.driveReadyFor(0);
     await deployed;
-    await markWorkflowRunRecord(dataDir, deriveWorkflowRunRepoId(head), {
+    await markWorkflowRunRecord(dataDir, workflowRunRepoIdForAddress(head).id, {
       state: "stopped",
       error: "test workflow stopped",
     });
@@ -5598,7 +5619,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const recordFile = path.join(
       dataDir,
       "workflow-runs",
-      deriveWorkflowRunRepoId(head),
+      workflowRunRepoIdForAddress(head).id,
       "deployment.json",
     );
     const reported = Promise.withResolvers<{
@@ -5670,15 +5691,15 @@ describe("createSidecarDeployRouter multi-step branch", () => {
 
     expect(reports).toEqual([]);
     expect(heldAddresses(router)).toEqual([]);
-    expect(await recordExists(dataDir, deriveWorkflowRunRepoId(head))).toBe(
-      false,
-    );
+    expect(
+      await recordExists(dataDir, workflowRunRepoIdForAddress(head).id),
+    ).toBe(false);
   });
 
   test("a self-terminated deployment stays held as stopped, with why, and refuses a redeploy", async () => {
     const dataDir = await createTempBaseDir("sidecar-self-term-redeploy-data-");
     const head = "run_selfterm@example.com";
-    const anchorRunId = deriveWorkflowRunRepoId(head);
+    const anchorRunId = workflowRunRepoIdForAddress(head).id;
 
     const spawner = makeReadyDrivingSpawner(9750);
     const { router, transport } = await buildMultistepFixture({
@@ -5736,7 +5757,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("a cancelled self-terminated deployment stays stopped across a restart", async () => {
     const dataDir = await createTempBaseDir("sidecar-self-term-cancel-data-");
     const head = "run_selfterm_cancel@example.com";
-    const deploymentId = deriveWorkflowRunRepoId(head);
+    const deploymentId = workflowRunRepoIdForAddress(head).id;
     const spawner = makeReadyDrivingSpawner(9780);
     const { router } = await buildMultistepFixture({
       spawner: spawner.spawner,
@@ -5843,7 +5864,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await control({ ...command, requestId: "stop-retry" });
     const record = await waitForRecord(
       dataDir,
-      deriveWorkflowRunRepoId(head),
+      workflowRunRepoIdForAddress(head).id,
       () => true,
     );
     expect(record).toMatchObject({ state: "stopped" });
@@ -5891,9 +5912,9 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     ).resolves.toBeUndefined();
     expect(heldAddresses(router)).toEqual([]);
     expect(isRegistered(transport, head)).toBe(false);
-    expect(await recordExists(dataDir, deriveWorkflowRunRepoId(head))).toBe(
-      false,
-    );
+    expect(
+      await recordExists(dataDir, workflowRunRepoIdForAddress(head).id),
+    ).toBe(false);
   });
 
   test("a self-terminated stop retains the deployment-address mapping so the terminal RunFailed commit can still resolve its run address", async () => {
@@ -5908,7 +5929,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     // a subsequent `resolve` still returns the address the commit needs.
     const dataDir = await createTempBaseDir("sidecar-self-term-mapping-data-");
     const head = "run_selfterm_mapping@example.com";
-    const runId = deriveWorkflowRunRepoId(head);
+    const runId = workflowRunRepoIdForAddress(head).id;
 
     const registry = createDeploymentAddressRegistry();
 
@@ -6046,7 +6067,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       "sidecar-restore-unbuildable-data-",
     );
     const head = "run_unbuildable_restore@example.com";
-    const anchorRunId = deriveWorkflowRunRepoId(head);
+    const anchorRunId = workflowRunRepoIdForAddress(head).id;
 
     // First process: a permissive gate lets the deploy through, persisting
     // the record and its workflow.json.
@@ -6094,7 +6115,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       "sidecar-restore-unbuildable-body-data-",
     );
     const head = "run_unbuildable_body_restore@example.com";
-    const anchorRunId = deriveWorkflowRunRepoId(head);
+    const anchorRunId = workflowRunRepoIdForAddress(head).id;
 
     const first = makeReadyDrivingSpawner(9950);
     const { router: routerA } = await buildMultistepFixture({
@@ -6144,8 +6165,8 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     );
     const healthyHead = "run_healthy_isolate@example.com";
     const unbuildableHead = "run_unbuildable_isolate@example.com";
-    const healthyId = deriveWorkflowRunRepoId(healthyHead);
-    const unbuildableId = deriveWorkflowRunRepoId(unbuildableHead);
+    const healthyId = workflowRunRepoIdForAddress(healthyHead).id;
+    const unbuildableId = workflowRunRepoIdForAddress(unbuildableHead).id;
 
     // The unbuildable deployment pins a source whose provider the restart's
     // gate will reject; the healthy deployment keeps the default `anthropic`
@@ -6258,7 +6279,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   test("a deploy whose child never signals ready times out and rejects", async () => {
     const dataDir = await createTempBaseDir("sidecar-ready-timeout-data-");
     const head = "run_readytimeout@example.com";
-    const anchorRunId = deriveWorkflowRunRepoId(head);
+    const anchorRunId = workflowRunRepoIdForAddress(head).id;
 
     // A spawner whose child is created but never driven through the
     // handshake. With a small threaded readyTimeoutMs the supervisor times
@@ -6397,7 +6418,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       createNoopCredentialCipher(),
     );
     const record = scanned.find(
-      (s) => s.runId === deriveWorkflowRunRepoId(addr),
+      (s) => s.runId === workflowRunRepoIdForAddress(addr).id,
     );
     return (record?.record.credentials?.materials ?? [])
       .map((material) => material.credentialId)
@@ -6613,7 +6634,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
   });
 
   test("two addresses that project to the same workflow-run repo id are rejected at the second deploy", async () => {
-    // deriveWorkflowRunRepoId substitutes every disallowed character with
+    // workflowRunRepoIdForAddress substitutes every disallowed character with
     // `-`, so two distinct addresses can collapse to the same slug. The slug
     // IS the workflow-run repoId, so a silent collision would let the second
     // deploy overwrite the first deploy's repo state. claimSlug rejects the

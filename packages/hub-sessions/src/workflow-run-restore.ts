@@ -1,9 +1,9 @@
 import type { WorkflowRunRefTips } from "@intx/types/sidecar";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import type { AgentRepoStore } from "./agent-repo";
 import type { RepoStore } from "./repo-store";
 import {
-  workflowRunRepoIdForAddress,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_REF,
 } from "./workflow-run-kind";

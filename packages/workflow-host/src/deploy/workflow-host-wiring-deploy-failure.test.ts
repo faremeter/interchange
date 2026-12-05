@@ -39,6 +39,7 @@ import {
 } from "@intx/workflow-host/testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
   createDeploymentAddressRegistry,
   createMultistepDrainRouter,
@@ -46,10 +47,6 @@ import {
   createMultistepSignalRouter,
 } from "./workflow-run-pack-client";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
-
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
-}
 
 const resolvedInboundMailPolicy = {
   clean: "admit",
@@ -64,7 +61,6 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
-    deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
@@ -485,7 +481,7 @@ describe("deploy-failure registry leak", () => {
       },
     });
     const agentAddress = "run_teardown@x.example";
-    const runId = deriveWorkflowRunRepoId(agentAddress);
+    const runId = workflowRunRepoIdForAddress(agentAddress).id;
     registry.record(runId, { agentAddress: agentAddress, generation: 1 });
     const undeploy = router.undeploy;
     if (undeploy === undefined) throw new Error("router.undeploy is undefined");

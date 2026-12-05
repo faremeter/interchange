@@ -37,7 +37,6 @@ import { generateId } from "@intx/hub-common";
 import {
   createApprovalSet,
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
   type ApprovalSet,
 } from "@intx/workflow-deploy";
 import {
@@ -50,6 +49,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   fireMailTrigger,
@@ -434,10 +434,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
         credentialCipher: createNoopCredentialCipher(),
       });
 
-      const workflowRunRepoId: RepoId = {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(deploymentMailAddress),
-      };
+      const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+        deploymentMailAddress,
+      );
       env.registerDeployment({
         anchorRunId: DEPLOYMENT_ID,
         workflowDefinition: {

@@ -37,7 +37,6 @@ import {
   dequeueToProcessing,
   enqueueInbox,
   markConsumed,
-  workflowRunRepoIdForAddress,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   type AssetService,
   type RepoStore,
@@ -69,6 +68,7 @@ import {
   seedWorkflowRunLaunchSpec,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 // A run posts a message it signed to ANOTHER run through the run mail route.
 // The hub relays the bytes it verified under the sender's address and

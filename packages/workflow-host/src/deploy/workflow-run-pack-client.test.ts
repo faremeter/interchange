@@ -7,6 +7,7 @@ import { RefNotDurableError } from "@intx/storage-isogit";
 import { waitUntil } from "@intx/types/testing";
 import type { InboundDelivery } from "@intx/types/message-id";
 import { inboundDelivery } from "@intx/workflow-host/testing";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
   createDeploymentAddressRegistry,
   createMultistepDrainRouter,
@@ -23,10 +24,6 @@ import {
 
 function isConnectionLost(error: unknown): boolean {
   return error instanceof Error && error.message === "Connection lost";
-}
-
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
 }
 
 function createRecordingUnderlyingRepoStore(
@@ -458,7 +455,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushed: { agentAddress: string; repoId: RepoId; ref: string }[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -505,7 +501,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushed: { repoId: RepoId; ref: string }[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: new Proxy(store, {
         get: (target, prop, receiver) =>
           prop === "writeTreeDelta"
@@ -559,7 +554,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushOrder: string[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -618,7 +612,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -674,7 +667,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -728,7 +720,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       generation: 1,
     });
     return createWorkflowRunPackPushingRepoStore({
-      deriveWorkflowRunRepoId,
       isConnectionLost,
       underlying: store,
       packClient: {
@@ -789,7 +780,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       generation: 3,
     });
     const facade = createWorkflowRunPackPushingRepoStore({
-      deriveWorkflowRunRepoId,
       isConnectionLost,
       underlying: store,
       packClient: {
@@ -811,7 +801,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const registry = createDeploymentAddressRegistry();
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -831,7 +820,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushed: { agentAddress: string; repoId: RepoId; ref: string }[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -861,7 +849,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const registry = createDeploymentAddressRegistry();
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -899,7 +886,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -947,7 +933,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -996,7 +981,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1038,7 +1022,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     });
     const connectionDrops = Promise.withResolvers<boolean>();
     const facade = createWorkflowRunPackPushingRepoStore({
-      deriveWorkflowRunRepoId,
       isConnectionLost,
       underlying: store,
       packClient: {
@@ -1083,7 +1066,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       generation: 1,
     });
     const facade = createWorkflowRunPackPushingRepoStore({
-      deriveWorkflowRunRepoId,
       isConnectionLost,
       underlying: store,
       packClient: {
@@ -1124,7 +1106,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const firstPush = Promise.withResolvers<undefined>();
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
-      deriveWorkflowRunRepoId,
       isConnectionLost,
       underlying: store,
       packClient: {
@@ -1177,7 +1158,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     });
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
-      deriveWorkflowRunRepoId,
       isConnectionLost,
       underlying: store,
       packClient: {
@@ -1230,7 +1210,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     // the history it finds on disk.
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1242,10 +1221,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       registry: createDeploymentAddressRegistry(),
     });
     const agentAddress = "run_reported@example.com";
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
 
     expect(
       await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 }),
@@ -1274,7 +1250,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
-      deriveWorkflowRunRepoId,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1306,10 +1281,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
 
   describe("the Hub's tips a welcome reports", () => {
     const agentAddress = "run_restored@example.com";
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
 
     // The sidecar's `main` is at `local-v3`, which the Hub acked before the
     // link dropped.
@@ -1327,7 +1299,6 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       registry.record(repoId.id, { agentAddress, generation: 1 });
       const facade = createWorkflowRunPackPushingRepoStore({
         isConnectionLost,
-        deriveWorkflowRunRepoId,
         underlying: store,
         packClient: packClientOver(store),
         registry,

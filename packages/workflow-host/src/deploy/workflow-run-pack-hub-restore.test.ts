@@ -15,6 +15,7 @@ import {
   type RepoId,
   type WorkflowRunSupervisorPrincipal,
 } from "@intx/hub-sessions/substrate";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   createDeploymentAddressRegistry,
@@ -25,10 +26,6 @@ import { createWorkflowRunPackRestorer } from "./workflow-run-pack-restore";
 
 const SENDER = "sender@workflow.test";
 const EVENTS = "refs/heads/events";
-
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
-}
 
 // The Hub comes back from a backup taken before it received the sidecar's
 // last commits, while the sidecar kept running and still holds the tip the
@@ -44,10 +41,7 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
       signingKey: await generateKeyPair(),
     });
     const agentAddress = "run_hub_restore@workflow.test";
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
     const hubPrincipal: Principal = { kind: "hub" };
     const supervisorPrincipal: WorkflowRunSupervisorPrincipal = {
       kind: "supervisor",
@@ -76,7 +70,6 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
     const restore = createWorkflowRunPackRestorer({
       substrate: sidecar.repoStore,
       markRestored: packClient.markRestored,
-      deriveWorkflowRunRepoId,
     });
     await restore({
       agentAddress,
@@ -95,7 +88,6 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
       packClient,
       registry,
       isConnectionLost: () => false,
-      deriveWorkflowRunRepoId,
     });
     let received = 0;
     const deliver = async () => {

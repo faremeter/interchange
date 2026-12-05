@@ -118,9 +118,9 @@ import { seedAsset, seedPrincipal, seedTenants } from "@intx/test-harness/seed";
 import {
   createApprovalSet,
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
   type ApprovalSet,
 } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   deployWorkflowSourceForTest,
@@ -316,7 +316,7 @@ function createRegisterSignalCorrelation(db: TestDb["db"]) {
     // The frame's `anchorRunId` is the workflow-run repo slug the child stamps;
     // cross-check it against the slug the recipient address derives, mirroring
     // production's addressSlug check.
-    const addressSlug = deriveWorkflowRunRepoId(agentAddress);
+    const addressSlug = workflowRunRepoIdForAddress(agentAddress).id;
     if (addressSlug !== anchorRunId) {
       throw new Error(
         `Anchor run id mismatch registering signal correlation ${correlationId}: frame claims "${anchorRunId}" but address "${agentAddress}" derives the workflow-run repo slug "${addressSlug}"`,

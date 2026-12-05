@@ -97,7 +97,8 @@ pull in the shapes they need:
 - `@intx/types/agent-address` — formatting and parsing run mail addresses.
 - `@intx/types/workflow-run-id` — `deriveWorkflowRunId`, which extracts a
   deployment's top-level run ID from its mail address and throws on an
-  invalid address.
+  invalid address, and `workflowRunRepoIdForAddress`, which derives the
+  workflow-run repo id from that address.
 - `@intx/types/base64` — byte encoding and decoding.
 - `@intx/types/concat` — `concatBytes` for combining byte arrays.
 - `@intx/types/has-code` — the `hasCode` error guard.

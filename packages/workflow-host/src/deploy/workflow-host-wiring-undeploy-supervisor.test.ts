@@ -44,6 +44,7 @@ import {
   sendDefinition,
 } from "@intx/workflow-host/testing";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { stepWorkspaceDir } from "../child/substrate-factory";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
 import {
@@ -77,10 +78,6 @@ const PROJECTION = WorkflowProjectionDefinition.assert(
 );
 const APPROVED_WIRE_HASH = await computeWireDefinitionHash(PROJECTION);
 
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
-}
-
 const resolvedInboundMailPolicy = {
   clean: "admit",
   error: "reject",
@@ -94,7 +91,6 @@ const resolvedInboundMailPolicy = {
 
 function deployHostBindings() {
   return {
-    deriveWorkflowRunRepoId,
     inertFlatNamespaceStepIds: (args: {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
@@ -366,7 +362,7 @@ describe("createSidecarDeployRouter multi-step undeploy shuts the supervisor dow
       // conversation copy under `<dataDir>/agent-conversation-state/<anchorRunId>/`
       // model leftover directories that no current code writes. An unrelated
       // deployment's step state and conversation copy must survive the sweep.
-      const anchorRunId = deriveWorkflowRunRepoId(frame.agentAddress);
+      const anchorRunId = workflowRunRepoIdForAddress(frame.agentAddress).id;
       const stepStateRoot = path.join(dataDir, "workflow-step-state");
       const topRunWorkspaceFile = path.join(
         stepWorkspaceDir({

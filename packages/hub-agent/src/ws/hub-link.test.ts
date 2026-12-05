@@ -1646,8 +1646,8 @@ describe("sidecar↔hub integration", () => {
 
       const repoId = {
         kind: "workflow-run",
-        // `deriveWorkflowRunRepoId(agentAddress)`; kept literal here so this
-        // package's tests do not acquire a runtime dependency on the deployer.
+        // `workflowRunRepoIdForAddress(agentAddress).id`, kept literal so the
+        // test pins the repo id.
         id: "serialize-agent-test-interchange",
       } as const;
       const ref = "refs/heads/events";

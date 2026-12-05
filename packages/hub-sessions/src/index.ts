@@ -223,7 +223,6 @@ export {
   NotInProcessingError,
   scanRunsForBoot,
   readCommittedWorkflowRunLifecycle,
-  workflowRunRepoIdForAddress,
   WORKFLOW_RUN_REF,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   replayProcessingToInbox,

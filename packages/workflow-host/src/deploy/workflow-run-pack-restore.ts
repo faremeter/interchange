@@ -7,6 +7,7 @@ import {
   type RepoId,
   type RepoStore,
 } from "@intx/hub-sessions/substrate";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 const RESTORABLE_REFS: readonly string[] = WORKFLOW_RUN_RESTORE_REFS;
 
@@ -131,9 +132,8 @@ async function materializeRestoredRefs(
 export function createWorkflowRunPackRestorer(args: {
   substrate: RepoStore;
   markRestored(repoId: RepoId, ref: string, commitSha: string): void;
-  deriveWorkflowRunRepoId: (agentAddress: string) => string;
 }): WorkflowRunPackRestorer {
-  const { substrate, markRestored, deriveWorkflowRunRepoId } = args;
+  const { substrate, markRestored } = args;
   const hubPrincipal = { kind: "hub" } as const;
 
   return async ({ agentAddress, repoId, pack, ref, commitSha }) => {
@@ -142,7 +142,7 @@ export function createWorkflowRunPackRestorer(args: {
         `workflow_run_restore_invalid: expected workflow-run repo, got ${repoId.kind}`,
       );
     }
-    const expectedRepoId = deriveWorkflowRunRepoId(agentAddress);
+    const expectedRepoId = workflowRunRepoIdForAddress(agentAddress).id;
     if (repoId.id !== expectedRepoId) {
       throw new Error(
         `workflow_run_restore_invalid: ${agentAddress} maps to ${expectedRepoId}, not ${repoId.id}`,

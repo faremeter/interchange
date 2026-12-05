@@ -54,10 +54,10 @@ import {
 } from "@intx/workflow/definition";
 import {
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
   walkCapabilities,
   WorkflowDefinitionInvalidError,
 } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createApp } from "../app";
 import {
@@ -89,19 +89,19 @@ const DEPLOYMENT_ID = "run_abc";
 
 // The sidecar's deploy router keys the workflow-run repo by the
 // sanitized deployment address, NOT the bare deployment id (see
-// `deriveWorkflowRunRepoId`). The read routes must
+// `workflowRunRepoIdForAddress`). The read routes must
 // reconstruct the same id from `(anchorRunId, tenantDomain)`; the
 // run-observe tests build their on-disk repo under this derived id so a
 // passing test proves the read side addresses the same repo the write
 // side committed to. Keying the repo by the bare DEPLOYMENT_ID (the
 // pre-fix behavior) would make these tests pass against the buggy
 // bare-id reader and fail against the corrected derivation.
-const WORKFLOW_RUN_REPO_ID = deriveWorkflowRunRepoId(
+const WORKFLOW_RUN_REPO_ID = workflowRunRepoIdForAddress(
   deriveRunAddress({
     runId: DEPLOYMENT_ID,
     domain: DOMAIN,
   }),
-);
+).id;
 
 const testTenant = {
   id: TENANT_ID,

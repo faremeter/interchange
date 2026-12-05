@@ -28,6 +28,7 @@ import {
   type WorkflowRunSupervisorPrincipal,
   type WriteResult,
 } from "@intx/hub-sessions/substrate";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 const logger = getLogger([
   "interchange",
@@ -619,7 +620,6 @@ export type WorkflowRunPackPushingRepoStoreOpts = {
   packClient: Pick<WorkflowRunPackClient, "push" | "forget">;
   registry: DeploymentAddressRegistry;
   isConnectionLost: (error: unknown) => boolean;
-  deriveWorkflowRunRepoId: (agentAddress: string) => string;
 };
 
 /**
@@ -709,7 +709,7 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
 export function createWorkflowRunPackPushingRepoStore(
   opts: WorkflowRunPackPushingRepoStoreOpts,
 ): WorkflowRunPackPushingRepoStore {
-  const { underlying, packClient, registry, deriveWorkflowRunRepoId } = opts;
+  const { underlying, packClient, registry } = opts;
 
   type Slot = {
     agentAddress: string;
@@ -748,10 +748,6 @@ export function createWorkflowRunPackPushingRepoStore(
     cursorEpochs.get(agentAddress) ?? 0;
   function moveCursors(agentAddress: string): void {
     cursorEpochs.set(agentAddress, cursorEpoch(agentAddress) + 1);
-  }
-
-  function workflowRunRepoId(agentAddress: string): RepoId {
-    return { kind: "workflow-run", id: deriveWorkflowRunRepoId(agentAddress) };
   }
 
   function notifySettled(slot: Slot): void {
@@ -855,7 +851,7 @@ export function createWorkflowRunPackPushingRepoStore(
     blockedAddresses.add(agentAddress);
     adoptedAddresses.delete(agentAddress);
     moveCursors(agentAddress);
-    const repoId = workflowRunRepoId(agentAddress);
+    const repoId = workflowRunRepoIdForAddress(agentAddress);
     for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
       underlying.forgetPackedTip(repoId, ref);
     }
@@ -865,7 +861,7 @@ export function createWorkflowRunPackPushingRepoStore(
     agentAddress: string,
     tips: WorkflowRunRefTips,
   ): void {
-    const repoId = workflowRunRepoId(agentAddress);
+    const repoId = workflowRunRepoIdForAddress(agentAddress);
     moveCursors(agentAddress);
     for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
       const tip = tips[ref] ?? null;
@@ -886,7 +882,7 @@ export function createWorkflowRunPackPushingRepoStore(
     // A branch whose tip is the one the Hub holds ships nothing, so this
     // sends only what the Hub's history lacks.
     if (adoptedAddresses.delete(agentAddress)) {
-      const repoId = workflowRunRepoId(agentAddress);
+      const repoId = workflowRunRepoIdForAddress(agentAddress);
       const incarnation = registry.resolve(repoId.id);
       if (incarnation !== null) {
         for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
@@ -958,10 +954,7 @@ export function createWorkflowRunPackPushingRepoStore(
     incarnation: DeploymentIncarnation,
   ): Promise<WorkflowRunRefTips> {
     const { agentAddress } = incarnation;
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
+    const repoId = workflowRunRepoIdForAddress(agentAddress);
     const principal: WorkflowRunSupervisorPrincipal = {
       kind: "supervisor",
       anchorRunId: repoId.id,

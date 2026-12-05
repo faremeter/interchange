@@ -15,15 +15,13 @@ import {
   type StepKindLookup,
   type WorkflowEvent,
 } from "@intx/workflow";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import type {
   WorkflowRunEvent,
   WorkflowRunReader,
 } from "./workflow-run-reader";
-import {
-  WORKFLOW_RUN_REF,
-  workflowRunRepoIdForAddress,
-} from "./workflow-run-kind";
+import { WORKFLOW_RUN_REF } from "./workflow-run-kind";
 
 export type ParkedRunVerdict = "parked" | "not-parked" | "unknown";
 
