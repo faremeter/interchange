@@ -24,6 +24,16 @@ const ALLOWED: readonly { owner: string; use: string }[] = [
   { owner: "safe-buffer", use: "buffer" },
   // Its browser field swaps in a file without util.
   { owner: "inherits", use: "util" },
+  // `@better-auth/telemetry` and `@better-auth/utils/password` load these only
+  // under their `node` export condition. `@better-auth/core` imports
+  // `node:async_hooks` dynamically and falls back to `globalThis.AsyncLocalStorage`
+  // (on workerd, `nodejs_als` or `nodejs_compat` supplies it).
+  { owner: "@better-auth/core", use: "async_hooks" },
+  { owner: "@better-auth/telemetry", use: "fs" },
+  { owner: "@better-auth/telemetry", use: "fs/promises" },
+  { owner: "@better-auth/telemetry", use: "os" },
+  { owner: "@better-auth/telemetry", use: "path" },
+  { owner: "@better-auth/utils", use: "crypto" },
   // Guarded: a host without `process` reads as development.
   { owner: "packages/log/src/node-env.ts", use: "global process.env" },
   // Guarded: a host without `process.cwd` refuses a relative workdir.
@@ -121,6 +131,10 @@ test("the hub-sessions entries make no unreviewed Node use", () => {
     [],
   );
   expect(unreviewedNodeUses("packages/hub-sessions/src/index.ts")).toEqual([]);
+});
+
+test("the hub-api package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/hub-api/src/index.ts")).toEqual([]);
 });
 
 test("the mime package root makes no unreviewed Node use", () => {

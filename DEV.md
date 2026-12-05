@@ -42,7 +42,7 @@ cp .env.hub.example .env.hub
 cp .env.migrate.example .env.migrate
 ```
 
-The example files contain working dev defaults for most values, but three secrets in `.env.hub` ship blank and you must generate each as a 32-byte hex value (`openssl rand -hex 32`): `BETTER_AUTH_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, and `PRINCIPAL_KEY_ENCRYPTION_KEY`. The hub refuses to start without the two encryption keys.
+The example files contain working dev defaults for most values, but three secrets in `.env.hub` ship blank and you must generate each as a 32-byte hex value (`openssl rand -hex 32`): `BETTER_AUTH_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, and `PRINCIPAL_KEY_ENCRYPTION_KEY`. The hub refuses to start without all three secrets.
 
 | File           | Contains                                                         |
 | -------------- | ---------------------------------------------------------------- |

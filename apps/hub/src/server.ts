@@ -146,7 +146,21 @@ export async function createHubServer({
             { url: authBaseUrl, origin: new URL(authBaseUrl).origin },
           );
         });
-  const auth = createAuth(db, authBaseUrl);
+  const googleClientId = process.env["GOOGLE_CLIENT_ID"]?.trim() ?? "";
+  const googleClientSecret = process.env["GOOGLE_CLIENT_SECRET"]?.trim() ?? "";
+  // `createAuth` validates `secret` (BETTER_AUTH_SECRET) and requires both
+  // Google OAuth values when either is set.
+  const auth = createAuth(db, authBaseUrl, {
+    secret: process.env["BETTER_AUTH_SECRET"] ?? "",
+    ...(googleClientId !== "" || googleClientSecret !== ""
+      ? {
+          google: {
+            clientId: googleClientId,
+            clientSecret: googleClientSecret,
+          },
+        }
+      : {}),
+  });
 
   const hubDataDir = process.env["HUB_DATA_DIR"];
   if (!hubDataDir) {
