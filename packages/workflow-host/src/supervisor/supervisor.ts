@@ -1652,7 +1652,7 @@ export function createWorkflowSupervisor(
         terminalCommit: async () => {
           // `anchorRunId` and the tombstone's `runId` are DISTINCT ids and
           // must not be conflated. `bindings.anchorRunId` is the workflow-run
-          // repo slug (`deriveWorkflowRunRepoId`), which the supervisor
+          // repo slug (`workflowRunRepoIdForAddress`), which the supervisor
           // principal's authz check keys on (`repoId.id === anchorRunId`).
           // The RunFailed must land on the deployment's ONE top-level run,
           // whose id is the local part of the deployment's mail address

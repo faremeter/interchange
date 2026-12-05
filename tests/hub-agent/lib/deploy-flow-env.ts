@@ -89,7 +89,6 @@ import {
 import {
   buildInertProjectionStepSources,
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
 } from "@intx/workflow-deploy";
 import { decodeToolName } from "@intx/inference";
 import type {
@@ -112,6 +111,7 @@ import { credential, provider } from "@intx/db/schema";
 import { stopServerBounded } from "@intx/test-harness/bun-server";
 import type { TestDb } from "@intx/test-harness/db-harness";
 import { seedWorkflowRunLaunchSpec } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { bundleWorkflowEntry } from "./bundle-workflow-entry";
 
@@ -2524,10 +2524,7 @@ export async function deployWorkflowSourceForTest(
     });
   }
 
-  const workflowRunRepoId: RepoId = {
-    kind: "workflow-run",
-    id: deriveWorkflowRunRepoId(agentAddress),
-  };
+  const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
   const handle: DeploymentHandle = {
     anchorRunId: opts.anchorRunId,
     workflowDefinition: {

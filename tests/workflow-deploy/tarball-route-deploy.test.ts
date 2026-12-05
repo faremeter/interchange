@@ -34,10 +34,7 @@ import {
 } from "@intx/hub-sessions";
 import type { InferenceSource } from "@intx/types/runtime";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
-import {
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-} from "@intx/workflow-deploy";
+import { deriveRunAddress } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -49,6 +46,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   fireMailTrigger,
@@ -372,10 +370,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .then((rows) => rows[0]);
       expect(anchorRow?.address).toBe(agentAddress);
 
-      const workflowRunRepoId: RepoId = {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(agentAddress),
-      };
+      const workflowRunRepoId: RepoId =
+        workflowRunRepoIdForAddress(agentAddress);
       env.registerDeployment({
         anchorRunId,
         workflowDefinition: {

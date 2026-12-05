@@ -79,9 +79,9 @@ import { defineWorkflow, projectLiveToInert, step } from "@intx/workflow";
 import {
   createApprovalSet,
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
   type ApprovalSet,
 } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { seedInferenceCredentials } from "../hub-agent/lib/deploy-flow-env";
 
@@ -93,7 +93,7 @@ const DEPLOY_ADDRESS = deriveRunAddress({
   runId: ANCHOR_RUN_ID,
   domain: DEPLOYMENT_DOMAIN,
 });
-const WORKFLOW_RUN_REPO_ID = deriveWorkflowRunRepoId(DEPLOY_ADDRESS);
+const WORKFLOW_RUN_REPO_ID = workflowRunRepoIdForAddress(DEPLOY_ADDRESS).id;
 const WORKFLOW_RUN_REF = "refs/heads/events";
 const ACKED_PUBLIC_KEY = "ed25519-anchor-before-frame-pubkey";
 const ALLOC_ID = "alloc-anchor-test";

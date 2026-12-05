@@ -130,8 +130,7 @@ Public surface:
   that closed set throws, as does a container kind carrying neither an inline
   body nor a `{ ref }`; a `{ ref }` body yields nothing, because the
   referenced asset is deployed and walked on its own.
-- `deriveRunAddress` / `deriveWorkflowRunRepoId`
-  — the pure address and id derivation helpers.
+- `deriveRunAddress` — the pure address derivation helper.
 
 The capability walk emits the v1 grant-shape vocabulary: `tool:`,
 `director:`, `capability:`, `inference.source:`, `mail.address:`. The

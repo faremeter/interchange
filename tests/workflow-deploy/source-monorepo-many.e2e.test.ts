@@ -55,7 +55,6 @@ import { inlineBodyRef } from "@intx/workflow";
 import {
   createApprovalSet,
   deriveRunAddress,
-  deriveWorkflowRunRepoId,
   enumerateInertBodies,
   type ApprovalSet,
 } from "@intx/workflow-deploy";
@@ -69,6 +68,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   fireMailTrigger,
@@ -388,10 +388,7 @@ async function deployAndRun(spec: {
     credentialCipher: createNoopCredentialCipher(),
   });
 
-  const workflowRunRepoId: RepoId = {
-    kind: "workflow-run",
-    id: deriveWorkflowRunRepoId(spec.address),
-  };
+  const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(spec.address);
   env.registerDeployment({
     anchorRunId: spec.anchorRunId,
     workflowDefinition: {

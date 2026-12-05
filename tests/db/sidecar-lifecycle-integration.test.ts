@@ -45,7 +45,7 @@ import {
   WorkflowControlFrame,
   type HostedIncarnation,
 } from "@intx/types/sidecar";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   createMockWs,
@@ -259,7 +259,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const f = await fixture([copy]);
       expect(
         await f.lookups.receiveWorkflowRunPack(
-          { kind: "workflow-run", id: deriveWorkflowRunRepoId(copy.address) },
+          workflowRunRepoIdForAddress(copy.address),
           new Uint8Array(),
           "refs/heads/main",
           UNACCEPTED_MAIN_TIP,

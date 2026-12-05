@@ -55,7 +55,7 @@ import {
   type AgentRepoStore,
   type RepoStore,
 } from "@intx/hub-sessions";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -84,7 +84,7 @@ const TENANT = "tnt";
 const ASSET = "ast";
 const DEPLOYMENT = "dep";
 const DEPLOYMENT_ADDRESS = "run_dep@tnt.example";
-const DEPLOYMENT_REPO_ID = deriveWorkflowRunRepoId(DEPLOYMENT_ADDRESS);
+const DEPLOYMENT_REPO_ID = workflowRunRepoIdForAddress(DEPLOYMENT_ADDRESS).id;
 // A second deployment on the same tenant, so a run anchored elsewhere can be
 // offered to this deployment's pack-receive seam.
 const FOREIGN_DEPLOYMENT = "dep-foreign";
@@ -2657,8 +2657,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await projection.reconcileNext();
       await projection.reconcileNext();
       expect(readIds).toEqual(
-        ["run_a", "run_b", "run_a"].map((id) =>
-          deriveWorkflowRunRepoId(`${id}@tnt.example`),
+        ["run_a", "run_b", "run_a"].map(
+          (id) => workflowRunRepoIdForAddress(`${id}@tnt.example`).id,
         ),
       );
     });
@@ -2700,7 +2700,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
           async openCommittedReads(_principal, repoId, ref) {
             if (ref !== WFR_REF) return null;
             const index = runs.findIndex(
-              (run) => deriveWorkflowRunRepoId(run.address) === repoId.id,
+              (run) =>
+                workflowRunRepoIdForAddress(run.address).id === repoId.id,
             );
             const gate = gates[index];
             if (gate === undefined)

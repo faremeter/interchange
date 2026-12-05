@@ -41,6 +41,7 @@ import {
 import type { StepWalkDescent } from "@intx/workflow/definition";
 import { inlineBodyRef } from "@intx/workflow/projection";
 import { inertNestedBodies } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { MAILBOX_INDEX_VERSION, type MailboxIndex } from "./mailbox-index";
 import type { LocalRepoStore } from "./repo-store";
@@ -51,7 +52,6 @@ import {
   WORKFLOW_RUN_MAILBOX_PREFIX,
   WORKFLOW_RUN_REF,
   WORKFLOW_RUN_STEP_SEED_FILE,
-  workflowRunRepoIdForAddress,
   workflowRunStepSeedPath,
 } from "./workflow-run-kind";
 

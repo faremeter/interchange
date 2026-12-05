@@ -7,7 +7,7 @@ import {
   WorkflowControlFrame,
   type WorkflowRunRefTips,
 } from "@intx/types/sidecar";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   SidecarIdentityValidationError,
@@ -53,10 +53,9 @@ function framesOfType(ws: { sent: string[] }, type: string) {
 // settles each request.
 const CONTROL_TIMEOUT_MS = 60_000;
 
-const workflowRunRepoId: RepoId = {
-  kind: "workflow-run",
-  id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-};
+const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+  TEST_IDENTITY.workflowRunAddress,
+);
 
 function pushPack(
   router: ReturnType<typeof createAllocatedRouter>,

@@ -63,4 +63,4 @@ export {
   buildInertBodyStepSources,
   WorkflowDefinitionInvalidError,
 } from "./orchestrator";
-export { deriveRunAddress, deriveWorkflowRunRepoId } from "./addresses";
+export { deriveRunAddress } from "./addresses";

@@ -1020,10 +1020,9 @@ same child/workflow-run model as the multi-step path:
   under the allocation lock, while the sidecar credential authorizes
   reconnect routing (`packages/db/src/sidecar-allocation-store.ts`).
 - **Workflow-run repo id.** The child's workflow-run repo for a single-agent
-  deploy is keyed by `deriveWorkflowRunRepoId(address)`
-  (`packages/workflow-deploy/src/addresses.ts`), which sanitizes the run
-  address into a substrate-safe slug. The deploy router calls that injected
-  function
+  deploy is keyed by `workflowRunRepoIdForAddress(address)`
+  (`packages/types/src/workflow-run-id.ts`), which sanitizes the run
+  address into a substrate-safe slug. The deploy router calls that function
   (`packages/workflow-host/src/deploy/workflow-host-wiring.ts`). The read/write repo-id
   invariant (hub reconstructs the same slug for reads) is preserved.
 - **Grants placement.** The supervisor's `onRunStart` binding reads a run's
@@ -1194,10 +1193,10 @@ special case — or deleted where the in-process branch it served is gone:
 - `isTrivialDeploy` / `trivialBindings` / the trivial orchestrator branch:
   **deleted** — single-step deploys route through the multi-step branch, so no
   `isSingleStepDeploy` replacement was needed.
-- `deriveDeploymentId`: deleted. Call sites use `deriveWorkflowRunRepoId`
-  (`packages/workflow-deploy/src/addresses.ts`). The deploy router
+- `deriveDeploymentId`: deleted. Call sites use `workflowRunRepoIdForAddress`
+  (`packages/types/src/workflow-run-id.ts`). The deploy router
   (`packages/workflow-host/src/deploy/workflow-host-wiring.ts`) calls that
-  injected function.
+  function.
 - `TrivialLaunch` / `trivialLaunch` / `trivialClaimedSlugSucceeded`: deleted
   with the in-process branch.
 
@@ -1864,8 +1863,8 @@ are explicitly **not** a go-live gate for INTR-209.
 - Deploy router: `packages/workflow-host/src/deploy/workflow-host-wiring.ts`
   (`createSidecarDeployRouter`, `deployMultiStep`, `deployments`,
   `publishWorkflowInferenceEvent` as an injected dependency). The workflow-run
-  repo id is `deriveWorkflowRunRepoId`
-  (`packages/workflow-deploy/src/addresses.ts`).
+  repo id is `workflowRunRepoIdForAddress`
+  (`packages/types/src/workflow-run-id.ts`).
 - Child-launch / sandbox-boundary seam (Decision 1): `SubprocessSpawner` and
   `SubprocessHandle` on `packages/workflow-host/src/supervisor/types.ts`;
   `defaultSubprocessSpawner` and `SIDECAR_WORKFLOW_CHILD_BINARY` in
@@ -1890,8 +1889,8 @@ are explicitly **not** a go-live gate for INTR-209.
   (`createInMemorySpawnChild`, `SpawnChildWorkflow`, `RunChildWorkflow`);
   child-process principal
   `WorkflowRunWorkflowProcessPrincipal`.
-- Identity: `packages/workflow-deploy/src/addresses.ts`
-  (`deriveWorkflowRunRepoId`);
+- Identity: `packages/types/src/workflow-run-id.ts`
+  (`workflowRunRepoIdForAddress`);
   `packages/types/src/agent-address.ts`
   (`formatRunAddress`, `parseRunAddress`, `isRunAddress`);
   `packages/db/src/sidecar-allocation-store.ts` (initialization key record);
