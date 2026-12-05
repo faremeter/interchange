@@ -1,7 +1,11 @@
 // Shapes a workflow run's routing record into the wire run view -- one shaper,
 // one resolver (`findRoutableById`) -- so a run renders through a single path.
 
-import type { WorkflowRunStatus } from "@intx/types";
+import type {
+  SessionStatus,
+  WorkflowRunResponse,
+  WorkflowRunStatus,
+} from "@intx/types";
 import type { RoutableRecord } from "@intx/hub-sessions";
 
 import { ts } from "../format";
@@ -38,8 +42,8 @@ export function viewStatusOf(record: RoutableRecord): WorkflowRunStatus {
 export function formatRunView(
   record: RoutableRecord,
   definitionName: string,
-  runtimeStatus?: string,
-) {
+  runtimeStatus?: SessionStatus["status"],
+): typeof WorkflowRunResponse.infer {
   const status = viewStatusOf(record);
   return {
     id: record.id,
