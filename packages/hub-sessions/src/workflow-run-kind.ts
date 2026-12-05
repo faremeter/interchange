@@ -4078,7 +4078,7 @@ function decodeQueueEnvelopeOrThrow(
   return validated;
 }
 
-function decodeConsumedEnvelopeOrThrow(
+export function decodeConsumedEnvelopeOrThrow(
   bytes: Uint8Array,
   blobPath: string,
 ): ConsumedEnvelope {
