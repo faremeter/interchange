@@ -10,9 +10,9 @@ import os from "node:os";
 import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
+import { workflowRunKindHandler } from "./workflow-run-kind";
 import {
-  workflowRunKindHandler,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_INBOX_DIR,
@@ -22,7 +22,7 @@ import {
   WORKFLOW_RUN_PROCESSING_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
   workflowRunStepStatePrefix,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import {
   serializeStepStateWalEntry,
   stepStateWalEntryPath,

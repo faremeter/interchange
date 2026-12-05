@@ -5,7 +5,7 @@ import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
 import { collectReachableObjects } from "@intx/storage-isogit/node";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   skillKindHandler,
   skillFrontmatterSchema,

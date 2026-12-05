@@ -49,19 +49,17 @@ export {
   bufferedEvents,
   commitBuffered,
   dropChain,
-  flushAllBuffers,
   reloadState,
   whenRunNextBuffers,
   withRunCommitBarrier,
 } from "./commit-chain";
 export {
-  activityStarts,
+  activitySnapshot,
   beginDelivery,
-  isQuiet,
   isWorking,
-  quietFor,
-  whenDelivered,
+  settleActivity,
   whenQuiet,
+  type ActivityDecision,
 } from "./activity";
 
 export {

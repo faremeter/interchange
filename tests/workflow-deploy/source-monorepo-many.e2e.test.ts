@@ -48,14 +48,12 @@ import {
   tenant as tenantTable,
   workflowDefinition as workflowDefinitionTable,
 } from "@intx/db/schema";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import { generateId } from "@intx/hub-common";
 import { inlineBodyRef } from "@intx/workflow";
 import {
   createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
   enumerateInertBodies,
   type ApprovalSet,
 } from "@intx/workflow-deploy";
@@ -69,6 +67,8 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   fireMailTrigger,
@@ -101,10 +101,7 @@ const ONE_WORKFLOW_ID = "wf_one";
 const ONE_STEP_ID = "step_one";
 const ONE_SYSTEM_PROMPT = "You are the first distinct monorepo workflow agent.";
 const ONE_DEPLOYMENT_ID = generateId("workflowRun");
-const oneAddress = deriveRunAddress({
-  runId: ONE_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const oneAddress = formatRunAddress(ONE_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 const TWO_PACKAGE_NAME = "@wf/two";
 const TWO_WORKFLOW_ID = "wf_two";
@@ -112,10 +109,7 @@ const TWO_STEP_ID = "step_two";
 const TWO_SYSTEM_PROMPT =
   "You are the second distinct monorepo workflow agent.";
 const TWO_DEPLOYMENT_ID = generateId("workflowRun");
-const twoAddress = deriveRunAddress({
-  runId: TWO_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const twoAddress = formatRunAddress(TWO_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 // Two collapse members: an IDENTICAL needs-surface (same workflow id, section,
 // agent, trigger address) but a different packageName. Their `workflow.mjs` is
@@ -388,10 +382,7 @@ async function deployAndRun(spec: {
     credentialCipher: createNoopCredentialCipher(),
   });
 
-  const workflowRunRepoId: RepoId = {
-    kind: "workflow-run",
-    id: deriveWorkflowRunRepoId(spec.address),
-  };
+  const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(spec.address);
   env.registerDeployment({
     anchorRunId: spec.anchorRunId,
     workflowDefinition: {

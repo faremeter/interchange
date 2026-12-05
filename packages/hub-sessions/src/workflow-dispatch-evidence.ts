@@ -1,6 +1,14 @@
 import { type } from "arktype";
 
 import { correlationIdFromSignalName } from "@intx/types/signals";
+import type { AssertReadsSource } from "@intx/types/type-equality";
+import {
+  workflowEventKindOf,
+  type RunStarted as RunStartedEvent,
+  type SignalReceived as SignalReceivedEvent,
+} from "@intx/workflow/state-machine";
+
+import type { OnDiskEvent } from "./workflow-run-layout";
 
 /**
  * A consumed claim-check entry. `deliveryKey` is absent on a legacy entry,
@@ -94,12 +102,22 @@ const SignalReceived = type({
   "+": "ignore",
 });
 
+const _signalReceivedReadsEvent: AssertReadsSource<
+  OnDiskEvent<SignalReceivedEvent>,
+  typeof SignalReceived.infer
+> = true;
+
 const RunStarted = type({
   type: "'RunStarted'",
   "consumedDeliveryKey?": "string",
   "consumedMessageId?": "string",
   "+": "ignore",
 });
+
+const _runStartedReadsEvent: AssertReadsSource<
+  OnDiskEvent<RunStartedEvent>,
+  typeof RunStarted.infer
+> = true;
 
 /** The dispatch a decoded run event accepts, if any. */
 export function acceptedDispatchOf(
@@ -109,7 +127,11 @@ export function acceptedDispatchOf(
   if (typeof decoded !== "object" || decoded === null || !("type" in decoded)) {
     return null;
   }
-  if (decoded.type === "SignalReceived") {
+  const kind =
+    typeof decoded.type === "string"
+      ? workflowEventKindOf(decoded.type)
+      : undefined;
+  if (kind === "SignalReceived") {
     const signal = SignalReceived(decoded);
     if (signal instanceof type.errors) {
       throw new Error(
@@ -127,7 +149,7 @@ export function acceptedDispatchOf(
       legacy: correlationIdFromSignalName(signal.signalName) !== undefined,
     };
   }
-  if (decoded.type === "RunStarted") {
+  if (kind === "RunStarted") {
     const started = RunStarted(decoded);
     if (started instanceof type.errors) {
       throw new Error(

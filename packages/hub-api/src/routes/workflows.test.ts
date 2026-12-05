@@ -9,9 +9,8 @@ import {
   createInMemoryGrantStore,
   evaluateGrants,
   toolConsumer,
-  type MailSendAuthorizer,
 } from "@intx/authz";
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import {
   TenantConfigInvalidError,
   WorkflowRunDispatchPayloadConflictError,
@@ -23,6 +22,9 @@ import {
   ErrorResponse,
   signalName,
   WorkflowDeploymentResponse,
+  WorkflowRunEventsResponse,
+  WorkflowRunListResponse,
+  WorkflowRunTriggerResponse,
 } from "@intx/types";
 import type {
   GrantWalkSnapshot,
@@ -53,11 +55,10 @@ import {
   type WorkflowDefinition,
 } from "@intx/workflow/definition";
 import {
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
   walkCapabilities,
   WorkflowDefinitionInvalidError,
 } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createApp } from "../app";
 import {
@@ -69,6 +70,7 @@ import {
   createSidecarEmitter,
   type AssetService,
   type EventCollectorRegistry,
+  type MailSendAuthorizer,
   type RepoStore,
   type SessionService,
   type SidecarRouter,
@@ -78,6 +80,7 @@ import {
   WorkflowProvisioningError,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
 } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 import type { GetSession } from "../session";
 
 const TENANT_ID = "tnt_test";
@@ -89,19 +92,16 @@ const DEPLOYMENT_ID = "run_abc";
 
 // The sidecar's deploy router keys the workflow-run repo by the
 // sanitized deployment address, NOT the bare deployment id (see
-// `deriveWorkflowRunRepoId`). The read routes must
+// `workflowRunRepoIdForAddress`). The read routes must
 // reconstruct the same id from `(anchorRunId, tenantDomain)`; the
 // run-observe tests build their on-disk repo under this derived id so a
 // passing test proves the read side addresses the same repo the write
 // side committed to. Keying the repo by the bare DEPLOYMENT_ID (the
 // pre-fix behavior) would make these tests pass against the buggy
 // bare-id reader and fail against the corrected derivation.
-const WORKFLOW_RUN_REPO_ID = deriveWorkflowRunRepoId(
-  deriveRunAddress({
-    runId: DEPLOYMENT_ID,
-    domain: DOMAIN,
-  }),
-);
+const WORKFLOW_RUN_REPO_ID = workflowRunRepoIdForAddress(
+  formatRunAddress(DEPLOYMENT_ID, DOMAIN),
+).id;
 
 const testTenant = {
   id: TENANT_ID,
@@ -1036,19 +1036,6 @@ async function errorCode(res: Response): Promise<string> {
   }
   return parsed.error.code;
 }
-
-const TriggerBody = type({
-  runId: "string",
-  address: "string",
-  messageId: "string",
-});
-
-const RunListBody = type({ runIds: "string[]" });
-
-const RunEventsBody = type({
-  runId: "string",
-  events: type({ seq: "number", type: "string", body: "object" }).array(),
-});
 
 // Shapes the trigger route inserts. Validated at the test boundary rather
 // than cast so the mock DB's `unknown` insert values are narrowed safely.
@@ -2890,7 +2877,7 @@ describe("POST /workflows/:anchorRunId/mail", () => {
     );
 
     expect(res.status).toBe(202);
-    const json = assertBody(TriggerBody, await res.json());
+    const json = assertBody(WorkflowRunTriggerResponse, await res.json());
     expect(json.runId).toBe(DEPLOYMENT_ID);
     expect(json.address).toBe(`${DEPLOYMENT_ID}@${DOMAIN}`);
     expect(json.messageId.length).toBeGreaterThan(0);
@@ -3405,7 +3392,7 @@ describe("POST /workflows/:anchorRunId/mail", () => {
     );
 
     expect(res.status).toBe(202);
-    const json = assertBody(TriggerBody, await res.json());
+    const json = assertBody(WorkflowRunTriggerResponse, await res.json());
     // The route keys the run on the deployment's local part, returned as the
     // response `runId`.
     expect(json.runId).toBe(DEPLOYMENT_ID);
@@ -3940,7 +3927,7 @@ describe("GET /workflows/:anchorRunId/runs", () => {
       new Request(`http://localhost${base()}/${DEPLOYMENT_ID}/runs`),
     );
     expect(res.status).toBe(200);
-    const json = assertBody(RunListBody, await res.json());
+    const json = assertBody(WorkflowRunListResponse, await res.json());
     expect([...json.runIds].sort()).toEqual(["run-a", "run-b"]);
   });
 
@@ -4041,7 +4028,7 @@ describe("GET /workflows/:anchorRunId/runs/:runId/events", () => {
       ),
     );
     expect(res.status).toBe(200);
-    const json = assertBody(RunEventsBody, await res.json());
+    const json = assertBody(WorkflowRunEventsResponse, await res.json());
     expect(json.runId).toBe("run-1");
     expect(json.events.map((e) => [e.seq, e.type])).toEqual([
       [0, "RunStarted"],

@@ -62,8 +62,8 @@ import type {
   Mail,
   MailPartReader,
   MessageAttachment,
-} from "@intx/types/runtime-core";
-import { isMail } from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
+import { isMail } from "@intx/types/mail-transport";
 import {
   StepOutcomeCommitError,
   type AuthorizeContext,

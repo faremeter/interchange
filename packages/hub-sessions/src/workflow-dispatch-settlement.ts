@@ -1,5 +1,3 @@
-import { type } from "arktype";
-
 import { DELIVERY_KEY_PREFIX } from "@intx/types/message-id";
 import { SignalDeliverFrame } from "@intx/types/sidecar";
 
@@ -10,30 +8,21 @@ import {
   type ConsumedWorkflowDispatch,
   type WorkflowDispatchEvidence,
 } from "./workflow-dispatch-evidence";
-import {
-  splitCombinedEventLog,
-  WORKFLOW_RUN_EVENTS_FILE,
-} from "./workflow-run-event-log";
+import { splitCombinedEventLog } from "./workflow-run-event-log";
 import {
   addressSegmentFor,
+  decodeConsumedEnvelopeOrThrow,
   parseQueueFilename,
+} from "./workflow-run-kind";
+import {
+  requireEventSeq,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_CONSUMED_DIR,
   WORKFLOW_RUN_EVENTS_DIR,
+  WORKFLOW_RUN_EVENTS_FILE,
   WORKFLOW_RUN_PROCESSING_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-kind";
-
-const ConsumedEnvelope = type({
-  messageId: "string",
-  "deliveryKey?": "string",
-  address: "string",
-  "rejection?": {
-    code: "string > 0",
-    message: "string > 0",
-  },
-  "+": "ignore",
-});
+} from "./workflow-run-layout";
 
 export type ReceivedWorkflowSignal = {
   readonly runId: string;
@@ -59,20 +48,7 @@ function consumedDispatchOf(
   raw: Uint8Array,
   path: string,
 ): ConsumedWorkflowDispatch {
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(new TextDecoder().decode(raw));
-  } catch (cause) {
-    throw new Error(`workflow_dispatch_consumed_invalid_json: ${path}`, {
-      cause,
-    });
-  }
-  const envelope = ConsumedEnvelope(decoded);
-  if (envelope instanceof type.errors) {
-    throw new Error(
-      `workflow_dispatch_consumed_invalid: ${path}: ${envelope.summary}`,
-    );
-  }
+  const envelope = decodeConsumedEnvelopeOrThrow(raw, path);
   return {
     messageId: envelope.messageId,
     ...(envelope.deliveryKey !== undefined
@@ -85,7 +61,11 @@ function consumedDispatchOf(
   };
 }
 
-/** Enumerate dispatches durably accepted by one live or sealed run log. */
+/**
+ * Enumerate dispatches durably accepted by one live or sealed run log. Rejects
+ * on a file in the run's `events/` that is not an event file name, which the
+ * push validator refuses, so one in a committed tree is corruption.
+ */
 export async function listAcceptedWorkflowDispatches(
   reads: CommittedReads,
   runId: string,
@@ -125,12 +105,12 @@ export async function listAcceptedWorkflowDispatches(
 
   const eventsPath = `${runPath}/${WORKFLOW_RUN_EVENTS_DIR}`;
   const eventEntries = (await reads.listDir(eventsPath))
-    .filter((entry) => entry.type === "blob" && entry.name.endsWith(".json"))
-    .sort((left, right) =>
-      right.name.localeCompare(left.name, undefined, {
-        numeric: true,
-      }),
-    );
+    .filter((entry) => entry.type === "blob")
+    .map((entry) => ({
+      ...entry,
+      seq: requireEventSeq(entry.name, `${eventsPath}/${entry.name}`),
+    }))
+    .sort((left, right) => right.seq - left.seq);
   for (const eventEntry of eventEntries) {
     const raw = new TextDecoder().decode(
       await reads.readBlobByOid(eventEntry.oid),

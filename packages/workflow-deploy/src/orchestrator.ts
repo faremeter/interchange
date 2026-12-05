@@ -9,7 +9,10 @@
 // as an inert placeholder: the wire shape requires a source for every step,
 // but that step never issues a request through it.
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 
 import { type ApprovalSet } from "./capability-approval";

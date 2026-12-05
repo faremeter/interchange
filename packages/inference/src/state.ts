@@ -9,10 +9,9 @@
 import type {
   ConversationTurn,
   LastCycleSource,
-  PendingOperation,
   TokenUsage,
-  ReactorState,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { PendingOperation, ReactorState } from "@intx/types/reactor";
 import type { GateSnapshot } from "./gates";
 
 export type ReactorStateManager = ReturnType<typeof createStateManager>;

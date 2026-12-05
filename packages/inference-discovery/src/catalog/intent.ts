@@ -37,7 +37,7 @@ const FollowUp = type({
 });
 
 // Structured-output constraint on a capability intent. Mirrors
-// InferenceOptions.responseFormat in @intx/types/runtime; redefined
+// InferenceOptions.responseFormat in @intx/types/inference-config; redefined
 // here rather than imported so the catalog package retains its
 // arktype-only dependency profile. The discovery plug-ins translate
 // this field to the provider-native wire shape (OpenAI's

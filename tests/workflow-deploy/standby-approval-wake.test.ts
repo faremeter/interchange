@@ -13,11 +13,11 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import { type SidecarEventMap } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
 import type { WireGrantRule } from "@intx/types/grant-wire";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type {
-  ApprovalSnapshot,
   HarnessConfig,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -28,11 +28,8 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -134,10 +131,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "a deployment in standby on an approval",
   () => {
     test("the approval's decision starts a new child, which completes the run", async () => {
-      const address = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

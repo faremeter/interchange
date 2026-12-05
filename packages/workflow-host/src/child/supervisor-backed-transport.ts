@@ -36,8 +36,9 @@ import type {
   SyncState,
   Thread,
   Unsubscribe,
-} from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
 
+import { searchQueryToWire } from "../ipc/search-query-wire";
 import type { ChildMailboxCallBridge } from "./mailbox-call-bridge";
 import type { MailboxCallSuccess } from "./mailbox-call-bridge";
 import type { ChildMailboxMutationBridge } from "./mailbox-mutation-bridge";
@@ -56,47 +57,6 @@ export interface SupervisorBackedTransportInbound {
 }
 
 type MailboxCall = Parameters<ChildMailboxCallBridge["submit"]>[0];
-
-type WireSearchQuery = Extract<MailboxCall, { op: "search" }>["query"];
-
-/**
- * Search dates are `Date` on the transport and strings on the frame. Convert
- * the tree here. `toISOString` throws on an invalid date, so a bad one fails
- * the call instead of becoming JSON `null` and crashing the control channel.
- */
-function searchQueryToWire(query: SearchQuery): WireSearchQuery {
-  const wire: WireSearchQuery = {};
-  if (query.from !== undefined) wire.from = query.from;
-  if (query.to !== undefined) wire.to = query.to;
-  if (query.cc !== undefined) wire.cc = query.cc;
-  if (query.bcc !== undefined) wire.bcc = query.bcc;
-  if (query.header !== undefined) {
-    wire.header = {
-      field: query.header.field,
-      contains: query.header.contains,
-    };
-  }
-  if (query.before !== undefined) wire.before = query.before.toISOString();
-  if (query.after !== undefined) wire.after = query.after.toISOString();
-  if (query.on !== undefined) wire.on = query.on.toISOString();
-  if (query.sentBefore !== undefined) {
-    wire.sentBefore = query.sentBefore.toISOString();
-  }
-  if (query.sentAfter !== undefined) {
-    wire.sentAfter = query.sentAfter.toISOString();
-  }
-  if (query.sentOn !== undefined) wire.sentOn = query.sentOn.toISOString();
-  if (query.hasFlags !== undefined) wire.hasFlags = query.hasFlags;
-  if (query.missingFlags !== undefined) wire.missingFlags = query.missingFlags;
-  if (query.body !== undefined) wire.body = query.body;
-  if (query.text !== undefined) wire.text = query.text;
-  if (query.largerThan !== undefined) wire.largerThan = query.largerThan;
-  if (query.smallerThan !== undefined) wire.smallerThan = query.smallerThan;
-  if (query.and !== undefined) wire.and = query.and.map(searchQueryToWire);
-  if (query.or !== undefined) wire.or = query.or.map(searchQueryToWire);
-  if (query.not !== undefined) wire.not = searchQueryToWire(query.not);
-  return wire;
-}
 
 function projectPart(
   value: Extract<MailboxCallSuccess, { op: "fetchPart" }>["value"],

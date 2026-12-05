@@ -20,7 +20,7 @@ import {
   extractAttachments,
   type MessageHeaders,
 } from "./index";
-import type { MessageAttachment } from "@intx/types/runtime";
+import type { MessageAttachment } from "@intx/types/mail-transport";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();

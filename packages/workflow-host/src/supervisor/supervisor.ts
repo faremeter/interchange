@@ -64,6 +64,7 @@ import {
   NotInProcessingError,
   DEFAULT_CONSUMED_RETENTION_MS,
   WriteNotDurableError,
+  WORKFLOW_RUN_MAILBOX_INBOX_DIR,
   type ClaimCheckEnvelope,
   type Principal,
   type WorkflowRunSupervisorPrincipal,
@@ -95,16 +96,16 @@ import {
 } from "@intx/mailbox";
 import {
   isMessageTransportError,
-  type ApprovalSnapshot,
   type InboundMessage,
   type Mail,
   type MessageHeaders,
   type MessagePart,
   type MessageTransportCondition,
   type OutboundMessage,
-  type SearchQuery,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import { type ApprovalSnapshot } from "@intx/types/tool-execution";
 import type { CancelOrigin, ConsumedMailIdentity } from "@intx/workflow";
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
 import {
   createControlChannelSender,
@@ -113,6 +114,7 @@ import {
 import { generateChannelId, generateHmacKey } from "../ipc/crypto";
 import { receiveControlChannel } from "../ipc/control-receiver";
 import { receiveEventChannel, type EventPayload } from "../ipc/event-channel";
+import { reviveSearchDates } from "../ipc/search-query-wire";
 import type {
   AuthoritySetData,
   ControlPayload,
@@ -142,7 +144,6 @@ import {
 import { mergeCredentialDelivery } from "../child/credential-cell";
 import {
   createSubstrateMailboxStore,
-  MAILBOX_INBOX_DIR,
   type MailboxSyncResult,
   type SubstrateMailboxStore,
 } from "../adapters/substrate-mailbox-store";
@@ -167,7 +168,6 @@ import type {
   SubprocessHandle,
   SuspensionRelease,
   TerminalEventSource,
-  TerminalRunEvent,
   WorkflowSupervisorBindings,
 } from "./types";
 import {
@@ -638,60 +638,6 @@ type MailboxCallResponse = Extract<
 
 type MailboxCallSuccess = Extract<MailboxCallResponse, { ok: true }>;
 
-type MailboxCallSearchQuery = Extract<
-  MailboxCallRequest,
-  { op: "search" }
->["query"];
-
-/**
- * Search dates arrive as strings. A bad one is a failed call, reported by the
- * handler, rather than a schema rejection of the control frame.
- */
-function reviveSearchDates(query: MailboxCallSearchQuery): SearchQuery {
-  const revived: SearchQuery = {};
-  if (query.from !== undefined) revived.from = query.from;
-  if (query.to !== undefined) revived.to = query.to;
-  if (query.cc !== undefined) revived.cc = query.cc;
-  if (query.bcc !== undefined) revived.bcc = query.bcc;
-  if (query.header !== undefined) {
-    revived.header = {
-      field: query.header.field,
-      contains: query.header.contains,
-    };
-  }
-  if (query.before !== undefined)
-    revived.before = reviveSearchDate(query.before);
-  if (query.after !== undefined) revived.after = reviveSearchDate(query.after);
-  if (query.on !== undefined) revived.on = reviveSearchDate(query.on);
-  if (query.sentBefore !== undefined) {
-    revived.sentBefore = reviveSearchDate(query.sentBefore);
-  }
-  if (query.sentAfter !== undefined) {
-    revived.sentAfter = reviveSearchDate(query.sentAfter);
-  }
-  if (query.sentOn !== undefined)
-    revived.sentOn = reviveSearchDate(query.sentOn);
-  if (query.hasFlags !== undefined) revived.hasFlags = query.hasFlags;
-  if (query.missingFlags !== undefined)
-    revived.missingFlags = query.missingFlags;
-  if (query.body !== undefined) revived.body = query.body;
-  if (query.text !== undefined) revived.text = query.text;
-  if (query.largerThan !== undefined) revived.largerThan = query.largerThan;
-  if (query.smallerThan !== undefined) revived.smallerThan = query.smallerThan;
-  if (query.and !== undefined) revived.and = query.and.map(reviveSearchDates);
-  if (query.or !== undefined) revived.or = query.or.map(reviveSearchDates);
-  if (query.not !== undefined) revived.not = reviveSearchDates(query.not);
-  return revived;
-}
-
-function reviveSearchDate(value: string): Date {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new Error(`Invalid search date ${JSON.stringify(value)}`);
-  }
-  return date;
-}
-
 function missingMailbox(name: string): string {
   return `Mailbox "${name}" does not exist`;
 }
@@ -712,7 +658,7 @@ function refuseMailboxCall(
         reason: `Cannot create mailbox "${data.name}"`,
       };
     case "deleteMailbox":
-      if (data.name !== MAILBOX_INBOX_DIR) {
+      if (data.name !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
         return { condition: "NONEXISTENT", reason: missingMailbox(data.name) };
       }
       return {
@@ -736,7 +682,7 @@ function refuseMailboxCall(
     case "getMailboxStatus":
     case "append":
     case "watch":
-      if (data.mailbox !== MAILBOX_INBOX_DIR) {
+      if (data.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
         return {
           condition: "NONEXISTENT",
           reason: missingMailbox(data.mailbox),
@@ -747,7 +693,7 @@ function refuseMailboxCall(
     case "fetchStructure":
     case "fetchPart":
     case "fetchFull":
-      if (data.ref.mailbox !== MAILBOX_INBOX_DIR) {
+      if (data.ref.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
         return {
           condition: "NONEXISTENT",
           reason: missingMailbox(data.ref.mailbox),
@@ -764,15 +710,15 @@ function refuseMoveOrCopy(
   fromMailbox: string,
   toMailbox: string,
 ): { condition: MessageTransportCondition; reason: string } {
-  if (fromMailbox !== MAILBOX_INBOX_DIR) {
+  if (fromMailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
     return { condition: "NONEXISTENT", reason: missingMailbox(fromMailbox) };
   }
-  if (toMailbox !== MAILBOX_INBOX_DIR) {
+  if (toMailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
     return { condition: "NONEXISTENT", reason: missingMailbox(toMailbox) };
   }
   return {
     condition: "CANNOT",
-    reason: `Cannot move/copy a message within "${MAILBOX_INBOX_DIR}"`,
+    reason: `Cannot move/copy a message within "${WORKFLOW_RUN_MAILBOX_INBOX_DIR}"`,
   };
 }
 
@@ -1611,7 +1557,7 @@ export function createWorkflowSupervisor(
         terminalCommit: async () => {
           // `anchorRunId` and the tombstone's `runId` are DISTINCT ids and
           // must not be conflated. `bindings.anchorRunId` is the workflow-run
-          // repo slug (`deriveWorkflowRunRepoId`), which the supervisor
+          // repo slug (`workflowRunRepoIdForAddress`), which the supervisor
           // principal's authz check keys on (`repoId.id === anchorRunId`).
           // The RunFailed must land on the deployment's ONE top-level run,
           // whose id is the local part of the deployment's mail address
@@ -1824,7 +1770,7 @@ export function createWorkflowSupervisor(
           type: "mailbox.notify",
           data: {
             runId: deriveWorkflowRunId(bindings.deploymentMailAddress),
-            mailbox: MAILBOX_INBOX_DIR,
+            mailbox: WORKFLOW_RUN_MAILBOX_INBOX_DIR,
             uid,
             headers: decoded.headers,
           },
@@ -2958,14 +2904,14 @@ export function createWorkflowSupervisor(
     // which would be a wrong-target durable write reported as success. The
     // frame carries an unconstrained mailbox string, so this is validated
     // here at the owning layer, not trusted from the child transport.
-    if (data.mailbox !== MAILBOX_INBOX_DIR) {
+    if (data.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
       await controlSender.send({
         type: "mailbox.mutate.response",
         data: {
           requestId: data.requestId,
           result: {
             ok: false,
-            reason: `unknown mailbox "${data.mailbox}"; only ${MAILBOX_INBOX_DIR} is writable`,
+            reason: `unknown mailbox "${data.mailbox}"; only ${WORKFLOW_RUN_MAILBOX_INBOX_DIR} is writable`,
             condition: "NONEXISTENT",
           },
         },
@@ -3084,7 +3030,7 @@ export function createWorkflowSupervisor(
           requestId: data.requestId,
           ok: true,
           op: "listMailboxes",
-          value: [{ name: MAILBOX_INBOX_DIR }],
+          value: [{ name: WORKFLOW_RUN_MAILBOX_INBOX_DIR }],
         };
       case "watch":
         return { requestId: data.requestId, ok: true, op: "watch" };

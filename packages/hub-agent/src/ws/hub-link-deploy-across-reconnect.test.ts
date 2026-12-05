@@ -9,7 +9,7 @@ import {
   type WsHandle,
 } from "@intx/hub-sessions";
 import { createInMemoryTransport } from "@intx/mail-memory";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { AgentDeployFrame, HostedIncarnation } from "@intx/types/sidecar";
 import { waitUntil } from "@intx/types/testing";
 

@@ -62,7 +62,10 @@ import {
 } from "@intx/db/schema";
 import { createApp, createRunGrantsLoader } from "@intx/hub-api";
 import { createAssetService, type RepoId } from "@intx/hub-sessions";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -75,11 +78,8 @@ import {
   seedPrincipalKey,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -130,14 +130,14 @@ let env: DeployFlowEnv;
 let h: TestDb;
 let inferenceServer: ReturnType<typeof startTwoCallMockInference> | undefined;
 
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
-const childMailAddress = deriveRunAddress({
-  runId: `${DEPLOYMENT_ID}-child`,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
+const childMailAddress = formatRunAddress(
+  `${DEPLOYMENT_ID}-child`,
+  DEPLOYMENT_DOMAIN,
+);
 
 /**
  * The top-level container run: not the child, whose run id derives from the

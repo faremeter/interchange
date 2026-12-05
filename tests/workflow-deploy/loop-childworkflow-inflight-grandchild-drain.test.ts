@@ -25,12 +25,11 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -57,6 +56,7 @@ import {
 } from "../hub-agent/lib/deploy-flow-env";
 import { loopChildWorkflowInFlightEntry } from "./fixtures/loop-childworkflow-inflight-grandchild";
 import { loopBodyRunId } from "@intx/workflow";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const LOOP_STEP_ID = "rework";
@@ -126,10 +126,10 @@ async function runGrandchildDrainTest(opts: {
 }): Promise<void> {
   const { anchorRunId } = opts;
   const childWorkflowId = `wf_child_${anchorRunId}`;
-  const deploymentMailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",

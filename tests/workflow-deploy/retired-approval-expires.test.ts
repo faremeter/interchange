@@ -25,7 +25,10 @@ import {
   createAssetService,
 } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -39,7 +42,8 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import { sectionBodyRunId } from "@intx/workflow";
-import { createApprovalSet, deriveRunAddress } from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -195,10 +199,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const deploymentId = DEPLOYMENTS[mode];
         const env = await startEnv(deploymentId);
         try {
-          const address = deriveRunAddress({
-            runId: deploymentId,
-            domain: DOMAIN,
-          });
+          const address = formatRunAddress(deploymentId, DOMAIN);
           const source: InferenceSource = {
             id: "anthropic:mock-model",
             provider: "anthropic",

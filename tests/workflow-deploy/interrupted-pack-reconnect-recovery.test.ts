@@ -36,12 +36,11 @@ import {
 } from "bun:test";
 
 import { deriveWorkflowRunId, isRunAddress } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -54,6 +53,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -153,10 +153,10 @@ afterEach(async () => {
 async function deploySingleStepWorkflow(
   anchorRunId: string,
 ): Promise<{ deploymentMailAddress: string; workflowRunRepoId: RepoId }> {
-  const deploymentMailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const definitionAssetId = DEFINITION_ASSET_IDS[anchorRunId];
   if (definitionAssetId === undefined) {

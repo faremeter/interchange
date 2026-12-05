@@ -8,7 +8,7 @@
 // answer `getPublicKey()` but cannot sign or verify with a private key it does
 // not have. Those methods throw rather than return a wrong or empty answer.
 
-import type { CryptoProvider } from "@intx/types/runtime";
+import type { CryptoProvider } from "@intx/types/key-pair";
 
 import type { SenderKeyCache } from "./sender-key-cache";
 

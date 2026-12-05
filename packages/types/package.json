@@ -25,11 +25,6 @@
       "types": "./dist/content-type.d.ts",
       "default": "./dist/content-type.js"
     },
-    "./runtime": {
-      "intx-src": "./src/runtime.ts",
-      "types": "./dist/runtime.d.ts",
-      "default": "./dist/runtime.js"
-    },
     "./runtime-capabilities": {
       "intx-src": "./src/runtime-capabilities.ts",
       "types": "./dist/runtime-capabilities.d.ts",
@@ -125,10 +120,50 @@
       "types": "./dist/repo.d.ts",
       "default": "./dist/repo.js"
     },
-    "./runtime-core": {
-      "intx-src": "./src/runtime-core.ts",
-      "types": "./dist/runtime-core.d.ts",
-      "default": "./dist/runtime-core.js"
+    "./key-pair": {
+      "intx-src": "./src/key-pair.ts",
+      "types": "./dist/key-pair.d.ts",
+      "default": "./dist/key-pair.js"
+    },
+    "./mail-transport": {
+      "intx-src": "./src/mail-transport.ts",
+      "types": "./dist/mail-transport.d.ts",
+      "default": "./dist/mail-transport.js"
+    },
+    "./tool-execution": {
+      "intx-src": "./src/tool-execution.ts",
+      "types": "./dist/tool-execution.d.ts",
+      "default": "./dist/tool-execution.js"
+    },
+    "./conversation": {
+      "intx-src": "./src/conversation.ts",
+      "types": "./dist/conversation.d.ts",
+      "default": "./dist/conversation.js"
+    },
+    "./reactor": {
+      "intx-src": "./src/reactor.ts",
+      "types": "./dist/reactor.d.ts",
+      "default": "./dist/reactor.js"
+    },
+    "./context-strategy": {
+      "intx-src": "./src/context-strategy.ts",
+      "types": "./dist/context-strategy.d.ts",
+      "default": "./dist/context-strategy.js"
+    },
+    "./context-store": {
+      "intx-src": "./src/context-store.ts",
+      "types": "./dist/context-store.d.ts",
+      "default": "./dist/context-store.js"
+    },
+    "./blob-reader": {
+      "intx-src": "./src/blob-reader.ts",
+      "types": "./dist/blob-reader.d.ts",
+      "default": "./dist/blob-reader.js"
+    },
+    "./inference-config": {
+      "intx-src": "./src/inference-config.ts",
+      "types": "./dist/inference-config.d.ts",
+      "default": "./dist/inference-config.js"
     },
     "./inference-events": {
       "intx-src": "./src/inference-events.ts",
@@ -219,6 +254,11 @@
       "intx-src": "./src/adapter-manifest.ts",
       "types": "./dist/adapter-manifest.d.ts",
       "default": "./dist/adapter-manifest.js"
+    },
+    "./type-equality": {
+      "intx-src": "./src/type-equality.ts",
+      "types": "./dist/type-equality.d.ts",
+      "default": "./dist/type-equality.js"
     }
   },
   "dependencies": {

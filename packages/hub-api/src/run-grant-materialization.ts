@@ -62,11 +62,18 @@ import {
   type GrantRequirement,
   type GrantWalkSnapshot,
 } from "@intx/types";
-import { isMailAcceptNamespaceResource } from "@intx/types/mail-accept";
-import { MAIL_SEND_NAMESPACE } from "@intx/types/mail-send";
+import {
+  isMailAcceptNamespaceResource,
+  MAIL_ACCEPT_ACTION,
+  mailAcceptRelationToken,
+  mailAcceptResource,
+  parseMailAcceptResource,
+  type MailAcceptCoordinate,
+} from "@intx/types/mail-accept";
+import { MAIL_SEND_ACTION, MAIL_SEND_NAMESPACE } from "@intx/types/mail-send";
 import { reservedGrantNamespace } from "@intx/types/reserved-namespaces";
 import { RunGrantsFrame } from "@intx/types/sidecar";
-import { ToolDefinition } from "@intx/types/runtime";
+import { ToolDefinition } from "@intx/types/tool-execution";
 import {
   MAIL_ADMISSION_DENIED_CODE,
   type MailTriggeredRunGrantsResult,
@@ -76,16 +83,8 @@ import {
   runtimeGrantRules,
 } from "@intx/workflow-deploy/capabilities";
 import { deriveRunPrincipalId } from "@intx/hub-common";
-import {
-  evaluateMailAdmission,
-  MAIL_ACCEPT_ACTION,
-  MAIL_SEND_ACTION,
-  mailAcceptRelationToken,
-  mailAcceptResource,
-  parseMailAcceptResource,
-  type MailAcceptCoordinate,
-} from "@intx/authz";
 
+import { evaluateMailAdmission } from "./mail-admission";
 import {
   INVOKER_GRANT_TTL_MS,
   makeGrantRow,
@@ -262,10 +261,10 @@ export function grantRowsWithLockedCredentialResolution(
 
 // The id-less `mail.accept:<relation>` marker strings the capability walk
 // (`collectMailAcceptGrants`) emits for a definition's declared accept-policy.
-// There is deliberately no relation-token parser in `@intx/authz`; a marker is
-// matched by comparing it against the shared `mailAcceptRelationToken`
-// formatter for each known relation. These are computed once so the derivation
-// below compares against constants.
+// There is deliberately no relation-token parser in `@intx/types/mail-accept`;
+// a marker is matched by comparing it against the shared
+// `mailAcceptRelationToken` formatter for each known relation. These are
+// computed once so the derivation below compares against constants.
 const MAIL_ACCEPT_INVOKER_MARKER = mailAcceptRelationToken("invoker");
 const MAIL_ACCEPT_SELF_MARKER = mailAcceptRelationToken("self");
 const MAIL_ACCEPT_TENANT_MARKER = mailAcceptRelationToken("tenant");

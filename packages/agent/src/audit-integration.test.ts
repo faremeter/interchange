@@ -22,17 +22,15 @@ import { type } from "arktype";
 import type { AuthzCallResult } from "@intx/inference";
 import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { AuditRecord, ErrorRecord } from "@intx/types/audit";
+import type { AuditRecord, ErrorRecord, AuditStore } from "@intx/types/audit";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
-  AuditStore,
-  InferenceSource,
   ReactorCapabilities,
   ReactorDirector,
   ReactorInboundEvent,
   ReactorState,
-  ToolCall,
-  ToolResult,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 
 import { createAgent } from "./agent";
 import { defineAgent } from "./definition";

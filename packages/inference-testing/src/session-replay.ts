@@ -17,12 +17,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type {
-  ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
-  ToolDefinition,
-} from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { ToolDefinition } from "@intx/types/tool-execution";
 
 import { runInference, type Dependencies } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";

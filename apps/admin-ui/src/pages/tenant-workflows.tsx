@@ -1,5 +1,6 @@
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
+import type { AssetWithOriginResponse, WorkflowRunResponse } from "@intx/types";
 
 import { TenantNav } from "@/components/tenant-nav";
 import { PaginatedListSentinel } from "@/components/paginated-list-sentinel";
@@ -7,8 +8,6 @@ import { usePaginatedList } from "@/lib/hooks/use-paginated-list";
 import {
   tenantRunsInfiniteQuery,
   tenantWorkflowsQuery,
-  type WorkflowDefinitionResponse,
-  type WorkflowRunResponse,
 } from "@/lib/queries/tenants";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge, RUN_STATUS_VARIANTS } from "@/components/status-badge";
@@ -25,7 +24,7 @@ function RunRow({
   run,
   tenantId,
 }: {
-  run: WorkflowRunResponse;
+  run: typeof WorkflowRunResponse.infer;
   tenantId: string;
 }) {
   const navigate = useNavigate();
@@ -58,7 +57,7 @@ function DefinitionRow({
   workflow,
   tenantId,
 }: {
-  workflow: WorkflowDefinitionResponse;
+  workflow: typeof AssetWithOriginResponse.infer;
   tenantId: string;
 }) {
   const navigate = useNavigate();

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import type { StepStateSnapshot } from "@intx/types";
-import type { ConversationTurn, InferenceSource } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
   WorkflowProjectionDefinition,
   WorkflowProjectionWithSources,
@@ -14,7 +15,7 @@ import {
   WORKFLOW_RUN_MAILBOX_INDEX_FILE,
   WORKFLOW_RUN_MAILBOX_PREFIX,
   workflowRunStepSeedPath,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const RUN_ID = "run_import";
 const UID_VALIDITY = 1_700_000_000_000;

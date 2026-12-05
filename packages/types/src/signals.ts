@@ -1,6 +1,6 @@
 import { type } from "arktype";
 
-import type { GateType } from "./runtime";
+import type { GateType } from "./reactor";
 
 /**
  * The kinds of external control signal an agent can suspend on and later

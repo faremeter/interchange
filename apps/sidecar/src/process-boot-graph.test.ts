@@ -37,10 +37,7 @@ const PROBE_BINARY = "apps/sidecar/bin/workflow-probe-child";
 // binary imports exactly these; a new root trips it so a human confirms the
 // addition (and the walk covers the new root regardless). The probe's roots
 // are its own list.
-const EXPECTED_CHILD_ROOTS = [
-  "../src/workflow-child-bindings",
-  "@intx/workflow-host/child",
-];
+const EXPECTED_CHILD_ROOTS = ["@intx/workflow-host/child"];
 const EXPECTED_PROBE_ROOTS = [
   "@intx/workflow-deploy/capabilities",
   "@intx/workflow-host/probe/child",
@@ -211,7 +208,6 @@ describe("workflow-child boot graph", () => {
     const { modules } = await valueImportGraph(binaryEntrypoints(CHILD_BINARY));
     const forbiddenModules = [
       "packages/types/src/index.ts",
-      "packages/types/src/runtime.ts",
       "packages/types/src/inference-events.ts",
       "packages/types/src/sidecar.ts",
       "packages/workflow-deploy/src/index.ts",
@@ -277,8 +273,15 @@ test("probe and authoring imports exclude unused host and execution schemas", as
     "packages/agent/src/agent.ts",
     "packages/inference/src/harness.ts",
     "packages/types/src/index.ts",
-    "packages/types/src/runtime.ts",
-    "packages/types/src/runtime-core.ts",
+    "packages/types/src/key-pair.ts",
+    "packages/types/src/mail-transport.ts",
+    "packages/types/src/tool-execution.ts",
+    "packages/types/src/conversation.ts",
+    "packages/types/src/reactor.ts",
+    "packages/types/src/context-strategy.ts",
+    "packages/types/src/context-store.ts",
+    "packages/types/src/blob-reader.ts",
+    "packages/types/src/inference-config.ts",
     "packages/types/src/inference-events.ts",
     "packages/types/src/sidecar.ts",
     "packages/workflow/src/runtime/",

@@ -17,13 +17,12 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -50,6 +49,7 @@ import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
 import { singleStepAgentEntry } from "./fixtures/single-step-agent";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_folded-tools-failover-1";
@@ -163,10 +163,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("a source-closure agent materializes its tool in-child and fails over to the healthy source", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       // A two-element failover chain: element 0 is the dead head (default), the
       // tail is the healthy mock. Both share the agent's declared (provider,
@@ -299,10 +299,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // lands `RunCompleted` -- the agent synthesizes a graceful provider-error
       // reply rather than failing the run. This is why the failover test cannot
       // lean on the terminal type and proves failover through the reply instead.
-      const deploymentMailAddress = deriveRunAddress({
-        runId: NEGCTL_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        NEGCTL_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       // The sole source is the dead head (HTTP 500). Its declared (provider,
       // model) is the agent's declared pair, so the one inference-source

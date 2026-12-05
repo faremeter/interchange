@@ -11,7 +11,8 @@
 // default, which is already `ReactorDirector`-shaped; no translation
 // layer is needed.
 
-import type { ReactorDirector, ToolDefinition } from "@intx/types/runtime";
+import type { ReactorDirector } from "@intx/types/reactor";
+import type { ToolDefinition } from "@intx/types/tool-execution";
 
 import type { BaseEnv } from "./env";
 

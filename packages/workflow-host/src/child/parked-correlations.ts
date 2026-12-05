@@ -32,7 +32,10 @@ import {
   type ReadParkedApprovalOps,
   type RepoStore as RuntimeRepoStore,
 } from "@intx/workflow";
-import type { ApprovalSnapshot, ControlParkKind } from "@intx/types/runtime";
+import type {
+  ApprovalSnapshot,
+  ControlParkKind,
+} from "@intx/types/tool-execution";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 
 import { discoverInFlightRuns } from "./self-discovery";

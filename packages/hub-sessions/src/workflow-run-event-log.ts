@@ -7,9 +7,6 @@
 // tree. Readers handle both shapes: per-event files for in-flight runs, the
 // combined file for sealed (terminal) runs.
 
-/** Filename of a run's combined event log, a sibling of its `events/` dir. */
-export const WORKFLOW_RUN_EVENTS_FILE = "events.jsonl";
-
 /**
  * Split a combined event-log file's content into the per-event JSON texts it
  * holds, in file order. Each non-empty line is the verbatim text of what was

@@ -55,21 +55,21 @@ import { createInboundMessage } from "@intx/mime";
 import type { ErrorRecord } from "@intx/types/audit";
 import type {
   ApprovalSnapshot,
-  AssistantTurn,
-  BlobReader,
-  ContextCommit,
-  ContextStore,
-  ConversationTurn,
-  InboundMessage,
-  InferenceSource,
-  PerCallInferenceOptions,
-  ReactorDirector,
   ToolCall,
   ToolDefinition,
   ToolResult,
   ToolRunner,
-  TurnFailureKind,
-} from "@intx/types/runtime";
+} from "@intx/types/tool-execution";
+import type { AssistantTurn, ConversationTurn } from "@intx/types/conversation";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ContextCommit, ContextStore } from "@intx/types/context-store";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type {
+  InferenceSource,
+  PerCallInferenceOptions,
+} from "@intx/types/inference-config";
+import type { ReactorDirector } from "@intx/types/reactor";
+import type { TurnFailureKind } from "@intx/types/inference-events";
 
 import type { AgentDefinition } from "./definition";
 import { validateDirectorConfig } from "./director";

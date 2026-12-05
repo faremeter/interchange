@@ -6,7 +6,7 @@
 // dispatches the event.
 
 import type { DB } from "@intx/db";
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 import type { SessionStatus } from "@intx/types";
 import { getLogger } from "@intx/log";
 

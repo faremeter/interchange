@@ -7,8 +7,8 @@ import {
   createRunSession,
   findAwaitingSignals,
   type RunSession,
-  type WorkflowRunEvent,
 } from "@intx/hub-client";
+import type { WorkflowRunEventResponse } from "@intx/types";
 
 import { runDetailQuery } from "@/lib/queries/tenants";
 import { StatusBadge, RUN_STATUS_VARIANTS } from "@/components/status-badge";
@@ -62,7 +62,7 @@ function RunActivity({ tenantId, runId }: { tenantId: string; runId: string }) {
   }, [tenantId, runId]);
 
   const session = sessionRef.current;
-  const events: WorkflowRunEvent[] = session?.events ?? [];
+  const events: WorkflowRunEventResponse[] = session?.events ?? [];
   const hydrated = session?.hydrated ?? false;
   const terminal = session?.terminal ?? false;
   const awaiting = findAwaitingSignals(events);

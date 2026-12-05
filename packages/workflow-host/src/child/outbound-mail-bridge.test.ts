@@ -3,12 +3,12 @@ import { describe, test, expect } from "bun:test";
 import { type } from "arktype";
 
 import { base64Decode, base64Encode, deriveWorkflowRunId } from "@intx/types";
-import type { MailboxEvent, MessageHeaders } from "@intx/types/runtime";
+import type { MailboxEvent, MessageHeaders } from "@intx/types/mail-transport";
 import {
   isMessageTransportError,
   MessageTransportError,
   type MessageTransportCondition,
-} from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
 
 import { createChildOutboundMailBridge } from "./outbound-mail-bridge";
 import {

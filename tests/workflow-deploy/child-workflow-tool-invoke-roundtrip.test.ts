@@ -17,12 +17,11 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -34,6 +33,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -115,14 +115,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
   "a childWorkflow child invokes a real tool",
   () => {
     test("the child's agent calls its inline tool and the result lands in a turn", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",

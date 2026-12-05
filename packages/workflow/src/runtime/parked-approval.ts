@@ -1,5 +1,5 @@
 import type { StepPlace } from "@intx/types";
-import type { ApprovalSnapshot } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import { signalName } from "@intx/types/signals";
 
 import {

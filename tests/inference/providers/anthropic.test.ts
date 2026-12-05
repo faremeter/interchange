@@ -9,10 +9,10 @@ import {
 import { createAnthropicAdapter } from "@intx/inference/providers";
 import type {
   ConversationTurn,
-  InferenceEvent,
-  InferenceOptions,
   LastCycleSource,
-} from "@intx/types/runtime";
+} from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceOptions } from "@intx/types/inference-config";
 
 const TEST_SOURCE: LastCycleSource = {
   sourceId: "test-anthropic",

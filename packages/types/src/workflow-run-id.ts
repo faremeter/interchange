@@ -17,6 +17,7 @@
 // synthetic run ids and are not externally addressable.
 
 import { parseRunAddress } from "./agent-address";
+import type { RepoId } from "./repo";
 
 /**
  * The stable runId for a workflow deployment's one addressable top-level run:
@@ -37,4 +38,26 @@ export function deriveWorkflowRunId(address: string): string {
     throw new Error(`Invalid run address: ${JSON.stringify(address)}`);
   }
   return parsed.runId;
+}
+
+/**
+ * The id of the workflow-run repo that holds a deployment's run state, from
+ * the deployment's run address. Every writer and reader of that repo must
+ * derive its id through this function, or they open different repos.
+ *
+ * `RepoId.id` must match the substrate's `SAFE_REPO_ID`
+ * (`/^[a-zA-Z0-9_-]+$/`). That regex rejects the `@` and `.` that appear in
+ * every run address, so the slug replaces each disallowed character with `-`.
+ * The supervisor principal's `runId` must equal the returned `id` for the
+ * workflow-run kind handler's authz check to pass.
+ *
+ * The slug is lossy: two different addresses can map to the same id. It is
+ * deterministic, and the sidecar's deploy router rejects a second deployment
+ * that claims an id that is already in use.
+ */
+export function workflowRunRepoIdForAddress(address: string) {
+  return {
+    kind: "workflow-run",
+    id: address.replaceAll(/[^a-zA-Z0-9_-]/g, "-"),
+  } as const satisfies RepoId;
 }

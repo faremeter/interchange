@@ -1,4 +1,8 @@
-import type { ToolCall, ToolResult, ToolDefinition } from "@intx/types/runtime";
+import type {
+  ToolCall,
+  ToolResult,
+  ToolDefinition,
+} from "@intx/types/tool-execution";
 
 export type ToolHandler = (
   call: ToolCall,

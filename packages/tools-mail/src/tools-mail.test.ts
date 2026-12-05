@@ -19,11 +19,10 @@ import type {
   SyncState,
   Thread,
   ListInfo,
-  ToolCall,
-  ToolResult,
   Unsubscribe,
-} from "@intx/types/runtime";
-import { MessageTransportError } from "@intx/types/runtime";
+} from "@intx/types/mail-transport";
+import { MessageTransportError } from "@intx/types/mail-transport";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 import {
   createRuntimeCapabilities,
   type RuntimeCapabilities,

@@ -1,9 +1,6 @@
 import path from "node:path";
-import type {
-  BlobReader,
-  ToolDefinition,
-  ToolResult,
-} from "@intx/types/runtime";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ToolDefinition, ToolResult } from "@intx/types/tool-execution";
 import { runEditFile } from "./edit-file";
 import { runGrep } from "./grep";
 import { runReadFile } from "./read-file";

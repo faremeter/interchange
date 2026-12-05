@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import type { MessageTransport } from "@intx/types/runtime";
+import type { MessageTransport } from "@intx/types/mail-transport";
 import type { MailSigner } from "@intx/types/mail-signer";
 
 import { createHarnessRuntimeCapabilities } from "./runtime-capabilities";

@@ -23,7 +23,8 @@ import {
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { base64Encode } from "@intx/types";
 import type { InboundDelivery } from "@intx/types/message-id";
-import type { HarnessConfig, InboundMessage } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
+import type { InboundMessage } from "@intx/types/mail-transport";
 import { generateKeyPair, createEd25519Crypto } from "@intx/crypto";
 import {
   assembleSignedContent,

@@ -34,14 +34,12 @@ import { createInboundMessage } from "@intx/mime";
 import type {
   ForkMode,
   GateType,
-  LastCycleSource,
   ReactorCapabilities,
   ReactorInboundEvent,
   ReactorState,
-  ToolCall,
-  ToolDefinition,
-  TokenUsage,
-} from "@intx/types/runtime";
+} from "@intx/types/reactor";
+import type { LastCycleSource, TokenUsage } from "@intx/types/conversation";
+import type { ToolCall, ToolDefinition } from "@intx/types/tool-execution";
 
 import { defaultDirectorFactory } from "./default-director";
 import type { BaseEnv } from "./env";

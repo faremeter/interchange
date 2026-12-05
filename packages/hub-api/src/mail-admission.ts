@@ -1,6 +1,10 @@
-import type { ConditionRegistry, GrantRule } from "./types";
-import { MAIL_ACCEPT_GRAMMAR, type MailAcceptCoordinate } from "./coord";
-import { evaluateCoordinateGrants } from "./coord-evaluation";
+import {
+  MAIL_ACCEPT_GRAMMAR,
+  type MailAcceptCoordinate,
+} from "@intx/types/mail-accept";
+
+import { evaluateCoordinateGrants } from "@intx/authz";
+import type { ConditionRegistry, GrantRule } from "@intx/types/authz";
 
 /**
  * Outcome of an inbound-mail admission decision.

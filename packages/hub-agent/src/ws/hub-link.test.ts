@@ -9,12 +9,12 @@ import {
   type SidecarRouterConfig,
   type WsHandle,
 } from "@intx/hub-sessions";
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { createEd25519Crypto, generateKeyPair } from "@intx/crypto";
 import { base64Encode } from "@intx/types";
 import type { InboundDelivery } from "@intx/types/message-id";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 
 import {
   answerMalformedRequestFrame,
@@ -1646,8 +1646,8 @@ describe("sidecar↔hub integration", () => {
 
       const repoId = {
         kind: "workflow-run",
-        // `deriveWorkflowRunRepoId(agentAddress)`; kept literal here so this
-        // package's tests do not acquire a runtime dependency on the deployer.
+        // `workflowRunRepoIdForAddress(agentAddress).id`, kept literal so the
+        // test pins the repo id.
         id: "serialize-agent-test-interchange",
       } as const;
       const ref = "refs/heads/events";

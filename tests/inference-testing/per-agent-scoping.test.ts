@@ -28,7 +28,8 @@ import {
   wire,
 } from "@intx/inference-testing";
 import type { Harness } from "@intx/inference-testing";
-import type { InferenceEvent, InferenceSource } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "openai:test",

@@ -14,16 +14,16 @@ import type {
   WorkflowRunSupervisorPrincipal,
 } from "@intx/hub-sessions/substrate";
 import {
-  classifyTerminalEvent,
+  eventFileName,
   parseEventSeq,
+  WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_EVENTS_FILE,
+  WORKFLOW_RUN_RUNS_PREFIX,
   encodeCombinedEventLog,
 } from "@intx/hub-sessions/substrate";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { SUPERVISOR_PRINCIPAL_KIND } from "./cancel-signing";
-
-const RUNS_PREFIX = "runs";
-const EVENTS_DIR = "events";
 
 export type CompactRunEventsOpts = {
   /** Substrate handle the supervisor writes through. */
@@ -62,7 +62,12 @@ export async function compactRunEvents(
   const fs = await import("node:fs/promises");
   const path = await import("node:path");
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const eventsDir = path.join(dir, RUNS_PREFIX, opts.runId, EVENTS_DIR);
+  const eventsDir = path.join(
+    dir,
+    WORKFLOW_RUN_RUNS_PREFIX,
+    opts.runId,
+    WORKFLOW_RUN_EVENTS_DIR,
+  );
 
   // Cheap pre-check off the working tree to skip an empty commit when there
   // is nothing to seal (already combined, or not yet terminal). The delta
@@ -83,7 +88,7 @@ export async function compactRunEvents(
   }
   if (seqs.length === 0) return { compacted: false };
   const lastRaw = await fs.readFile(
-    path.join(eventsDir, `${String(Math.max(...seqs))}.json`),
+    path.join(eventsDir, eventFileName(Math.max(...seqs))),
     "utf8",
   );
   let parsed: unknown;
@@ -103,8 +108,8 @@ export async function compactRunEvents(
     return { compacted: false };
   }
 
-  const runDir = `${RUNS_PREFIX}/${opts.runId}`;
-  const eventsPath = `${runDir}/${EVENTS_DIR}`;
+  const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${opts.runId}`;
+  const eventsPath = `${runDir}/${WORKFLOW_RUN_EVENTS_DIR}`;
   const combinedPath = `${runDir}/${WORKFLOW_RUN_EVENTS_FILE}`;
   const principal: WorkflowRunSupervisorPrincipal = {
     kind: SUPERVISOR_PRINCIPAL_KIND,

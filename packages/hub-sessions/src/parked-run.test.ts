@@ -5,11 +5,11 @@ import path from "node:path";
 import git from "isomorphic-git";
 import { signalName } from "@intx/types/signals";
 import { loopBodyRunId, sectionBodyRunId } from "@intx/workflow";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createParkedRunClassifier } from "./parked-run";
 import type { RepoStore } from "./repo-store/types";
 import { createWorkflowRunReader } from "./workflow-run-reader";
-import { workflowRunRepoIdForAddress } from "./workflow-run-kind";
 
 const ANCHOR = "run-anchor";
 const ADDRESS = "run_anchor@workers.example";

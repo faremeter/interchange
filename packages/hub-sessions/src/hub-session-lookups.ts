@@ -31,7 +31,7 @@ import {
 import { getLogger } from "@intx/log";
 import type { PackRejectReason } from "@intx/types/sidecar";
 import { signalName } from "@intx/types/signals";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import type { AgentRepoStore } from "./agent-repo";
 import { generateId } from "@intx/hub-common";
@@ -52,7 +52,7 @@ import type { WorkflowHistoryReceiveTracker } from "./workflow-history-receives"
 import {
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_REF,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import { readWorkflowRunRefTips } from "./workflow-run-restore";
 import { projectTerminalRun } from "./workflow-run-terminal-projection";
 
@@ -379,7 +379,7 @@ export function createHubSessionLookups(
         // lookup keys off `address` (the field the wire layer's ownership gate
         // authorized), not the frame's `anchorRunId`: that is the workflow-run
         // repo slug the supervisor derives from the address
-        // (`deriveWorkflowRunRepoId`), cross-checked below against the slug
+        // (`workflowRunRepoIdForAddress`), cross-checked below against the slug
         // re-derived from `agentAddress` rather than against the row id. A
         // mismatch fails loud instead of silently writing an inconsistent pair.
         // The FK columns take the anchor run's id (= the deployment id), which
@@ -414,7 +414,7 @@ export function createHubSessionLookups(
             `No live workflow run for address "${agentAddress}"; cannot register signal correlation ${correlationId}`,
           );
         }
-        const addressSlug = deriveWorkflowRunRepoId(agentAddress);
+        const addressSlug = workflowRunRepoIdForAddress(agentAddress).id;
         if (addressSlug !== anchorRunId) {
           throw new Error(
             `Anchor run id mismatch registering signal correlation ${correlationId}: frame claims "${anchorRunId}" but address "${agentAddress}" derives the workflow-run repo slug "${addressSlug}"`,
@@ -497,7 +497,10 @@ export function createHubSessionLookups(
         );
       }
       const workflowRunRepoId = repoId.id;
-      if (deriveWorkflowRunRepoId(source.agentAddress) !== workflowRunRepoId) {
+      if (
+        workflowRunRepoIdForAddress(source.agentAddress).id !==
+        workflowRunRepoId
+      ) {
         logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: source address does not own the repository`;
         return { accepted: false, reason: "path_violation" as const };
       }

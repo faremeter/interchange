@@ -1,8 +1,8 @@
-import { permitAllMailSend } from "@intx/authz/testing";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { AgentDeployFrame, HostedIncarnation } from "@intx/types/sidecar";
 
 import type { SidecarCredentials } from "../sidecar-allocation/contracts";
+import { permitAllMailSend } from "../testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import {

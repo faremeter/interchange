@@ -37,7 +37,6 @@ import {
   dequeueToProcessing,
   enqueueInbox,
   markConsumed,
-  workflowRunRepoIdForAddress,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   type AssetService,
   type RepoStore,
@@ -53,7 +52,7 @@ import {
 } from "@intx/mime";
 import { base64Decode, base64Encode, hexEncode } from "@intx/types";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -69,6 +68,7 @@ import {
   seedWorkflowRunLaunchSpec,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 // A run posts a message it signed to ANOTHER run through the run mail route.
 // The hub relays the bytes it verified under the sender's address and

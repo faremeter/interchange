@@ -4,12 +4,16 @@ import { describeRoute, validator } from "hono-openapi";
 
 import {
   authorize,
-  MAIL_SEND_ACTION,
-  mailSendResourceProblem,
+  CREDENTIAL_USE_CONDITIONS_CHECK,
   matchPattern,
+  RUN_CHILD_CONDITIONS_CHECK,
   validateGrantConditions,
+  type GrantConditionCheck,
 } from "@intx/authz";
-import { isMailSendNamespaceResource } from "@intx/types/mail-send";
+import {
+  MAIL_SEND_ACTION,
+  isMailSendNamespaceResource,
+} from "@intx/types/mail-send";
 import { grant, principal, workflowRun } from "@intx/db/schema";
 import { parseGrantRow } from "@intx/db";
 import type { DB, DBExecutor, GrantStoreFactory } from "@intx/db";
@@ -44,6 +48,10 @@ import {
   changeDelegatorGrants,
   findRolePrincipalIds,
 } from "../run-delegated-grants";
+import {
+  MAIL_SEND_CONDITIONS_CHECK,
+  mailSendResourceProblem,
+} from "../mail-send-authorization";
 
 type ResolvedNames = {
   roleNames: Map<string, string>;
@@ -145,6 +153,15 @@ async function resolveGrantNames(
 function conditionsMessage(problems: readonly string[]): string {
   return `invalid conditions: ${JSON.stringify(problems)}`;
 }
+
+// Every place besides the hub that evaluates a stored grant with a narrower
+// registry: the mail send check for any `mail.send` row, and the run child
+// and the credential gate for a row on a workflow run's principal.
+const GRANT_CONDITION_CHECKS: readonly GrantConditionCheck[] = [
+  MAIL_SEND_CONDITIONS_CHECK,
+  RUN_CHILD_CONDITIONS_CHECK,
+  CREDENTIAL_USE_CONDITIONS_CHECK,
+];
 
 const CONDITIONS_400_DESCRIPTION =
   "Validation error. A body that fails its schema gets the body validator's error envelope. A body whose `conditions` names an unregistered condition, holds a malformed condition body, or, on a workflow run's principal, holds a condition the run cannot evaluate gets an `ErrorResponse` whose message lists each problem as a JSON array.";
@@ -328,6 +345,7 @@ export function createGrantRoutes({
             (await isRunPrincipal(db, tenantCtx.id, body.principalId)),
         },
         conditionRegistry,
+        GRANT_CONDITION_CHECKS,
       );
       if (problems.length > 0) {
         return errorResponse(c, "bad_request", conditionsMessage(problems));
@@ -435,6 +453,7 @@ export function createGrantRoutes({
               (await isRunPrincipal(db, tenantCtx.id, existing.principalId)),
           },
           conditionRegistry,
+          GRANT_CONDITION_CHECKS,
         );
         if (problems.length > 0) {
           return errorResponse(c, "bad_request", conditionsMessage(problems));

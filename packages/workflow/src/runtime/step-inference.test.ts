@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 
 import { defineAgent } from "@intx/agent";
-import type { PerCallInferenceOptions } from "@intx/types/runtime";
+import type { PerCallInferenceOptions } from "@intx/types/inference-config";
 import {
   defineWorkflow,
   runLocal,

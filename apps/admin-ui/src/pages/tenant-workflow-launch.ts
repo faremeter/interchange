@@ -1,4 +1,4 @@
-import type { DeployWorkflowInput } from "@intx/hub-client";
+import type { DeployWorkflowRequest } from "@intx/types";
 
 // The `WorkflowDefinitionSource` variants the launch form can build. The
 // `asset` union member splits into two picker kinds because a tarball asset
@@ -44,7 +44,7 @@ export type LaunchDefinition = {
 export function buildDeployInput(
   definition: LaunchDefinition,
   sourceOfferingId: string,
-): DeployWorkflowInput {
+): DeployWorkflowRequest {
   const offeringId = sourceOfferingId.trim();
   const base = {
     entry: definition.entry.trim(),

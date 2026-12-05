@@ -15,7 +15,7 @@
 import { parseArgs } from "node:util";
 
 import type { Dependencies, ReactorEmittedEvent } from "@intx/inference";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import { createCodingAgent } from "./agent";
 import { defaultContextDir, defaultRepoRoot } from "./paths";

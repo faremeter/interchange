@@ -4,7 +4,6 @@
 // table of agentAddress → sidecar connection, and dispatches frames between
 // sidecars and the hub's internal systems.
 
-import type { MailSendAuthorization } from "@intx/authz";
 import { getLogger } from "@intx/log";
 import {
   WorkflowRunNotExecutableError,
@@ -23,7 +22,7 @@ import {
   parseRunAddress,
 } from "@intx/types";
 import type { DistributiveOmit, GrantWalkSnapshot } from "@intx/types";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { type } from "arktype";
 import {
   DeploymentRejectedError,
@@ -57,7 +56,7 @@ import {
 } from "@intx/types/sidecar";
 import { RepoId } from "@intx/types/repo";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
-import type { ConnectorThreadState } from "@intx/types/runtime";
+import type { ConnectorThreadState } from "@intx/types/context-store";
 import type {
   SidecarCredentialIdentity,
   SidecarCredentials,
@@ -68,6 +67,7 @@ import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import {
   createSidecarEmitter,
   MAIL_ADMISSION_DENIED_CODE,
+  type MailSendAuthorization,
   type SidecarEventEmitter,
   type SidecarLookups,
   type SidecarMailPersistedRow,
@@ -77,7 +77,6 @@ import {
   type PendingEntry,
   type WsHandle,
 } from "./pending-tracker";
-import { workflowRunRepoIdForAddress } from "../workflow-run-kind";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
 
@@ -319,7 +318,7 @@ function connCanPushRepo(
   if (binding?.generation !== frame.generation) return false;
   return (
     frame.repoId.kind === "workflow-run" &&
-    frame.repoId.id === deriveWorkflowRunRepoId(frame.agentAddress)
+    frame.repoId.id === workflowRunRepoIdForAddress(frame.agentAddress).id
   );
 }
 

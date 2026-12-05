@@ -1,8 +1,8 @@
 import type {
   ContextStore,
-  AuditStore,
   TurnReplyTargetStore,
-} from "@intx/types/runtime";
+} from "@intx/types/context-store";
+import type { AuditStore } from "@intx/types/audit";
 import {
   createAndSwitchBranch,
   currentBranch,

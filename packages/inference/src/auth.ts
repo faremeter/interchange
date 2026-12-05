@@ -1,4 +1,4 @@
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { CredentialMaterialResolver } from "@intx/types";
 
 // Sentinel placeholder strings adapters use in their built request

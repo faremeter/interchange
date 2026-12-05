@@ -5,11 +5,12 @@
 // handlers around it. The returned MailTools satisfies the
 // ToolRunner contract the harness consumes.
 
+import type { BaseEnv } from "@intx/agent/authoring";
 import type {
   ToolDefinition,
   ToolRunner,
   ToolResult,
-} from "@intx/types/runtime";
+} from "@intx/types/tool-execution";
 import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
 
 import { TOOL_DEFINITIONS } from "./definitions";
@@ -28,6 +29,16 @@ import {
 export { TOOL_DEFINITIONS } from "./definitions";
 export type { MailToolName } from "./definitions";
 export type { MailToolErrorCode } from "./errors";
+
+/**
+ * Env contract for the mail tool bundle. Extends `BaseEnv` with the
+ * host-assembled `capabilities` -- from which the mail tools resolve
+ * `mail.transport` -- and the agent `address`.
+ */
+export interface MailToolEnv extends BaseEnv {
+  capabilities: RuntimeCapabilities;
+  address: string;
+}
 
 export interface MailToolsOptions {
   capabilities: RuntimeCapabilities;

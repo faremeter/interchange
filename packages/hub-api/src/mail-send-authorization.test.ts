@@ -1,18 +1,25 @@
 import { describe, test, expect } from "bun:test";
 
 import {
-  evaluateMailSend,
-  mailAddressDomain,
-  mailSendResourceProblem,
-} from "./mail-send";
+  CREDENTIAL_USE_CONDITIONS_CHECK,
+  HUB_CONDITION_REGISTRY,
+  RUN_CHILD_CONDITIONS_CHECK,
+  validateGrantConditions,
+} from "@intx/authz";
+import type { GrantRule } from "@intx/types/authz";
 import {
   MAIL_SEND_ACTION,
   mailSendResource,
   type MailSendCoordinate,
-} from "./coord";
-import { HUB_CONDITION_REGISTRY } from "./hub-condition-registry";
-import { MAIL_SEND_CONDITION_REGISTRY } from "./mail-send-condition-registry";
-import type { GrantRule } from "./types";
+} from "@intx/types/mail-send";
+
+import {
+  evaluateMailSend,
+  MAIL_SEND_CONDITION_REGISTRY,
+  MAIL_SEND_CONDITIONS_CHECK,
+  mailAddressDomain,
+  mailSendResourceProblem,
+} from "./mail-send-authorization";
 
 function grant(
   resource: string,
@@ -435,5 +442,68 @@ describe("mailSendResourceProblem", () => {
     ).not.toBeNull();
     expect(mailSendResourceProblem("mail.send:*:Evil.com")).not.toBeNull();
     expect(mailSendResourceProblem("mail.send:*Evil.com")).not.toBeNull();
+  });
+});
+
+const WINDOW = {
+  time_window: { after: "09:00", before: "17:00", timezone: "UTC" },
+};
+const TOOL = { tool: "tool:pkg" };
+
+function problems(
+  resource: string,
+  action: string,
+  conditions: Record<string, unknown> | null,
+  onRunPrincipal: boolean,
+) {
+  return validateGrantConditions(
+    { resource, action, conditions, onRunPrincipal },
+    HUB_CONDITION_REGISTRY,
+    [
+      MAIL_SEND_CONDITIONS_CHECK,
+      RUN_CHILD_CONDITIONS_CHECK,
+      CREDENTIAL_USE_CONDITIONS_CHECK,
+    ],
+  );
+}
+
+// The mail send check has no consumer, so a `tool` condition never holds
+// there, and a deny that carries one would refuse nothing.
+describe("a mail.send grant on any holder", () => {
+  test("refuses a tool condition", () => {
+    expect(problems("mail.send:domain:evil.com", "send", TOOL, false)).toEqual([
+      'a mail send cannot evaluate this grant: Unknown condition: "tool"',
+    ]);
+    expect(problems("mail.send:*", "*", TOOL, false)).toEqual([
+      'a mail send cannot evaluate this grant: Unknown condition: "tool"',
+    ]);
+  });
+
+  test("accepts a time window", () => {
+    expect(
+      problems("mail.send:domain:evil.com", "send", WINDOW, false),
+    ).toEqual([]);
+  });
+});
+
+describe("condition registries", () => {
+  // validateConditions passes an evaluator's message through without adding
+  // the key, so each evaluator must name itself by its registry key.
+  test("MAIL_SEND_CONDITION_REGISTRY: each evaluator names itself by its registry key", () => {
+    for (const [key, evaluator] of Object.entries(
+      MAIL_SEND_CONDITION_REGISTRY,
+    )) {
+      expect(evaluator.validate(undefined)).toStartWith(`${key}: `);
+    }
+  });
+
+  // The grants API checks a `mail.send` grant against both registries, so a
+  // condition the send check accepts must mean the same thing on the hub.
+  test("the mail send registry is a subset of the hub registry", () => {
+    for (const [key, evaluator] of Object.entries(
+      MAIL_SEND_CONDITION_REGISTRY,
+    )) {
+      expect(HUB_CONDITION_REGISTRY[key]).toBe(evaluator);
+    }
   });
 });

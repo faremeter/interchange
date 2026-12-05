@@ -15,9 +15,10 @@
 // `node:fs/promises`. Self-discovery follows the same path so a
 // startup scan does not need to consult the git object database.
 
-import type {
-  RepoId,
-  RepoStore as SubstrateRepoStore,
+import {
+  WORKFLOW_RUN_RUNS_PREFIX,
+  type RepoId,
+  type RepoStore as SubstrateRepoStore,
 } from "@intx/hub-sessions/substrate";
 import {
   isTerminalRunPhase,
@@ -27,8 +28,6 @@ import {
 } from "@intx/workflow";
 
 import type { RepoStore as RuntimeRepoStore } from "@intx/workflow";
-
-const RUNS_PREFIX = "runs";
 
 /**
  * Per-run discovery entry. The runtime body re-applies `seedEvents`
@@ -73,7 +72,7 @@ export async function discoverInFlightRuns(
   const fs = await import("node:fs/promises");
   const path = await import("node:path");
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const runsDir = path.join(dir, RUNS_PREFIX);
+  const runsDir = path.join(dir, WORKFLOW_RUN_RUNS_PREFIX);
   let runDirs: string[];
   try {
     runDirs = await fs.readdir(runsDir);

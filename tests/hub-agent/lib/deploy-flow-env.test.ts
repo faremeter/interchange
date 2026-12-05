@@ -20,7 +20,6 @@ import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 
 import {
   PRODUCTION_RECONNECT_DELAY_MS,
-  WORKFLOW_RUN_TERMINAL_TYPES,
   assertPinnedSidecarEnvReached,
   buildSidecarSubprocessEnv,
   createFixtureIdentity,
@@ -159,13 +158,6 @@ describe("createFixtureIdentity", () => {
 });
 
 describe("deploy-flow-env helpers smoke tests", () => {
-  test("WORKFLOW_RUN_TERMINAL_TYPES matches the kind handler's vocabulary", () => {
-    expect(WORKFLOW_RUN_TERMINAL_TYPES.has("RunCompleted")).toBe(true);
-    expect(WORKFLOW_RUN_TERMINAL_TYPES.has("RunFailed")).toBe(true);
-    expect(WORKFLOW_RUN_TERMINAL_TYPES.has("RunCancelled")).toBe(true);
-    expect(WORKFLOW_RUN_TERMINAL_TYPES.has("RunStarted")).toBe(false);
-  });
-
   test("readWorkflowRunEvents returns an empty array before any commit lands", async () => {
     const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, "run-1");
     expect(events).toEqual([]);

@@ -298,7 +298,7 @@ approved `mailAccept` alone, so with no `mailAccept` it admits no sender.
 - The definition-time rule: `normalize`,
   `packages/workflow/src/definition/workflow.ts`
 - The sender gate: `MailAccept`, `packages/types/src/mail-accept.ts`;
-  `evaluateMailAdmission`, `packages/authz/src/mail-admission.ts`; and the
+  `evaluateMailAdmission`, `packages/hub-api/src/mail-admission.ts`; and the
   materializer that applies it, `createMailTriggeredRunGrantsMaterializer`,
   `packages/hub-api/src/run-grant-materialization.ts`
 - The defaults and the decision: `resolveInboundMailPolicy` and

@@ -22,12 +22,11 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -40,6 +39,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -309,10 +309,7 @@ async function deployParent(opts: {
   topLevelStepIds: readonly string[];
   approvals: ApprovalSet;
 }): Promise<{ workflowRunRepoId: RepoId; address: string }> {
-  const address = deriveRunAddress({
-    runId: opts.anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const address = formatRunAddress(opts.anchorRunId, DEPLOYMENT_DOMAIN);
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",
     provider: "anthropic",
@@ -355,14 +352,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("parent run spawns child, child run lands under runs/<childRunId>/", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       // The deploy step lifts the inline child to an internal ref
       // (`<parentWorkflowId>__<stepId>`); ChildSpawned carries that ref.
       const CHILD_BODY_REF = `${PARENT_WORKFLOW_ID}__spawn`;
@@ -565,14 +562,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // proof the child built its tool from the shared closure. A regression that ran the child toolless (or failed
     // to materialize the source tool) would omit the name from the reply.
     test("a childWorkflow child runs a real tool-bearing agent", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: TOOL_PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: TOOL_CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        TOOL_PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        TOOL_CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const operatorApprovals: ApprovalSet = createApprovalSet([
         "inference.source:anthropic:mock-model",
@@ -699,14 +696,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // events still landed -- an omitted callback and a wired-but-dead one are
     // indistinguishable without this guard.
     test("a childWorkflow child's live inference events reach the hub", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: LIVE_EVENT_PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: LIVE_EVENT_CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        LIVE_EVENT_PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        LIVE_EVENT_CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const operatorApprovals: ApprovalSet = createApprovalSet([
         "inference.source:anthropic:mock-model",
@@ -795,14 +792,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // real; this also exercises the child-body source staging pinning the map's
     // inner step's inference source (a map inside a child, not just top-level).
     test("a map nested inside a childWorkflow body produces real output", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: MAP_NESTED_PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: MAP_NESTED_CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        MAP_NESTED_PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        MAP_NESTED_CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",
@@ -931,18 +928,18 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // scoping continues to hold at every depth because each rung's runtime
     // env keys substrate operations on its own `runId`.
     test("parent -> child -> grandchild recursion at depth 2", async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: NESTED_PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const childMailAddress = deriveRunAddress({
-        runId: NESTED_CHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
-      const grandchildMailAddress = deriveRunAddress({
-        runId: NESTED_GRANDCHILD_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        NESTED_PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const childMailAddress = formatRunAddress(
+        NESTED_CHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
+      const grandchildMailAddress = formatRunAddress(
+        NESTED_GRANDCHILD_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       // Refs the deploy step assigns as it lifts each inline child. The parent's
       // spawnChild body is `<parentId>__spawnChild`; that body's own inline
       // grandchild is lifted a second time when the child rung runs, giving
@@ -1144,13 +1141,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
     }, 180_000);
 
     test(`parent -> ${String(SIBLINGS_CHILD_COUNT)} siblings via stepOrder`, async () => {
-      const parentMailAddress = deriveRunAddress({
-        runId: SIBLINGS_PARENT_DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const parentMailAddress = formatRunAddress(
+        SIBLINGS_PARENT_DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
       const siblingMailAddresses = SIBLINGS_CHILD_DEPLOYMENT_IDS.map(
-        (anchorRunId) =>
-          deriveRunAddress({ runId: anchorRunId, domain: DEPLOYMENT_DOMAIN }),
+        (anchorRunId) => formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN),
       );
       // Each inline sibling is lifted to `<parentId>__spawnN`; ChildSpawned
       // carries that ref, one per sibling step in stepOrder.

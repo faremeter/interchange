@@ -62,13 +62,12 @@ import { type } from "arktype";
 
 import { generateKeyPair } from "@intx/crypto";
 import { isRunAddress } from "@intx/types";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { WireGrantRule } from "@intx/types/grant-wire";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { readStepState } from "@intx/workflow-host";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
 import {
@@ -87,6 +86,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -155,10 +155,7 @@ beforeAll(async () => {
   // request that exposes it; the tool replies to the agent's own deployment
   // address (a local, registered recipient on the sidecar's transport) so the
   // supervisor's signed send delivers without a remote leg.
-  deploymentMailAddress = deriveRunAddress({
-    runId: DEPLOYMENT_ID,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  deploymentMailAddress = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
   h = await createTestDb();
   await h.db.insert(tenantTable).values({

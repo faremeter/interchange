@@ -18,7 +18,7 @@
 //                                            handler throws.
 //
 // `createToolRunner(tools)` builds a `ToolRunner` that dispatches by tool
-// name. Per the ToolRunner contract (packages/types/src/runtime-core.ts), `run`
+// name. Per the ToolRunner contract (packages/types/src/tool-execution.ts), `run`
 // must not throw -- unknown tool names and handler exceptions are surfaced
 // as `ToolResult` with `isError: true` so the model sees them and can
 // recover.
@@ -44,7 +44,7 @@ import type {
   ToolDefinition,
   ToolResult,
   ToolRunner,
-} from "@intx/types/runtime";
+} from "@intx/types/tool-execution";
 
 import type { BaseEnv } from "./env";
 import { validateNamespacedId } from "./namespace";

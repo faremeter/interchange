@@ -8,6 +8,7 @@ import {
   isTerminalRunEvents,
   type AwaitingSignal,
 } from "@intx/hub-client";
+import type { WorkflowDeploymentResponse } from "@intx/types";
 
 import { MutationError } from "@/components/mutation-error";
 import {
@@ -19,7 +20,6 @@ import {
   workflowDetailQuery,
   workflowRunEventsQuery,
   workflowRunsQuery,
-  type WorkflowDeployment,
 } from "@/lib/queries/tenants";
 import { Badge } from "@/components/ui/badge";
 import { RunEventList } from "@/components/run-event-list";
@@ -222,7 +222,7 @@ export function TenantWorkflowDetailPage() {
     (d) => d.definitionAssetId === workflowId,
   );
 
-  function openManualApprove(deployment: WorkflowDeployment) {
+  function openManualApprove(deployment: WorkflowDeploymentResponse) {
     setApproveTarget({
       deploymentId: deployment.id,
       signalId: crypto.randomUUID(),

@@ -5,8 +5,8 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import { hexDecode, hexEncode } from "@intx/types";
-import { APPROVAL_SNAPSHOT_MAX_BYTES } from "@intx/types/runtime";
-import type { Mail } from "@intx/types/runtime";
+import { APPROVAL_SNAPSHOT_MAX_BYTES } from "@intx/types/tool-execution";
+import type { Mail } from "@intx/types/mail-transport";
 import { parseInferenceEvent } from "@intx/types/inference-events";
 import {
   createMemoryFrameStream,

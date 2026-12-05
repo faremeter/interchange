@@ -1,5 +1,5 @@
 // The default per-call mechanical retry policy. See `RetryPolicy` /
-// `RetrySituation` / `RetryDecision` in `@intx/types/runtime` for the
+// `RetrySituation` / `RetryDecision` in `@intx/types/inference-config` for the
 // public contract. This module ships the opinionated defaults the
 // harness substitutes when `InferenceOptions.retryPolicy` is omitted.
 //
@@ -12,7 +12,7 @@ import type {
   RetryPolicy,
   RetrySituation,
   RetryDecision,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 
 const MAX_ATTEMPTS = 3;
 // Indexed by the failed attempt number (1-indexed): the delay BEFORE

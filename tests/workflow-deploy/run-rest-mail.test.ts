@@ -26,7 +26,7 @@ import { deriveRunPrincipalId, RUN_TOKEN_PREFIX } from "@intx/hub-common";
 import { harnessDbEnvAvailable } from "@intx/test-harness/db-harness";
 import { seedGrant } from "@intx/test-harness/seed";
 import { sectionBodyRunId } from "@intx/workflow";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   readWorkflowRunEvents,
@@ -141,10 +141,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("the hub relays the run's signed mail, refuses a changed copy, and the run receives it as its own", async () => {
-      const address = deriveRunAddress({
-        runId: SELF_RUN,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const address = formatRunAddress(SELF_RUN, DEPLOYMENT_DOMAIN);
       await deployAndTrigger(SELF_RUN, true);
       const fromRunsBefore = t.received.length;
       await t.trigger(SELF_RUN);

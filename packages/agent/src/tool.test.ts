@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import type { ToolDefinition } from "@intx/types/runtime";
+import type { ToolDefinition } from "@intx/types/tool-execution";
 
 import {
   type ToolBundle,

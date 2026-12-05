@@ -4,8 +4,8 @@
 // materializes the frozen closure, records the run, and registers the
 // deployment's mail, signal, drain, and grants routes. The process that
 // boots this program supplies the host bindings: closure apply, asset
-// delivery, registry and platform resolution, repo-id derivation, and the
-// child spawner and binary.
+// delivery, registry and platform resolution, and the child spawner and
+// binary.
 
 import { chmod, lstat, readdir, rm, stat } from "node:fs/promises";
 import { join as pathJoin } from "node:path";
@@ -16,24 +16,26 @@ import { syncRemovedPathDurable } from "@intx/storage-isogit/node";
 import type { HubTransport } from "@intx/mail-memory";
 import {
   readCommittedFile,
+  WORKFLOW_RUN_REF,
+  workflowRunGrantsPath,
   type Principal,
   type RepoId,
   type RepoStore,
 } from "@intx/hub-sessions/substrate";
 import { hexEncode } from "@intx/types/hex";
 import type { InboundDelivery } from "@intx/types/message-id";
-import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
+import {
+  deriveWorkflowRunId,
+  workflowRunRepoIdForAddress,
+} from "@intx/types/workflow-run-id";
 import { workflowSourceAssetMountPath } from "@intx/types/workflow-sources";
 import type { CredentialCipher } from "@intx/types/credential-cipher";
 import type { SignalKind } from "@intx/types/signals";
-import type {
-  ApprovalSnapshot,
-  CryptoProvider,
-  InferenceEvent,
-  InferenceSource,
-  KeyPair,
-  SendReceipt,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { CryptoProvider, KeyPair } from "@intx/types/key-pair";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { SendReceipt } from "@intx/types/mail-transport";
 import type {
   InboundMailOutcome,
   InboundMailPolicy,
@@ -57,7 +59,8 @@ import {
 } from "@intx/types/sidecar";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import { STEP_ID_PATTERN } from "@intx/workflow/definition";
-import { readRunGrants, runGrantsPath } from "../run-grants";
+import type { RunSubstrateEnv } from "../child/substrate-factory";
+import { readRunGrants } from "../run-grants";
 import {
   wrapHubTransportAsMailBus,
   type HubTransportMailBusAdapter,
@@ -277,9 +280,6 @@ export async function resolveDeploymentAssetMounts(
  */
 const GRANTS_WRITE_PRINCIPAL: Principal = { kind: "hub" };
 
-/** The workflow-run repo pins each run's subtree under this moving ref. */
-const RUN_GRANTS_REF = "refs/heads/main";
-
 /**
  * Write a run's grant set into the deployment's `workflow-run` repo at
  * `runs/<runId>/grants.json`, sibling to that run's `runs/<runId>/events/`
@@ -297,12 +297,12 @@ async function writeRunGrants(args: {
   grants: readonly unknown[];
 }): Promise<void> {
   const repoId: RepoId = { kind: "workflow-run", id: args.anchorRunId };
-  const grantsPath = runGrantsPath(args.runId);
+  const grantsPath = workflowRunGrantsPath(args.runId);
   const contents = JSON.stringify({ grants: args.grants }, null, 2);
   const committed = await args.repoStore.openCommittedReads(
     GRANTS_WRITE_PRINCIPAL,
     repoId,
-    RUN_GRANTS_REF,
+    WORKFLOW_RUN_REF,
   );
   if (
     committed !== null &&
@@ -313,7 +313,7 @@ async function writeRunGrants(args: {
   await args.repoStore.writeTree(
     GRANTS_WRITE_PRINCIPAL,
     repoId,
-    RUN_GRANTS_REF,
+    WORKFLOW_RUN_REF,
     {
       files: { [grantsPath]: contents },
       message: `Write run grants for ${args.runId}`,
@@ -833,9 +833,9 @@ export function createSidecarDeployRouter<
   }) => Promise<WorkflowRunRefTips>;
   /**
    * Substrate-config env keys the multi-step branch propagates into
-   * the workflow-process child's spawn-time env (see
-   * `SIDECAR_SUBSTRATE_CONFIG_KEYS` in `substrate-factory.ts`).
-   * The router adds `STEP_INFERENCE_SOURCES` per deploy. Defaults to an
+   * the workflow-process child's spawn-time env (the boot edge writes
+   * `SidecarBootSubstrateEnv` from `substrate-factory.ts`). The router
+   * adds the `RunSubstrateEnv` keys per deploy. Defaults to an
    * empty record so a router built without substrate config (e.g. a
    * test) needs no boot-edge threading.
    */
@@ -1084,8 +1084,6 @@ export function createSidecarDeployRouter<
   }) => Promise<unknown>;
   /** Cap on the total inline source-asset payload of one frame. */
   maxInlineAssetPayloadBytes: number;
-  /** Lossy address-to-repo-id substitution the workflow-run repo is keyed by. */
-  deriveWorkflowRunRepoId: (agentAddress: string) => string;
   /**
    * Every step id in a frozen projection's flat step-id namespace. The
    * credentials snapshot and the grants bridge both walk this set.
@@ -1238,7 +1236,7 @@ export function createSidecarDeployRouter<
     if (retention === "kept") retaining.add(hosted);
     const marked = await markWorkflowRunRecord(
       stepStateDataDir,
-      deps.deriveWorkflowRunRepoId(agentAddress),
+      workflowRunRepoIdForAddress(agentAddress).id,
       {
         state: "stopped",
         retention,
@@ -1342,7 +1340,7 @@ export function createSidecarDeployRouter<
       : {};
   }
 
-  // Slug-collision tracking. `deriveWorkflowRunRepoId` substitutes
+  // Slug-collision tracking. `workflowRunRepoIdForAddress` substitutes
   // disallowed characters with `-`, which is deterministic but lossy:
   // two distinct run addresses can collapse to the same slug, and
   // a collision would let the second deploy silently overwrite the
@@ -1745,7 +1743,7 @@ export function createSidecarDeployRouter<
         `sidecar deploy router: ${spec.agentAddress} is not held for this spawn; refusing to spawn a second supervisor`,
       );
     }
-    const runId = deps.deriveWorkflowRunRepoId(spec.agentAddress);
+    const runId = workflowRunRepoIdForAddress(spec.agentAddress).id;
 
     // Unwind every piece of spawn state if any step in this block throws,
     // so a failed spawn leaks no freshly-spawned workflow-process child,
@@ -1784,8 +1782,8 @@ export function createSidecarDeployRouter<
 
       // Per-deployment substrate-config keys the substrate factory
       // validator requires. The boot edge's `multistepSubstrateEnv` carries
-      // the boot-edge constants; the two workflow-run identity keys are
-      // derived per-deploy here.
+      // the boot-edge constants; the `RunSubstrateEnv` keys are derived
+      // per-deploy here.
       // Spawned bodies' plaintext inference sources, serialized once for the
       // deployment's lifetime, like the top-level sources below. The child
       // looks each body up by definition id and never holds the sidecar's
@@ -1800,10 +1798,17 @@ export function createSidecarDeployRouter<
         );
       }
 
+      const runSubstrateEnv: RunSubstrateEnv = {
+        WORKFLOW_RUN_REPO_ID: runId,
+        WORKFLOW_RUN_REF,
+        [WORKFLOW_BODY_SOURCES_ENV_KEY]: bodySourcesEnv,
+        // The per-step inference sources are fixed at deploy for every step.
+        // A change of sources is a redeploy.
+        [STEP_INFERENCE_SOURCES_ENV_KEY]: JSON.stringify(spec.sources),
+      };
       const substrateEnv: Record<string, string> = {
         ...multistepSubstrateEnv,
-        WORKFLOW_RUN_REPO_ID: runId,
-        WORKFLOW_RUN_REF: "refs/heads/main",
+        ...runSubstrateEnv,
         // Thread the materialized closure's sidecar-local package dir so the
         // run child EVALUATES the pinned code to a live definition and
         // re-verifies by project-then-hash against `DEFINITION_HASH`. Source-ref
@@ -1811,10 +1816,6 @@ export function createSidecarDeployRouter<
         // carried on the frozen substrate env because the value is fixed for the
         // deployment's lifetime.
         CLOSURE_PACKAGE_DIR: spec.closurePackageDir,
-        [WORKFLOW_BODY_SOURCES_ENV_KEY]: bodySourcesEnv,
-        // The per-step inference sources are fixed at deploy for every step.
-        // A change of sources is a redeploy.
-        [STEP_INFERENCE_SOURCES_ENV_KEY]: JSON.stringify(spec.sources),
       };
 
       // RunIds whose `run.grants` write was attempted and failed. The grants
@@ -1832,7 +1833,7 @@ export function createSidecarDeployRouter<
           kind: "workflow-run",
           id: runId,
         },
-        workflowRunRef: "refs/heads/main",
+        workflowRunRef: WORKFLOW_RUN_REF,
         runId,
         deploymentMailAddress: spec.agentAddress,
         ...(credentialDelivery !== undefined ? { credentialDelivery } : {}),
@@ -2222,7 +2223,7 @@ export function createSidecarDeployRouter<
       );
     }
 
-    const runId = deps.deriveWorkflowRunRepoId(frame.agentAddress);
+    const runId = workflowRunRepoIdForAddress(frame.agentAddress).id;
 
     // Resolve the sidecar data dir once: the run record, the materialized
     // closure, and the per-step scratch all root under it. Required for any
@@ -2491,7 +2492,7 @@ export function createSidecarDeployRouter<
     if (stepStateDataDir !== undefined) {
       await markWorkflowRunRecordInStandby(
         stepStateDataDir,
-        deps.deriveWorkflowRunRepoId(frame.agentAddress),
+        workflowRunRepoIdForAddress(frame.agentAddress).id,
         null,
       );
     }
@@ -2617,7 +2618,7 @@ export function createSidecarDeployRouter<
       } else if (stepStateDataDir !== undefined) {
         await markWorkflowRunRecord(
           stepStateDataDir,
-          deps.deriveWorkflowRunRepoId(frame.agentAddress),
+          workflowRunRepoIdForAddress(frame.agentAddress).id,
           {
             state: "stopped",
             ...(hosted?.error !== undefined ? { error: hosted.error } : {}),
@@ -2673,7 +2674,7 @@ export function createSidecarDeployRouter<
       // boundary rather than dispatched into a supervisor that is in
       // the middle of tearing its child down. The pattern is: drop
       // racing frames first, then unwind the underlying resource.
-      const runId = deps.deriveWorkflowRunRepoId(frame.agentAddress);
+      const runId = workflowRunRepoIdForAddress(frame.agentAddress).id;
       unregisterWorkflowRoutes(frame.agentAddress);
       // Shut the per-deployment supervisor down so the workflow-process
       // child, its IPC pipes, and its event-channel fd are released.
@@ -2821,7 +2822,7 @@ export function createSidecarDeployRouter<
       // Validate directory ownership before counting, so skipped records do
       // not consume capacity that the runtime never reserves.
       const inventory = scanned.filter(({ runId, record }) => {
-        const derived = deps.deriveWorkflowRunRepoId(record.agentAddress);
+        const derived = workflowRunRepoIdForAddress(record.agentAddress).id;
         if (derived === runId) return true;
         logger.warn`skipping workflow deployment restore: ${record.agentAddress} derives slug ${derived}, not its directory ${runId}`;
         return false;

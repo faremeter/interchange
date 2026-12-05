@@ -410,7 +410,7 @@ supervisor and deploy router live in this package
 (`src/deploy/workflow-host-wiring.ts`). The host entry passes the Bun
 spawners from `apps/sidecar/src/workflow-child-spawner.ts` and
 `apps/sidecar/src/workflow-probe-spawner.ts`. The child binary
-closes the factory in `apps/sidecar/src/workflow-child-bindings.ts`.
+imports the factory from the `/child` entry.
 
 ## Child Entry
 
@@ -545,11 +545,14 @@ Example host binary (`apps/<host>/bin/workflow-child`):
 
 ```ts
 #!/usr/bin/env bun
-import { runWorkflowChildFromProcessEnv } from "@intx/workflow-host/child";
-import { createSubstrate } from "../src/workflow-child-bindings";
+import {
+  SIDECAR_SUBSTRATE_CONFIG_KEYS,
+  createSidecarSubstrateFactory,
+  runWorkflowChildFromProcessEnv,
+} from "@intx/workflow-host/child";
 
-await runWorkflowChildFromProcessEnv(createSubstrate, {
-  substrateConfigKeys: ["SIDECAR_DATA_DIR" /* ... */],
+await runWorkflowChildFromProcessEnv(createSidecarSubstrateFactory(), {
+  substrateConfigKeys: SIDECAR_SUBSTRATE_CONFIG_KEYS,
 }).catch((cause) => {
   process.stderr.write(
     `workflow-child: ${cause instanceof Error ? cause.message : String(cause)}\n`,
@@ -558,10 +561,10 @@ await runWorkflowChildFromProcessEnv(createSubstrate, {
 });
 ```
 
-The reference in-tree binary imports `createSubstrate` from
-`apps/sidecar/src/workflow-child-bindings.ts`, which closes this
-package's `createSidecarSubstrateFactory` over the grant cap from
-`@intx/workflow-deploy`. The child
+The reference in-tree binary passes this package's
+`createSidecarSubstrateFactory()` and `SIDECAR_SUBSTRATE_CONFIG_KEYS`,
+both from the `/child` entry. The factory imports the grant cap from
+`@intx/workflow-deploy/child-grants`. The child
 binary path is resolved in
 `apps/sidecar/src/workflow-child-spawner.ts`. An alternative host
 follows the same pattern: write a substrate factory against its own

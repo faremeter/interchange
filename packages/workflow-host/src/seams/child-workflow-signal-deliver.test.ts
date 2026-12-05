@@ -18,7 +18,8 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "@intx/hub-sessions";
-import type { ApprovalSnapshot, KeyPair } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { KeyPair } from "@intx/types/key-pair";
 import {
   awaitSignal,
   childWorkflow,

@@ -36,19 +36,43 @@ pull in the shapes they need:
   `SIDECAR_ADAPTER_MANIFEST`.
 - `@intx/types/authz` — grant rules, condition contexts, and
   authorization result shapes shared between `@intx/authz` and the
-  hub.
+  hub, and the `<namespace>:<coord-type>:<id>` coordinate grammar
+  (`CoordGrammar`, `defineCoordGrammar`, `coordResource`,
+  `parseCoordResource`, `isValidCoordId`).
+- `@intx/types/mail-accept` — the authored `MailAccept` schema, the
+  `mail.accept` coordinate grammar and resource helpers, and the
+  relational approval markers (`mailAcceptRelationToken`,
+  `resolveMailAcceptRelations`).
+- `@intx/types/mail-send` — the `mail.send` coordinate grammar and
+  `mailSendResource`.
 - `@intx/types/audit` — the `AuditAuthz`, `AuditRecord`, and
-  `ErrorRecord` shapes for tool-authorization and error records.
+  `ErrorRecord` shapes for tool-authorization and error records, and the
+  `AuditStore` interface that persists them.
 - `@intx/types/content-type` — `detectResponseKind`, which classifies a
   response's `Headers` as an SSE stream or a JSON body.
-- `@intx/types/runtime` — aggregate entry for runtime contracts and
-  inference-event wire schemas.
-- `@intx/types/runtime-core` — inference and harness contracts:
-  `ContextStore`, `ToolRunner`, `ToolDefinition`, `AuditStore`,
-  `InferenceSource` (the resolved provider/model/credential a call
-  executes against), retry policy, director and reactor types. Use this
-  lighter entry in child processes that need runtime contracts without
-  constructing the inference-event union.
+- `@intx/types/key-pair` — the Ed25519 `KeyPair`, `CryptoProvider`, and
+  `GenerateKeyPair`.
+- `@intx/types/mail-transport` — the `MessageTransport` interface and the
+  mail shapes it reads and writes: `Mail`, `InboundMessage`,
+  `OutboundMessage`, `Mailbox`, `SearchQuery`, `Thread`, `SyncState`, and
+  `MessageTransportError`.
+- `@intx/types/tool-execution` — `ToolCall`, `ToolResult`, `ToolRunner`,
+  `ToolDefinition`, `ApprovalSnapshot`, and `ControlParkKind`.
+- `@intx/types/conversation` — content blocks, `ConversationTurn`,
+  `AssistantTurn`, `PartialMessage`, `TokenUsage`, and `LastCycleSource`.
+- `@intx/types/reactor` — reactor state, actions, and inbound events, the
+  director, `PendingOperation`, `AbortReason`, and the before-tool and
+  after-tool hooks.
+- `@intx/types/context-strategy` — `ContextStrategy`, `TransformRecord`,
+  `ToolResultTransform`, `ContextTransform`, and `Compactor`.
+- `@intx/types/context-store` — the `ContextStore` interface,
+  `ContextCommit`, the connector thread state, and the
+  `TurnReplyTargetStore` interface with the turn reply targets.
+- `@intx/types/blob-reader` — `BlobReader`, `createBlobReader`, and
+  `parseToolOutputURI`.
+- `@intx/types/inference-config` — `InferenceSource` (the resolved
+  provider/model/credential a call executes against), `InferenceOptions`,
+  the retry policy types, `InferenceError`, and `HarnessConfig`.
 - `@intx/types/inference-events` — the `InferenceEvent` wire validator,
   its discriminated TypeScript type, and `parseInferenceEvent`.
 - `@intx/types/inbound-mail-policy` — `InboundMailOutcome`,
@@ -97,7 +121,13 @@ pull in the shapes they need:
 - `@intx/types/agent-address` — formatting and parsing run mail addresses.
 - `@intx/types/workflow-run-id` — `deriveWorkflowRunId`, which extracts a
   deployment's top-level run ID from its mail address and throws on an
-  invalid address.
+  invalid address, and `workflowRunRepoIdForAddress`, which derives the
+  workflow-run repo id from that address.
 - `@intx/types/base64` — byte encoding and decoding.
 - `@intx/types/concat` — `concatBytes` for combining byte arrays.
 - `@intx/types/has-code` — the `hasCode` error guard.
+- `@intx/types/type-equality` — compile-time type checks. `AssertEqual`
+  checks that two types are the same type; mutual assignability is not
+  enough, because it accepts an extra optional field. `AssertReadsSource`
+  checks that a reader accepts every value of a source type and names no
+  field the source lacks.

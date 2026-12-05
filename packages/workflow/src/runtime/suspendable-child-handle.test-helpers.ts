@@ -1,4 +1,4 @@
-import type { ApprovalSnapshot } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 
 import type { SpawnSuspendableChild, SuspendableChildHandle } from "./env";
 

@@ -26,7 +26,7 @@ import {
 } from "@intx/agent";
 import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import { resolveSource } from "./env-source";
 import {

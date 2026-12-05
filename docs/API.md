@@ -596,7 +596,7 @@ Read a run's event log
 
 Returns the run's committed, seq-ordered event log (RunStarted, StepStarted, StepCompleted, SignalAwaited, RunCompleted, etc.). The full log is returned on every call; a client polling for live updates deduplicates on seq. A run that has not been triggered yet returns an empty list.
 
-200: unknown -- Seq-ordered run events
+200: WorkflowRunEventsResponse -- Seq-ordered run events
 404: ErrorResponse -- Run not found
 503: ErrorResponse -- Run event log unavailable
 
@@ -607,7 +607,7 @@ Delivers a fresh signed conversation message to the run, firing it through the r
 
 Body: SendMailRequest
 
-202: unknown -- Trigger accepted for delivery
+202: WorkflowRunTriggerResponse -- Trigger accepted for delivery
 400: ErrorResponse -- Attachment validation error. Each variant carries a structured code (too_many_attachments, oversize_attachment, disallowed_mime_type, invalid_attachment_name, malformed_base64, oversize_total) with the offending index and limits. A caller-signed message is refused with `malformed_raw_message`, `mail_header_invalid` (From, To, Cc, Bcc, Message-ID, Interchange-Type or Interchange-Tenant-ID) or `mail_signature_invalid`; a structured body from a caller whose key the hub does not hold is refused with `signed_mail_required`. A malformed request body that fails SendMailRequest validation returns the generic error shape instead.
 403: ErrorResponse -- The caller lacks `manage` on the run, (`insufficient_grants`) a delegator lacks a grant the definition requires, or (`mail_send_denied`) no `mail.send` grant of the caller allows mail to the run
 404: ErrorResponse -- Run not found
@@ -630,7 +630,7 @@ List a run's turns
 
 Returns the run's step and lifecycle events in seq order -- the same committed event log the events route serves, presented as the run's turns. A run that has not been triggered yet returns an empty list.
 
-200: unknown -- Seq-ordered run events
+200: WorkflowRunEventsResponse -- Seq-ordered run events
 404: ErrorResponse -- Run not found
 503: ErrorResponse -- Run event log unavailable
 
@@ -696,7 +696,7 @@ Deploy a workflow
 
 Installs, gates, and freezes a code-sourced workflow definition from its `source`/`entry`, reusing a validated probe for an unchanged source revision under the current internal probe cache version, then creates a pending provisioned deployment. Provisioning continues asynchronously; the response returns the deployment record. An optional `stepState` map starts agent steps from state exported off any earlier run, keyed by the ids of the workflow's top-level agent steps, or by `<section>.<step>` for an agent step in the inline body of a top-level onTrigger section, such as `section.reply`, each with a URL-encoded form of at most 255 bytes; each step starts from its snapshot until it has committed state of its own. A snapshot continues only on the model that produced it: the Hub refuses one with an assistant turn from any model other than the one the step is pinned to, or with one that records no model, since it does not convert a conversation between models. It closes tool calls left without a result, turns safety-rating blocks into text, and drops assistant turns with no content. It refuses a snapshot whose tool results do not follow their calls, or that repeats a tool call or a tool result, and one that carries a reply thread: an imported step starts without one, so it replies only to senders that mailed its own deployment. It also refuses a snapshot with a system turn, since an imported step keeps the system prompt its deployment approved, and one with a key the snapshot format does not declare. It refuses a key that names a step in a loop body, a map item, a step more than one level down, a section that is not an onTrigger step, a step in a `{ ref }` body, or a body step that is not an agent step. A body step's snapshot must come from the model the body step is pinned to. A conversation exported from a top-level step can be imported at a body step, so a deployment rewritten as an onTrigger section keeps its conversation. The body is limited to 44 MiB.
 
-Body: unknown
+Body: DeployWorkflowRequest
 
 201: WorkflowDeploymentResponse -- Workflow deployment accepted for provisioning
 400: ErrorResponse -- Request body invalid, including step state that carries a number JSON cannot represent, nests deeper than 64 levels, or has a mailboxUidNext above 2147483648
@@ -719,7 +719,7 @@ Deliver a signal to a workflow run
 
 Delivers a caller-supplied, stable signal to the named run of a workflow deployment. The signalId must be supplied by the caller; the run state machine dedups on it. A signalId may not start with "mail-", which is reserved for mail delivery keys. An onTrigger body await is addressed by correlationId from that relay's SignalAwaited together with the author signalName. Omit correlationId to address a name-FIFO await, such as a loop or a top-level gate.
 
-Body: unknown
+Body: DeliverSignalRequest
 
 202: (no content) -- Signal accepted for delivery
 400: ErrorResponse -- Reserved signal name, a signalId with the reserved mail- prefix, or a runId that is not the deployment's addressable run
@@ -735,7 +735,7 @@ Delivers a fresh signed conversation message to the deployment's stable top-leve
 
 Body: SendMailRequest
 
-202: unknown -- Trigger accepted for delivery
+202: WorkflowRunTriggerResponse -- Trigger accepted for delivery
 400: ErrorResponse -- Attachment validation error. Each variant carries a structured code (too_many_attachments, oversize_attachment, disallowed_mime_type, invalid_attachment_name, malformed_base64, oversize_total) with the offending index and limits. A caller-signed message is refused with `malformed_raw_message`, `mail_header_invalid` (From, To, Cc, Bcc, Message-ID, Interchange-Type or Interchange-Tenant-ID) or `mail_signature_invalid`; a structured body from a caller whose key the hub does not hold is refused with `signed_mail_required`. A malformed request body that fails SendMailRequest validation returns the generic error shape instead.
 403: ErrorResponse -- The caller lacks `manage` on the deployment, (`insufficient_grants`) a delegator lacks a grant the definition requires, or (`mail_send_denied`) no `mail.send` grant of the caller allows mail to the deployment
 404: ErrorResponse -- Workflow deployment not found
@@ -748,7 +748,7 @@ List workflow runs
 
 Lists the run ids present in the deployment's workflow-run event log. Returns an empty list when no run has committed events yet.
 
-200: unknown -- List of run ids
+200: WorkflowRunListResponse -- List of run ids
 404: ErrorResponse -- Workflow deployment not found
 
 ### GET /api/tenants/:tenantId/workflows/:runId/runs/:eventRunId/events
@@ -756,7 +756,7 @@ Read a workflow run's event log
 
 Returns the seq-ordered event projection (RunStarted, StepStarted, StepCompleted, SignalAwaited, RunCompleted, etc.) for a single run. The full event log is returned in ascending seq order; an unknown run returns an empty list.
 
-200: unknown -- Seq-ordered run events
+200: WorkflowRunEventsResponse -- Seq-ordered run events
 404: ErrorResponse -- Workflow deployment not found
 
 ## Approvals
@@ -1492,6 +1492,14 @@ Source: packages/types/src/credentials.ts
 **metadata**: Free-form provider- or integration-specific data attached to the credential. Not interpreted by the hub.
 **scopes**: Permissions granted to this credential by the provider (for example OAuth scopes). Informational on the credential record; the provider is the authority on what the secret can actually do.
 
+### DeliverSignalRequest
+`{ runId: string >= 1, signalId: string >= 1, signalName: string >= 1, correlationId?: string >= 1, payload?: unknown }`
+Source: packages/types/src/workflows.ts
+
+### DeployWorkflowRequest
+`{ defaultSourceOfferingId: string >= 1, entry: string >= 1, source: { assetId: string, kind: "asset", package: { commitSha: string, format: "source", packageName?: string } | { format: "tarball" } } | { kind: "registry", registry: string }, sourceOfferingIds: string >= 1[], pin?: string >= 1, stepState?: { [string]: { connectorState: { cc: string[], replyTo: string, addressed?: string[], lastMessageId?: string, lastReferences?: string[], subject?: string, threadRoot?: string, + (undeclared): reject } | null, tokenUsage: { cacheRead: number, cacheWrite: number, input: number, output: number, thinking: number, + (undeclared): reject }, turns: { content: ({ arguments: { [string]: unknown, + (undeclared): reject }, id: string, name: string, type: "tool_call", signature?: string, + (undeclared): reject } | { blockReason: string >= 1, type: "safety_rating", + (undeclared): reject } | { callId: string, content: ({ source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "audio", + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "document", context?: string, title?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "image", signature?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "video", + (undeclared): reject } | { text: string, type: "text", signature?: string, + (undeclared): reject })[], type: "tool_result", detail?: unknown, isError?: boolean, + (undeclared): reject } | { citedText: string, source: { documentRef?: { index: number, + (undeclared): reject }, title?: string, uri?: string, + (undeclared): reject }, type: "citation", location?: { end: number, kind: "char" | "content-block" | "page", start: number, + (undeclared): reject }, textOffset?: { end: number, start: number, + (undeclared): reject }, + (undeclared): reject } | { code: string, id: string, type: "code_execution_request", language?: string, signature?: string, + (undeclared): reject } | { data: string, type: "redacted_thinking", + (undeclared): reject } | { reason: string >= 1, type: "refusal", + (undeclared): reject } | { requestId: string, status: "aborted" | "error" | "ok" | "timeout", type: "code_execution_result", abortReason?: string, providerOutcome?: string, returnCode?: number, stderr?: string, stdout?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "audio", + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "document", context?: string, title?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "image", signature?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "video", + (undeclared): reject } | { text: string, type: "text", signature?: string, + (undeclared): reject } | { thinking: string, type: "thinking", signature?: string, + (undeclared): reject })[], role: "assistant" | "system" | "user", timestamp: number, model?: string, + (undeclared): reject }[], version: 1, mailboxUidNext?: number % 1 & <= 4294967295 & >= 1, + (undeclared): reject } } }`
+Source: packages/types/src/workflows.ts
+
 ### ErrorResponse
 `{ error: { code: string, message: string } }`
 Source: packages/types/src/common.ts
@@ -1775,15 +1783,28 @@ Source: packages/types/src/workflow-lifecycle.ts
 `{ version: string }`
 Source: packages/types/src/workflows.ts
 
+### WorkflowRunEventsResponse
+`{ events: { body: { [string]: unknown }, seq: number, type: string }[], runId: string }`
+Source: packages/types/src/instances.ts
+
 ### WorkflowRunHealth
 `{ liveness: "ok" | "unhealthy", readiness: "not_ready" | "ok" | "unhealthy", lastCheckedAt?: string | null }`
 Source: packages/types/src/instances.ts
 
+### WorkflowRunListResponse
+`{ runIds: string[] }`
+Source: packages/types/src/workflows.ts
+
 ### WorkflowRunResponse
-`{ address: string, createdAt: string, definitionId: string, definitionName: string, id: string, status: "deployed" | "error" | "running" | "stopped" | "updating", tenantId: string, updatedAt: string, endedAt?: string | null, failureCode?: string | null, failureMessage?: string | null, kernelId?: string | null, publicKey?: string | null, sidecarId?: string | null }`
+`{ address: string, createdAt: string, definitionId: string, definitionName: string, id: string, status: "deployed" | "error" | "running" | "stopped" | "updating", tenantId: string, updatedAt: string, endedAt?: string | null, failureCode?: string | null, failureMessage?: string | null, kernelId?: string | null, publicKey?: string | null, runtimeStatus?: "busy" | "idle" | "waiting_approval", sidecarId?: string | null }`
 Source: packages/types/src/instances.ts
 
 **status**: Lifecycle state of this run: `deployed` (provisioned on a sidecar, not yet started), `running` (started and serving), `updating` (rolling to a new definition version), `error` (launch or runtime failure), or `stopped` (undeployed).
 **failureCode**: Why the Hub failed this run's deployment, such as `sidecar_connect_failed`; null for a run the Hub did not fail.
 **failureMessage**: The detail of `failureCode`, such as the error the sidecar reported.
+**runtimeStatus**: Runtime operational state of the live run: `idle` (ready), `busy` (processing a turn), or `waiting_approval` (blocked on an interactive approval before a tool call can proceed). Present only on the run detail, and only while the Hub tracks the run's events.
+
+### WorkflowRunTriggerResponse
+`{ address: string, messageId: string, runId: string }`
+Source: packages/types/src/workflows.ts
 

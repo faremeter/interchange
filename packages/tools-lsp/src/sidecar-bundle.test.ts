@@ -18,8 +18,8 @@ import { join } from "node:path";
 import { createDefaultDirectorRegistry } from "@intx/agent";
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { PosixToolEnv } from "@intx/tools-posix";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 import { lsp } from "./sidecar-bundle";
 

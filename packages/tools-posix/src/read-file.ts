@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import type { BlobReader } from "@intx/types/runtime";
+import type { BlobReader } from "@intx/types/blob-reader";
 import { hasCode } from "@intx/types";
 
 export type ReadFileArgs = {

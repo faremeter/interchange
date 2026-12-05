@@ -39,7 +39,7 @@ import { Hono } from "hono";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import type { Subprocess } from "bun";
 
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import { AgentDeployAckFrame } from "@intx/types/sidecar";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import {
@@ -86,20 +86,17 @@ import {
   createNoopCredentialCipher,
   generateKeyPair,
 } from "@intx/crypto";
-import {
-  buildInertProjectionStepSources,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-} from "@intx/workflow-deploy";
+import { buildInertProjectionStepSources } from "@intx/workflow-deploy";
 import { decodeToolName } from "@intx/inference";
 import type {
   HarnessConfig,
   InferenceSource,
-  MessageAttachment,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { MessageAttachment } from "@intx/types/mail-transport";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import type { ApprovalSet } from "@intx/workflow-deploy";
 import type { WorkflowDefinition } from "@intx/workflow";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 import {
   resolveFrameSenderKey,
   resolveSenderKey,
@@ -111,6 +108,8 @@ import { credential, provider } from "@intx/db/schema";
 import { stopServerBounded } from "@intx/test-harness/bun-server";
 import type { TestDb } from "@intx/test-harness/db-harness";
 import { seedWorkflowRunLaunchSpec } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import { bundleWorkflowEntry } from "./bundle-workflow-entry";
 
@@ -2236,7 +2235,7 @@ export type DeployWorkflowSourceForTestOpts = {
   sourceAuthorityPrincipalId?: string;
   /** The mail domain the run address lives under. Default `integration.interchange`. */
   deploymentDomain?: string;
-  /** The deployment's mail address. Default `deriveRunAddress({ runId, domain })`. */
+  /** The deployment's mail address. Default `formatRunAddress(runId, domain)`. */
   agentAddress?: string;
   /** Optional `workflow-run` ref override. Default `refs/heads/main`. */
   workflowRunRef?: string;
@@ -2355,8 +2354,7 @@ export async function deployWorkflowSourceForTest(
   const workflowRunRef = opts.workflowRunRef ?? DEFAULT_WORKFLOW_RUN_REF;
   const entry = opts.entry ?? DEFAULT_WORKFLOW_ENTRY;
   const agentAddress =
-    opts.agentAddress ??
-    deriveRunAddress({ runId: opts.anchorRunId, domain: deploymentDomain });
+    opts.agentAddress ?? formatRunAddress(opts.anchorRunId, deploymentDomain);
 
   const hubPrincipal: WorkflowRunHubPrincipal = { kind: "hub" };
   const sourceAssetId = `ast_${opts.anchorRunId.replace(/[^a-zA-Z0-9]/g, "_")}_src`;
@@ -2523,10 +2521,7 @@ export async function deployWorkflowSourceForTest(
     });
   }
 
-  const workflowRunRepoId: RepoId = {
-    kind: "workflow-run",
-    id: deriveWorkflowRunRepoId(agentAddress),
-  };
+  const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
   const handle: DeploymentHandle = {
     anchorRunId: opts.anchorRunId,
     workflowDefinition: {
@@ -2639,7 +2634,7 @@ export async function readWorkflowRunEvents(
   // `waitForWorkflowRunComplete`) still reap the deployment's parked child
   // at the next deploy.
   const last = events.at(-1);
-  if (last !== undefined && WORKFLOW_RUN_TERMINAL_TYPES.has(last.type)) {
+  if (last !== undefined && classifyTerminalEvent(last.type).terminal) {
     terminalDeployments.set(handle, true);
   }
   return events;
@@ -2659,13 +2654,6 @@ export type WaitForWorkflowRunCompleteOpts = {
   timeoutMs?: number;
   diagnostics?: () => string;
 };
-
-/** Terminal event discriminators the kind handler recognises. */
-export const WORKFLOW_RUN_TERMINAL_TYPES: ReadonlySet<string> = new Set([
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-]);
 
 /**
  * `code` marker on the error `waitForWorkflowRunComplete` throws when its
@@ -2720,8 +2708,8 @@ export async function waitForWorkflowRunComplete(
     for (;;) {
       throwIfEnvTornDown(registration);
       const events = await readWorkflowRunEvents(env, anchorRunId, runId);
-      const terminal = events.find((e) =>
-        WORKFLOW_RUN_TERMINAL_TYPES.has(e.type),
+      const terminal = events.find(
+        (e) => classifyTerminalEvent(e.type).terminal,
       );
       if (terminal !== undefined) {
         const handle = env.deployments.get(anchorRunId);

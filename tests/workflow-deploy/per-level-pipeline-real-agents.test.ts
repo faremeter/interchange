@@ -77,11 +77,8 @@ import { noopAuditStore } from "@intx/agent/testing";
 import { setupHarness, wire, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { createWorkflowStepInvoker } from "@intx/workflow-host";
-import type {
-  InferenceSource,
-  ToolCall,
-  ToolResult,
-} from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { ToolCall, ToolResult } from "@intx/types/tool-execution";
 import {
   createTerminalChildHandle,
   action,

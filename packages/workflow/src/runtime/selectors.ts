@@ -5,7 +5,7 @@
 // Used by the step executor to materialize a step's `input` and to
 // resolve declared `reads` against the run-state subtree.
 
-import { PerCallInferenceOptions } from "@intx/types/runtime-core";
+import { PerCallInferenceOptions } from "@intx/types/inference-config";
 import { type } from "arktype";
 
 import {

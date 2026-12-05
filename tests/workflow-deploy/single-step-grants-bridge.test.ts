@@ -48,12 +48,11 @@ import { evaluateGrants } from "@intx/authz";
 import { isRunAddress } from "@intx/types";
 import type { GrantRule } from "@intx/types/authz";
 import { WireGrantRule } from "@intx/types/grant-wire";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -79,6 +78,7 @@ import {
 import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 // A single-agent run id: `run_` + a hex-shaped local part. The
@@ -174,10 +174,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("grants resolve from the frozen snapshot, identity is preserved, and events carry the sessionId", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       // (a) precondition: the deployment address is the launched-agent
       // identity shape, not a workflow-derived address.

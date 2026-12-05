@@ -6,12 +6,12 @@ import {
 } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
 import { createInboundMessage } from "@intx/mime";
+import type { AssistantTurn } from "@intx/types/conversation";
 import type {
-  AssistantTurn,
   InferenceEvent,
-  ToolCall,
   TurnEndedData,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-events";
+import type { ToolCall } from "@intx/types/tool-execution";
 import type { SessionStatus } from "@intx/types";
 import { waitUntil } from "@intx/types/testing";
 import {

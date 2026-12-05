@@ -20,7 +20,8 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import { signalName } from "@intx/types/signals";
-import type { ApprovalSnapshot, KeyPair } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { KeyPair } from "@intx/types/key-pair";
 import { defineAgent, createDefaultDirectorRegistry } from "@intx/agent";
 import {
   builtinCredentialProviders,
@@ -38,6 +39,7 @@ import type {
   RepoId,
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
+import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
 import {
   childWorkflow,
   createInMemoryScheduler,
@@ -49,7 +51,7 @@ import {
   unavailableMailSigner,
 } from "@intx/workflow";
 
-import { createWorkflowRunRepoStore, runGrantsPath } from "@intx/workflow-host";
+import { createWorkflowRunRepoStore } from "@intx/workflow-host";
 
 import {
   createSidecarSpawnSuspendableChild,
@@ -194,7 +196,7 @@ async function seedRunGrants(
 ): Promise<void> {
   await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
     files: {
-      [runGrantsPath(runId)]: JSON.stringify({ grants }, null, 2),
+      [workflowRunGrantsPath(runId)]: JSON.stringify({ grants }, null, 2),
     },
     message: `seed grants for ${runId}`,
   });

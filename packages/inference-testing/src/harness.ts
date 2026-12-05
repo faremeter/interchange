@@ -8,7 +8,7 @@ import {
 } from "@intx/inference";
 import { createBuiltinRegistry } from "@intx/inference/providers";
 import type { CredentialMaterialResolver } from "@intx/types";
-import type { InferenceEvent } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import {
   ClockWallClockOverrunError,

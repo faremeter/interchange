@@ -35,8 +35,10 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -48,6 +50,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -151,10 +154,10 @@ async function deployCustomProviderWorkflow(opts: {
   provider: string;
   definitionAssetId: string;
 }): Promise<DeployWorkflowSourceForTestHandle> {
-  const deploymentMailAddress = deriveRunAddress({
-    runId: opts.anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    opts.anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const sourceId = `${opts.provider}:mock-model`;
   const inferenceSource: InferenceSource = {

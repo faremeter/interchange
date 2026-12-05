@@ -41,17 +41,18 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-} from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { bundleWorkflowEntry } from "../hub-agent/lib/bundle-workflow-entry";
 import {
-  WORKFLOW_RUN_TERMINAL_TYPES,
   fireMailTrigger,
   injectSignal,
   killWorkflowHostChild,
@@ -91,10 +92,7 @@ const SOURCE_REPO_ID: RepoId = {
   id: SOURCE_ASSET_ID,
 };
 
-const mailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const mailAddress = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 const workflowEntrySource = `
 import { promises as fs } from "node:fs";
@@ -184,7 +182,7 @@ async function hasParkedAt(
 
 async function hasTerminated(runId: string): Promise<boolean> {
   const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
-  return events.some((e) => WORKFLOW_RUN_TERMINAL_TYPES.has(e.type));
+  return events.some((e) => classifyTerminalEvent(e.type).terminal);
 }
 
 // `injectSignal` has no delivery ack, and a respawned child rejects signals
@@ -377,10 +375,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         deploymentDomain: DEPLOYMENT_DOMAIN,
         credentialCipher: createNoopCredentialCipher(),
       });
-      const workflowRunRepoId: RepoId = {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(mailAddress),
-      };
+      const workflowRunRepoId: RepoId =
+        workflowRunRepoIdForAddress(mailAddress);
       env.registerDeployment({
         anchorRunId: DEPLOYMENT_ID,
         workflowDefinition: {

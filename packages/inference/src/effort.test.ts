@@ -13,7 +13,7 @@ import { getLogger } from "@intx/log";
 import type {
   ConversationTurn,
   LastCycleSource,
-} from "@intx/types/runtime-core";
+} from "@intx/types/conversation";
 
 import {
   budgetSource,

@@ -9,7 +9,7 @@
 // legal in which states. See the design spec section 4 for the full
 // narrative of the cancellation, signal, and timer invariants.
 
-import type { ControlParkKind } from "@intx/types/runtime";
+import type { ControlParkKind } from "@intx/types/tool-execution";
 
 export type RunId = string;
 export type StepId = string;
@@ -42,6 +42,10 @@ export const CANCEL_ORIGINS: readonly CancelOrigin[] = [
   "supervisor-operator",
   "hub-admin",
 ];
+
+export function isCancelOrigin(value: string): value is CancelOrigin {
+  return CANCEL_ORIGINS.some((origin) => origin === value);
+}
 
 interface EventBase {
   /** Monotonically increasing per run, assigned at commit time. */
@@ -281,3 +285,58 @@ export type WorkflowEvent =
   | RunCompleted
   | RunFailed
   | RunCancelled;
+
+export type TerminalRunEvent = RunCompleted | RunFailed | RunCancelled;
+
+export type TerminalRunEventKind = TerminalRunEvent["kind"];
+
+export const WORKFLOW_EVENT_KINDS = [
+  "RunStarted",
+  "StepStarted",
+  "StepCompleted",
+  "StepFailed",
+  "AttemptScheduled",
+  "SignalAwaited",
+  "SignalReceived",
+  "SignalAwaitAbandoned",
+  "TimerSet",
+  "TimerFired",
+  "CancelRequested",
+  "CancelPropagated",
+  "ChildSpawned",
+  "ChildCancelRequested",
+  "ChildCompleted",
+  "RunCompleted",
+  "RunFailed",
+  "RunCancelled",
+] as const satisfies readonly WorkflowEvent["kind"][];
+
+// `satisfies` rejects an unknown kind but not a missing one. A kind left out
+// of the list becomes a required key here, so the build names it.
+const _everyWorkflowEventKindListed: Record<
+  Exclude<WorkflowEvent["kind"], (typeof WORKFLOW_EVENT_KINDS)[number]>,
+  never
+> = {};
+
+/**
+ * Narrow an on-disk `type` discriminator to a workflow event kind, or
+ * `undefined` when it names none. Comparing the narrowed value with a kind
+ * that does not exist then fails the build.
+ */
+export function workflowEventKindOf(
+  type: string,
+): WorkflowEvent["kind"] | undefined {
+  return WORKFLOW_EVENT_KINDS.find((kind) => kind === type);
+}
+
+export const TERMINAL_RUN_EVENT_KINDS = [
+  "RunCompleted",
+  "RunFailed",
+  "RunCancelled",
+] as const satisfies readonly TerminalRunEventKind[];
+
+// The same check for the terminal kinds.
+const _everyTerminalRunEventKindListed: Record<
+  Exclude<TerminalRunEventKind, (typeof TERMINAL_RUN_EVENT_KINDS)[number]>,
+  never
+> = {};

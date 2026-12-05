@@ -64,6 +64,12 @@ evaluation is fail-closed.
   `ConditionRegistry` evaluates each condition, and `"pessimistic"`
   applies a conditioned `deny` or `ask` as if it held and skips a
   conditioned `allow`, for a check that has no request.
+- `evaluateCoordinateGrants` — pick the grant that decides a check in a
+  coordinate namespace, given the namespace's `CoordGrammar` and the
+  coordinates of the request. The winner is the grant with the highest
+  coordinate tier, then the most specific pattern, then the strongest
+  effect. A caller with a namespace of its own, such as the hub's mail
+  checks, uses it in place of `evaluateGrants`.
 - `createConditionEvaluator` — build a `ConditionEvaluator` from a
   condition name, an arktype schema for the condition body, and an
   evaluation callback. The evaluator's `validate` reports what the
@@ -89,14 +95,17 @@ evaluation is fail-closed.
   unregistered key or rejected body. A boundary that stores conditions
   calls it to refuse what `evaluateConditions` would later throw on.
 - `validateGrantConditions` — check a grant's conditions against every
-  registry that will evaluate it: the hub registry, and for a row on a
-  workflow run's principal also the run child registry and the
-  credential-use registry, where the row's patterns reach them.
+  registry that will evaluate it: the hub registry, and the registry of
+  each `GrantConditionCheck` the caller passes that applies to the row.
+- `RUN_CHILD_CONDITIONS_CHECK`, `CREDENTIAL_USE_CONDITIONS_CHECK` — the
+  `GrantConditionCheck` entries for a row on a workflow run's principal:
+  the run child registry and the credential-use registry, where the row's
+  patterns reach them.
 - `createInMemoryGrantStore` — a `GrantStore` backed by an in-memory
   grant list for tests and single-process deployments.
 - `matchPattern`, `patternSpecificity`, `grantSpecificity` — the
   colon-segmented wildcard matcher and the specificity scoring used to
   pick the winning grant.
 - Types: `AuthzResult`, `ConditionContext`, `ConditionEvaluator`,
-  `ConditionMode`, `ConditionRegistry`, `Effect`, `GrantConditionTarget`,
-  `GrantRule`, `GrantStore`, `MatchedGrant`.
+  `ConditionMode`, `ConditionRegistry`, `Effect`, `GrantConditionCheck`,
+  `GrantConditionTarget`, `GrantRule`, `GrantStore`, `MatchedGrant`.

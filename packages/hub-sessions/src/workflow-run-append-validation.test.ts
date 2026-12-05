@@ -2,11 +2,11 @@
 // the parent's last event, and that skipping the carried events leaves
 // every event-log verdict unchanged.
 import { describe, test, expect } from "bun:test";
+import { workflowRunKindHandler } from "./workflow-run-kind";
 import {
-  workflowRunKindHandler,
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import { validatePushArgs } from "./repo-store/validate-push.test-helpers";
 import type { Principal } from "./repo-store";
 

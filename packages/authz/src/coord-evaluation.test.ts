@@ -1,7 +1,8 @@
 import { describe, test, expect } from "bun:test";
 
+import { defineCoordGrammar, type Coordinate } from "@intx/types/authz";
+
 import { evaluateCoordinateGrants } from "./coord-evaluation";
-import { coordTypeTier, defineCoordGrammar, type Coordinate } from "./coord";
 import type { GrantRule } from "./types";
 
 function grant(
@@ -128,28 +129,5 @@ describe("evaluateCoordinateGrants", () => {
     ]);
     expect(winner?.resource).toBe("test.ns:*:hi");
     expect(winner?.effect).toBe("allow");
-  });
-});
-
-describe("coord grammar", () => {
-  test("gives tier 0 to a type segment that is not a coord type", () => {
-    expect(coordTypeTier(LOW_HIGH, "constructor")).toBe(0);
-    expect(coordTypeTier(LOW_HIGH, "toString")).toBe(0);
-    expect(coordTypeTier(LOW_HIGH, "*")).toBe(0);
-    expect(coordTypeTier(LOW_HIGH, "low")).toBe(1);
-    expect(coordTypeTier(LOW_HIGH, "high")).toBe(2);
-  });
-
-  test("rejects a namespace with a colon and duplicate coord types", () => {
-    expect(() =>
-      defineCoordGrammar({ namespace: "a:b", action: "use", coordTypes: [] }),
-    ).toThrow();
-    expect(() =>
-      defineCoordGrammar({
-        namespace: "test.ns",
-        action: "use",
-        coordTypes: ["low", "low"],
-      }),
-    ).toThrow();
   });
 });

@@ -17,7 +17,7 @@ import { join } from "node:path";
 
 import { main } from "@intx/example-coding-agent";
 import { setupHarness, type Harness } from "@intx/inference-testing";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet",

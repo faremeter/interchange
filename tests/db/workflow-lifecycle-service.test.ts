@@ -42,7 +42,7 @@ import {
   workflowRun,
   runToken,
 } from "@intx/db/schema";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
   createReconciliationScheduler,
   createSidecarAllocationReconciler,
@@ -210,7 +210,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     function repoOf(id: string) {
-      return deriveWorkflowRunRepoId(`${id}@example.test`);
+      return workflowRunRepoIdForAddress(`${id}@example.test`).id;
     }
 
     function complete(type: "RunCompleted" | "RunFailed") {

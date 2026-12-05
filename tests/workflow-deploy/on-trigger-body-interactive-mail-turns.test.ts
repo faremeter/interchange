@@ -51,12 +51,14 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { parseHeaderSection } from "@intx/mime";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import type { RepoId } from "@intx/hub-sessions";
 import { deriveWorkflowRunId } from "@intx/types";
 import { sectionBodyRunId } from "@intx/workflow";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -68,6 +70,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -267,10 +270,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("mail 2 is the section's next event via signal.deliver and its reply threads onto mail 2", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
@@ -511,10 +514,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ) {
         throw new Error("the two-mail thread test did not run first");
       }
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       // --- Event 2: userC names the thread, but nobody addressed userC ----
       await fireMailTrigger(env, deploymentMailAddress, {

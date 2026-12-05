@@ -24,7 +24,8 @@ import {
   type ReplayHarness,
 } from "@intx/inference-testing";
 import { loadCaptureManifest } from "@intx/inference-discovery/catalog";
-import type { ConversationTurn, InferenceEvent } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

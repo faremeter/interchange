@@ -1,5 +1,5 @@
 import { getLogger } from "@intx/log";
-import type { InferenceEffort } from "@intx/types/runtime-core";
+import type { InferenceEffort } from "@intx/types/inference-config";
 
 const logger = getLogger(["interchange", "inference", "adapter"]);
 

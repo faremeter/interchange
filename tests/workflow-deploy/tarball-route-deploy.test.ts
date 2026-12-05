@@ -32,12 +32,8 @@ import {
   type RepoId,
   type SessionService,
 } from "@intx/hub-sessions";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
-import {
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-} from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -49,6 +45,8 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   fireMailTrigger,
@@ -372,10 +370,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .then((rows) => rows[0]);
       expect(anchorRow?.address).toBe(agentAddress);
 
-      const workflowRunRepoId: RepoId = {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(agentAddress),
-      };
+      const workflowRunRepoId: RepoId =
+        workflowRunRepoIdForAddress(agentAddress);
       env.registerDeployment({
         anchorRunId,
         workflowDefinition: {
@@ -432,7 +428,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const anchorRunId = "run_tarball_route_cache";
       const target = env.hub.prepareAllocationIdentity(
         anchorRunId,
-        deriveRunAddress({ runId: anchorRunId, domain: DEPLOYMENT_DOMAIN }),
+        formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN),
       );
       let probeTargets = 0;
       // Earlier route deploys cached the caret pin; use a fresh selector here.

@@ -65,15 +65,10 @@ import type {
   PackumentFetcher,
   RegistryConfig,
 } from "@intx/tool-packaging";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionRegistrySource } from "@intx/types/workflow-sources";
 import { generateId } from "@intx/hub-common";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -84,6 +79,8 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   fireMailTrigger,
@@ -115,10 +112,10 @@ const TENANT_ID = "tnt_walking_skeleton";
 const CALLER_PRINCIPAL_ID = "prn_walking_skeleton_creator";
 const DEFINITION_ASSET_ID = "ast_walking_skeleton_wf";
 
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 const repoRoot = path.resolve(import.meta.dir, "..", "..");
 
@@ -136,10 +133,10 @@ const BODY_SECTION_ID = "section";
 const BODY_STEP_ID = "work";
 const BODY_DEFINITION_ASSET_ID = "ast_walking_skeleton_body_wf";
 const BODY_DEPLOYMENT_ID = generateId("workflowRun");
-const bodyDeploymentMailAddress = deriveRunAddress({
-  runId: BODY_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const bodyDeploymentMailAddress = formatRunAddress(
+  BODY_DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 // The ref the hub stages the body under -- inlineBodyRef(projection.id,
 // sectionId) -- and the id the run child re-derives from the re-evaluated
 // closure. They must match, or the body's sources.json ENOENTs at runtime.
@@ -578,10 +575,9 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
 
     // Register the deployment so the fixture helpers resolve its workflow-run
     // repo, then wait for the deployment address to become routable.
-    const workflowRunRepoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(deploymentMailAddress),
-    };
+    const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+      deploymentMailAddress,
+    );
     // The live WorkflowDefinition never leaves the airlocked child, so the
     // handle carries an identity-bearing stand-in built from the inert
     // projection; the fixture helpers this test uses only read the repo
@@ -746,10 +742,9 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
     });
     expect(deployResult.publicKey.length).toBeGreaterThan(0);
 
-    const workflowRunRepoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(bodyDeploymentMailAddress),
-    };
+    const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+      bodyDeploymentMailAddress,
+    );
     env.registerDeployment({
       anchorRunId: BODY_DEPLOYMENT_ID,
       workflowDefinition: {

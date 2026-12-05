@@ -2,7 +2,8 @@ import { describe, test, expect } from "bun:test";
 
 import { parseSSE } from "@intx/inference";
 import { createAnthropicAdapter } from "@intx/inference/providers";
-import type { InferenceEvent, LastCycleSource } from "@intx/types/runtime";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { LastCycleSource } from "@intx/types/conversation";
 
 const TEST_SOURCE: LastCycleSource = {
   sourceId: "test-anthropic",

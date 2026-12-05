@@ -9,22 +9,22 @@ import {
   RefNotDurableError,
 } from "@intx/storage-isogit/node";
 import { deriveDeliveryKey } from "@intx/types/message-id";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { signalName } from "@intx/types/signals";
 import {
   workflowRunKindHandler,
   workflowRunAuthorize,
-  classifyTerminalEvent,
   enqueueInbox,
   dequeueToProcessing,
   hasInboxEntries,
   markConsumed,
   NotInProcessingError,
-  parseEventSeq,
   readCommittedWorkflowRunLifecycle,
   readProcessingEntry,
   scanRunsForBoot,
   replayProcessingToInbox,
+} from "./workflow-run-kind";
+import {
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RUNS_PREFIX,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
@@ -41,7 +41,7 @@ import {
   WORKFLOW_RUN_STEPS_DIR,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 import {
   buildStepStateCheckpoint,
   serializeStepStateWalEntry,
@@ -3951,6 +3951,62 @@ describe("claim-check API — resume-owned processing entries survive replay", (
     ).rejects.toThrow(/reading event 0\.json for run live failed/);
   });
 
+  test("scanRunsForBoot treats a file in a run's events that is not an event as unreadable", async () => {
+    const { store, repoId, principal } = await makeClaimCheckStore(
+      "cc-owned-foreign-name-",
+    );
+    await store.writeTree(principal, repoId, "refs/heads/main", {
+      files: {
+        [`${WORKFLOW_RUN_RUNS_PREFIX}/live/events/0.json`]:
+          runStartedBody("live"),
+      },
+      message: "seed one live run",
+    });
+    // The push validator refuses such a name, so the committed tree that
+    // holds one is served by a store whose reads add it.
+    const eventsPath = `${WORKFLOW_RUN_RUNS_PREFIX}/live/events`;
+    const corrupt: ReturnType<typeof createRepoStore> = {
+      ...store,
+      async openCommittedReads(...args) {
+        const reads = await store.openCommittedReads(...args);
+        if (reads === null) return null;
+        return {
+          ...reads,
+          async listDir(relPath) {
+            const entries = await reads.listDir(relPath);
+            if (relPath !== eventsPath) return entries;
+            const first = entries[0];
+            if (first === undefined) throw new Error("no seeded event");
+            return [...entries, { ...first, name: "notes.txt" }];
+          },
+        };
+      },
+    };
+
+    const { ownedIdentities } = await scanRunsForBoot(
+      corrupt,
+      principal,
+      repoId,
+      "refs/heads/main",
+    );
+    expect(ownedIdentities).toEqual(new Set(["live"]));
+
+    const rejection = scanRunsForBoot(
+      corrupt,
+      principal,
+      repoId,
+      "refs/heads/main",
+      { runId: "live" },
+    );
+    await expect(rejection).rejects.toThrow(
+      /reading event notes\.txt for run live failed/,
+    );
+    await expect(rejection).rejects.toHaveProperty(
+      "cause.message",
+      `event_filename_invalid: ${eventsPath}/notes.txt`,
+    );
+  });
+
   test("scanRunsForBoot counts each turn a live run received as owned", async () => {
     const { store, repoId, principal } =
       await makeClaimCheckStore("cc-owned-turns-");
@@ -6263,65 +6319,6 @@ describe("claim-check API — a receive whose prior watermark the receiver lost"
     const tipSha = await ship(parentSha);
     expect(await hub.store.resolveRef(principal, repoId, REF)).toBe(tipSha);
     await git.readBlob({ fs, dir: hubDir, oid: lostWatermark });
-  });
-});
-
-describe("parseEventSeq", () => {
-  test("accepts canonical <seq>.json names", () => {
-    expect(parseEventSeq("0.json")).toBe(0);
-    expect(parseEventSeq("1.json")).toBe(1);
-    expect(parseEventSeq("42.json")).toBe(42);
-    expect(parseEventSeq("1000000.json")).toBe(1_000_000);
-  });
-
-  test("rejects leading zeros, wrong case, whitespace, and near-misses", () => {
-    // Every reader of the event log narrows filenames through this one
-    // function; these are the boundaries a naive `\d+` rewrite would
-    // silently break, so they are pinned by example.
-    for (const bad of [
-      "00.json",
-      "01.json",
-      "1.JSON",
-      " 1.json",
-      "1.json\n",
-      "-1.json",
-      "+1.json",
-      "1.5.json",
-      "1e3.json",
-      "0x1.json",
-      "1..json",
-      "1.json.bak",
-      "events.jsonl",
-      "1",
-      ".json",
-      "",
-    ]) {
-      expect(parseEventSeq(bad)).toBeNull();
-    }
-  });
-});
-
-describe("classifyTerminalEvent", () => {
-  test("maps each terminal event type to its run status", () => {
-    expect(classifyTerminalEvent("RunCompleted")).toEqual({
-      terminal: true,
-      status: "completed",
-    });
-    expect(classifyTerminalEvent("RunFailed")).toEqual({
-      terminal: true,
-      status: "failed",
-    });
-    expect(classifyTerminalEvent("RunCancelled")).toEqual({
-      terminal: true,
-      status: "cancelled",
-    });
-  });
-
-  test("treats non-terminal and unknown event types as not terminal", () => {
-    expect(classifyTerminalEvent("RunStarted")).toEqual({ terminal: false });
-    expect(classifyTerminalEvent("unknown-event-type")).toEqual({
-      terminal: false,
-    });
   });
 });
 

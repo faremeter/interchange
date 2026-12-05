@@ -36,11 +36,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { runInference } from "@intx/inference";
 import { setupHarness, userTurn, wire } from "@intx/inference-testing";
 import type { Harness } from "@intx/inference-testing";
-import type {
-  ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
-} from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const ANTHROPIC_SOURCE: InferenceSource = {
   id: "anthropic:claude-test",

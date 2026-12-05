@@ -19,11 +19,6 @@ export {
 } from "./adapters/blob-substrate";
 export {
   createSubstrateMailboxStore,
-  MAILBOX_PREFIX,
-  MAILBOX_INBOX_DIR,
-  MAILBOX_INDEX_FILE,
-  MAILBOX_EML_SUFFIX,
-  MAILBOX_INBOX_PREFIX,
   type SubstrateMailboxStore,
   type SubstrateMailboxStoreOpts,
   type MailboxSyncKnownState,
@@ -90,7 +85,6 @@ export {
   type SuspensionRegistration,
   type SuspensionRelease,
   type TerminalEventSource,
-  type TerminalRunEvent,
   type TriggerRecycleOpts,
   type DispatchLegMark,
   type DispatchRoundtripMark,
@@ -211,4 +205,4 @@ export {
   type DurableConversationStore,
   type DurableConversationStoreOpts,
 } from "./conversation-state";
-export { readRunGrants, runGrantsPath } from "./run-grants";
+export { readRunGrants } from "./run-grants";

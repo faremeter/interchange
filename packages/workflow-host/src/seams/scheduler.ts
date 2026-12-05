@@ -63,6 +63,11 @@ import {
   withRunCommitBarrier,
   type RepoStore as RuntimeRepoStore,
 } from "@intx/workflow/runtime";
+import {
+  classifyTerminalEvent,
+  TERMINAL_RUN_EVENT_KINDS,
+  type WorkflowEvent,
+} from "@intx/workflow/state-machine";
 import { appendRunEvents, runEventPath } from "../adapters/on-disk-event";
 import { readRunEventSummary } from "../adapters/repo-store";
 
@@ -94,9 +99,17 @@ export type TimerEventEnvelope = typeof TimerEventEnvelope.infer;
 // The events that settle a step or end its run. The runtime disposes a timer
 // whose step settled on a sibling event, such as a signal that beat its
 // timeout, without committing anything, so recovery reads these too.
+const STEP_SETTLED_EVENT_KINDS = [
+  "StepCompleted",
+  "StepFailed",
+] as const satisfies readonly WorkflowEvent["kind"][];
+
 const SettlingEventEnvelope = type({
   seq: "number >= 0",
-  type: "'StepCompleted' | 'StepFailed' | 'RunCompleted' | 'RunFailed' | 'RunCancelled'",
+  type: type.enumerated(
+    ...STEP_SETTLED_EVENT_KINDS,
+    ...TERMINAL_RUN_EVENT_KINDS,
+  ),
   "stepId?": "string",
   "+": "ignore",
 });
@@ -371,7 +384,7 @@ export function createWorkflowHostScheduler(
         });
       } else if (envelope.type === "TimerFired") {
         fired.add(`${e.runId} ${envelope.timerId}`);
-      } else if (envelope.type.startsWith("Run")) {
+      } else if (classifyTerminalEvent(envelope.type).terminal) {
         endedRuns.add(e.runId);
       } else if (envelope.stepId !== undefined) {
         const key = `${e.runId} ${envelope.stepId}`;

@@ -12,13 +12,17 @@
 // top-level run loses, regains, or changes reaches the child on its next call.
 
 import { describe, test, expect, afterAll, beforeAll } from "bun:test";
-import { filterGrantsToDeclaredResources } from "@intx/workflow-deploy/child-grants";
+import {
+  filterGrantsToDeclaredResources,
+  type collectDeclaredCredentialConsumers,
+  type collectDeclaredResources,
+} from "@intx/workflow-deploy/child-grants";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { defineAgent, createDefaultDirectorRegistry } from "@intx/agent";
 import {
   builtinCredentialProviders,
@@ -36,6 +40,7 @@ import type {
   RepoId,
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
+import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
 import {
   createInMemoryScheduler,
   createInMemoryRepoStore,
@@ -45,11 +50,7 @@ import {
   type WorkflowDefinition,
   unavailableMailSigner,
 } from "@intx/workflow";
-import {
-  createWorkflowRunRepoStore,
-  readRunGrants,
-  runGrantsPath,
-} from "@intx/workflow-host";
+import { createWorkflowRunRepoStore, readRunGrants } from "@intx/workflow-host";
 
 import { createSnapshotGrantsReader } from "./credentials-backed-authorize";
 import {
@@ -208,7 +209,7 @@ async function seedRunGrants(
 ): Promise<void> {
   await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
     files: {
-      [runGrantsPath(runId)]: JSON.stringify({ grants }, null, 2),
+      [workflowRunGrantsPath(runId)]: JSON.stringify({ grants }, null, 2),
     },
     message: `seed grants for ${runId}`,
   });
@@ -239,17 +240,9 @@ function makeRunChild(
   substrate: ReturnType<typeof createRepoStore>,
   invokeStep: SidecarChildStepInvoker,
   grantCap: {
-    collectDeclaredResources: (
-      definition: WorkflowDefinition,
-    ) => ReadonlySet<string>;
-    collectDeclaredCredentialConsumers: (
-      definition: WorkflowDefinition,
-    ) => ReadonlySet<string>;
-    filterGrantsToDeclaredResources: (
-      parentGrants: readonly unknown[],
-      declared: ReadonlySet<string>,
-      credentialConsumers: ReadonlySet<string>,
-    ) => readonly unknown[];
+    collectDeclaredResources: typeof collectDeclaredResources;
+    collectDeclaredCredentialConsumers: typeof collectDeclaredCredentialConsumers;
+    filterGrantsToDeclaredResources: typeof filterGrantsToDeclaredResources;
   },
 ): ReturnType<typeof createSidecarRunChild> {
   return createSidecarRunChild({

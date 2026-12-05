@@ -28,12 +28,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { sectionBodyRunId } from "@intx/workflow";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -46,6 +45,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -125,10 +125,10 @@ async function deployDrainSection(opts: {
   body: OnTriggerBodyVariant;
   onBodyFailure?: "end" | "tolerate";
 }): Promise<{ workflowRunRepoId: RepoId; deploymentMailAddress: string }> {
-  const deploymentMailAddress = deriveRunAddress({
-    runId: opts.anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    opts.anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",
     provider: "anthropic",

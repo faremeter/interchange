@@ -70,18 +70,15 @@ import {
 import type {
   HarnessConfig,
   InferenceSource,
-  KeyPair,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
+import type { KeyPair } from "@intx/types/key-pair";
 import { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import { defineWorkflow, projectLiveToInert, step } from "@intx/workflow";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import { seedInferenceCredentials } from "../hub-agent/lib/deploy-flow-env";
 
@@ -89,11 +86,8 @@ const TENANT_ID = "tnt_anchor_before_frame";
 const DEFINITION_ID = "def_anchor_before_frame";
 const DEPLOYMENT_DOMAIN = "workflow.interchange";
 const ANCHOR_RUN_ID = "run_abcdef0123456789abcdef0123456789";
-const DEPLOY_ADDRESS = deriveRunAddress({
-  runId: ANCHOR_RUN_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
-const WORKFLOW_RUN_REPO_ID = deriveWorkflowRunRepoId(DEPLOY_ADDRESS);
+const DEPLOY_ADDRESS = formatRunAddress(ANCHOR_RUN_ID, DEPLOYMENT_DOMAIN);
+const WORKFLOW_RUN_REPO_ID = workflowRunRepoIdForAddress(DEPLOY_ADDRESS).id;
 const WORKFLOW_RUN_REF = "refs/heads/events";
 const ACKED_PUBLIC_KEY = "ed25519-anchor-before-frame-pubkey";
 const ALLOC_ID = "alloc-anchor-test";

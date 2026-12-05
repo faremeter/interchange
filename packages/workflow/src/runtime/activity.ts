@@ -12,6 +12,8 @@
 // before it stops counting itself. A waiter that only counted again once its
 // await continued would leave a gap in which nothing counts.
 
+import { flushAllBuffers } from "./commit-chain";
+
 let working = 0;
 let delivering = 0;
 // Every start of work or of a delivery, so a check can tell that something
@@ -136,7 +138,16 @@ export function createIdleWait(): IdleWait {
   };
 }
 
-/** Count a delivery of committed input until the returned release is called. */
+/**
+ * Count a delivery of committed input until the returned release is called.
+ *
+ * The count must cover the input with no gap, or a quiet check can stop the
+ * process while a run is about to act on it. Begin before the input becomes
+ * visible to the consumer, with no await between taking the input and the
+ * call. Release only after the consumer has resumed or come back for the next
+ * input. A writer that hands input to a store's subscribers releases only
+ * after its write returns; the store begins its own count during the write.
+ */
 export function beginDelivery(): () => void {
   delivering += 1;
   starts += 1;
@@ -147,11 +158,6 @@ export function beginDelivery(): () => void {
     delivering -= 1;
     lowered();
   };
-}
-
-/** How many times work or a delivery has started in this process. */
-export function activityStarts(): number {
-  return starts;
 }
 
 /** Whether nothing in this process works or delivers input. */
@@ -184,4 +190,40 @@ export function whenDelivered(): Promise<void> {
  */
 export function whenQuiet(signal?: AbortSignal): Promise<void> {
   return until(isQuiet, signal);
+}
+
+/** One decision on whether this process is quiet. */
+export type ActivityDecision = {
+  quiet: boolean;
+  /** How long the process has been quiet, and 0 when it is not quiet. */
+  quietForMs: number;
+  /**
+   * Whether the decision still holds: false once work or a delivery has
+   * started since the decision began, because that work may already have
+   * written history.
+   */
+  stillHolds(): boolean;
+};
+
+/**
+ * Decide whether this process is quiet. The starts count is taken before the
+ * buffers flush: work that starts and ends during the flush or the delivery
+ * wait can leave an event buffered that the flush did not see.
+ */
+export async function settleActivity(): Promise<ActivityDecision> {
+  const startsAtDecision = starts;
+  await flushAllBuffers();
+  await whenDelivered();
+  return {
+    quiet: isQuiet(),
+    quietForMs: quietFor(),
+    stillHolds: () => starts === startsAtDecision,
+  };
+}
+
+/** Whether this process is quiet now, without flushing or waiting. */
+export function activitySnapshot():
+  | { quiet: true; quietForMs: number }
+  | { quiet: false } {
+  return isQuiet() ? { quiet: true, quietForMs: quietFor() } : { quiet: false };
 }

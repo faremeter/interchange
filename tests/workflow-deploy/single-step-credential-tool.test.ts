@@ -40,14 +40,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { toolConsumer } from "@intx/authz";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable } from "@intx/db/schema";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { WireGrantRule } from "@intx/types/grant-wire";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -62,6 +61,7 @@ import {
 } from "@intx/test-harness/seed";
 
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -269,10 +269,7 @@ async function deployProbeSource(opts: {
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
 
-  const mailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
 
   const source: InferenceSource = {
     ...inferenceSource,

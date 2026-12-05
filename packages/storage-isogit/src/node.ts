@@ -1,8 +1,8 @@
+import type { AuditStore } from "@intx/types/audit";
 import type {
-  AuditStore,
   ContextStore,
   TurnReplyTargetStore,
-} from "@intx/types/runtime";
+} from "@intx/types/context-store";
 
 import {
   createIsogitStorage,

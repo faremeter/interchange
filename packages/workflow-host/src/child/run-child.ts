@@ -102,14 +102,16 @@ import {
   runtimeRun,
   unavailableMailSigner,
 } from "@intx/workflow";
+import {
+  isTerminalRunEvent,
+  TERMINAL_RUN_EVENT_PHASE,
+  type TerminalRunEvent,
+} from "@intx/workflow/state-machine";
 import type { MailSigner } from "@intx/types/mail-signer";
 import {
-  activityStarts,
+  activitySnapshot,
   beginDelivery,
-  flushAllBuffers,
-  isQuiet,
-  quietFor,
-  whenDelivered,
+  settleActivity,
   whenQuiet,
 } from "@intx/workflow/runtime";
 
@@ -118,7 +120,8 @@ import {
   type WorkflowHostDrainController,
 } from "../drain-controller";
 
-import type { InferenceSource, MailPartReader } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { MailPartReader } from "@intx/types/mail-transport";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
@@ -343,8 +346,9 @@ export interface RunWorkflowChildBindings {
    * executor (the inherited env), NOT the sidecar's `buildChildRunEnv`, so it
    * is the one body birth path that does not otherwise stage its own grants
    * file -- and without it the body's `childWorkflow` grandchild spawn is
-   * refused as under-authorized. Wired by the sidecar (the grant-cap helpers
-   * live there); optional so a test or an in-process host that never spawns a
+   * refused as under-authorized. Wired by the sidecar substrate factory, which
+   * caps the grants with the `@intx/workflow-deploy/child-grants` helpers;
+   * optional so a test or an in-process host that never spawns a
    * grandchild from a loop body can omit it. `definition` MUST be the PRE-rewrite
    * loop body (grandchild still inline) so the cap keeps the grandchild's
    * declared resources.
@@ -1191,19 +1195,15 @@ async function answerQuiet(
   if (data.probe === true) {
     ctx.quietCheck.current = null;
     const nextTimer = ctx.bindings.earliestQueuedTimer();
+    const snapshot = activitySnapshot();
     await ctx.upstreamSender.send({
       type: "quiet.response",
       data: {
         requestId: data.requestId,
-        ...(isQuiet()
-          ? {
-              quiet: true as const,
-              quietForMs: quietFor(),
-              ...(nextTimer !== undefined
-                ? { wakeAt: nextTimer.toISOString() }
-                : {}),
-            }
-          : { quiet: false as const }),
+        ...snapshot,
+        ...(snapshot.quiet && nextTimer !== undefined
+          ? { wakeAt: nextTimer.toISOString() }
+          : {}),
       },
     });
     return;
@@ -1224,13 +1224,9 @@ async function answerQuiet(
     ended = await runEnded();
     for (let looks = 1; !ended; looks += 1) {
       if (data.wait) await whenQuiet(superseded.signal);
-      // Taken before the flush: work that starts and ends during these waits
-      // can leave an event buffered that the flush did not see.
-      const startsAtDecision = activityStarts();
-      await flushAllBuffers();
-      await whenDelivered();
-      quiet = isQuiet();
-      quietForMs = quietFor();
+      const decision = await settleActivity();
+      quiet = decision.quiet;
+      quietForMs = decision.quietForMs;
       // Read with `quiet`: a timer that leaves the queue after the decision
       // is still reported, and wakes the deployment at once.
       wakeAt = ctx.bindings.earliestQueuedTimer();
@@ -1238,13 +1234,13 @@ async function answerQuiet(
       ended = await runEnded();
       // Work that started meanwhile, such as a step a timer began, may
       // already have written history, so the decision no longer holds.
-      if (activityStarts() !== startsAtDecision) quiet = false;
+      if (!decision.stillHolds()) quiet = false;
       if (quiet) break;
       // A check that does not wait gives up on a working child at once. What
       // started may only have been the delivery of what this check's own
       // flush wrote, which leaves the child quiet with nothing more to
       // flush, so it looks once more before answering.
-      if (!data.wait && (!isQuiet() || looks > 1)) break;
+      if (!data.wait && (!activitySnapshot().quiet || looks > 1)) break;
     }
   } catch (cause) {
     if (superseded.signal.aborted) return;
@@ -2258,15 +2254,11 @@ export function emitTerminalEvent(
   // Recover the terminal event from the committed event log. The runtime
   // body commits the terminal event last; walking from the end finds it in
   // one step without rebuilding the state machine.
-  let terminalEvent: (typeof result.events)[number] | null = null;
+  let terminalEvent: TerminalRunEvent | null = null;
   for (let i = result.events.length - 1; i >= 0; i -= 1) {
     const candidate = result.events[i];
     if (candidate === undefined) continue;
-    if (
-      candidate.kind === "RunCompleted" ||
-      candidate.kind === "RunFailed" ||
-      candidate.kind === "RunCancelled"
-    ) {
+    if (isTerminalRunEvent(candidate)) {
       terminalEvent = candidate;
       break;
     }
@@ -2276,13 +2268,7 @@ export function emitTerminalEvent(
       `emitTerminalEvent: run ${result.runId} terminated as ${result.terminalStatus} but its committed event log carries no terminal event (the runtime commits it last; this is a producer bug)`,
     );
   }
-  const expectedKind =
-    result.terminalStatus === "completed"
-      ? "RunCompleted"
-      : result.terminalStatus === "cancelled"
-        ? "RunCancelled"
-        : "RunFailed";
-  if (terminalEvent.kind !== expectedKind) {
+  if (TERMINAL_RUN_EVENT_PHASE[terminalEvent.kind] !== result.terminalStatus) {
     throw new Error(
       `emitTerminalEvent: run ${result.runId} terminated as ${result.terminalStatus} but its committed terminal event is ${terminalEvent.kind}`,
     );

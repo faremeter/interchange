@@ -1,18 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
+import type { WorkflowRunEventResponse } from "@intx/types";
+import { TERMINAL_RUN_EVENT_KINDS } from "@intx/workflow/state-machine";
+
 import {
-  TERMINAL_RUN_EVENT_TYPES,
   findAwaitingSignal,
   findAwaitingSignals,
   isTerminalRunEvents,
 } from "./transforms";
-import type { WorkflowRunEvent } from "./validators";
 
 function event(
   seq: number,
   type: string,
   body: Record<string, unknown> = {},
-): WorkflowRunEvent {
+): WorkflowRunEventResponse {
   return { seq, type, body };
 }
 
@@ -27,7 +28,7 @@ describe("isTerminalRunEvents", () => {
     expect(isTerminalRunEvents([])).toBe(false);
   });
 
-  test.each([...TERMINAL_RUN_EVENT_TYPES])(
+  test.each([...TERMINAL_RUN_EVENT_KINDS])(
     "true once %s is committed",
     (terminalType) => {
       expect(

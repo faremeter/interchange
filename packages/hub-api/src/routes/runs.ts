@@ -21,7 +21,6 @@ import {
   runPrincipalActiveKeySql,
 } from "@intx/db";
 import { getLogger } from "@intx/log";
-import type { MailSendAuthorizer } from "@intx/authz";
 import type { ConditionRegistry, GrantStore } from "@intx/types/authz";
 import { extractPartByPath } from "@intx/mime";
 
@@ -37,6 +36,8 @@ import {
   SendMailRequest,
   MailResponse,
   RecoverWorkflowCapacityRequest,
+  WorkflowRunEventsResponse,
+  WorkflowRunTriggerResponse,
   paginatedSchema,
 } from "@intx/types";
 import {
@@ -48,6 +49,7 @@ import {
   resolveRunIdForSession,
   runRowToRoutableRecord,
   type EventCollectorRegistry,
+  type MailSendAuthorizer,
   type RepoStore,
   type RoutableRecord,
   type SessionService,
@@ -61,7 +63,7 @@ import {
   viewStatusOf,
   mapRunStatusToViewStatus,
 } from "./run-view";
-import { WorkflowRunEventsResponse, formatRunEvent } from "./run-events-view";
+import { formatRunEvent } from "./run-events-view";
 
 import type { TenantEnv } from "../context";
 import { errorResponse } from "../error-response";
@@ -72,7 +74,6 @@ import { workflowRunRepoId } from "../workflow-run-lifecycle";
 import {
   createWorkflowRunTrigger,
   MAX_MAIL_BODY_BYTES,
-  WorkflowRunTriggerResponse,
   type WorkflowDispatch,
 } from "../workflow-run-trigger";
 import {

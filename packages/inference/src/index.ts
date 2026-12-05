@@ -37,7 +37,7 @@ export type {
   RetryPolicy,
   RetrySituation,
   RetryDecision,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 export { uploadGoogleGenAIFile } from "./providers/google-genai-files";
 export type {
   UploadGoogleGenAIFileOpts,

@@ -12,7 +12,8 @@ import { describe, test, expect } from "bun:test";
 
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import { correlationIdFromSignalName, signalName } from "@intx/types";
-import type { ApprovalSnapshot, ConversationTurn } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 import {
   awaitSignal,

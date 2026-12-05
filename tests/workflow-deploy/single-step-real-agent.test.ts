@@ -26,12 +26,11 @@ import fs from "node:fs";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { createAgentRepoStore } from "@intx/hub-sessions";
 import { readStepState } from "@intx/workflow-host";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
@@ -46,6 +45,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -123,10 +123,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     test("spawned child runs a real agent and commits its reply as the step output", async () => {
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",

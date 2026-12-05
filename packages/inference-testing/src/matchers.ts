@@ -6,7 +6,8 @@
 // throws a descriptive `Error` on failure — callers should let those bubble
 // up through bun:test's normal failure machinery.
 
-import type { ContentBlock, InferenceEvent } from "@intx/types/runtime";
+import type { ContentBlock } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 /**
  * Partial expectation against an `InferenceEvent`. The `type` is required;

@@ -18,8 +18,9 @@ import {
   type MessageHeaders as MimeMessageHeaders,
   type StructuredContent,
 } from "@intx/mime";
-import type { CryptoProvider, OutboundMessage } from "@intx/types/runtime";
-import { isConversationType } from "@intx/types/runtime";
+import type { CryptoProvider } from "@intx/types/key-pair";
+import type { OutboundMessage } from "@intx/types/mail-transport";
+import { isConversationType } from "@intx/types/mail-transport";
 
 import type { StoredEnvelope } from "./mailbox";
 

@@ -35,14 +35,20 @@ import type {
   RepoStore as SubstrateRepoStore,
 } from "@intx/hub-sessions/substrate";
 import {
-  classifyTerminalEvent,
   parseEventSeq,
   subscribeKind,
+  WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_EVENTS_FILE,
+  WORKFLOW_RUN_RUNS_PREFIX,
+  workflowRunGrantsPath,
   splitCombinedEventLog,
 } from "@intx/hub-sessions/substrate";
 import type { RepoStore, WorkflowEvent } from "@intx/workflow";
 import { beginDelivery } from "@intx/workflow/runtime";
+import {
+  classifyTerminalEvent,
+  WORKFLOW_EVENT_KINDS,
+} from "@intx/workflow/state-machine";
 
 import {
   appendRunEvents,
@@ -51,7 +57,6 @@ import {
   type PriorRunEvent,
   type SubstrateDeltaReads,
 } from "./on-disk-event";
-import { runGrantsPath } from "../run-grants";
 
 /**
  * Local handle for the runtime-env subscribe options. The workflow
@@ -61,9 +66,6 @@ import { runGrantsPath } from "../run-grants";
  * incompatible shape.
  */
 type SubscribeOpts = Parameters<RepoStore["subscribe"]>[1];
-
-const RUNS_PREFIX = "runs";
-const EVENTS_DIR = "events";
 
 /**
  * On-disk envelope shape committed under
@@ -80,34 +82,6 @@ const OnDiskEnvelope = type({
   type: "string",
   "[string]": "unknown",
 });
-
-/**
- * Every state-machine `WorkflowEvent` kind. Used to populate
- * `subscribeKind`'s `kinds` filter so the substrate's typed tail
- * surfaces every event blob the runtime cares about (the substrate
- * helper filters on the `type` field; an empty filter would yield
- * nothing).
- */
-const ALL_WORKFLOW_EVENT_TYPES: readonly string[] = [
-  "RunStarted",
-  "StepStarted",
-  "StepCompleted",
-  "StepFailed",
-  "AttemptScheduled",
-  "SignalAwaited",
-  "SignalReceived",
-  "SignalAwaitAbandoned",
-  "TimerSet",
-  "TimerFired",
-  "CancelRequested",
-  "CancelPropagated",
-  "ChildSpawned",
-  "ChildCancelRequested",
-  "ChildCompleted",
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-];
 
 export type WorkflowRunRepoStoreOpts = {
   /**
@@ -211,7 +185,7 @@ async function readEventsForRun(
     return [];
   }
 
-  const runDir = `${RUNS_PREFIX}/${runId}`;
+  const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
   const runChildren = await reads.listDir(runDir);
   const decoder = new TextDecoder();
   const entries: ParsedRunEvent[] = [];
@@ -224,13 +198,13 @@ async function readEventsForRun(
     (e) => e.type === "blob" && e.name === WORKFLOW_RUN_EVENTS_FILE,
   );
   const perEventDir = runChildren.find(
-    (e) => e.type === "tree" && e.name === EVENTS_DIR,
+    (e) => e.type === "tree" && e.name === WORKFLOW_RUN_EVENTS_DIR,
   );
   if (combined !== undefined) {
     forgetRunLog(opts.substrate, opts.repoId, runId);
     if (perEventDir !== undefined) {
       throw new Error(
-        `workflow-runtime: run ${runId} carries both a combined ${WORKFLOW_RUN_EVENTS_FILE} and a per-event ${EVENTS_DIR}/ directory`,
+        `workflow-runtime: run ${runId} carries both a combined ${WORKFLOW_RUN_EVENTS_FILE} and a per-event ${WORKFLOW_RUN_EVENTS_DIR}/ directory`,
       );
     }
     const combinedRaw = decoder.decode(await reads.readBlobByOid(combined.oid));
@@ -259,7 +233,9 @@ async function readEventsForRun(
   // empty array, so a run with no events reads as the empty log. The
   // listing decides which events the log holds; the cache only saves
   // reading and parsing a blob this store has parsed before.
-  const eventBlobs = await reads.listDir(`${runDir}/${EVENTS_DIR}`);
+  const eventBlobs = await reads.listDir(
+    `${runDir}/${WORKFLOW_RUN_EVENTS_DIR}`,
+  );
   const cached = takeRunLog(opts.substrate, opts.repoId, runId);
   const parsed = new Map<string, ParsedRunEvent>();
   const listed: { oid: string; name: string; seq: number }[] = [];
@@ -289,7 +265,7 @@ async function readEventsForRun(
       if (entry !== undefined) parsed.set(blob.oid, entry);
       continue;
     }
-    const source = `${opts.repoId.id}/${runId}/${EVENTS_DIR}/${blob.name}`;
+    const source = `${opts.repoId.id}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${blob.name}`;
     if (entry === undefined) {
       const raw = decoder.decode(await reads.readBlobByOid(blob.oid));
       entry = parseEventEnvelope(raw, source);
@@ -703,7 +679,7 @@ async function appendBatchEvents(
           expectedSeq += 1;
         }
         if (grants !== undefined) {
-          const grantsPath = runGrantsPath(runId);
+          const grantsPath = workflowRunGrantsPath(runId);
           if (priorLastSeq === 0) {
             files[grantsPath] = grants.file;
           } else if (
@@ -810,10 +786,10 @@ async function* subscribeRun(
   runId: string,
   subOpts: SubscribeOpts,
 ): AsyncIterableIterator<{ seq: number; event: WorkflowEvent }> {
-  // `subscribeKind` requires a `kinds` filter; supplying every known
-  // workflow-event `type` keeps the runtime body's contract intact (it
-  // wants every event for the run, not a subset). The substrate helper
-  // also surfaces per-run attribution via the entry's `runId`, which
+  // `subscribeKind` yields nothing for an empty `kinds` filter; supplying
+  // every known workflow-event `type` keeps the runtime body's contract
+  // intact (it wants every event for the run, not a subset). The substrate
+  // helper also surfaces per-run attribution via the entry's `runId`, which
   // we use to filter just this run's events.
   //
   // `{ seq }` is a seq in this run's log, which the substrate's replay does
@@ -823,7 +799,7 @@ async function* subscribeRun(
   const kindOpts: Parameters<typeof subscribeKind>[5] = {
     signal: AbortSignal.any([subOpts.signal, stopTail.signal]),
     from: "head",
-    kinds: ALL_WORKFLOW_EVENT_TYPES,
+    kinds: WORKFLOW_EVENT_KINDS,
   };
   if (subOpts.bufferLimit !== undefined) {
     kindOpts.bufferLimit = subOpts.bufferLimit;

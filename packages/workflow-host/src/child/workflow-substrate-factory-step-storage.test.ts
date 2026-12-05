@@ -25,15 +25,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import type {
-  BlobReader,
-  ConversationTurn,
-  InferenceSource,
-  Mail,
-  OutboundMessage,
-  PendingOperation,
-  ToolCall,
-} from "@intx/types/runtime";
+import type { BlobReader } from "@intx/types/blob-reader";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceSource } from "@intx/types/inference-config";
+import type { Mail, OutboundMessage } from "@intx/types/mail-transport";
+import type { PendingOperation } from "@intx/types/reactor";
+import type { ToolCall } from "@intx/types/tool-execution";
 import type { MailSigner } from "@intx/types/mail-signer";
 import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
 import type { WorkflowProjectionDefinition } from "@intx/types/sidecar";
@@ -46,7 +43,6 @@ import {
   createRepoStore,
   readStepStateSnapshot,
   workflowRunKindHandler,
-  workflowRunRepoIdForAddress,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
   writeStepStateSeeds,
@@ -80,6 +76,7 @@ import {
   unavailableMailSigner,
   type WorkflowAuthorizeFn,
 } from "@intx/workflow";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   createSidecarStepBuildEnv,

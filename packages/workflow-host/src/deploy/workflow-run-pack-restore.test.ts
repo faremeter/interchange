@@ -13,15 +13,12 @@ import {
   type WorkflowRunSupervisorPrincipal,
 } from "@intx/hub-sessions/substrate";
 import { deriveDeliveryKey } from "@intx/types/message-id";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createWorkflowRunPackClient } from "./workflow-run-pack-client";
 import { createWorkflowRunPackRestorer } from "./workflow-run-pack-restore";
 
 const SENDER = "sender@workflow.test";
-
-function deriveWorkflowRunRepoId(agentAddress: string): string {
-  return agentAddress.replaceAll(/[^a-zA-Z0-9_-]/g, "-");
-}
 
 test("a first deploy keeps its seeded refs and the next sidecar commit fast-forwards the Hub", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "wfr-restore-"));
@@ -37,10 +34,7 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
       signingKey: targetKey,
     });
     const agentAddress = "run_restore@workflow.test";
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
     const hubPrincipal: Principal = { kind: "hub" };
     const supervisorPrincipal: WorkflowRunSupervisorPrincipal = {
       kind: "supervisor",
@@ -91,7 +85,6 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
     const restore = createWorkflowRunPackRestorer({
       substrate: target.repoStore,
       markRestored: packClient.markRestored,
-      deriveWorkflowRunRepoId,
     });
 
     for (const ref of ["refs/heads/main", "refs/heads/events"] as const) {
@@ -180,10 +173,7 @@ async function seededDeployment(root: string) {
     signingKey: await generateKeyPair(),
   });
   const agentAddress = "run_restore@workflow.test";
-  const repoId: RepoId = {
-    kind: "workflow-run",
-    id: deriveWorkflowRunRepoId(agentAddress),
-  };
+  const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
   const hubPrincipal: Principal = { kind: "hub" };
   await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
     files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
@@ -196,7 +186,6 @@ async function seededDeployment(root: string) {
   );
   const restored: string[] = [];
   const restore = createWorkflowRunPackRestorer({
-    deriveWorkflowRunRepoId,
     substrate: sidecar.repoStore,
     markRestored: (_repoId, _ref, commitSha) => restored.push(commitSha),
   });

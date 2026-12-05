@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { modelProviderPlugins } from "@intx/types";
+import { modelProviderPlugins, type CreateModelProvider } from "@intx/types";
 
 import { TenantNav } from "@/components/tenant-nav";
 import { MutationError } from "@/components/mutation-error";
@@ -10,7 +10,6 @@ import { PaginatedListSentinel } from "@/components/paginated-list-sentinel";
 import { usePaginatedList } from "@/lib/hooks/use-paginated-list";
 import {
   createModelProviderMutation,
-  type CreateModelProviderBody,
   tenantModelProvidersInfiniteQuery,
   tenantCredentialsQuery,
 } from "@/lib/queries/tenants";
@@ -174,7 +173,7 @@ export function TenantModelProvidersPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const body: CreateModelProviderBody = {
+              const body: typeof CreateModelProvider.infer = {
                 name: createName.trim(),
                 plugin: createPluginValue,
                 baseURL: createBaseURL.trim(),

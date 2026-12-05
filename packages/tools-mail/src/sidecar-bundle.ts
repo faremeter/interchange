@@ -8,21 +8,10 @@
 // re-wrapping a raw transport it was handed separately. The env keys it
 // touches (`capabilities`, `address`) are declared in `requires`.
 
-import { defineTool, type BaseEnv } from "@intx/agent";
-import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
+import { defineTool } from "@intx/agent/authoring";
 
-import { createMailTools } from "./index";
+import { createMailTools, type MailToolEnv } from "./index";
 import { TOOL_DEFINITIONS } from "./definitions";
-
-/**
- * Env contract for the mail tool bundle. Extends `BaseEnv` with the
- * host-assembled `capabilities` -- from which the mail tools resolve
- * `mail.transport` -- and the agent `address`.
- */
-export interface MailToolEnv extends BaseEnv {
-  capabilities: RuntimeCapabilities;
-  address: string;
-}
 
 /**
  * The id is package-namespaced per the convention.

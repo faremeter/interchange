@@ -39,10 +39,9 @@ import { eq } from "drizzle-orm";
 import { actionConsumer } from "@intx/authz";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable, workflowRun } from "@intx/db/schema";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import { loopBodyRunId } from "@intx/workflow";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -57,6 +56,7 @@ import {
 } from "@intx/test-harness/seed";
 
 import type { RepoId } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -249,10 +249,7 @@ async function deploy(opts: {
     name: definitionAssetId,
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
-  const mailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
   const config: HarnessConfig = {
     sessionId: env.identity.sessionId,
     agentAddress: mailAddress,

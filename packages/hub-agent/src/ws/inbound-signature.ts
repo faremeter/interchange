@@ -1,5 +1,5 @@
 import { getLogger } from "@intx/log";
-import type { CryptoProvider } from "@intx/types/runtime";
+import type { CryptoProvider } from "@intx/types/key-pair";
 import type {
   AuthorControllableOutcome,
   InboundMailOutcome,

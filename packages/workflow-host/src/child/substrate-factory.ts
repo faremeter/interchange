@@ -27,7 +27,7 @@ import path from "node:path";
 
 import { type } from "arktype";
 
-import { InferenceSource } from "@intx/types/runtime-core";
+import { InferenceSource } from "@intx/types/inference-config";
 import type { InferenceEvent } from "@intx/types/inference-events";
 import {
   MAX_STEP_PLACE_SEGMENT_BYTES,
@@ -36,13 +36,12 @@ import {
   type StepPlace,
 } from "@intx/types/step-place";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
-import type {
-  ApprovalSnapshot,
-  ConversationTurn,
-  MessageTransport,
-  PersistedPendingOperation,
-} from "@intx/types/runtime-core";
-import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
+import { hexDecode } from "@intx/types/hex";
+import type { AssertReadsSource } from "@intx/types/type-equality";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { MessageTransport } from "@intx/types/mail-transport";
+import type { PersistedPendingOperation } from "@intx/types/reactor";
 import type { MailSigner } from "@intx/types/mail-signer";
 import {
   type AdapterManifest,
@@ -50,11 +49,7 @@ import {
 } from "@intx/types/adapter-manifest";
 import { createDependencies, type AdapterRegistry } from "@intx/inference";
 import { loadAdapterRegistry } from "@intx/inference/providers";
-import type {
-  AnnotatedPluginFactory,
-  DirectorRegistry,
-  ToolDeclaration,
-} from "@intx/agent";
+import type { AnnotatedPluginFactory, DirectorRegistry } from "@intx/agent";
 import {
   builtinCredentialProviders,
   createCredentialProviderRegistry,
@@ -66,6 +61,7 @@ import { createSSHSignature } from "@intx/crypto";
 import { getLogger } from "@intx/log";
 import {
   createAgentRepoStore,
+  workflowRunGrantsPath,
   type Principal,
   type ReconstructedStepState,
   type RepoId,
@@ -74,6 +70,8 @@ import {
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions/substrate";
 import { createIsogitStore } from "@intx/storage-isogit/node";
+import type { MailToolEnv } from "@intx/tools-mail";
+import type { PosixToolEnv } from "@intx/tools-posix";
 import {
   baseStepId,
   collectDeclaredPluginNames,
@@ -102,6 +100,11 @@ import {
   type WorkflowDefinition,
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
+import {
+  collectDeclaredCredentialConsumers,
+  collectDeclaredResources,
+  filterGrantsToDeclaredResources,
+} from "@intx/workflow-deploy/child-grants";
 import { createWorkflowRunBlobSubstrate } from "../adapters/blob-substrate";
 import {
   createWorkflowRunRepoStore,
@@ -118,7 +121,6 @@ import {
 import {
   createWorkflowStepInvoker,
   type StepBuild,
-  type StepEnvBase,
 } from "../adapters/step-invoker";
 import {
   createDurableConversationStore,
@@ -126,7 +128,7 @@ import {
   isOwnStepState,
   readStepState,
 } from "../conversation-state";
-import { readRunGrants, runGrantsPath } from "../run-grants";
+import { readRunGrants } from "../run-grants";
 import {
   adaptHostScheduler,
   createWorkflowHostScheduler,
@@ -194,24 +196,6 @@ const logger = getLogger(["workflow-host", "child"]);
 // `RepoStore` forwards `writeTreePreservingPrefix` and `writeTreeDelta`
 // over IPC into the supervisor's wrapped substrate.
 
-/**
- * Required substrate-config keys the sidecar's binary forwards into
- * the factory's `substrateConfig` slot. Listed here so the binary
- * passes the same names to the helper; the helper enforces
- * presence-and-non-empty against this allowlist before the factory
- * runs.
- */
-export const SIDECAR_SUBSTRATE_CONFIG_KEYS = [
-  "SIDECAR_DATA_DIR",
-  "WORKFLOW_RUN_REPO_ID",
-  "WORKFLOW_RUN_REF",
-  "SIDECAR_SIGNING_PUBLIC_KEY",
-  "SIDECAR_SIGNING_PRIVATE_KEY",
-  "STEP_INFERENCE_SOURCES",
-  "WORKFLOW_BODY_SOURCES",
-  "SIDECAR_ADAPTER_MANIFEST",
-] as const;
-
 const SubstrateConfig = type({
   SIDECAR_DATA_DIR: "string > 0",
   WORKFLOW_RUN_REPO_ID: "string > 0",
@@ -233,6 +217,41 @@ const SubstrateConfig = type({
   // `parseAdapterManifest` before any module is imported.
   SIDECAR_ADAPTER_MANIFEST: "string > 0",
 }).onUndeclaredKey("ignore");
+type SubstrateConfig = typeof SubstrateConfig.infer;
+
+/**
+ * Required substrate-config keys the sidecar's binary forwards into
+ * the factory's `substrateConfig` slot. The binary passes this list to
+ * the helper, which enforces presence-and-non-empty against it before
+ * the factory runs.
+ */
+export const SIDECAR_SUBSTRATE_CONFIG_KEYS: readonly (keyof SubstrateConfig)[] =
+  SubstrateConfig.props.map(({ key }) => key);
+
+/** The substrate-config keys the sidecar's boot edge writes once. */
+export type SidecarBootSubstrateEnv = Pick<
+  SubstrateConfig,
+  | "SIDECAR_DATA_DIR"
+  | "SIDECAR_SIGNING_PUBLIC_KEY"
+  | "SIDECAR_SIGNING_PRIVATE_KEY"
+  | "SIDECAR_ADAPTER_MANIFEST"
+>;
+
+/** The substrate-config keys the deploy router writes for each deploy. */
+export type RunSubstrateEnv = Pick<
+  SubstrateConfig,
+  | "WORKFLOW_RUN_REPO_ID"
+  | "WORKFLOW_RUN_REF"
+  | "STEP_INFERENCE_SOURCES"
+  | "WORKFLOW_BODY_SOURCES"
+>;
+
+// The child reads each config key from one of the two writers. A key that
+// neither writer names fails the build here.
+const _writersCoverSubstrateConfig: AssertReadsSource<
+  SidecarBootSubstrateEnv & RunSubstrateEnv,
+  SubstrateConfig
+> = true;
 
 /**
  * Per-step inference-source table parsed from the spawn-time
@@ -249,6 +268,19 @@ const StepInferenceSourceTable = type({
   "[string]": InferenceSource.array().atLeastLength(1),
 });
 type StepInferenceSourceTable = typeof StepInferenceSourceTable.infer;
+
+// The shared decoder does not know which variable it reads, so the error
+// names it here: the two signing keys are otherwise indistinguishable.
+function decodeSigningKey(
+  config: SubstrateConfig,
+  key: "SIDECAR_SIGNING_PUBLIC_KEY" | "SIDECAR_SIGNING_PRIVATE_KEY",
+): Uint8Array {
+  try {
+    return hexDecode(config[key]);
+  } catch (cause) {
+    throw new Error(`${key} is not valid hex`, { cause });
+  }
+}
 
 /**
  * Parse and validate the JSON-encoded `STEP_INFERENCE_SOURCES` entry
@@ -388,45 +420,8 @@ function createStepInferenceSourceResolver(
   };
 }
 
-function hexDecode(hex: string, name: string): Uint8Array {
-  if (hex.length % 2 !== 0) {
-    throw new Error(
-      `${name} must be even-length hex; got ${String(hex.length)} chars`,
-    );
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i += 1) {
-    const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) {
-      throw new Error(`${name} contains non-hex characters`);
-    }
-    out[i] = byte;
-  }
-  return out;
-}
-
-/**
- * Dependencies `createSidecarSubstrateFactory` closes over. The child-grant
- * cap is required: this package does not import the modules that implement
- * it. `createBareRepoStore` stays
- * optional so tests can inject an in-memory store.
- */
+/** Dependencies `createSidecarSubstrateFactory` closes over. */
 interface SidecarSubstrateFactoryDeps {
-  collectDeclaredResources: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  collectDeclaredCredentialConsumers: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  filterGrantsToDeclaredResources: (
-    parentGrants: readonly unknown[],
-    declared: ReadonlySet<string>,
-    credentialConsumers: ReadonlySet<string>,
-  ) => readonly unknown[];
   /**
    * Override the bare-store constructor. Production callers omit this
    * to get the `createAgentRepoStore`-backed `RepoStore` against
@@ -1128,8 +1123,8 @@ export function createSidecarStepBuildEnv(
     // registered the agent's `CryptoProvider` against, so the outbound mail
     // carries the agent's signature with parity to the in-process path.
     // Inbound (`deps.inbound`) forwards every mailbox method other than `send`
-    // to the supervisor. Both `transport` and `address` are the env
-    // keys `@intx/tools-mail`'s sidecar bundle declares in its `requires`.
+    // to the supervisor. The mail tools reach this transport through the
+    // `mail.transport` capability below, not through `env.transport`.
     const transport = createSupervisorBackedTransport(
       deps.outboundMailBridge,
       deps.mailboxAddress,
@@ -1147,20 +1142,16 @@ export function createSidecarStepBuildEnv(
       signer: deps.mailSigner,
     });
 
-    // The step env carries `toolCwd`, `transport`, `address`, and the
-    // assembled `capabilities` beyond `BaseEnv`. `toolCwd` is the working
-    // tree the posix tools operate on; `capabilities` is what the mail bundle
-    // reads; `transport` remains a raw env surface for tool packages that
-    // read it directly. `address` is observability-only. These widen the
-    // returned `StepEnvBase` structurally, which the build's `env`
+    // The step env carries the keys the posix and mail bundles declare beyond
+    // `BaseEnv`, and the `satisfies` check holds it to both bundles' env
+    // types, so a key a bundle renames fails the type check here. `toolCwd`
+    // is the working tree the posix tools operate on; `capabilities` is what
+    // the mail bundle reads; `transport` remains a raw env surface for tool
+    // packages that read it directly. `address` is observability-only. These
+    // widen the returned `StepEnvBase` structurally, which the build's `env`
     // (`StepEnvBase`) accepts (a wider object is assignable to the narrower
     // type).
-    const env: StepEnvBase & {
-      toolCwd: string;
-      transport: MessageTransport;
-      address: string;
-      capabilities: RuntimeCapabilities;
-    } = {
+    const env = {
       // Feed the reactor the step's full ordered failover chain and pin
       // its initial source to element 0. The reactor resolves the initial
       // source by id and fails over forward through `sources`, so this
@@ -1184,6 +1175,18 @@ export function createSidecarStepBuildEnv(
       transport,
       address: deps.mailboxAddress,
       capabilities,
+      // Inference resolves its source's secret from the SAME live cell binding
+      // credentials resolve from, by `credentialId`, so the step's sources
+      // carry no inline key and the child never holds the cipher key.
+      ...(credentialContext !== undefined
+        ? {
+            readCurrentMaterial: createInferenceCredentialResolver(
+              credentialContext.materialCell,
+            ),
+          }
+        : {}),
+    } satisfies Omit<PosixToolEnv & MailToolEnv, "authorize"> & {
+      transport: MessageTransport;
     };
     // Carry the tool runtime to the tool-bearing
     // `agentFactory` via the env's symbol-keyed slot. The step-invoker
@@ -1200,12 +1203,6 @@ export function createSidecarStepBuildEnv(
     // threaded, in which case a credential-consuming tool fails closed and loud
     // at its own `resolve("credentials")`.
     if (credentialContext !== undefined) {
-      // Inference resolves its source's secret from the SAME live cell binding
-      // credentials resolve from, by `credentialId`, so the step's sources
-      // carry no inline key and the child never holds the cipher key.
-      env.readCurrentMaterial = createInferenceCredentialResolver(
-        credentialContext.materialCell,
-      );
       attachStepCredentialWiring(env, {
         materialCell: credentialContext.materialCell,
         resolveGrants: stepGrantsResolver(credentialContext, stepId),
@@ -1371,28 +1368,12 @@ interface SidecarRunChildDeps {
    */
   newId?: (prefix: string) => string;
   /**
-   * Collect the resources the child body declares, the credential consumers
-   * it instantiates, and narrow the parent grant array to that pair. The
-   * process that boots the child supplies all three. This factory persists
-   * the filter's array at the child's birth, applies the same filter to the
-   * parent's current grants on each read of a live child, and does not import
-   * the walk.
+   * The child-grant cap. Production passes the `child-grants` functions, and
+   * tests replace them to observe or fix the cap's inputs and output.
    */
-  collectDeclaredResources: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  collectDeclaredCredentialConsumers: (
-    definition: WorkflowDefinition,
-    directors: DirectorRegistry,
-    pluginDefs: ReadonlyMap<string, readonly ToolDeclaration[]>,
-  ) => ReadonlySet<string>;
-  filterGrantsToDeclaredResources: (
-    parentGrants: readonly unknown[],
-    declared: ReadonlySet<string>,
-    credentialConsumers: ReadonlySet<string>,
-  ) => readonly unknown[];
+  collectDeclaredResources: typeof collectDeclaredResources;
+  collectDeclaredCredentialConsumers: typeof collectDeclaredCredentialConsumers;
+  filterGrantsToDeclaredResources: typeof filterGrantsToDeclaredResources;
 }
 
 /**
@@ -1687,7 +1668,7 @@ async function capAndStageChildGrants(args: {
   });
   if (parentGrants === undefined) {
     throw new Error(
-      `sidecar runChild: parent run ${parentRunId} has no grants file at ${runGrantsPath(parentRunId)}; refusing to spawn child ${childRunId} under-authorized`,
+      `sidecar runChild: parent run ${parentRunId} has no grants file at ${workflowRunGrantsPath(parentRunId)}; refusing to spawn child ${childRunId} under-authorized`,
     );
   }
   const { declaredResources, credentialConsumers } = await args.capInputs();
@@ -2328,7 +2309,6 @@ export function createDeploymentHostScheduler(args: {
 
 /**
  * Build a `SubstrateFactory` closed over the supplied dependencies.
- * The sidecar binding passes the grant cap.
  *
  * Construction order:
  *   1. Narrow the `substrateConfig` record against the typed schema.
@@ -2353,7 +2333,7 @@ export function createDeploymentHostScheduler(args: {
  *      consumes, with the proxy store in the `substrate` slot.
  */
 export function createSidecarSubstrateFactory(
-  deps: SidecarSubstrateFactoryDeps,
+  deps: SidecarSubstrateFactoryDeps = {},
 ): SubstrateFactory {
   const createBareRepoStore =
     deps.createBareRepoStore ??
@@ -2383,14 +2363,8 @@ export function createSidecarSubstrateFactory(
     );
 
     const signingKey = {
-      publicKey: hexDecode(
-        validated.SIDECAR_SIGNING_PUBLIC_KEY,
-        "SIDECAR_SIGNING_PUBLIC_KEY",
-      ),
-      privateKey: hexDecode(
-        validated.SIDECAR_SIGNING_PRIVATE_KEY,
-        "SIDECAR_SIGNING_PRIVATE_KEY",
-      ),
+      publicKey: decodeSigningKey(validated, "SIDECAR_SIGNING_PUBLIC_KEY"),
+      privateKey: decodeSigningKey(validated, "SIDECAR_SIGNING_PRIVATE_KEY"),
     };
 
     const bareStore: RepoStore = createBareRepoStore({
@@ -2675,10 +2649,9 @@ export function createSidecarSubstrateFactory(
       // The shared closure the child re-walks to cap its inherited grants at
       // its declared capabilities. Source-ref only, so always present here.
       closurePackageDir: env.spawn.closurePackageDir,
-      collectDeclaredResources: deps.collectDeclaredResources,
-      collectDeclaredCredentialConsumers:
-        deps.collectDeclaredCredentialConsumers,
-      filterGrantsToDeclaredResources: deps.filterGrantsToDeclaredResources,
+      collectDeclaredResources,
+      collectDeclaredCredentialConsumers,
+      filterGrantsToDeclaredResources,
       // A spawned child's steps resolve `director` refs against the same
       // closure-composed registry the parent's steps use.
       directors: stepDirectors,

@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
-import type { MailPart, MessageAttachment } from "@intx/types/runtime";
-import { isMail } from "@intx/types/runtime";
+import type { MailPart, MessageAttachment } from "@intx/types/mail-transport";
+import { isMail } from "@intx/types/mail-transport";
 import { deriveMessageId, parseMessageIdHeader } from "@intx/types";
 
 import {

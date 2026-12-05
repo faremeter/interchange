@@ -36,11 +36,11 @@ import type {
 import { signalName } from "@intx/types";
 import type { GrantRule } from "@intx/types/authz";
 import { WireGrantRule } from "@intx/types/grant-wire";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type {
-  ApprovalSnapshot,
   HarnessConfig,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -51,12 +51,9 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -225,10 +222,10 @@ async function deployGateWorkflow(opts: {
 }): Promise<{ workflowRunRepoId: RepoId }> {
   const { anchorRunId } = opts;
   const childWorkflowId = `wf_child_${anchorRunId}`;
-  const deploymentMailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const deploymentMailAddress = formatRunAddress(
+    anchorRunId,
+    DEPLOYMENT_DOMAIN,
+  );
 
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",
@@ -373,7 +370,7 @@ function createRegisterSignalCorrelation(db: TestDb["db"]) {
         `No live workflow run for address "${agentAddress}"; cannot register signal correlation ${correlationId}`,
       );
     }
-    const addressSlug = deriveWorkflowRunRepoId(agentAddress);
+    const addressSlug = workflowRunRepoIdForAddress(agentAddress).id;
     if (addressSlug !== anchorRunId) {
       throw new Error(
         `Anchor run id mismatch registering signal correlation ${correlationId}: frame claims "${anchorRunId}" but address "${agentAddress}" derives the workflow-run repo slug "${addressSlug}"`,

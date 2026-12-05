@@ -1,4 +1,5 @@
-import type { AwaitingSignal, WorkflowRunEvent } from "@intx/hub-client";
+import type { AwaitingSignal } from "@intx/hub-client";
+import type { WorkflowRunEventResponse } from "@intx/types";
 
 import { Badge } from "@/components/ui/badge";
 import { RunEventList } from "@/components/run-event-list";
@@ -15,7 +16,7 @@ export function RunActivityView({
   awaiting,
   error,
 }: {
-  events: WorkflowRunEvent[];
+  events: WorkflowRunEventResponse[];
   hydrated: boolean;
   terminal: boolean;
   awaiting: readonly AwaitingSignal[];

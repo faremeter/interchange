@@ -6,7 +6,7 @@ import {
   PER_MESSAGE_TOTAL_LIMIT_BYTES,
 } from "./attachments";
 import { base64Decode } from "./base64";
-import type { MessageAttachment } from "./runtime";
+import type { MessageAttachment } from "./mail-transport";
 import type { AttachmentError } from "./sessions";
 
 /**

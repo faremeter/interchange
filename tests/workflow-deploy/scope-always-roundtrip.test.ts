@@ -84,7 +84,10 @@ import { createApp, createRunGrantsLoader } from "@intx/hub-api";
 import { createAssetService } from "@intx/hub-sessions";
 import { deriveWorkflowRunId, signalName } from "@intx/types";
 import { stepWorkspaceDir } from "@intx/workflow-host/child";
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -97,11 +100,8 @@ import {
   seedPrincipalKey,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -164,10 +164,10 @@ let env: DeployFlowEnv;
 let h: TestDb;
 let inferenceServer: ReturnType<typeof startTwoCallMockInference> | undefined;
 
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 describe.skipIf(!harnessDbEnvAvailable())(
   "a scope:always approval is run-local: the same run does not ask again",

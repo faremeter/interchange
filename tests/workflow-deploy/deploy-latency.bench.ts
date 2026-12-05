@@ -35,8 +35,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -48,6 +50,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -164,10 +167,7 @@ async function measureOneDeploy(
   anchorRunId: string,
   definitionAssetId: string,
 ): Promise<number> {
-  const mailAddress = deriveRunAddress({
-    runId: anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
 
   const inferenceSource: InferenceSource = {
     id: "anthropic:mock-model",

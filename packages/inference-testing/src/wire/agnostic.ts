@@ -10,7 +10,7 @@
 // for the common case. Tests that need exact control over event boundaries
 // should call the per-provider helpers directly.
 
-import type { TokenUsage } from "@intx/types/runtime";
+import type { TokenUsage } from "@intx/types/conversation";
 
 import * as anthropic from "./anthropic";
 import * as openai from "./openai";

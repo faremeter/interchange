@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createAgentRepoStore } from "./agent-repo";
-import { enqueueInbox, WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-kind";
+import { enqueueInbox } from "./workflow-run-kind";
+import { WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-layout";
 import type { Principal, RepoId } from "./repo-store";
 import type { SidecarAllocationRouter } from "./ws/sidecar-handler";
 import {
@@ -24,10 +25,7 @@ test("sends the Hub's main and events refs sequentially to the exact allocation"
       signingKey,
     });
     const agentAddress = "run_hub_restore@workflow.test";
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(agentAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
     const principal: Principal = { kind: "hub" };
     await agentRepoStore.repoStore.writeTree(
       principal,

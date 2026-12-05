@@ -343,7 +343,6 @@
         "isomorphic-git": "catalog:",
       },
       "devDependencies": {
-        "@intx/authz": "workspace:*",
         "@intx/crypto": "workspace:*",
         "@intx/hub-sessions": "workspace:*",
         "hono": "catalog:",
@@ -385,6 +384,7 @@
       "version": "0.5.0",
       "dependencies": {
         "@intx/types": "workspace:*",
+        "@intx/workflow": "workspace:*",
         "arktype": "catalog:",
       },
     },
@@ -671,6 +671,8 @@
         "arktype": "catalog:",
       },
       "devDependencies": {
+        "@intx/tools-mail": "workspace:*",
+        "@intx/tools-posix": "workspace:*",
         "isomorphic-git": "catalog:",
       },
     },

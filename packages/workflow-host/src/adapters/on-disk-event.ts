@@ -4,15 +4,17 @@
 // store adapter.
 
 import {
+  eventFileName,
   parseEventSeq,
   WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
+  type OnDiskEvent,
   type Principal,
   type RepoId,
   type RepoStore as SubstrateRepoStore,
   type WriteResult,
 } from "@intx/hub-sessions/substrate";
-import type { WorkflowEvent } from "@intx/workflow";
+import type { WorkflowEvent } from "@intx/workflow/state-machine";
 
 /**
  * Translate a state-machine `WorkflowEvent` (using `kind` as the
@@ -25,9 +27,10 @@ import type { WorkflowEvent } from "@intx/workflow";
 export function workflowEventToOnDisk(
   event: WorkflowEvent,
   seq: number,
-): Record<string, unknown> {
+): OnDiskEvent {
   const { kind, seq: _eventSeq, ...rest } = event;
-  return { seq, type: kind, ...rest };
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- TypeScript cannot narrow a rest spread of a union, so it cannot tie `kind` to the other fields of the same member
+  return { seq, type: kind, ...rest } as OnDiskEvent;
 }
 
 /**
@@ -87,5 +90,5 @@ export async function appendRunEvents(args: {
 
 /** The path of the per-event file at `seq` in a run's log. */
 export function runEventPath(runId: string, seq: number): string {
-  return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${String(seq)}.json`;
+  return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${eventFileName(seq)}`;
 }

@@ -103,11 +103,11 @@ import { createAgentRepoStore } from "@intx/hub-sessions";
 import { isRunAddress, signalName } from "@intx/types";
 import { readStepState } from "@intx/workflow-host";
 import type { GrantRule } from "@intx/types/authz";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type {
-  ApprovalSnapshot,
   HarnessConfig,
   InferenceSource,
-} from "@intx/types/runtime";
+} from "@intx/types/inference-config";
 import { WireGrantRule } from "@intx/types/grant-wire";
 import {
   createTestDb,
@@ -115,12 +115,9 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import { seedAsset, seedPrincipal, seedTenants } from "@intx/test-harness/seed";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -192,10 +189,10 @@ let h: TestDb;
 // co-write cross-checks that slug and resolves the anchor by address. The
 // anchor's own DB id -- the run id the source-ref deploy passed -- is what the
 // co-write keys the approval/correlation rows on.
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 // Approve-route scaffolding: a mock approver session plus the
 // `approval:<slug>`/`resolve` grant that authorizes the real approve route,
@@ -316,7 +313,7 @@ function createRegisterSignalCorrelation(db: TestDb["db"]) {
     // The frame's `anchorRunId` is the workflow-run repo slug the child stamps;
     // cross-check it against the slug the recipient address derives, mirroring
     // production's addressSlug check.
-    const addressSlug = deriveWorkflowRunRepoId(agentAddress);
+    const addressSlug = workflowRunRepoIdForAddress(agentAddress).id;
     if (addressSlug !== anchorRunId) {
       throw new Error(
         `Anchor run id mismatch registering signal correlation ${correlationId}: frame claims "${anchorRunId}" but address "${agentAddress}" derives the workflow-run repo slug "${addressSlug}"`,

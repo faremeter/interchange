@@ -4,8 +4,9 @@
 // mail delivery and not the send check. Production callers must use the
 // hub's database-backed authorizer.
 
-import type { MailSendAuthorizer } from "../mail-send";
-import type { MatchedGrant } from "../types";
+import type { MatchedGrant } from "@intx/authz";
+
+import type { MailSendAuthorizer } from "../ws/sidecar-events";
 
 // The grant each decision names, so a decision has the shape the real check
 // gives an allowed send: an `allow` effect and the grant that decided it.

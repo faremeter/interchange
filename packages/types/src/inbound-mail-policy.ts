@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import type { AssertEqual } from "./type-equality";
+
 /**
  * The admission outcome of an inbound message. This is the single vocabulary a
  * delivery decision keys on, distinct from the two-axis signature verdict that
@@ -69,12 +71,6 @@ export const InboundMailPolicy = type({
   "unknown?": "'reject' | 'admit'",
 }).onUndeclaredKey("reject");
 export type InboundMailPolicy = typeof InboundMailPolicy.infer;
-
-type AssertEqual<A, B> = [A] extends [B]
-  ? [B] extends [A]
-    ? true
-    : false
-  : false;
 
 /**
  * The three outcome vocabularies must move together, but nothing else connects

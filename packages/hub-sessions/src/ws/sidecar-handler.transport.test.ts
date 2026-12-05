@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chunkPack } from "@intx/pack-transport";
 import type { RepoId } from "@intx/types/repo";
 import { DeploymentRejectedError } from "@intx/types/sidecar";
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import {
   connectAllocated,
@@ -673,10 +673,9 @@ describe("SidecarRouter allocation pack transport", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
     const pack = new Uint8Array([4, 5, 6]);
 
     for (const chunk of chunkPack(pack)) {
@@ -748,10 +747,9 @@ describe("SidecarRouter allocation pack transport", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
     for (const chunk of chunkPack(new Uint8Array([8]))) {
       router.handleMessage(
         ws,
@@ -807,10 +805,9 @@ describe("SidecarRouter allocation pack transport", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
     const pack = new Uint8Array([7]);
     for (const chunk of chunkPack(pack)) {
       router.handleMessage(
@@ -858,10 +855,9 @@ describe("SidecarRouter allocation pack transport", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
     for (const chunk of chunkPack(new Uint8Array([7]))) {
       router.handleMessage(
         ws,
@@ -911,10 +907,9 @@ describe("SidecarRouter allocation pack transport", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
     router.handleMessage(
       ws,
       JSON.stringify({
@@ -954,10 +949,7 @@ describe("SidecarRouter allocation pack transport", () => {
     });
     const address = TEST_IDENTITY.workflowRunAddress;
     const ws = await connectAllocated(router, [address]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(address),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(address);
     const push = (transferId: string, byte: number) => {
       router.handleMessage(
         ws,
@@ -1031,10 +1023,9 @@ describe("SidecarRouter allocation pack transport", () => {
     const ws = await connectAllocated(router, [
       TEST_IDENTITY.workflowRunAddress,
     ]);
-    const repoId: RepoId = {
-      kind: "workflow-run",
-      id: deriveWorkflowRunRepoId(TEST_IDENTITY.workflowRunAddress),
-    };
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
     for (const chunk of chunkPack(new Uint8Array([9]))) {
       router.handleMessage(
         ws,

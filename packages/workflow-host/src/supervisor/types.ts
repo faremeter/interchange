@@ -23,26 +23,14 @@ import type {
 import type { SignedMessageBytes } from "@intx/mail-memory";
 import type { SignalKind } from "@intx/types";
 import type { InboundDelivery } from "@intx/types/message-id";
-import type {
-  ApprovalSnapshot,
-  OutboundMessage,
-  SendReceipt,
-} from "@intx/types/runtime";
-import type { RunCancelled, RunCompleted, RunFailed } from "@intx/workflow";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { OutboundMessage, SendReceipt } from "@intx/types/mail-transport";
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
 import type { FrameReader, NdjsonReader, NdjsonWriter } from "../ipc/index";
 import type { RecordedStandby } from "./recorded-standby";
 
 export type { RecordedStandby };
-
-/**
- * Terminal workflow-run event the supervisor's drain accumulators
- * consume to settle ahead of the drainTimeout deadline. The shape is
- * the discriminated union of every terminal kind the workflow-run
- * state machine emits; downstream wiring can switch on `kind` without
- * having to import the workflow package directly.
- */
-export type TerminalRunEvent = RunCompleted | RunFailed | RunCancelled;
 
 /**
  * Per-runId terminal-event source the supervisor consumes to settle
@@ -464,7 +452,7 @@ export interface WorkflowSupervisorBindings {
    * Workflow-run repo identity for the deployment. The supervisor
    * commits its own CancelRequested / drain events here.
    */
-  workflowRunRepoId: import("@intx/hub-sessions").RepoId;
+  workflowRunRepoId: RepoId;
   /** Workflow-run repo ref the supervisor commits events to. */
   workflowRunRef: string;
   /** Anchor run id baked into the supervisor's principal claims. */

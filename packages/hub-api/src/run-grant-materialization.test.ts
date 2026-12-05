@@ -3,12 +3,10 @@ import { describe, test, expect } from "bun:test";
 import {
   createInMemoryGrantStore,
   evaluateGrants,
-  evaluateMailAdmission,
-  evaluateMailSend,
   HUB_CONDITION_REGISTRY,
   toolConsumer,
 } from "@intx/authz";
-import type { MailAcceptCoordinate } from "@intx/authz";
+import type { MailAcceptCoordinate } from "@intx/types/mail-accept";
 import { filterGrantsToDeclaredResources } from "@intx/workflow-deploy";
 import type { GrantRule } from "@intx/types/authz";
 import {
@@ -27,6 +25,8 @@ import {
 import type { RunTokenStore } from "@intx/db";
 
 import { makeGrantRow } from "./grant-materialization";
+import { evaluateMailAdmission } from "./mail-admission";
+import { evaluateMailSend } from "./mail-send-authorization";
 import {
   createCorrespondentGrantMinter,
   delegatedRunRequirements,

@@ -14,7 +14,8 @@ import { setup, getLogger } from "@intx/log";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { generateKeyPair, createEd25519Crypto } from "@intx/crypto";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import { posix, type PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
+import type { PosixToolEnv } from "@intx/tools-posix";
+import { posix } from "@intx/tools-posix/sidecar-bundle";
 import { createMailTools } from "@intx/tools-mail";
 import {
   createHarness,
@@ -23,7 +24,7 @@ import {
   type Harness,
   type MailEnv,
 } from "@intx/harness";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type { MailSigner } from "@intx/types/mail-signer";
 
 await setup({ dev: true });

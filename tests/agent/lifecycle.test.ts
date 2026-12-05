@@ -22,7 +22,8 @@ import {
 } from "@intx/agent";
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { InboundMessage, InferenceSource } from "@intx/types/runtime";
+import type { InboundMessage } from "@intx/types/mail-transport";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 /**
  * Test helper: build an `InboundMessage` shaped just enough to exercise

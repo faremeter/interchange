@@ -35,12 +35,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import type {
+  HarnessConfig,
+  InferenceSource,
+} from "@intx/types/inference-config";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import {
   sidecar as sidecarTable,
   sidecarAllocation,
@@ -70,6 +69,7 @@ import {
   type SessionService,
   type SidecarEventMap,
 } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -170,10 +170,10 @@ describe.skipIf(!harnessDbEnvAvailable())("drain round-trip", () => {
   });
 
   test("drain on a cancel-mode awaitSignal aborts the step and surfaces RunFailed", async () => {
-    const deploymentMailAddress = deriveRunAddress({
-      runId: DEPLOYMENT_ID,
-      domain: DEPLOYMENT_DOMAIN,
-    });
+    const deploymentMailAddress = formatRunAddress(
+      DEPLOYMENT_ID,
+      DEPLOYMENT_DOMAIN,
+    );
 
     const inferenceSource: InferenceSource = {
       id: "anthropic:mock-model",
@@ -344,10 +344,10 @@ describe.skipIf(!harnessDbEnvAvailable())("drain round-trip", () => {
     // never escalated at all) would slip through the cancel-mode
     // assertion suite.
     const waitDeploymentId = WAIT_DEPLOYMENT_ID;
-    const deploymentMailAddress = deriveRunAddress({
-      runId: waitDeploymentId,
-      domain: DEPLOYMENT_DOMAIN,
-    });
+    const deploymentMailAddress = formatRunAddress(
+      waitDeploymentId,
+      DEPLOYMENT_DOMAIN,
+    );
     const inferenceSource: InferenceSource = {
       id: "anthropic:mock-model",
       provider: "anthropic",
@@ -485,10 +485,7 @@ async function deployParkedOnSignal(args: {
   definitionAssetId: string;
   workflowId: string;
 }) {
-  const address = deriveRunAddress({
-    runId: args.anchorRunId,
-    domain: DEPLOYMENT_DOMAIN,
-  });
+  const address = formatRunAddress(args.anchorRunId, DEPLOYMENT_DOMAIN);
   const source: InferenceSource = {
     id: "anthropic:mock-model",
     provider: "anthropic",

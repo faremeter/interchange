@@ -24,12 +24,9 @@ import {
 } from "@intx/inference";
 import { createBuiltinRegistry } from "@intx/inference/providers";
 import { wire } from "@intx/inference-testing";
-import type {
-  ContentBlock,
-  ConversationTurn,
-  InferenceEvent,
-  InferenceSource,
-} from "@intx/types/runtime";
+import type { ContentBlock, ConversationTurn } from "@intx/types/conversation";
+import type { InferenceEvent } from "@intx/types/inference-events";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 type RefusalBlock = Extract<ContentBlock, { type: "refusal" }>;
 

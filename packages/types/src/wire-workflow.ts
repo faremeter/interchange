@@ -7,7 +7,7 @@
 import { type } from "arktype";
 
 import { CredentialBinding } from "./credentials";
-import { InferenceSource } from "./runtime";
+import { InferenceSource } from "./inference-config";
 import { InboundMailPolicy } from "./inbound-mail-policy";
 import { MailAccept } from "./mail-accept";
 import { SidecarCapabilityPolicy } from "./sidecar-capabilities";
@@ -18,9 +18,9 @@ import { SidecarCapabilityPolicy } from "./sidecar-capabilities";
  * `step`, `body`, `on`, and selector fields -- typed nowhere here on purpose,
  * because two producers feed this schema: the live-deploy passthrough ships a
  * step whose `agent.toolFactories` are functions that JSON-encode to `null`,
- * while the live->inert projector in `@intx/workflow-deploy` ships a reified
- * plain-data agent. Both must validate; reifying the grant surface into plain
- * data is the projector's job, not this envelope's.
+ * while the live->inert projector (`projectLiveToInert` in `@intx/workflow`)
+ * ships a reified plain-data agent. Both must validate; reifying the grant
+ * surface into plain data is the projector's job, not this envelope's.
  */
 const commonStepFields = {
   "id?": "string",

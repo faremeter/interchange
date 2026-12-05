@@ -13,8 +13,8 @@ import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import type {
   ApprovalSnapshot,
   ControlParkKind,
-  ConversationTurn,
-} from "@intx/types/runtime";
+} from "@intx/types/tool-execution";
+import type { ConversationTurn } from "@intx/types/conversation";
 
 import {
   createInMemoryBlobSubstrate,

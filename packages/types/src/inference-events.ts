@@ -5,19 +5,16 @@ import {
   TokenUsage,
   LastCycleSource,
   AssistantTurn,
-  InferenceError,
   CitationBlock,
   SafetyRatingBlock,
   CodeExecutionRequestBlock,
   CodeExecutionResultBlock,
   ImageBlock,
-  ToolCall,
-  ToolResult,
-  GateType,
-  ApprovalSnapshot,
-  ForkMode,
-  type InboundMessage,
-} from "./runtime-core";
+} from "./conversation";
+import { InferenceError } from "./inference-config";
+import { ToolCall, ToolResult, ApprovalSnapshot } from "./tool-execution";
+import { GateType, ForkMode } from "./reactor";
+import { type InboundMessage } from "./mail-transport";
 
 // ---------------------------------------------------------------------------
 // Inference Event Protocol (INFERENCE.md § Event Protocol)
@@ -594,7 +591,7 @@ export type InferenceEvent =
 // runtime, so a schema that dropped `approvalSnapshot` would not fail at
 // runtime. Projecting the field off each inferred shape makes it load-bearing:
 // `tsc` errors if either mirror stops carrying it, mirroring the
-// `_persistedSuspendedCall` guard in runtime-core.
+// `_persistedSuspendedCall` guard in reactor.
 const _arkGateBlockedApprovalSnapshot = (
   data: Extract<
     typeof InferenceEvent.infer,

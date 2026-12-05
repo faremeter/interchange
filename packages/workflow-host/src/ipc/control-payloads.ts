@@ -2,12 +2,19 @@ import { type } from "arktype";
 import {
   BoundedApprovalSnapshot,
   ControlParkKind,
+} from "@intx/types/tool-execution";
+import {
   InterchangeType,
   MessageTransportCondition,
   SignatureStatus,
-} from "@intx/types/runtime-core";
+} from "@intx/types/mail-transport";
+import type { BodyStructure, Thread } from "@intx/types/mail-transport";
+import type { AssertEqual } from "@intx/types/type-equality";
 import { CredentialDelivery } from "@intx/types/credential-delivery";
 import { AttachmentError } from "@intx/types/sessions";
+import { TERMINAL_RUN_EVENT_KINDS } from "@intx/workflow/state-machine";
+
+import type { WireSearchQuery } from "./search-query-wire";
 
 /**
  * Wire-shape of one per-step credentials entry the supervisor pushes
@@ -66,7 +73,7 @@ export const ComposeAttachmentPayload = OutboundAttachmentPayload.omit(
 export type ComposeAttachmentPayload = typeof ComposeAttachmentPayload.infer;
 
 /**
- * Wire projection of `@intx/types/runtime`'s `OutboundMessage`. Mirrors
+ * Wire projection of `@intx/types/mail-transport`'s `OutboundMessage`. Mirrors
  * that type field-for-field with two adjustments for the NDJSON wire:
  * attachment bytes are base64 strings (see `OutboundAttachmentPayload`),
  * and every optional field is spelled with the `"?"` suffix so an
@@ -99,7 +106,7 @@ export type OutboundMessagePayload = typeof OutboundMessagePayload.infer;
 
 /**
  * Wire shape of the parsed `MessageHeaders` the supervisor rides inline on a
- * `mailbox.notify` frame. Mirrors `@intx/types/runtime`'s `MessageHeaders`
+ * `mailbox.notify` frame. Mirrors `@intx/types/mail-transport`'s `MessageHeaders`
  * field-for-field so a child watcher gets the arrived message's envelope for
  * its `exists` `MailboxEvent` without a substrate round-trip. Only `to` is
  * required; the rest are optional, matching the runtime type.
@@ -134,15 +141,19 @@ export type MailboxNotifyHeaders = typeof MailboxNotifyHeaders.infer;
 /**
  * Recursive mailbox values carried on `mailbox.call`. Date fields of a search
  * stay strings: reviving them here would turn a bad date into a control-channel
- * failure, and the handler revives the tree before it runs the query.
+ * failure, and the handler revives the tree before it runs the query. A search
+ * drops the keys it does not declare, so the converters, which copy every
+ * field they do not convert, pass the mailbox only the declared fields.
  */
 const mailboxCall = type.module({
   SearchQuery: {
+    "+": "delete",
     "from?": "string",
     "to?": "string",
     "cc?": "string",
     "bcc?": "string",
     "header?": {
+      "+": "delete",
       field: "string",
       contains: "string",
     },
@@ -176,6 +187,19 @@ const mailboxCall = type.module({
     "parts?": "BodyStructure[]",
   },
 });
+
+const _searchQueryMatchesWire: AssertEqual<
+  typeof mailboxCall.SearchQuery.infer,
+  WireSearchQuery
+> = true;
+const _threadMatchesShared: AssertEqual<
+  typeof mailboxCall.Thread.infer,
+  Thread
+> = true;
+const _bodyStructureMatchesShared: AssertEqual<
+  typeof mailboxCall.BodyStructure.infer,
+  BodyStructure
+> = true;
 
 const MailboxCallMessageRef = type({
   uid: "number >= 1",
@@ -980,7 +1004,7 @@ const controlPayloadFactories = defineControlPayloadFactories({
       data: {
         runId: "string > 0",
         seq: "number >= 0",
-        kind: "'RunCompleted' | 'RunFailed' | 'RunCancelled'",
+        kind: type.enumerated(...TERMINAL_RUN_EVENT_KINDS),
         at: "string > 0",
         "error?": {
           message: "string",

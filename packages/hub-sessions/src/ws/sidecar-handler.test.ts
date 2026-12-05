@@ -7,7 +7,7 @@ import {
   beforeEach,
 } from "bun:test";
 
-import { deriveWorkflowRunRepoId } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { configureSync, getConfig } from "@intx/log";
 import {
   DEFAULT_SIDECAR_CAPACITY,
@@ -21,7 +21,7 @@ import {
   type SidecarAuthIdentity,
   type WsHandle,
 } from "./sidecar-handler";
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "../testing";
 import type { SidecarLookups } from "./sidecar-events";
 import {
   deployReply,
@@ -528,10 +528,7 @@ describe("SidecarRouter allocation routing", () => {
     expect(frame).toMatchObject({
       type: "repo.pack.done",
       agentAddress: identity.workflowRunAddress,
-      repoId: {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(identity.workflowRunAddress),
-      },
+      repoId: workflowRunRepoIdForAddress(identity.workflowRunAddress),
     });
     expect(router.getRoutableAddresses()).toEqual([]);
 

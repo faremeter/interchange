@@ -1,68 +1,18 @@
 import { type } from "arktype";
 
-import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
+import {
+  type DeliverSignalRequest,
+  type DeployWorkflowRequest,
+  type SendMessage,
+  WorkflowDeploymentResponse,
+  WorkflowRunEventsResponse,
+  WorkflowRunListResponse,
+  WorkflowRunTriggerResponse,
+} from "@intx/types";
 
 import type { Transport } from "./transport";
-import { WorkflowRunEvents } from "./validators";
 
-export const WorkflowDeployment = type({
-  id: "string",
-  tenantId: "string",
-  definitionAssetId: "string",
-  status: "string",
-  createdAt: "string",
-});
-export type WorkflowDeployment = typeof WorkflowDeployment.infer;
-
-const WorkflowDeploymentList = WorkflowDeployment.array();
-
-export const WorkflowRunTrigger = type({
-  runId: "string",
-  address: "string",
-  messageId: "string",
-});
-export type WorkflowRunTrigger = typeof WorkflowRunTrigger.infer;
-
-const WorkflowRunList = type({
-  runIds: "string[]",
-});
-
-export type TriggerRunAttachment = {
-  mimeType: string;
-  data: string;
-  name?: string;
-};
-
-export type TriggerWorkflowRunInput = {
-  content: string;
-  attachments?: TriggerRunAttachment[];
-};
-
-export type DeployWorkflowInput = {
-  /** Where the definition's bytes come from at apply time. */
-  source: WorkflowDefinitionSource;
-  /** The `interchange.workflow` entry-module path the sidecar evaluates. */
-  entry: string;
-  /** Ordered catalog offering ids for the deployment's inference chain. */
-  sourceOfferingIds: string[];
-  /** The default catalog offering id; normally the head of the chain. */
-  defaultSourceOfferingId: string;
-  /**
-   * A `name@range` pin selecting the definition package. Required for the
-   * `registry` and asset-`tarball` source variants; omitted for asset-`source`,
-   * whose member is selected by the source's `packageName`.
-   */
-  pin?: string;
-};
-
-export type DeliverSignalInput = {
-  runId: string;
-  signalName: string;
-  signalId: string;
-  payload?: unknown;
-  /** Set to address one correlated park. Omit for a name-only delivery. */
-  correlationId?: string;
-};
+const WorkflowDeploymentList = WorkflowDeploymentResponse.array();
 
 function workflowsBasePath(tenantId: string): string {
   return `/api/tenants/${tenantId}/workflows`;
@@ -71,7 +21,7 @@ function workflowsBasePath(tenantId: string): string {
 export async function listWorkflowDeployments(
   transport: Transport,
   tenantId: string,
-): Promise<WorkflowDeployment[]> {
+): Promise<WorkflowDeploymentResponse[]> {
   const raw = await transport.fetch<unknown>(
     "GET",
     `${workflowsBasePath(tenantId)}/deployments`,
@@ -88,29 +38,14 @@ export async function listWorkflowDeployments(
 export async function deployWorkflow(
   transport: Transport,
   tenantId: string,
-  input: DeployWorkflowInput,
-): Promise<WorkflowDeployment> {
-  const body: {
-    source: WorkflowDefinitionSource;
-    entry: string;
-    sourceOfferingIds: string[];
-    defaultSourceOfferingId: string;
-    pin?: string;
-  } = {
-    source: input.source,
-    entry: input.entry,
-    sourceOfferingIds: input.sourceOfferingIds,
-    defaultSourceOfferingId: input.defaultSourceOfferingId,
-  };
-  if (input.pin !== undefined) {
-    body.pin = input.pin;
-  }
+  body: DeployWorkflowRequest,
+): Promise<WorkflowDeploymentResponse> {
   const raw = await transport.fetch<unknown>(
     "POST",
     `${workflowsBasePath(tenantId)}/deployments`,
     body,
   );
-  const deployment = WorkflowDeployment(raw);
+  const deployment = WorkflowDeploymentResponse(raw);
   if (deployment instanceof type.errors) {
     throw new Error(`Invalid workflow deploy response: ${deployment.summary}`);
   }
@@ -121,25 +56,8 @@ export async function deliverWorkflowSignal(
   transport: Transport,
   tenantId: string,
   runId: string,
-  input: DeliverSignalInput,
+  body: DeliverSignalRequest,
 ): Promise<void> {
-  const body: {
-    runId: string;
-    signalName: string;
-    signalId: string;
-    payload?: unknown;
-    correlationId?: string;
-  } = {
-    runId: input.runId,
-    signalName: input.signalName,
-    signalId: input.signalId,
-  };
-  if ("payload" in input) {
-    body.payload = input.payload;
-  }
-  if (input.correlationId !== undefined) {
-    body.correlationId = input.correlationId;
-  }
   await transport.fetch(
     "POST",
     `${workflowsBasePath(tenantId)}/${runId}/signals`,
@@ -151,18 +69,14 @@ export async function triggerWorkflowRun(
   transport: Transport,
   tenantId: string,
   runId: string,
-  input: TriggerWorkflowRunInput,
-): Promise<WorkflowRunTrigger> {
-  const body: TriggerWorkflowRunInput = { content: input.content };
-  if ("attachments" in input) {
-    body.attachments = input.attachments;
-  }
+  body: SendMessage,
+): Promise<WorkflowRunTriggerResponse> {
   const raw = await transport.fetch<unknown>(
     "POST",
     `${workflowsBasePath(tenantId)}/${runId}/mail`,
     body,
   );
-  const trigger = WorkflowRunTrigger(raw);
+  const trigger = WorkflowRunTriggerResponse(raw);
   if (trigger instanceof type.errors) {
     throw new Error(
       `Invalid workflow run trigger response: ${trigger.summary}`,
@@ -180,7 +94,7 @@ export async function listWorkflowRuns(
     "GET",
     `${workflowsBasePath(tenantId)}/${runId}/runs`,
   );
-  const list = WorkflowRunList(raw);
+  const list = WorkflowRunListResponse(raw);
   if (list instanceof type.errors) {
     throw new Error(`Invalid workflow run list response: ${list.summary}`);
   }
@@ -192,12 +106,12 @@ export async function readWorkflowRunEvents(
   tenantId: string,
   runId: string,
   eventRunId: string,
-): Promise<WorkflowRunEvents> {
+): Promise<WorkflowRunEventsResponse> {
   const raw = await transport.fetch<unknown>(
     "GET",
     `${workflowsBasePath(tenantId)}/${runId}/runs/${eventRunId}/events`,
   );
-  const events = WorkflowRunEvents(raw);
+  const events = WorkflowRunEventsResponse(raw);
   if (events instanceof type.errors) {
     throw new Error(`Invalid workflow run events response: ${events.summary}`);
   }

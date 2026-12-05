@@ -5,7 +5,7 @@
 // reconstructs state from the log on resume; it never reads stale
 // in-memory state across process restart.
 
-import type { ControlParkKind } from "@intx/types/runtime";
+import type { ControlParkKind } from "@intx/types/tool-execution";
 import { correlationIdFromSignalName } from "@intx/types/signals";
 
 import type {
@@ -13,7 +13,10 @@ import type {
   SequenceNumber,
   SignalId,
   StepId,
+  TerminalRunEvent,
+  TerminalRunEventKind,
   TimerId,
+  WorkflowEvent,
 } from "./events";
 
 export type RunPhase =
@@ -25,6 +28,37 @@ export type RunPhase =
   | "cancelled";
 
 export type TerminalRunPhase = "completed" | "failed" | "cancelled";
+
+/** The phase each terminal event settles a run into. */
+export const TERMINAL_RUN_EVENT_PHASE = {
+  RunCompleted: "completed",
+  RunFailed: "failed",
+  RunCancelled: "cancelled",
+} as const satisfies Record<TerminalRunEventKind, TerminalRunPhase>;
+
+// `Object.hasOwn` keeps an inherited name such as `"toString"` from reading
+// as a terminal kind.
+function isTerminalRunEventKind(kind: string): kind is TerminalRunEventKind {
+  return Object.hasOwn(TERMINAL_RUN_EVENT_PHASE, kind);
+}
+
+export function isTerminalRunEvent(
+  event: WorkflowEvent,
+): event is TerminalRunEvent {
+  return isTerminalRunEventKind(event.kind);
+}
+
+/**
+ * Classify an event discriminator against the terminal-run vocabulary. It
+ * takes a plain string because callers read it from an on-disk `type` field
+ * that no validator has narrowed to a `WorkflowEvent` kind.
+ */
+export function classifyTerminalEvent(
+  eventType: string,
+): { terminal: true; status: TerminalRunPhase } | { terminal: false } {
+  if (!isTerminalRunEventKind(eventType)) return { terminal: false };
+  return { terminal: true, status: TERMINAL_RUN_EVENT_PHASE[eventType] };
+}
 
 export type StepPhase =
   | "in-flight"

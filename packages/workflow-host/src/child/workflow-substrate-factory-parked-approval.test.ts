@@ -13,11 +13,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import type {
-  ApprovalSnapshot,
-  ConversationTurn,
-  PendingOperation,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { PendingOperation } from "@intx/types/reactor";
 import { generateKeyPair } from "@intx/crypto";
 import {
   createRepoStore,

@@ -16,7 +16,7 @@ import { type } from "arktype";
 
 import { createAgent, defineAgent } from "@intx/agent";
 import { setupHarness, wire, type Harness } from "@intx/inference-testing";
-import type { InferenceSource } from "@intx/types/runtime-core";
+import type { InferenceSource } from "@intx/types/inference-config";
 import {
   defineWorkflow,
   runLocal,

@@ -65,11 +65,9 @@ import {
 import { base64Decode, base64Encode } from "@intx/types/base64";
 import type { InboundDelivery } from "@intx/types/message-id";
 import { isRunAddress } from "@intx/types/agent-address";
-import type {
-  ApprovalSnapshot,
-  CryptoProvider,
-  InferenceEvent,
-} from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { CryptoProvider } from "@intx/types/key-pair";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 import { isSenderPublicKeyHex } from "../sender-key-cache";
 import type { SessionManager } from "../session-manager";
@@ -110,36 +108,32 @@ const MalformedRequestEnvelope = type({
 
 /**
  * Inbound request/ack frames that the hub correlates by `requestId`, whose
- * failure reply is a `session.error`. `credentials.update` is one.
- * `sources.update` is not in `HubFrame`, so the schema rejects it; an older
- * hub can still send it, and it stays here so that the hub gets a
- * `session.error` and does not wait for its timeout. Remove the entry once
- * no deployed hub sends `sources.update`. Frames answered through
- * the other correlation keys live in `LIFECYCLE_ERROR_TYPES` and
- * `PACK_REJECT_REQUEST_TYPES`, and a
+ * failure reply is a `session.error`. `credentials.update` is one. Frames
+ * answered through the other correlation keys live in
+ * `LIFECYCLE_ERROR_TYPES` and `PACK_REJECT_REQUEST_TYPES`, and a
  * `workflow.control` is answered with its ack; a malformed frame of any other
  * type is dropped unanswered.
  */
-const SESSION_ERROR_REQUEST_TYPES: ReadonlySet<string> = new Set([
-  "sources.update",
+const SESSION_ERROR_REQUEST_TYPES: ReadonlySet<HubFrame["type"]> = new Set([
   "credentials.update",
 ]);
 
 /**
- * The frames of `SESSION_ERROR_REQUEST_TYPES` that this sidecar does not
- * support. The `session.error` for one says so, because the frame is not
- * malformed.
+ * Requests that this sidecar does not support, answered with a
+ * `session.error` that says so, because the frame is not malformed.
+ * `sources.update` is not in `HubFrame`, so the schema rejects it; an older
+ * hub can still send it, and it stays here so that the hub gets a
+ * `session.error` and does not wait for its timeout. Remove the entry once
+ * no deployed hub sends `sources.update`.
  */
-const UNSUPPORTED_REQUEST_TYPES: ReadonlySet<string> = new Set([
-  "sources.update",
-]);
+const LEGACY_REQUEST_TYPES: ReadonlySet<string> = new Set(["sources.update"]);
 
 /**
  * Lifecycle requests the hub correlates by `requestId`, each answered with
  * its own typed error, which also names the incarnation.
  */
 const LIFECYCLE_ERROR_TYPES: ReadonlyMap<
-  string,
+  HubFrame["type"],
   AgentDeployErrorFrame["type"] | AgentUndeployErrorFrame["type"]
 > = new Map([
   ["agent.deploy", "agent.deploy.error"],
@@ -152,10 +146,19 @@ const LIFECYCLE_ERROR_TYPES: ReadonlyMap<
  * its per-transfer pending map with the longest timeout of any request
  * frame.
  */
-const PACK_REJECT_REQUEST_TYPES: ReadonlySet<string> = new Set([
+const PACK_REJECT_REQUEST_TYPES: ReadonlySet<HubFrame["type"]> = new Set([
   "repo.pack.push",
   "repo.pack.done",
 ]);
+
+/** Whether a raw frame tag is a key of `tags`. */
+function isFrameTypeIn<T extends string>(
+  tags: ReadonlySet<T> | ReadonlyMap<T, unknown>,
+  frameType: string,
+): frameType is T {
+  const keys: { has(key: string): boolean } = tags;
+  return keys.has(frameType);
+}
 
 /**
  * Answer a malformed inbound request/ack control frame with an error reply
@@ -208,15 +211,16 @@ export function answerMalformedRequestFrame(
   if (envelope instanceof type.errors) return false;
   const frameType = envelope.type;
   if (frameType === undefined) return false;
+  const legacy = LEGACY_REQUEST_TYPES.has(frameType);
   if (
-    SESSION_ERROR_REQUEST_TYPES.has(frameType) &&
+    (legacy || isFrameTypeIn(SESSION_ERROR_REQUEST_TYPES, frameType)) &&
     envelope.requestId !== undefined &&
     envelope.requestId.length > 0
   ) {
     send({
       type: "session.error",
       requestId: envelope.requestId,
-      error: UNSUPPORTED_REQUEST_TYPES.has(frameType)
+      error: legacy
         ? `${frameType} is not supported by this sidecar`
         : `malformed ${frameType} frame: ${summary}`,
     });
@@ -234,7 +238,9 @@ export function answerMalformedRequestFrame(
     });
     return true;
   }
-  const lifecycleError = LIFECYCLE_ERROR_TYPES.get(frameType);
+  const lifecycleError = isFrameTypeIn(LIFECYCLE_ERROR_TYPES, frameType)
+    ? LIFECYCLE_ERROR_TYPES.get(frameType)
+    : undefined;
   if (
     lifecycleError !== undefined &&
     envelope.requestId !== undefined &&
@@ -264,7 +270,7 @@ export function answerMalformedRequestFrame(
     return true;
   }
   if (
-    PACK_REJECT_REQUEST_TYPES.has(frameType) &&
+    isFrameTypeIn(PACK_REJECT_REQUEST_TYPES, frameType) &&
     envelope.transferId !== undefined &&
     envelope.transferId.length > 0 &&
     envelope.agentAddress !== undefined &&

@@ -54,11 +54,7 @@ import {
   DeploymentRejectedError,
   type WorkflowProjectionDefinition,
 } from "@intx/types/sidecar";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-} from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -76,6 +72,8 @@ import {
   seedTenants,
   seedWorkflowRun,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const TEST_DEFAULT_LIFECYCLE_POLICY: WorkflowLifecycleDefaults = {
   maxLifetime: "7d",
@@ -2536,15 +2534,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
     }
 
     function importedRepoId(anchorRunId: string) {
-      return {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(
-          deriveRunAddress({
-            runId: anchorRunId,
-            domain: `${TENANT_ID}.example.test`,
-          }),
-        ),
-      };
+      return workflowRunRepoIdForAddress(
+        formatRunAddress(anchorRunId, `${TENANT_ID}.example.test`),
+      );
     }
 
     test("seeds imported step state before the deployment's rows exist", async () => {

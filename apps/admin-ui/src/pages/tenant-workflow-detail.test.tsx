@@ -1,12 +1,12 @@
 import { describe, test, expect, mock } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { AssetResponse } from "@intx/types";
 
 import {
   tenantResolvedModelsQuery,
   workflowDetailQuery,
 } from "@/lib/queries/tenants";
-import type { WorkflowAssetResponse } from "@/lib/queries/tenants";
 
 // The page reads its route params and renders links through the router. Neither
 // needs real routing here: the params are fixed and the links are plain anchors,
@@ -25,8 +25,8 @@ const {
 } = await import("./tenant-workflow-detail");
 
 function makeWorkflow(
-  overrides: Partial<WorkflowAssetResponse> = {},
-): WorkflowAssetResponse {
+  overrides: Partial<typeof AssetResponse.infer> = {},
+): typeof AssetResponse.infer {
   return {
     id: "wf_1",
     tenantId: "tnt_1",
@@ -40,7 +40,7 @@ function makeWorkflow(
   };
 }
 
-function renderPage(workflow: WorkflowAssetResponse) {
+function renderPage(workflow: typeof AssetResponse.infer) {
   const qc = new QueryClient();
   qc.setQueryData(workflowDetailQuery("tnt_1", "wf_1").queryKey, workflow);
   qc.setQueryData(tenantResolvedModelsQuery("tnt_1").queryKey, [

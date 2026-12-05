@@ -28,7 +28,8 @@ import {
   transformMessages,
 } from "@intx/inference";
 import type { StepStateImport, StepStateSnapshot } from "@intx/types";
-import type { ConversationTurn, InferenceSource } from "@intx/types/runtime";
+import type { ConversationTurn } from "@intx/types/conversation";
+import type { InferenceSource } from "@intx/types/inference-config";
 import type {
   WorkflowProjectionDefinition,
   WorkflowProjectionWithSources,
@@ -41,6 +42,7 @@ import {
 import type { StepWalkDescent } from "@intx/workflow/definition";
 import { inlineBodyRef } from "@intx/workflow/projection";
 import { inertNestedBodies } from "@intx/workflow-deploy";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { MAILBOX_INDEX_VERSION, type MailboxIndex } from "./mailbox-index";
 import type { LocalRepoStore } from "./repo-store";
@@ -51,9 +53,8 @@ import {
   WORKFLOW_RUN_MAILBOX_PREFIX,
   WORKFLOW_RUN_REF,
   WORKFLOW_RUN_STEP_SEED_FILE,
-  workflowRunRepoIdForAddress,
   workflowRunStepSeedPath,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const HUB_PRINCIPAL = { kind: "hub" } as const;
 

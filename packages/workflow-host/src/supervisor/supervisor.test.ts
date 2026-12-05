@@ -25,8 +25,8 @@ import {
   deriveMessageId,
   type InboundDelivery,
 } from "@intx/types/message-id";
-import type { OutboundMessage } from "@intx/types/runtime";
-import { isMail } from "@intx/types/runtime";
+import type { OutboundMessage } from "@intx/types/mail-transport";
+import { isMail } from "@intx/types/mail-transport";
 import type { NewlyTerminalRun, RepoId, RepoStore } from "@intx/hub-sessions";
 import { claimCheckIdentity, StaleInboxEnqueueError } from "@intx/hub-sessions";
 import type { EnqueueInboxOutcome } from "@intx/hub-sessions";
@@ -51,7 +51,10 @@ import {
   TEST_DEFINITION_HASH,
   inboundDelivery,
 } from "@intx/workflow-host/testing";
-import { resumeFromLog } from "@intx/workflow/state-machine";
+import {
+  classifyTerminalEvent,
+  resumeFromLog,
+} from "@intx/workflow/state-machine";
 
 import {
   createWorkflowSupervisor,
@@ -576,11 +579,6 @@ async function enqueuedOutcome(args: {
 function endedRuns(
   puts: Record<string, string | Uint8Array>,
 ): NewlyTerminalRun[] {
-  const statuses = new Map<string, "completed" | "failed" | "cancelled">([
-    ["RunCompleted", "completed"],
-    ["RunFailed", "failed"],
-    ["RunCancelled", "cancelled"],
-  ]);
   const out: NewlyTerminalRun[] = [];
   for (const [blobPath, content] of Object.entries(puts)) {
     const runId = /^runs\/([^/]+)\/events\/[0-9]+\.json$/.exec(blobPath)?.[1];
@@ -591,9 +589,9 @@ function endedRuns(
       JSON.parse(json),
     );
     if (parsed instanceof type.errors) continue;
-    const status = statuses.get(parsed.type);
-    if (status !== undefined) {
-      out.push({ runId, status, terminalEventJson: json });
+    const terminal = classifyTerminalEvent(parsed.type);
+    if (terminal.terminal) {
+      out.push({ runId, status: terminal.status, terminalEventJson: json });
     }
   }
   return out;

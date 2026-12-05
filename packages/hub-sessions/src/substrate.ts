@@ -13,10 +13,44 @@
 // process that reads and writes the workflow-run repos but
 // runs nowhere near a database -- can import it without dragging `@intx/db`
 // into its boot graph. Every symbol re-exported here is defined in a db-free
-// module. The barrel still re-exports all of these for hub-side consumers.
+// module.
 
 export {
-  classifyTerminalEvent,
+  eventFileName,
+  MAILBOX_EML_FILENAME_RE,
+  mailboxEmlFileName,
+  parseEventSeq,
+  requireEventSeq,
+  WORKFLOW_RUN_ADDRESSES_PREFIX,
+  WORKFLOW_RUN_BLOBS_DIR,
+  WORKFLOW_RUN_CLAIM_CHECK_REF,
+  WORKFLOW_RUN_CONSUMED_DIR,
+  WORKFLOW_RUN_CONTROL_PREFIX,
+  WORKFLOW_RUN_EVENTS_DIR,
+  WORKFLOW_RUN_EVENTS_FILE,
+  WORKFLOW_RUN_GITIGNORE_PATH,
+  WORKFLOW_RUN_GRANTS_FILE,
+  WORKFLOW_RUN_INBOX_DIR,
+  WORKFLOW_RUN_MAILBOX_EML_SUFFIX,
+  WORKFLOW_RUN_MAILBOX_INBOX_DIR,
+  WORKFLOW_RUN_MAILBOX_INDEX_FILE,
+  WORKFLOW_RUN_MAILBOX_PREFIX,
+  WORKFLOW_RUN_PARTS_DIR,
+  WORKFLOW_RUN_PROCESSING_DIR,
+  WORKFLOW_RUN_REF,
+  WORKFLOW_RUN_RESTORE_REFS,
+  WORKFLOW_RUN_RUNS_PREFIX,
+  WORKFLOW_RUN_STEP_SEED_FILE,
+  WORKFLOW_RUN_STEP_STATE_DIR,
+  WORKFLOW_RUN_STEPS_DIR,
+  WORKFLOW_RUN_WATERMARK_FILE,
+  workflowRunGrantsPath,
+  workflowRunStepSeedPath,
+  workflowRunStepStatePrefix,
+} from "./workflow-run-layout";
+export type { OnDiskEvent } from "./workflow-run-layout";
+
+export {
   claimCheckIdentity,
   DEFAULT_CONSUMED_RETENTION_MS,
   dequeueToProcessing,
@@ -24,20 +58,12 @@ export {
   hasInboxEntries,
   markConsumed,
   NotInProcessingError,
-  parseEventSeq,
   scanRunsForBoot,
   readCommittedWorkflowRunLifecycle,
   readProcessingEntry,
   replayProcessingToInbox,
-  requireEventSeq,
   StaleInboxEnqueueError,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-  WORKFLOW_RUN_PARTS_DIR,
-  WORKFLOW_RUN_EVENTS_DIR,
-  WORKFLOW_RUN_RUNS_PREFIX,
   MAX_MAIL_PART_PATH_COMPONENT_BYTES,
-  workflowRunStepSeedPath,
-  workflowRunStepStatePrefix,
 } from "./workflow-run-kind";
 export type {
   ClaimCheckEnvelope,
@@ -58,7 +84,6 @@ export type {
 export {
   encodeCombinedEventLog,
   splitCombinedEventLog,
-  WORKFLOW_RUN_EVENTS_FILE,
 } from "./workflow-run-event-log";
 
 export {
@@ -105,5 +130,3 @@ export type {
   NewlyTerminalRun,
 } from "./repo-store/types";
 export { isPlainPathSegment, WriteNotDurableError } from "./repo-store/types";
-
-export { WORKFLOW_RUN_RESTORE_REFS } from "./workflow-run-restore";

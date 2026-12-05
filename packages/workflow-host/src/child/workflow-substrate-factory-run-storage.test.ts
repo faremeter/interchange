@@ -19,7 +19,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { ApprovalSnapshot, KeyPair } from "@intx/types/runtime";
+import type { ApprovalSnapshot } from "@intx/types/tool-execution";
+import type { KeyPair } from "@intx/types/key-pair";
 import { defineAgent, createDefaultDirectorRegistry } from "@intx/agent";
 import {
   builtinCredentialProviders,
@@ -37,6 +38,7 @@ import type {
   RepoId,
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
+import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
 import {
   createInMemoryScheduler,
   createInMemoryRepoStore,
@@ -49,8 +51,9 @@ import {
   type WorkflowDefinition,
   unavailableMailSigner,
 } from "@intx/workflow";
+import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
-import { createWorkflowRunRepoStore, runGrantsPath } from "@intx/workflow-host";
+import { createWorkflowRunRepoStore } from "@intx/workflow-host";
 
 import {
   createRunStorageCleanup,
@@ -227,7 +230,11 @@ async function makeSubstrate(): Promise<ReturnType<typeof createRepoStore>> {
   ];
   await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
     files: {
-      [runGrantsPath(TOP_LEVEL_RUN_ID)]: JSON.stringify({ grants }, null, 2),
+      [workflowRunGrantsPath(TOP_LEVEL_RUN_ID)]: JSON.stringify(
+        { grants },
+        null,
+        2,
+      ),
     },
     message: "seed top-level grants",
   });
@@ -403,12 +410,6 @@ const SITES: Site[] = [
   },
 ];
 
-const TERMINAL_EVENT_KINDS = new Set([
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-]);
-
 describe("a spawned run reclaims its local storage once its terminal is durable", () => {
   test.each(SITES)(
     "$name: keeps the storage while parked and reclaims it after completion",
@@ -448,9 +449,9 @@ describe("a spawned run reclaims its local storage once its terminal is durable"
         [...site.runIds].sort(),
       );
       for (const reclaim of recorder.reclaims) {
-        expect(TERMINAL_EVENT_KINDS.has(reclaim.lastEventKind ?? "")).toBe(
-          true,
-        );
+        expect(
+          classifyTerminalEvent(reclaim.lastEventKind ?? "").terminal,
+        ).toBe(true);
         expect(
           await exists(path.join(stepStateRuns(dataDir), reclaim.runId)),
         ).toBe(false);
@@ -661,7 +662,7 @@ describe("a spawned run whose terminal never commits", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
 
     const log = await reader(base).read(BODY_RUN_ID);
-    expect(TERMINAL_EVENT_KINDS.has(log.at(-1)?.kind ?? "")).toBe(false);
+    expect(classifyTerminalEvent(log.at(-1)?.kind ?? "").terminal).toBe(false);
     expect(reclaimed).toEqual([]);
     expect(await exists(path.join(stepStateRuns(dataDir), BODY_RUN_ID))).toBe(
       true,

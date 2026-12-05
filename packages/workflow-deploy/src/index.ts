@@ -9,10 +9,9 @@
 //     body declares.
 //   - approval gate: consumes the walk's output plus an operator-
 //     supplied `ApprovalSet` and yields a per-step pending delta.
-//   - deploy derivation + source pinning: pure address derivation
-//     (`deriveRunAddress`, ...)
-//     and per-step inference-source resolution against the operator-
-//     approved grant set (`pickStepInferenceSource`, `pinInertStepSources`,
+//   - source pinning: per-step inference-source resolution against the
+//     operator-approved grant set (`pickStepInferenceSource`,
+//     `pinInertStepSources`,
 //     `buildInertProjectionStepSources`, `buildInertBodyStepSources`), plus
 //     `collectAgentBearingStepIds` for consumers that must tell a step which
 //     can invoke inference from one merely carrying a placeholder pin.
@@ -63,4 +62,3 @@ export {
   buildInertBodyStepSources,
   WorkflowDefinitionInvalidError,
 } from "./orchestrator";
-export { deriveRunAddress, deriveWorkflowRunRepoId } from "./addresses";

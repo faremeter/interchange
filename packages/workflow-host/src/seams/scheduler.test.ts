@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import type { KeyPair } from "@intx/types/runtime";
+import type { KeyPair } from "@intx/types/key-pair";
 import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
@@ -14,12 +14,8 @@ import type {
   RepoStore,
   ValidatePushResult,
 } from "@intx/hub-sessions";
-import {
-  commitBuffered,
-  dropChain,
-  reloadState,
-  whenDelivered,
-} from "@intx/workflow/runtime";
+import { commitBuffered, dropChain, reloadState } from "@intx/workflow/runtime";
+import { whenDelivered } from "@intx/workflow/testing";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import { createWorkflowHostScheduler } from "./scheduler";

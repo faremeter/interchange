@@ -13,9 +13,7 @@
 
 import { and, eq, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type } from "arktype";
 
-import type { MailSendAuthorizer } from "@intx/authz";
 import {
   asset,
   hubConsumersOf,
@@ -54,17 +52,18 @@ import {
   type AttachmentError,
   type GrantWalkSnapshot,
 } from "@intx/types";
-import type { MessageAttachment } from "@intx/types/runtime";
+import type { MessageAttachment } from "@intx/types/mail-transport";
 import type { RunGrantsFrame } from "@intx/types/sidecar";
 import {
   settleQueuedMailFromGit,
+  type MailSendAuthorizer,
   type RepoStore,
   type SidecarRouter,
   type WorkflowDispatchProjection,
   type WorkflowDispatchService,
 } from "@intx/hub-sessions";
 import { deriveRunPrincipalId, generateId } from "@intx/hub-common";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   admitCallerSignedMail,
@@ -98,16 +97,6 @@ import { readDurableWorkflowRunLifecycle } from "./workflow-run-lifecycle";
 // JSON parser allocates a giant string. Shared so both routes' 413
 // boundaries cannot drift.
 export const MAX_MAIL_BODY_BYTES = 44 * 1024 * 1024;
-
-// Response for the run-trigger path. The trigger fires a mail at the
-// deployment address; the run id is minted by the supervisor on the
-// sidecar side and is not known synchronously here, so the caller
-// correlates the downstream RunStarted via the returned messageId.
-export const WorkflowRunTriggerResponse = type({
-  runId: "string",
-  address: "string",
-  messageId: "string",
-});
 
 /** The error code of a run mail the caller's `mail.send` grants refuse. */
 export const MAIL_SEND_DENIED_CODE = "mail_send_denied";
@@ -227,10 +216,7 @@ export function createWorkflowRunTrigger(deps: TriggerWorkflowRunDeps) {
     tenantDomain: string,
     runId: string,
   ) {
-    const deploymentAddress = deriveRunAddress({
-      runId: anchorRunId,
-      domain: tenantDomain,
-    });
+    const deploymentAddress = formatRunAddress(anchorRunId, tenantDomain);
     return readDurableWorkflowRunLifecycle(repoStore, deploymentAddress, runId);
   }
 
@@ -239,10 +225,7 @@ export function createWorkflowRunTrigger(deps: TriggerWorkflowRunDeps) {
   ): Promise<TriggerWorkflowRunResult> {
     const { tenant, principal, anchorRunId, message: body } = args;
 
-    const address = deriveRunAddress({
-      runId: anchorRunId,
-      domain: tenant.domain,
-    });
+    const address = formatRunAddress(anchorRunId, tenant.domain);
     const runId = deriveWorkflowRunId(address);
     const topLevelRun = alias(workflowRun, "mail_top_level_run");
     // The address the caller's mail is signed and stamped under.

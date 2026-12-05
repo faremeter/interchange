@@ -25,8 +25,9 @@ import {
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import { posix, type PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { PosixToolEnv } from "@intx/tools-posix";
+import { posix } from "@intx/tools-posix/sidecar-bundle";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const SOURCE: InferenceSource = {
   id: "anthropic:claude-3-5-sonnet",

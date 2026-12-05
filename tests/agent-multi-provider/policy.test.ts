@@ -13,7 +13,7 @@ import {
   withFailover,
   type SourceEntry,
 } from "@intx/example-agent-multi-provider";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
 const PRIMARY_SOURCE: InferenceSource = {
   id: "anthropic:primary-model",

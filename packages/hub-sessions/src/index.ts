@@ -41,7 +41,6 @@ export {
 } from "./workflow-probe-gate";
 export { committedReadsToSourceTree } from "./committed-source-tree";
 export type { SourceTreeReads } from "./workflow-source-closure";
-export type { WorkflowDefinition } from "@intx/workflow/definition";
 export {
   createEventCollectorRegistry,
   type EventCollectorRegistry,
@@ -76,6 +75,11 @@ export {
   type SidecarEventType,
   type SidecarEventListener,
   type SidecarLookups,
+  type MailSendAuthorization,
+  type MailSendAuthorizer,
+  type MailSendDecision,
+  type MailSendResult,
+  type MailSendSender,
   type SidecarMailPersistedPayload,
   type SidecarMailPersistedRow,
   MAIL_ADMISSION_DENIED_CODE,
@@ -221,26 +225,10 @@ export {
   markConsumed,
   claimCheckIdentity,
   NotInProcessingError,
-  classifyTerminalEvent,
   scanRunsForBoot,
   readCommittedWorkflowRunLifecycle,
-  workflowRunRepoIdForAddress,
-  WORKFLOW_RUN_REF,
-  WORKFLOW_RUN_CLAIM_CHECK_REF,
   replayProcessingToInbox,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-  WORKFLOW_RUN_RUNS_PREFIX,
-  WORKFLOW_RUN_EVENTS_DIR,
-  WORKFLOW_RUN_GRANTS_FILE,
-  WORKFLOW_RUN_ADDRESSES_PREFIX,
-  WORKFLOW_RUN_CONTROL_PREFIX,
-  WORKFLOW_RUN_INBOX_DIR,
-  WORKFLOW_RUN_PROCESSING_DIR,
-  WORKFLOW_RUN_CONSUMED_DIR,
-  WORKFLOW_RUN_WATERMARK_FILE,
   DEFAULT_CONSUMED_RETENTION_MS,
-  workflowRunStepSeedPath,
-  workflowRunStepStatePrefix,
   type ClaimCheckEnvelope,
   type ConsumedEnvelope,
   type EnqueueAlreadyPresentReason,
@@ -260,6 +248,24 @@ export {
   type WorkflowRunWorkflowProcessPrincipal,
   type WorkflowRunSupervisorPrincipal,
 } from "./workflow-run-kind";
+export {
+  WORKFLOW_RUN_REF,
+  WORKFLOW_RUN_CLAIM_CHECK_REF,
+  WORKFLOW_RUN_RESTORE_REFS,
+  WORKFLOW_RUN_EVENTS_FILE,
+  WORKFLOW_RUN_GITIGNORE_PATH,
+  WORKFLOW_RUN_RUNS_PREFIX,
+  WORKFLOW_RUN_EVENTS_DIR,
+  WORKFLOW_RUN_GRANTS_FILE,
+  WORKFLOW_RUN_ADDRESSES_PREFIX,
+  WORKFLOW_RUN_CONTROL_PREFIX,
+  WORKFLOW_RUN_INBOX_DIR,
+  WORKFLOW_RUN_PROCESSING_DIR,
+  WORKFLOW_RUN_CONSUMED_DIR,
+  WORKFLOW_RUN_WATERMARK_FILE,
+  workflowRunStepSeedPath,
+  workflowRunStepStatePrefix,
+} from "./workflow-run-layout";
 export {
   readCommittedFile,
   readCommittedStepStateSeed,
@@ -290,7 +296,6 @@ export {
 export {
   readWorkflowRunRefTips,
   restoreWorkflowRunToAllocation,
-  WORKFLOW_RUN_RESTORE_REFS,
 } from "./workflow-run-restore";
 export {
   createAssetService,
@@ -310,7 +315,6 @@ export {
   type WorkflowRunEvent,
 } from "./workflow-run-reader";
 export {
-  WORKFLOW_RUN_EVENTS_FILE,
   splitCombinedEventLog,
   encodeCombinedEventLog,
 } from "./workflow-run-event-log";

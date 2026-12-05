@@ -2,13 +2,13 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
+import type { UpdateModelProvider } from "@intx/types";
 
 import { MutationError } from "@/components/mutation-error";
 import {
   modelProviderDetailQuery,
   deleteModelProviderMutation,
   updateModelProviderMutation,
-  type UpdateModelProviderBody,
 } from "@/lib/queries/tenants";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -108,7 +108,7 @@ export function TenantModelProviderDetailPage() {
   function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!provider) return;
-    const body: UpdateModelProviderBody = {};
+    const body: typeof UpdateModelProvider.infer = {};
     if (editName.trim() !== provider.name) body.name = editName.trim();
     if (editBaseURL.trim() !== provider.baseURL)
       body.baseURL = editBaseURL.trim();

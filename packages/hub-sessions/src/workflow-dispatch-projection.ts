@@ -30,6 +30,7 @@ import {
 } from "@intx/db/schema";
 import { getLogger } from "@intx/log";
 import { isSidecarAllocationDispatchable } from "@intx/types";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createAnchorRunSweep } from "./anchor-run-sweep";
 import type { CommittedReads, RepoStore } from "./repo-store";
@@ -47,12 +48,11 @@ import {
   type DispatchOutcome,
   type UnsettledDispatch,
 } from "./workflow-dispatch-settlement";
+import { readCommittedWorkflowRunLifecycle } from "./workflow-run-kind";
 import {
-  readCommittedWorkflowRunLifecycle,
-  workflowRunRepoIdForAddress,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_REF,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const logger = getLogger(["hub", "workflow-dispatch-projection"]);
 export const DEFAULT_WORKFLOW_PROJECTION_CONCURRENCY = 8;

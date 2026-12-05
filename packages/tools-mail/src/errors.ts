@@ -1,5 +1,5 @@
 import type { AttachmentError } from "@intx/types";
-import type { ToolResult } from "@intx/types/runtime";
+import type { ToolResult } from "@intx/types/tool-execution";
 
 export type MailToolErrorCode =
   | "invalid_arguments"

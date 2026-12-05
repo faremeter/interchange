@@ -30,16 +30,11 @@ import {
 } from "@intx/hub-sessions";
 import { createNoopCredentialCipher } from "@intx/crypto";
 import { tenant as tenantTable } from "@intx/db/schema";
-import type { HarnessConfig } from "@intx/types/runtime";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import type { Packument, PackumentFetcher } from "@intx/tool-packaging";
 import { generateId } from "@intx/hub-common";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  deriveWorkflowRunRepoId,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -50,6 +45,8 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   fireMailTrigger,
@@ -83,10 +80,10 @@ const SOURCE_ASSET_ID = "ast_source_mixed_src";
 
 const HUB_PRINCIPAL = { kind: "hub" } as const;
 
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 const repoRoot = path.resolve(import.meta.dir, "..", "..");
 
@@ -434,10 +431,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
         credentialCipher: createNoopCredentialCipher(),
       });
 
-      const workflowRunRepoId: RepoId = {
-        kind: "workflow-run",
-        id: deriveWorkflowRunRepoId(deploymentMailAddress),
-      };
+      const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(
+        deploymentMailAddress,
+      );
       env.registerDeployment({
         anchorRunId: DEPLOYMENT_ID,
         workflowDefinition: {

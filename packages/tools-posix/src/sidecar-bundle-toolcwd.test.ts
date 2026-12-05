@@ -12,9 +12,10 @@ import { join } from "node:path";
 import { createDefaultDirectorRegistry } from "@intx/agent";
 import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import type { InferenceSource } from "@intx/types/runtime";
+import type { InferenceSource } from "@intx/types/inference-config";
 
-import { posix, type PosixToolEnv } from "./sidecar-bundle";
+import type { PosixToolEnv } from "./index";
+import { posix } from "./sidecar-bundle";
 
 const SOURCE: InferenceSource = {
   id: "anthropic:mock-model",
