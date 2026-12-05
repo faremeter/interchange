@@ -16,6 +16,8 @@ import { syncRemovedPathDurable } from "@intx/storage-isogit/node";
 import type { HubTransport } from "@intx/mail-memory";
 import {
   readCommittedFile,
+  WORKFLOW_RUN_REF,
+  workflowRunGrantsPath,
   type Principal,
   type RepoId,
   type RepoStore,
@@ -60,7 +62,7 @@ import {
 } from "@intx/types/sidecar";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import { STEP_ID_PATTERN } from "@intx/workflow/definition";
-import { readRunGrants, runGrantsPath } from "../run-grants";
+import { readRunGrants } from "../run-grants";
 import {
   wrapHubTransportAsMailBus,
   type HubTransportMailBusAdapter,
@@ -280,9 +282,6 @@ export async function resolveDeploymentAssetMounts(
  */
 const GRANTS_WRITE_PRINCIPAL: Principal = { kind: "hub" };
 
-/** The workflow-run repo pins each run's subtree under this moving ref. */
-const RUN_GRANTS_REF = "refs/heads/main";
-
 /**
  * Write a run's grant set into the deployment's `workflow-run` repo at
  * `runs/<runId>/grants.json`, sibling to that run's `runs/<runId>/events/`
@@ -300,12 +299,12 @@ async function writeRunGrants(args: {
   grants: readonly unknown[];
 }): Promise<void> {
   const repoId: RepoId = { kind: "workflow-run", id: args.anchorRunId };
-  const grantsPath = runGrantsPath(args.runId);
+  const grantsPath = workflowRunGrantsPath(args.runId);
   const contents = JSON.stringify({ grants: args.grants }, null, 2);
   const committed = await args.repoStore.openCommittedReads(
     GRANTS_WRITE_PRINCIPAL,
     repoId,
-    RUN_GRANTS_REF,
+    WORKFLOW_RUN_REF,
   );
   if (
     committed !== null &&
@@ -316,7 +315,7 @@ async function writeRunGrants(args: {
   await args.repoStore.writeTree(
     GRANTS_WRITE_PRINCIPAL,
     repoId,
-    RUN_GRANTS_REF,
+    WORKFLOW_RUN_REF,
     {
       files: { [grantsPath]: contents },
       message: `Write run grants for ${args.runId}`,
@@ -1804,7 +1803,7 @@ export function createSidecarDeployRouter<
       const substrateEnv: Record<string, string> = {
         ...multistepSubstrateEnv,
         WORKFLOW_RUN_REPO_ID: runId,
-        WORKFLOW_RUN_REF: "refs/heads/main",
+        WORKFLOW_RUN_REF,
         // Thread the materialized closure's sidecar-local package dir so the
         // run child EVALUATES the pinned code to a live definition and
         // re-verifies by project-then-hash against `DEFINITION_HASH`. Source-ref
@@ -1833,7 +1832,7 @@ export function createSidecarDeployRouter<
           kind: "workflow-run",
           id: runId,
         },
-        workflowRunRef: "refs/heads/main",
+        workflowRunRef: WORKFLOW_RUN_REF,
         runId,
         deploymentMailAddress: spec.agentAddress,
         ...(credentialDelivery !== undefined ? { credentialDelivery } : {}),

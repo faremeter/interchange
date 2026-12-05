@@ -62,6 +62,7 @@ import { createSSHSignature } from "@intx/crypto";
 import { getLogger } from "@intx/log";
 import {
   createAgentRepoStore,
+  workflowRunGrantsPath,
   type Principal,
   type ReconstructedStepState,
   type RepoId,
@@ -127,7 +128,7 @@ import {
   isOwnStepState,
   readStepState,
 } from "../conversation-state";
-import { readRunGrants, runGrantsPath } from "../run-grants";
+import { readRunGrants } from "../run-grants";
 import {
   adaptHostScheduler,
   createWorkflowHostScheduler,
@@ -1652,7 +1653,7 @@ async function capAndStageChildGrants(args: {
   });
   if (parentGrants === undefined) {
     throw new Error(
-      `sidecar runChild: parent run ${parentRunId} has no grants file at ${runGrantsPath(parentRunId)}; refusing to spawn child ${childRunId} under-authorized`,
+      `sidecar runChild: parent run ${parentRunId} has no grants file at ${workflowRunGrantsPath(parentRunId)}; refusing to spawn child ${childRunId} under-authorized`,
     );
   }
   const { declaredResources, credentialConsumers } = await args.capInputs();

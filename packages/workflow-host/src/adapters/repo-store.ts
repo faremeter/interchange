@@ -37,7 +37,10 @@ import type {
 import {
   parseEventSeq,
   subscribeKind,
+  WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_EVENTS_FILE,
+  WORKFLOW_RUN_RUNS_PREFIX,
+  workflowRunGrantsPath,
   splitCombinedEventLog,
 } from "@intx/hub-sessions/substrate";
 import type { RepoStore, WorkflowEvent } from "@intx/workflow";
@@ -54,7 +57,6 @@ import {
   type PriorRunEvent,
   type SubstrateDeltaReads,
 } from "./on-disk-event";
-import { runGrantsPath } from "../run-grants";
 
 /**
  * Local handle for the runtime-env subscribe options. The workflow
@@ -64,9 +66,6 @@ import { runGrantsPath } from "../run-grants";
  * incompatible shape.
  */
 type SubscribeOpts = Parameters<RepoStore["subscribe"]>[1];
-
-const RUNS_PREFIX = "runs";
-const EVENTS_DIR = "events";
 
 /**
  * On-disk envelope shape committed under
@@ -186,7 +185,7 @@ async function readEventsForRun(
     return [];
   }
 
-  const runDir = `${RUNS_PREFIX}/${runId}`;
+  const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
   const runChildren = await reads.listDir(runDir);
   const decoder = new TextDecoder();
   const entries: ParsedRunEvent[] = [];
@@ -199,13 +198,13 @@ async function readEventsForRun(
     (e) => e.type === "blob" && e.name === WORKFLOW_RUN_EVENTS_FILE,
   );
   const perEventDir = runChildren.find(
-    (e) => e.type === "tree" && e.name === EVENTS_DIR,
+    (e) => e.type === "tree" && e.name === WORKFLOW_RUN_EVENTS_DIR,
   );
   if (combined !== undefined) {
     forgetRunLog(opts.substrate, opts.repoId, runId);
     if (perEventDir !== undefined) {
       throw new Error(
-        `workflow-runtime: run ${runId} carries both a combined ${WORKFLOW_RUN_EVENTS_FILE} and a per-event ${EVENTS_DIR}/ directory`,
+        `workflow-runtime: run ${runId} carries both a combined ${WORKFLOW_RUN_EVENTS_FILE} and a per-event ${WORKFLOW_RUN_EVENTS_DIR}/ directory`,
       );
     }
     const combinedRaw = decoder.decode(await reads.readBlobByOid(combined.oid));
@@ -234,7 +233,9 @@ async function readEventsForRun(
   // empty array, so a run with no events reads as the empty log. The
   // listing decides which events the log holds; the cache only saves
   // reading and parsing a blob this store has parsed before.
-  const eventBlobs = await reads.listDir(`${runDir}/${EVENTS_DIR}`);
+  const eventBlobs = await reads.listDir(
+    `${runDir}/${WORKFLOW_RUN_EVENTS_DIR}`,
+  );
   const cached = takeRunLog(opts.substrate, opts.repoId, runId);
   const parsed = new Map<string, ParsedRunEvent>();
   const listed: { oid: string; name: string; seq: number }[] = [];
@@ -264,7 +265,7 @@ async function readEventsForRun(
       if (entry !== undefined) parsed.set(blob.oid, entry);
       continue;
     }
-    const source = `${opts.repoId.id}/${runId}/${EVENTS_DIR}/${blob.name}`;
+    const source = `${opts.repoId.id}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${blob.name}`;
     if (entry === undefined) {
       const raw = decoder.decode(await reads.readBlobByOid(blob.oid));
       entry = parseEventEnvelope(raw, source);
@@ -678,7 +679,7 @@ async function appendBatchEvents(
           expectedSeq += 1;
         }
         if (grants !== undefined) {
-          const grantsPath = runGrantsPath(runId);
+          const grantsPath = workflowRunGrantsPath(runId);
           if (priorLastSeq === 0) {
             files[grantsPath] = grants.file;
           } else if (

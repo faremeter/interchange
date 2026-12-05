@@ -40,6 +40,7 @@ import type {
   RepoId,
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
+import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
 import {
   createInMemoryScheduler,
   createInMemoryRepoStore,
@@ -49,11 +50,7 @@ import {
   type WorkflowDefinition,
   unavailableMailSigner,
 } from "@intx/workflow";
-import {
-  createWorkflowRunRepoStore,
-  readRunGrants,
-  runGrantsPath,
-} from "@intx/workflow-host";
+import { createWorkflowRunRepoStore, readRunGrants } from "@intx/workflow-host";
 
 import { createSnapshotGrantsReader } from "./credentials-backed-authorize";
 import {
@@ -212,7 +209,7 @@ async function seedRunGrants(
 ): Promise<void> {
   await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
     files: {
-      [runGrantsPath(runId)]: JSON.stringify({ grants }, null, 2),
+      [workflowRunGrantsPath(runId)]: JSON.stringify({ grants }, null, 2),
     },
     message: `seed grants for ${runId}`,
   });

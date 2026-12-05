@@ -27,17 +27,17 @@
 // they resolve back to bytes on the workflow-run repo.
 
 import { hexEncode } from "@intx/types/hex";
-import type {
-  Principal,
-  RepoId,
-  RepoStore as SubstrateRepoStore,
+import {
+  WORKFLOW_RUN_BLOBS_DIR,
+  WORKFLOW_RUN_RUNS_PREFIX,
+  type Principal,
+  type RepoId,
+  type RepoStore as SubstrateRepoStore,
 } from "@intx/hub-sessions/substrate";
 import type { BlobSubstrate } from "@intx/workflow";
 
 const ONE_MIB = 1024 * 1024;
 const SHA256_PREFIX_BYTES = 32;
-const RUNS_PREFIX = "runs";
-const BLOBS_DIR = "blobs";
 const INLINE_PREFIX = "inline:";
 const BLOB_PREFIX = "blob:";
 
@@ -128,7 +128,7 @@ export function createWorkflowRunBlobSubstrate(
 }
 
 function blobsPrefixFor(runId: string): string {
-  return `${RUNS_PREFIX}/${runId}/${BLOBS_DIR}/`;
+  return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_BLOBS_DIR}/`;
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -193,7 +193,13 @@ async function readBlob(
   const fs = await import("node:fs/promises");
   const path = await import("node:path");
   const dir = opts.substrate.getRepoDir(opts.repoId);
-  const blobPath = path.join(dir, RUNS_PREFIX, opts.runId, BLOBS_DIR, key);
+  const blobPath = path.join(
+    dir,
+    WORKFLOW_RUN_RUNS_PREFIX,
+    opts.runId,
+    WORKFLOW_RUN_BLOBS_DIR,
+    key,
+  );
   try {
     return await fs.readFile(blobPath);
   } catch (cause) {
