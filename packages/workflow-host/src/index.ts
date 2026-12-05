@@ -90,7 +90,6 @@ export {
   type SuspensionRegistration,
   type SuspensionRelease,
   type TerminalEventSource,
-  type TerminalRunEvent,
   type TriggerRecycleOpts,
   type DispatchLegMark,
   type DispatchRoundtripMark,

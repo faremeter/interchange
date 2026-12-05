@@ -19,8 +19,9 @@
 // has not landed yet).
 
 import { getLogger } from "@intx/log";
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
-import type { TerminalEventSource, TerminalRunEvent } from "./types";
+import type { TerminalEventSource } from "./types";
 
 const logger = getLogger([
   "workflow-host",

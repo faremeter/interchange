@@ -102,6 +102,11 @@ import {
   runtimeRun,
   unavailableMailSigner,
 } from "@intx/workflow";
+import {
+  isTerminalRunEvent,
+  TERMINAL_RUN_EVENT_PHASE,
+  type TerminalRunEvent,
+} from "@intx/workflow/state-machine";
 import type { MailSigner } from "@intx/types/mail-signer";
 import {
   activitySnapshot,
@@ -2247,15 +2252,11 @@ export function emitTerminalEvent(
   // Recover the terminal event from the committed event log. The runtime
   // body commits the terminal event last; walking from the end finds it in
   // one step without rebuilding the state machine.
-  let terminalEvent: (typeof result.events)[number] | null = null;
+  let terminalEvent: TerminalRunEvent | null = null;
   for (let i = result.events.length - 1; i >= 0; i -= 1) {
     const candidate = result.events[i];
     if (candidate === undefined) continue;
-    if (
-      candidate.kind === "RunCompleted" ||
-      candidate.kind === "RunFailed" ||
-      candidate.kind === "RunCancelled"
-    ) {
+    if (isTerminalRunEvent(candidate)) {
       terminalEvent = candidate;
       break;
     }
@@ -2265,13 +2266,7 @@ export function emitTerminalEvent(
       `emitTerminalEvent: run ${result.runId} terminated as ${result.terminalStatus} but its committed event log carries no terminal event (the runtime commits it last; this is a producer bug)`,
     );
   }
-  const expectedKind =
-    result.terminalStatus === "completed"
-      ? "RunCompleted"
-      : result.terminalStatus === "cancelled"
-        ? "RunCancelled"
-        : "RunFailed";
-  if (terminalEvent.kind !== expectedKind) {
+  if (TERMINAL_RUN_EVENT_PHASE[terminalEvent.kind] !== result.terminalStatus) {
     throw new Error(
       `emitTerminalEvent: run ${result.runId} terminated as ${result.terminalStatus} but its committed terminal event is ${terminalEvent.kind}`,
     );

@@ -35,7 +35,6 @@ import type {
   RepoStore as SubstrateRepoStore,
 } from "@intx/hub-sessions/substrate";
 import {
-  classifyTerminalEvent,
   parseEventSeq,
   subscribeKind,
   WORKFLOW_RUN_EVENTS_FILE,
@@ -43,6 +42,10 @@ import {
 } from "@intx/hub-sessions/substrate";
 import type { RepoStore, WorkflowEvent } from "@intx/workflow";
 import { beginDelivery } from "@intx/workflow/runtime";
+import {
+  classifyTerminalEvent,
+  WORKFLOW_EVENT_KINDS,
+} from "@intx/workflow/state-machine";
 
 import {
   appendRunEvents,
@@ -80,34 +83,6 @@ const OnDiskEnvelope = type({
   type: "string",
   "[string]": "unknown",
 });
-
-/**
- * Every state-machine `WorkflowEvent` kind. Used to populate
- * `subscribeKind`'s `kinds` filter so the substrate's typed tail
- * surfaces every event blob the runtime cares about (the substrate
- * helper filters on the `type` field; an empty filter would yield
- * nothing).
- */
-const ALL_WORKFLOW_EVENT_TYPES: readonly string[] = [
-  "RunStarted",
-  "StepStarted",
-  "StepCompleted",
-  "StepFailed",
-  "AttemptScheduled",
-  "SignalAwaited",
-  "SignalReceived",
-  "SignalAwaitAbandoned",
-  "TimerSet",
-  "TimerFired",
-  "CancelRequested",
-  "CancelPropagated",
-  "ChildSpawned",
-  "ChildCancelRequested",
-  "ChildCompleted",
-  "RunCompleted",
-  "RunFailed",
-  "RunCancelled",
-];
 
 export type WorkflowRunRepoStoreOpts = {
   /**
@@ -810,10 +785,10 @@ async function* subscribeRun(
   runId: string,
   subOpts: SubscribeOpts,
 ): AsyncIterableIterator<{ seq: number; event: WorkflowEvent }> {
-  // `subscribeKind` requires a `kinds` filter; supplying every known
-  // workflow-event `type` keeps the runtime body's contract intact (it
-  // wants every event for the run, not a subset). The substrate helper
-  // also surfaces per-run attribution via the entry's `runId`, which
+  // `subscribeKind` yields nothing for an empty `kinds` filter; supplying
+  // every known workflow-event `type` keeps the runtime body's contract
+  // intact (it wants every event for the run, not a subset). The substrate
+  // helper also surfaces per-run attribution via the entry's `runId`, which
   // we use to filter just this run's events.
   //
   // `{ seq }` is a seq in this run's log, which the substrate's replay does
@@ -823,7 +798,7 @@ async function* subscribeRun(
   const kindOpts: Parameters<typeof subscribeKind>[5] = {
     signal: AbortSignal.any([subOpts.signal, stopTail.signal]),
     from: "head",
-    kinds: ALL_WORKFLOW_EVENT_TYPES,
+    kinds: WORKFLOW_EVENT_KINDS,
   };
   if (subOpts.bufferLimit !== undefined) {
     kindOpts.bufferLimit = subOpts.bufferLimit;

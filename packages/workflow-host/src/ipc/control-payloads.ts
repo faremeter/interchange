@@ -8,6 +8,7 @@ import {
 } from "@intx/types/runtime-core";
 import { CredentialDelivery } from "@intx/types/credential-delivery";
 import { AttachmentError } from "@intx/types/sessions";
+import { TERMINAL_RUN_EVENT_KINDS } from "@intx/workflow/state-machine";
 
 /**
  * Wire-shape of one per-step credentials entry the supervisor pushes
@@ -980,7 +981,7 @@ const controlPayloadFactories = defineControlPayloadFactories({
       data: {
         runId: "string > 0",
         seq: "number >= 0",
-        kind: "'RunCompleted' | 'RunFailed' | 'RunCancelled'",
+        kind: type.enumerated(...TERMINAL_RUN_EVENT_KINDS),
         at: "string > 0",
         "error?": {
           message: "string",

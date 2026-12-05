@@ -12,8 +12,9 @@
 
 import { describe, test, expect } from "bun:test";
 
+import type { TerminalRunEvent } from "@intx/workflow/state-machine";
+
 import { createTerminalBroadcaster } from "./terminal-broadcaster";
-import type { TerminalRunEvent } from "./types";
 
 const COMPLETED: TerminalRunEvent = {
   kind: "RunCompleted",

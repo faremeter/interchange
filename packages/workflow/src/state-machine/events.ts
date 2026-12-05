@@ -281,3 +281,47 @@ export type WorkflowEvent =
   | RunCompleted
   | RunFailed
   | RunCancelled;
+
+export type TerminalRunEvent = RunCompleted | RunFailed | RunCancelled;
+
+export type TerminalRunEventKind = TerminalRunEvent["kind"];
+
+export const WORKFLOW_EVENT_KINDS = [
+  "RunStarted",
+  "StepStarted",
+  "StepCompleted",
+  "StepFailed",
+  "AttemptScheduled",
+  "SignalAwaited",
+  "SignalReceived",
+  "SignalAwaitAbandoned",
+  "TimerSet",
+  "TimerFired",
+  "CancelRequested",
+  "CancelPropagated",
+  "ChildSpawned",
+  "ChildCancelRequested",
+  "ChildCompleted",
+  "RunCompleted",
+  "RunFailed",
+  "RunCancelled",
+] as const satisfies readonly WorkflowEvent["kind"][];
+
+// `satisfies` rejects an unknown kind but not a missing one. A kind left out
+// of the list becomes a required key here, so the build names it.
+const _everyWorkflowEventKindListed: Record<
+  Exclude<WorkflowEvent["kind"], (typeof WORKFLOW_EVENT_KINDS)[number]>,
+  never
+> = {};
+
+export const TERMINAL_RUN_EVENT_KINDS = [
+  "RunCompleted",
+  "RunFailed",
+  "RunCancelled",
+] as const satisfies readonly TerminalRunEventKind[];
+
+// The same check for the terminal kinds.
+const _everyTerminalRunEventKindListed: Record<
+  Exclude<TerminalRunEventKind, (typeof TERMINAL_RUN_EVENT_KINDS)[number]>,
+  never
+> = {};
