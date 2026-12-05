@@ -4,7 +4,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { describeRoute, validator } from "hono-openapi";
 import { getLogger } from "@intx/log";
 
-import { MAIL_SEND_ACTION, mailSendResource } from "@intx/authz";
+import { MAIL_SEND_ACTION, mailSendResource } from "@intx/types/mail-send";
 import { tenant, role, principalRole, grant } from "@intx/db/schema";
 import {
   createPrincipalStore,

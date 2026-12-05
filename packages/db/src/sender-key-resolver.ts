@@ -1,6 +1,6 @@
 import { and, eq, isNotNull, or } from "drizzle-orm";
 
-import type { MailAcceptCoordinate } from "@intx/authz";
+import type { MailAcceptCoordinate } from "@intx/types/mail-accept";
 import { getLogger } from "@intx/log";
 
 import type { DBExecutor } from "./client";
@@ -62,7 +62,7 @@ export type SenderKeyResolution =
  * yields `principal` + `tenant`; a run sender additionally yields `asset`, since
  * a run belongs to a definition whose workflow asset a grant can target. A run
  * whose definition has no asset yields no `asset` coordinate, so an asset grant
- * never matches it. The ids are returned in the `@intx/authz` coordinate shape
+ * never matches it. The ids are returned in the `@intx/types` coordinate shape
  * so the gate compares without translating.
  *
  * Returns `null` when the sender has no principal to key on -- a run that holds

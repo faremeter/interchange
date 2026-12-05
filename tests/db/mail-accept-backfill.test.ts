@@ -31,7 +31,7 @@ import {
   workflowRunLaunchSpec,
 } from "@intx/db/schema";
 import type { GrantWalkSnapshot } from "@intx/types";
-import type { MailAcceptCoordinate } from "@intx/authz";
+import type { MailAcceptCoordinate } from "@intx/types/mail-accept";
 import {
   createCorrespondentGrantMinter,
   createMailTriggeredRunGrantsMaterializer,

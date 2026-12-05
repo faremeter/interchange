@@ -1,8 +1,12 @@
 import { describe, test, expect } from "bun:test";
 
+import {
+  mailAcceptResource,
+  MAIL_ACCEPT_ACTION,
+  type MailAcceptCoordinate,
+} from "@intx/types/mail-accept";
+
 import { evaluateMailAdmission } from "./mail-admission";
-import { mailAcceptResource, MAIL_ACCEPT_ACTION } from "./coord";
-import type { MailAcceptCoordinate } from "./coord";
 import type { ConditionEvaluator, ConditionRegistry, GrantRule } from "./types";
 
 function evaluator(

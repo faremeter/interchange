@@ -25,8 +25,8 @@ import {
   mailAcceptRelationToken,
   mailAcceptResource,
   resolveMailAcceptRelations,
-} from "@intx/authz";
-import type { MailAccept } from "@intx/types/mail-accept";
+  type MailAccept,
+} from "@intx/types/mail-accept";
 
 import { serializeGrantWalk, type GrantEffect } from "@intx/types";
 

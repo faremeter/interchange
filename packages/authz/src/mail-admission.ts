@@ -1,5 +1,9 @@
+import {
+  MAIL_ACCEPT_GRAMMAR,
+  type MailAcceptCoordinate,
+} from "@intx/types/mail-accept";
+
 import type { ConditionRegistry, GrantRule } from "./types";
-import { MAIL_ACCEPT_GRAMMAR, type MailAcceptCoordinate } from "./coord";
 import { evaluateCoordinateGrants } from "./coord-evaluation";
 
 /**

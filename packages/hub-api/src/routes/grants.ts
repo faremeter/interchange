@@ -4,12 +4,14 @@ import { describeRoute, validator } from "hono-openapi";
 
 import {
   authorize,
-  MAIL_SEND_ACTION,
   mailSendResourceProblem,
   matchPattern,
   validateGrantConditions,
 } from "@intx/authz";
-import { isMailSendNamespaceResource } from "@intx/types/mail-send";
+import {
+  MAIL_SEND_ACTION,
+  isMailSendNamespaceResource,
+} from "@intx/types/mail-send";
 import { grant, principal, workflowRun } from "@intx/db/schema";
 import { parseGrantRow } from "@intx/db";
 import type { DB, DBExecutor, GrantStoreFactory } from "@intx/db";
