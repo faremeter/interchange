@@ -53,7 +53,7 @@ Public surface:
   operations — a string is found by `Set.has`, a record only by structural
   comparison — so each kind sits beside the test that can answer for it.
   Every requirement is validated here, which is what lets the comparison
-  below use `node:util`'s `isDeepStrictEqual` safely: that predicate treats
+  below use `@intx/types/deep-equal`'s `deepStrictEqual` safely: that predicate treats
   a present-but-undefined optional key as different from an absent one, and
   `GrantRequirement` admits an object or `null` for `conditions`, never
   `undefined`, so such a record is rejected loudly at construction instead
