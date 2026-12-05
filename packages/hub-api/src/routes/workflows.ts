@@ -32,6 +32,9 @@ import {
   SendMailRequest,
   StepStateImport,
   WorkflowDeploymentResponse,
+  WorkflowRunEventsResponse,
+  WorkflowRunListResponse,
+  WorkflowRunTriggerResponse,
   type SidecarAllocationStatus,
   type WorkflowDeploymentStatus,
 } from "@intx/types";
@@ -62,7 +65,7 @@ import {
   lockWorkflowRunState,
 } from "../run-grant-materialization";
 import { ts } from "../format";
-import { WorkflowRunEventsResponse, formatRunEvent } from "./run-events-view";
+import { formatRunEvent } from "./run-events-view";
 import {
   readDurableWorkflowRunLifecycle,
   workflowRunRepoId,
@@ -70,7 +73,6 @@ import {
 import {
   createWorkflowRunTrigger,
   MAX_MAIL_BODY_BYTES,
-  WorkflowRunTriggerResponse,
   type WorkflowDispatch,
 } from "../workflow-run-trigger";
 import { jsonResponse } from "../openapi";
@@ -137,10 +139,6 @@ const DeliverSignal = type({
   // Addresses one onTrigger relay park. Absent, delivery stays
   // name-FIFO and does not complete a correlated park.
   "correlationId?": "string > 0",
-});
-
-const WorkflowRunListResponse = type({
-  runIds: "string[]",
 });
 
 // A deployment's API shape, assembled from its anchor run and the run's

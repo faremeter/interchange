@@ -76,3 +76,20 @@ export const WorkflowDeploymentResponse = type({
 });
 export type WorkflowDeploymentResponse =
   typeof WorkflowDeploymentResponse.infer;
+
+// Response for the run-trigger path. The trigger fires a mail at the
+// deployment address; the run id is minted by the supervisor on the
+// sidecar side and is not known synchronously here, so the caller
+// correlates the downstream RunStarted via the returned messageId.
+export const WorkflowRunTriggerResponse = type({
+  runId: "string",
+  address: "string",
+  messageId: "string",
+});
+export type WorkflowRunTriggerResponse =
+  typeof WorkflowRunTriggerResponse.infer;
+
+export const WorkflowRunListResponse = type({
+  runIds: "string[]",
+});
+export type WorkflowRunListResponse = typeof WorkflowRunListResponse.infer;

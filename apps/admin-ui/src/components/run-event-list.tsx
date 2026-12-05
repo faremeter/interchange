@@ -1,9 +1,13 @@
-import type { WorkflowRunEvent } from "@intx/hub-client";
+import type { WorkflowRunEventResponse } from "@intx/types";
 
 // Renders a workflow run's committed event log as a seq-ordered list: the seq,
 // the event type, and a compact dump of any per-event body. Presentational
 // only -- the caller supplies the events (a polled read or a query).
-export function RunEventList({ events }: { events: WorkflowRunEvent[] }) {
+export function RunEventList({
+  events,
+}: {
+  events: WorkflowRunEventResponse[];
+}) {
   if (events.length === 0) {
     return (
       <p className="mt-2 text-xs text-muted-foreground">

@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unsafe-type-assertion -- Transport.fetch<T> is a generic interface method; mock implementations must use `as T` to satisfy the return type contract */
 import { describe, expect, test } from "bun:test";
 
+import type { WorkflowRunEventResponse } from "@intx/types";
 import { waitUntil } from "@intx/types/testing";
 
 import { createRunSession, type RunSession } from "./session";
 import type { Transport } from "./transport";
-import type { WorkflowRunEvent } from "./validators";
 
 const TENANT_ID = "tnt_1";
 const RUN_ID = "run_test";
@@ -50,7 +50,7 @@ function createMockTransport(responder: Responder) {
   };
 }
 
-function eventsResponse(events: WorkflowRunEvent[]) {
+function eventsResponse(events: WorkflowRunEventResponse[]) {
   return { runId: RUN_ID, events };
 }
 

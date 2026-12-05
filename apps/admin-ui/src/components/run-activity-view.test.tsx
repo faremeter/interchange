@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { AwaitingSignal, WorkflowRunEvent } from "@intx/hub-client";
+import type { AwaitingSignal } from "@intx/hub-client";
+import type { WorkflowRunEventResponse } from "@intx/types";
 
 import { RunActivityView } from "./run-activity-view";
 
@@ -8,12 +9,12 @@ function event(
   seq: number,
   type: string,
   body: Record<string, unknown> = {},
-): WorkflowRunEvent {
+): WorkflowRunEventResponse {
   return { seq, type, body };
 }
 
 function render(props: {
-  events?: WorkflowRunEvent[];
+  events?: WorkflowRunEventResponse[];
   hydrated?: boolean;
   terminal?: boolean;
   awaiting?: readonly AwaitingSignal[];

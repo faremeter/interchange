@@ -42,6 +42,24 @@ export const WorkflowRunResponse = type({
   ),
 });
 
+// A single committed workflow-run event. `type` is the discriminator; `body`
+// carries the full per-type payload verbatim (the workflow-run kind handler
+// validates the shape at push time, so a reader narrows on the discriminator
+// it cares about).
+export const WorkflowRunEventResponse = type({
+  seq: "number",
+  type: "string",
+  body: "Record<string, unknown>",
+});
+export type WorkflowRunEventResponse = typeof WorkflowRunEventResponse.infer;
+
+// The run-event log read response: the run id and its seq-ordered events.
+export const WorkflowRunEventsResponse = type({
+  runId: "string",
+  events: WorkflowRunEventResponse.array(),
+});
+export type WorkflowRunEventsResponse = typeof WorkflowRunEventsResponse.infer;
+
 export const WorkflowRunHealth = type({
   liveness: "'ok' | 'unhealthy'",
   readiness: "'ok' | 'not_ready' | 'unhealthy'",

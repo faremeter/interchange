@@ -13,7 +13,6 @@
 
 import { and, eq, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type } from "arktype";
 
 import type { MailSendAuthorizer } from "@intx/authz";
 import {
@@ -98,16 +97,6 @@ import { readDurableWorkflowRunLifecycle } from "./workflow-run-lifecycle";
 // JSON parser allocates a giant string. Shared so both routes' 413
 // boundaries cannot drift.
 export const MAX_MAIL_BODY_BYTES = 44 * 1024 * 1024;
-
-// Response for the run-trigger path. The trigger fires a mail at the
-// deployment address; the run id is minted by the supervisor on the
-// sidecar side and is not known synchronously here, so the caller
-// correlates the downstream RunStarted via the returned messageId.
-export const WorkflowRunTriggerResponse = type({
-  runId: "string",
-  address: "string",
-  messageId: "string",
-});
 
 /** The error code of a run mail the caller's `mail.send` grants refuse. */
 export const MAIL_SEND_DENIED_CODE = "mail_send_denied";

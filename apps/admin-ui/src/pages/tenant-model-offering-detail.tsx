@@ -2,17 +2,20 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Pencil, Plus, Trash2, X } from "lucide-react";
-import { CAPABILITIES } from "@intx/types";
+import {
+  CAPABILITIES,
+  type Capability,
+  type CreatePricingRow,
+  type UpdateModelOffering,
+} from "@intx/types";
 
 import { MutationError } from "@/components/mutation-error";
 import {
   modelOfferingDetailQuery,
   deleteModelOfferingMutation,
   updateModelOfferingMutation,
-  type UpdateModelOfferingBody,
   offeringPricingQuery,
   createPricingRowMutation,
-  type CreatePricingRowBody,
   tenantCatalogModelsQuery,
   tenantModelProvidersQuery,
 } from "@/lib/queries/tenants";
@@ -114,7 +117,7 @@ export function TenantModelOfferingDetailPage() {
 
   const [editPriority, setEditPriority] = useState("0");
   const [editTags, setEditTags] = useState("");
-  const [editCaps, setEditCaps] = useState<string[]>([]);
+  const [editCaps, setEditCaps] = useState<Capability[]>([]);
   const [editDisabled, setEditDisabled] = useState(false);
 
   const [priceCurrency, setPriceCurrency] = useState("");
@@ -139,7 +142,7 @@ export function TenantModelOfferingDetailPage() {
     setEditing(true);
   }
 
-  function toggleCap(cap: string) {
+  function toggleCap(cap: Capability) {
     setEditCaps((prev) =>
       prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap],
     );
@@ -211,7 +214,7 @@ export function TenantModelOfferingDetailPage() {
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
     const priority = Number.parseInt(editPriority, 10);
-    const body: UpdateModelOfferingBody = {
+    const body: typeof UpdateModelOffering.infer = {
       priority: Number.isNaN(priority) ? 0 : priority,
       deploymentTags: tags,
       capabilities: editCaps,
@@ -222,7 +225,9 @@ export function TenantModelOfferingDetailPage() {
 
   function handleAddPrice(e: React.FormEvent) {
     e.preventDefault();
-    const body: CreatePricingRowBody = { currency: priceCurrency.trim() };
+    const body: typeof CreatePricingRow.infer = {
+      currency: priceCurrency.trim(),
+    };
     if (priceEffectiveFrom.trim()) {
       body.effectiveFrom = new Date(priceEffectiveFrom).toISOString();
     }

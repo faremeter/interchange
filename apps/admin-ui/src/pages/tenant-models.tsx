@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
+import type { CreateModel } from "@intx/types";
 
 import { TenantNav } from "@/components/tenant-nav";
 import { MutationError } from "@/components/mutation-error";
@@ -9,7 +10,6 @@ import { PaginatedListSentinel } from "@/components/paginated-list-sentinel";
 import { usePaginatedList } from "@/lib/hooks/use-paginated-list";
 import {
   createCatalogModelMutation,
-  type CreateModelBody,
   tenantCatalogModelsInfiniteQuery,
 } from "@/lib/queries/tenants";
 import { Badge } from "@/components/ui/badge";
@@ -149,7 +149,7 @@ export function TenantModelsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const body: CreateModelBody = {
+              const body: typeof CreateModel.infer = {
                 canonicalName: createName.trim(),
               };
               if (createDisplayName.trim())

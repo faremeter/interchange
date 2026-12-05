@@ -1,31 +1,16 @@
 import { type } from "arktype";
 
+import {
+  WorkflowDeploymentResponse,
+  WorkflowRunEventsResponse,
+  WorkflowRunListResponse,
+  WorkflowRunTriggerResponse,
+} from "@intx/types";
 import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 
 import type { Transport } from "./transport";
-import { WorkflowRunEvents } from "./validators";
 
-export const WorkflowDeployment = type({
-  id: "string",
-  tenantId: "string",
-  definitionAssetId: "string",
-  status: "string",
-  createdAt: "string",
-});
-export type WorkflowDeployment = typeof WorkflowDeployment.infer;
-
-const WorkflowDeploymentList = WorkflowDeployment.array();
-
-export const WorkflowRunTrigger = type({
-  runId: "string",
-  address: "string",
-  messageId: "string",
-});
-export type WorkflowRunTrigger = typeof WorkflowRunTrigger.infer;
-
-const WorkflowRunList = type({
-  runIds: "string[]",
-});
+const WorkflowDeploymentList = WorkflowDeploymentResponse.array();
 
 export type TriggerRunAttachment = {
   mimeType: string;
@@ -71,7 +56,7 @@ function workflowsBasePath(tenantId: string): string {
 export async function listWorkflowDeployments(
   transport: Transport,
   tenantId: string,
-): Promise<WorkflowDeployment[]> {
+): Promise<WorkflowDeploymentResponse[]> {
   const raw = await transport.fetch<unknown>(
     "GET",
     `${workflowsBasePath(tenantId)}/deployments`,
@@ -89,7 +74,7 @@ export async function deployWorkflow(
   transport: Transport,
   tenantId: string,
   input: DeployWorkflowInput,
-): Promise<WorkflowDeployment> {
+): Promise<WorkflowDeploymentResponse> {
   const body: {
     source: WorkflowDefinitionSource;
     entry: string;
@@ -110,7 +95,7 @@ export async function deployWorkflow(
     `${workflowsBasePath(tenantId)}/deployments`,
     body,
   );
-  const deployment = WorkflowDeployment(raw);
+  const deployment = WorkflowDeploymentResponse(raw);
   if (deployment instanceof type.errors) {
     throw new Error(`Invalid workflow deploy response: ${deployment.summary}`);
   }
@@ -152,7 +137,7 @@ export async function triggerWorkflowRun(
   tenantId: string,
   runId: string,
   input: TriggerWorkflowRunInput,
-): Promise<WorkflowRunTrigger> {
+): Promise<WorkflowRunTriggerResponse> {
   const body: TriggerWorkflowRunInput = { content: input.content };
   if ("attachments" in input) {
     body.attachments = input.attachments;
@@ -162,7 +147,7 @@ export async function triggerWorkflowRun(
     `${workflowsBasePath(tenantId)}/${runId}/mail`,
     body,
   );
-  const trigger = WorkflowRunTrigger(raw);
+  const trigger = WorkflowRunTriggerResponse(raw);
   if (trigger instanceof type.errors) {
     throw new Error(
       `Invalid workflow run trigger response: ${trigger.summary}`,
@@ -180,7 +165,7 @@ export async function listWorkflowRuns(
     "GET",
     `${workflowsBasePath(tenantId)}/${runId}/runs`,
   );
-  const list = WorkflowRunList(raw);
+  const list = WorkflowRunListResponse(raw);
   if (list instanceof type.errors) {
     throw new Error(`Invalid workflow run list response: ${list.summary}`);
   }
@@ -192,12 +177,12 @@ export async function readWorkflowRunEvents(
   tenantId: string,
   runId: string,
   eventRunId: string,
-): Promise<WorkflowRunEvents> {
+): Promise<WorkflowRunEventsResponse> {
   const raw = await transport.fetch<unknown>(
     "GET",
     `${workflowsBasePath(tenantId)}/${runId}/runs/${eventRunId}/events`,
   );
-  const events = WorkflowRunEvents(raw);
+  const events = WorkflowRunEventsResponse(raw);
   if (events instanceof type.errors) {
     throw new Error(`Invalid workflow run events response: ${events.summary}`);
   }

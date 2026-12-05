@@ -1,8 +1,11 @@
 import { type } from "arktype";
 
+import {
+  type WorkflowRunEventResponse,
+  WorkflowRunEventsResponse,
+} from "@intx/types";
+
 import type { Transport } from "./transport";
-import type { WorkflowRunEvent } from "./validators";
-import { WorkflowRunEvents } from "./validators";
 import { isTerminalRunEvents } from "./transforms";
 
 // How often to re-read the run's event log while it is still live. The log is
@@ -14,7 +17,7 @@ const DEFAULT_RUN_POLL_INTERVAL_MS = 2000;
 // polls the run's `/events` endpoint, replacing its timeline with each read,
 // and stops once the run reaches a terminal event.
 export interface RunSession {
-  readonly events: WorkflowRunEvent[];
+  readonly events: WorkflowRunEventResponse[];
   readonly hydrated: boolean;
   readonly terminal: boolean;
 
@@ -41,7 +44,7 @@ export function createRunSession(opts: {
 
   const basePath = `/api/tenants/${tenantId}/workflows/runs/${runId}`;
 
-  let events: WorkflowRunEvent[] = [];
+  let events: WorkflowRunEventResponse[] = [];
   let hydrated = false;
   let terminal = false;
 
@@ -70,7 +73,7 @@ export function createRunSession(opts: {
     }
     if (stopped) return;
 
-    const validated = WorkflowRunEvents(raw);
+    const validated = WorkflowRunEventsResponse(raw);
     if (validated instanceof type.errors) {
       reportError(
         new Error(`Invalid run events response: ${validated.summary}`),
