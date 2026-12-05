@@ -9,7 +9,7 @@
 // sidecar-bundle reads from `env.plugins` and threads into
 // `createPosixTools({ plugins })`.
 
-import { definePlugin } from "@intx/agent";
+import { definePlugin } from "@intx/agent/authoring";
 import type { PosixToolEnv } from "@intx/tools-posix";
 
 import { createLSPPlugin, LSP_TOOL_DEFINITION } from "./index";
