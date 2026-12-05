@@ -90,6 +90,10 @@ test("the workflow-deploy package root makes no unreviewed Node use", () => {
   );
 });
 
+test("the db package root makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/db/src/index.ts")).toEqual([]);
+});
+
 test("the mime package root makes no unreviewed Node use", () => {
   expect(unreviewedNodeUses("packages/mime/src/index.ts")).toEqual([]);
 });

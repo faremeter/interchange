@@ -19,6 +19,11 @@
       "intx-src": "./src/migrate.ts",
       "types": "./dist/migrate.d.ts",
       "default": "./dist/migrate.js"
+    },
+    "./postgres": {
+      "intx-src": "./src/postgres.ts",
+      "types": "./dist/postgres.d.ts",
+      "default": "./dist/postgres.js"
     }
   },
   "dependencies": {

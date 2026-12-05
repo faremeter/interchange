@@ -1,6 +1,5 @@
 import { HUB_CONDITION_REGISTRY } from "@intx/authz";
 import {
-  createDB,
   createGrantStore,
   createPrincipalKeyStore,
   createRunTokenStore,
@@ -12,6 +11,7 @@ import {
   resolveSenderPrincipal,
   withExecutableWorkflowRun,
 } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import {
   type AdapterManifest,

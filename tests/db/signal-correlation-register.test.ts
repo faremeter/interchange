@@ -12,11 +12,8 @@ import { eq, ne, sql } from "drizzle-orm";
 import { generateKeyPair } from "@intx/crypto";
 import { hexEncode, signalName } from "@intx/types";
 import { waitUntil } from "@intx/types/testing";
-import {
-  createApprovalStore,
-  createDB,
-  createSignalCorrelationStore,
-} from "@intx/db";
+import { createApprovalStore, createSignalCorrelationStore } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import {
   approval,
   sidecarAllocation,

@@ -62,11 +62,8 @@ import {
   createEnvKeyCredentialCipher,
   generateKeyPair,
 } from "@intx/crypto";
-import {
-  createDB,
-  createPrincipalKeyStore,
-  loadRunPrincipalActiveKey,
-} from "@intx/db";
+import { createPrincipalKeyStore, loadRunPrincipalActiveKey } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import {
   principal as principalTable,
   sidecarAllocation as sidecarAllocationTable,

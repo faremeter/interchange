@@ -20,11 +20,11 @@ import type { KeyPair } from "@intx/types/runtime";
 import type { DB } from "@intx/db";
 import {
   createApprovalStore,
-  createDB,
   createSignalCorrelationStore,
   expireApprovals,
   reopenApprovals,
 } from "@intx/db";
+import { createDB } from "@intx/db/postgres";
 import {
   approval,
   sidecarAllocation,

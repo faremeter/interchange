@@ -1,9 +1,4 @@
-export {
-  createDB,
-  type AnyPgDatabase,
-  type DB,
-  type DBExecutor,
-} from "./client";
+export type { AnyPgDatabase, DB, DBExecutor } from "./types";
 export {
   isReferencedRowViolation,
   pgErrorCode,
