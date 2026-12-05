@@ -1,6 +1,10 @@
 import { describe, test, expect } from "bun:test";
 
-import { validateGrantConditions } from "./grant-conditions";
+import {
+  CREDENTIAL_USE_CONDITIONS_CHECK,
+  RUN_CHILD_CONDITIONS_CHECK,
+  validateGrantConditions,
+} from "./grant-conditions";
 import { HUB_CONDITION_REGISTRY } from "./hub-condition-registry";
 
 const WINDOW = {
@@ -17,6 +21,7 @@ function problems(
   return validateGrantConditions(
     { resource, action, conditions, onRunPrincipal },
     HUB_CONDITION_REGISTRY,
+    [RUN_CHILD_CONDITIONS_CHECK, CREDENTIAL_USE_CONDITIONS_CHECK],
   );
 }
 
@@ -32,27 +37,6 @@ describe("validateGrantConditions", () => {
       expect(problems("tool:search", "invoke", { bogus: 1 }, false)).toEqual([
         'Unknown condition: "bogus"',
       ]);
-    });
-  });
-
-  // The mail send check has no consumer, so a `tool` condition never holds
-  // there, and a deny that carries one would refuse nothing.
-  describe("a mail.send grant on any holder", () => {
-    test("refuses a tool condition", () => {
-      expect(
-        problems("mail.send:domain:evil.com", "send", TOOL, false),
-      ).toEqual([
-        'a mail send cannot evaluate this grant: Unknown condition: "tool"',
-      ]);
-      expect(problems("mail.send:*", "*", TOOL, false)).toEqual([
-        'a mail send cannot evaluate this grant: Unknown condition: "tool"',
-      ]);
-    });
-
-    test("accepts a time window", () => {
-      expect(
-        problems("mail.send:domain:evil.com", "send", WINDOW, false),
-      ).toEqual([]);
     });
   });
 

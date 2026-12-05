@@ -4,17 +4,33 @@ import {
   evaluateMailSend,
   MAIL_SEND_CONDITION_REGISTRY,
   mailAddressDomain,
+  type GrantConditionCheck,
   type MailSendAuthorizer,
   type MailSendDecision,
   type MailSendSender,
 } from "@intx/authz";
-import type { MailSendCoordinate } from "@intx/types/mail-send";
+import {
+  isMailSendNamespaceResource,
+  type MailSendCoordinate,
+} from "@intx/types/mail-send";
 import type { DB, GrantStoreFactory } from "@intx/db";
 import { resolveLocalMailParty, type LocalMailParty } from "@intx/db";
 import { principal } from "@intx/db/schema";
 import { getLogger } from "@intx/log";
 
 const logger = getLogger(["hub-api", "mail-send-authorization"]);
+
+/**
+ * The send check evaluates a `mail.send` grant on any holder with
+ * `MAIL_SEND_CONDITION_REGISTRY`, so a grant check that stores a `mail.send`
+ * row passes this check to refuse a condition the send check cannot
+ * evaluate.
+ */
+export const MAIL_SEND_CONDITIONS_CHECK: GrantConditionCheck = {
+  place: "a mail send",
+  applies: (target) => isMailSendNamespaceResource(target.resource),
+  registry: MAIL_SEND_CONDITION_REGISTRY,
+};
 
 export type MailSendAuthorizerDeps = {
   db: DB["db"];
