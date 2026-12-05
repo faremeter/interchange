@@ -7,13 +7,7 @@ export type {
 } from "./authorize-action";
 export { matchPattern } from "./patterns";
 export { patternSpecificity, grantSpecificity } from "./specificity";
-export { evaluateMailAdmission } from "./mail-admission";
-export type { MailAdmissionResult } from "./mail-admission";
-export {
-  evaluateMailSend,
-  mailAddressDomain,
-  mailSendResourceProblem,
-} from "./mail-send";
+export { evaluateCoordinateGrants } from "./coord-evaluation";
 export type {
   MailSendAuthorization,
   MailSendAuthorizer,
@@ -34,7 +28,6 @@ export type {
 } from "./grant-conditions";
 export { HUB_CONDITION_REGISTRY } from "./hub-condition-registry";
 export { RUN_CHILD_CONDITION_REGISTRY } from "./run-child-condition-registry";
-export { MAIL_SEND_CONDITION_REGISTRY } from "./mail-send-condition-registry";
 export { timeWindowEvaluator } from "./time-window";
 export {
   actionConsumer,

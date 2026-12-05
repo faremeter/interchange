@@ -6,8 +6,13 @@ import {
   type MailAcceptCoordinate,
 } from "@intx/types/mail-accept";
 
+import type {
+  ConditionEvaluator,
+  ConditionRegistry,
+  GrantRule,
+} from "@intx/types/authz";
+
 import { evaluateMailAdmission } from "./mail-admission";
-import type { ConditionEvaluator, ConditionRegistry, GrantRule } from "./types";
 
 function evaluator(
   evaluate: ConditionEvaluator["evaluate"],
