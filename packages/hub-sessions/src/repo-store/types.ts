@@ -703,6 +703,16 @@ export interface RepoStore {
    * top — see `subscribeKind` for the typed entrypoint that loads the
    * committed payload, narrows it with an arktype validator, and
    * applies a per-call kind filter.
+   *
+   * Delivery count: a store in a workflow child process feeds the runs
+   * that the child's quiet check watches. Such a store holds one count
+   * per subscriber with the workflow runtime's `beginDelivery` while any
+   * commit is buffered for that subscriber or handed out and the consumer
+   * has not come back for the next entry. It fans out before the write
+   * returns, so that the writer's own count hands over with no gap. It
+   * counts for every subscriber: counting too much only delays quiet,
+   * while counting too little lets the child stop while a run is about to
+   * act. A store that serves no quiet check does not count.
    */
   subscribe(
     principal: Principal,
