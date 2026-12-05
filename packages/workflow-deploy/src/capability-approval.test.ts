@@ -6,10 +6,10 @@
 //   - A grant string is approved by exact membership in `grants`. It is never
 //     consulted when a requirement is being tested, and a requirement is never
 //     consulted when a grant string is.
-//   - A requirement is approved by `node:util`'s `isDeepStrictEqual` over the
-//     whole record against `requirements`. That is stricter than "same fields,
-//     same values": a present-but-undefined optional key is NOT equal to an
-//     absent one.
+//   - A requirement is approved by `@intx/types/deep-equal`'s
+//     `deepStrictEqual` over the whole record against `requirements`. That is
+//     stricter than "same fields, same values": a present-but-undefined
+//     optional key is NOT equal to an absent one.
 //
 // `createApprovalSet` is where that strictness is made safe. It validates every
 // requirement, and `GrantRequirement` admits an object or `null` for

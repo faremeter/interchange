@@ -13,8 +13,7 @@
 //     itself a deploy-time failure; the gate surfaces it through
 //     `ApprovalDecision` and the caller aborts the deploy.
 
-import { isDeepStrictEqual } from "node:util";
-
+import { deepStrictEqual } from "@intx/types/deep-equal";
 import { type ApprovalItem, GrantRequirement } from "@intx/types/grants";
 
 import type { CapabilityWalkResult } from "./capability-walk";
@@ -62,7 +61,7 @@ export type ApprovalSet = {
  * and `isApprovedGrantRequirement` can trust the records they compare.
  *
  * Validating here is what makes the structural comparison correct.
- * `isDeepStrictEqual` treats a present-but-undefined optional key as different
+ * `deepStrictEqual` treats a present-but-undefined optional key as different
  * from an absent one, so an approval carrying `conditions: undefined` would
  * silently fail to match a declared requirement that omits the key. Parsing
  * rejects that record outright -- `GrantRequirement` admits an object or
@@ -144,7 +143,7 @@ export function isApprovedGrantRequirement(
   requirement: GrantRequirement,
 ): boolean {
   return approvals.requirements.some((approved) =>
-    isDeepStrictEqual(approved, requirement),
+    deepStrictEqual(approved, requirement),
   );
 }
 

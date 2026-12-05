@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
-
 import {
   and,
   asc,
@@ -15,6 +13,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 
+import { deepStrictEqual } from "@intx/types/deep-equal";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import {
   RunGrantsFrame,
@@ -129,7 +128,7 @@ function grantsEqual(
   left: RunGrantsFrameType["stepGrants"],
   right: RunGrantsFrameType["stepGrants"],
 ): boolean {
-  return isDeepStrictEqual(left, right);
+  return deepStrictEqual(left, right);
 }
 
 function validateStepGrants(
