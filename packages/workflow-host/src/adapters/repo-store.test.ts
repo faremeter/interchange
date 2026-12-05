@@ -19,7 +19,7 @@ import type {
   ValidatePushResult,
 } from "@intx/hub-sessions";
 import type { WorkflowEvent } from "@intx/workflow";
-import { isQuiet, whenDelivered } from "@intx/workflow/runtime";
+import { isQuiet, whenDelivered } from "@intx/workflow/testing";
 
 import {
   runEventPath,

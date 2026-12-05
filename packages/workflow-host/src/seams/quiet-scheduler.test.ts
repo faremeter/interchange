@@ -30,7 +30,8 @@ import {
   sleep,
   type WorkflowDefinition,
 } from "@intx/workflow";
-import { bufferedEvents, isQuiet, whenQuiet } from "@intx/workflow/runtime";
+import { bufferedEvents, whenQuiet } from "@intx/workflow/runtime";
+import { isQuiet } from "@intx/workflow/testing";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import { createProxyWorkflowRunRepoStore } from "../child/proxy-repo-store";

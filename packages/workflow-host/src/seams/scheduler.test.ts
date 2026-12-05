@@ -14,12 +14,8 @@ import type {
   RepoStore,
   ValidatePushResult,
 } from "@intx/hub-sessions";
-import {
-  commitBuffered,
-  dropChain,
-  reloadState,
-  whenDelivered,
-} from "@intx/workflow/runtime";
+import { commitBuffered, dropChain, reloadState } from "@intx/workflow/runtime";
+import { whenDelivered } from "@intx/workflow/testing";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import { createWorkflowHostScheduler } from "./scheduler";
