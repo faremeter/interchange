@@ -4,6 +4,7 @@
 // store adapter.
 
 import {
+  eventFileName,
   parseEventSeq,
   WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
@@ -89,5 +90,5 @@ export async function appendRunEvents(args: {
 
 /** The path of the per-event file at `seq` in a run's log. */
 export function runEventPath(runId: string, seq: number): string {
-  return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${String(seq)}.json`;
+  return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_EVENTS_DIR}/${eventFileName(seq)}`;
 }

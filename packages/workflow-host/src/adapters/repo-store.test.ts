@@ -18,6 +18,7 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "@intx/hub-sessions";
+import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
 import type { WorkflowEvent } from "@intx/workflow";
 import { isQuiet, whenDelivered } from "@intx/workflow/testing";
 
@@ -32,7 +33,7 @@ import {
   readStagedRunGrants,
   stageRunGrants,
 } from "./repo-store";
-import { readRunGrants, runGrantsPath } from "../run-grants";
+import { readRunGrants } from "../run-grants";
 import { compactRunEvents } from "../supervisor/run-event-compaction";
 
 const tempDirs: string[] = [];
@@ -731,7 +732,7 @@ describe("workflow-host RepoStore adapter — staged run grants", () => {
     });
     const grantsFile = (runId: string): Promise<string> =>
       fs.promises.readFile(
-        path.join(store.getRepoDir(repoId), runGrantsPath(runId)),
+        path.join(store.getRepoDir(repoId), workflowRunGrantsPath(runId)),
         "utf8",
       );
     return { substrate, repoId, adapter, writes, replies, grantsFile };

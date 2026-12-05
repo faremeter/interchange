@@ -37,6 +37,7 @@ import type {
   RepoId,
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
+import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
 import {
   createInMemoryScheduler,
   createInMemoryRepoStore,
@@ -51,7 +52,7 @@ import {
 } from "@intx/workflow";
 import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
-import { createWorkflowRunRepoStore, runGrantsPath } from "@intx/workflow-host";
+import { createWorkflowRunRepoStore } from "@intx/workflow-host";
 
 import {
   createRunStorageCleanup,
@@ -228,7 +229,11 @@ async function makeSubstrate(): Promise<ReturnType<typeof createRepoStore>> {
   ];
   await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
     files: {
-      [runGrantsPath(TOP_LEVEL_RUN_ID)]: JSON.stringify({ grants }, null, 2),
+      [workflowRunGrantsPath(TOP_LEVEL_RUN_ID)]: JSON.stringify(
+        { grants },
+        null,
+        2,
+      ),
     },
     message: "seed top-level grants",
   });

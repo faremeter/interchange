@@ -26,11 +26,14 @@ import { executeSearch, fetchFull } from "@intx/mailbox";
 import type { StoredEnvelope } from "@intx/mailbox";
 
 import {
+  WORKFLOW_RUN_MAILBOX_INBOX_DIR,
+  WORKFLOW_RUN_MAILBOX_INDEX_FILE,
+  WORKFLOW_RUN_MAILBOX_PREFIX,
+} from "@intx/hub-sessions/substrate";
+
+import {
   createSubstrateMailboxStore,
-  MAILBOX_INBOX_DIR,
   MAILBOX_INBOX_PREFIX,
-  MAILBOX_INDEX_FILE,
-  MAILBOX_PREFIX,
 } from "./substrate-mailbox-store";
 
 const REF = "refs/heads/main";
@@ -258,8 +261,10 @@ async function readIndexEnvelopes(
     REF,
   );
   if (reads === null) throw new Error("no committed reads");
-  const entries = await reads.listDir(`${MAILBOX_PREFIX}/${MAILBOX_INBOX_DIR}`);
-  const entry = entries.find((e) => e.name === MAILBOX_INDEX_FILE);
+  const entries = await reads.listDir(
+    `${WORKFLOW_RUN_MAILBOX_PREFIX}/${WORKFLOW_RUN_MAILBOX_INBOX_DIR}`,
+  );
+  const entry = entries.find((e) => e.name === WORKFLOW_RUN_MAILBOX_INDEX_FILE);
   if (entry === undefined) {
     throw new Error("the committed tree holds no index.json");
   }
@@ -299,8 +304,10 @@ async function readCommittedIndex(handles: Handles) {
     REF,
   );
   if (reads === null) throw new Error("no committed reads");
-  const entries = await reads.listDir(`${MAILBOX_PREFIX}/${MAILBOX_INBOX_DIR}`);
-  const entry = entries.find((e) => e.name === MAILBOX_INDEX_FILE);
+  const entries = await reads.listDir(
+    `${WORKFLOW_RUN_MAILBOX_PREFIX}/${WORKFLOW_RUN_MAILBOX_INBOX_DIR}`,
+  );
+  const entry = entries.find((e) => e.name === WORKFLOW_RUN_MAILBOX_INDEX_FILE);
   if (entry === undefined) {
     throw new Error("the committed tree holds no index.json");
   }
@@ -330,7 +337,7 @@ async function rewriteIndex(
   await substrate.writeTreeDelta(handles.principal, handles.repoId, REF, {
     computeDelta: async () => ({
       puts: {
-        [`${MAILBOX_INBOX_PREFIX}${MAILBOX_INDEX_FILE}`]:
+        [`${MAILBOX_INBOX_PREFIX}${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`]:
           new TextEncoder().encode(JSON.stringify(next)),
       },
       deletes: [],

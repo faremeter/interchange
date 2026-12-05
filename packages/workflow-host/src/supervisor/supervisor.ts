@@ -64,6 +64,7 @@ import {
   NotInProcessingError,
   DEFAULT_CONSUMED_RETENTION_MS,
   WriteNotDurableError,
+  WORKFLOW_RUN_MAILBOX_INBOX_DIR,
   type ClaimCheckEnvelope,
   type Principal,
   type WorkflowRunSupervisorPrincipal,
@@ -143,7 +144,6 @@ import {
 import { mergeCredentialDelivery } from "../child/credential-cell";
 import {
   createSubstrateMailboxStore,
-  MAILBOX_INBOX_DIR,
   type MailboxSyncResult,
   type SubstrateMailboxStore,
 } from "../adapters/substrate-mailbox-store";
@@ -745,7 +745,7 @@ function refuseMailboxCall(
         reason: `Cannot create mailbox "${data.name}"`,
       };
     case "deleteMailbox":
-      if (data.name !== MAILBOX_INBOX_DIR) {
+      if (data.name !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
         return { condition: "NONEXISTENT", reason: missingMailbox(data.name) };
       }
       return {
@@ -769,7 +769,7 @@ function refuseMailboxCall(
     case "getMailboxStatus":
     case "append":
     case "watch":
-      if (data.mailbox !== MAILBOX_INBOX_DIR) {
+      if (data.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
         return {
           condition: "NONEXISTENT",
           reason: missingMailbox(data.mailbox),
@@ -780,7 +780,7 @@ function refuseMailboxCall(
     case "fetchStructure":
     case "fetchPart":
     case "fetchFull":
-      if (data.ref.mailbox !== MAILBOX_INBOX_DIR) {
+      if (data.ref.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
         return {
           condition: "NONEXISTENT",
           reason: missingMailbox(data.ref.mailbox),
@@ -797,15 +797,15 @@ function refuseMoveOrCopy(
   fromMailbox: string,
   toMailbox: string,
 ): { condition: MessageTransportCondition; reason: string } {
-  if (fromMailbox !== MAILBOX_INBOX_DIR) {
+  if (fromMailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
     return { condition: "NONEXISTENT", reason: missingMailbox(fromMailbox) };
   }
-  if (toMailbox !== MAILBOX_INBOX_DIR) {
+  if (toMailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
     return { condition: "NONEXISTENT", reason: missingMailbox(toMailbox) };
   }
   return {
     condition: "CANNOT",
-    reason: `Cannot move/copy a message within "${MAILBOX_INBOX_DIR}"`,
+    reason: `Cannot move/copy a message within "${WORKFLOW_RUN_MAILBOX_INBOX_DIR}"`,
   };
 }
 
@@ -1865,7 +1865,7 @@ export function createWorkflowSupervisor(
           type: "mailbox.notify",
           data: {
             runId: deriveWorkflowRunId(bindings.deploymentMailAddress),
-            mailbox: MAILBOX_INBOX_DIR,
+            mailbox: WORKFLOW_RUN_MAILBOX_INBOX_DIR,
             uid,
             headers: decoded.headers,
           },
@@ -3001,14 +3001,14 @@ export function createWorkflowSupervisor(
     // which would be a wrong-target durable write reported as success. The
     // frame carries an unconstrained mailbox string, so this is validated
     // here at the owning layer, not trusted from the child transport.
-    if (data.mailbox !== MAILBOX_INBOX_DIR) {
+    if (data.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
       await controlSender.send({
         type: "mailbox.mutate.response",
         data: {
           requestId: data.requestId,
           result: {
             ok: false,
-            reason: `unknown mailbox "${data.mailbox}"; only ${MAILBOX_INBOX_DIR} is writable`,
+            reason: `unknown mailbox "${data.mailbox}"; only ${WORKFLOW_RUN_MAILBOX_INBOX_DIR} is writable`,
             condition: "NONEXISTENT",
           },
         },
@@ -3127,7 +3127,7 @@ export function createWorkflowSupervisor(
           requestId: data.requestId,
           ok: true,
           op: "listMailboxes",
-          value: [{ name: MAILBOX_INBOX_DIR }],
+          value: [{ name: WORKFLOW_RUN_MAILBOX_INBOX_DIR }],
         };
       case "watch":
         return { requestId: data.requestId, ok: true, op: "watch" };

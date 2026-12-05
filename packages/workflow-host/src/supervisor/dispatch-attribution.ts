@@ -23,13 +23,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  WORKFLOW_RUN_ADDRESSES_PREFIX,
+  WORKFLOW_RUN_CONSUMED_DIR,
+  WORKFLOW_RUN_RUNS_PREFIX,
+} from "@intx/hub-sessions/substrate";
 import { countLooseObjects, gitBytes } from "@intx/storage-isogit/node";
 
 import type { DispatchStructuralCounters } from "./types";
-
-const RUNS_DIR = "runs";
-const ADDRESSES_DIR = "addresses";
-const CONSUMED_DIR = "consumed";
 
 /**
  * Count the immediate child entries of `dir`. Returns 0 when the
@@ -63,7 +64,7 @@ function countEntries(dir: string): number {
  * correct for any number.
  */
 function countConsumed(repoDir: string): number {
-  const addressesDir = path.join(repoDir, ADDRESSES_DIR);
+  const addressesDir = path.join(repoDir, WORKFLOW_RUN_ADDRESSES_PREFIX);
   let segments: string[];
   try {
     segments = fs.readdirSync(addressesDir);
@@ -78,7 +79,9 @@ function countConsumed(repoDir: string): number {
   }
   let total = 0;
   for (const segment of segments) {
-    total += countEntries(path.join(addressesDir, segment, CONSUMED_DIR));
+    total += countEntries(
+      path.join(addressesDir, segment, WORKFLOW_RUN_CONSUMED_DIR),
+    );
   }
   return total;
 }
@@ -93,7 +96,7 @@ export function sampleStructuralCounters(
   repoDir: string,
 ): DispatchStructuralCounters {
   return {
-    runsFanOut: countEntries(path.join(repoDir, RUNS_DIR)),
+    runsFanOut: countEntries(path.join(repoDir, WORKFLOW_RUN_RUNS_PREFIX)),
     consumedFanOut: countConsumed(repoDir),
     looseObjects: countLooseObjects(repoDir),
     gitBytes: gitBytes(repoDir),
