@@ -239,6 +239,7 @@ import {
   eventFileName,
   MAILBOX_EML_FILENAME_RE,
   parseEventSeq,
+  requireEventSeq,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_BLOBS_DIR,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
@@ -4640,6 +4641,9 @@ export type ScanRunsForBootResult = {
  * results. `runId` limits the walk to that one run: a respawn needs only the
  * top-level run, the one mail reaches. A walk of one run rejects when it
  * cannot read that run, since an empty result would put back mail it took.
+ * A file in a run's `events/` that is not an event file name is corruption,
+ * because the push validator refuses such a name. The walk treats it as an
+ * event it cannot read.
  */
 export async function scanRunsForBoot(
   store: RepoStore,
@@ -4702,9 +4706,13 @@ export async function scanRunsForBoot(
     // as the signal id.
     const taken: string[] = [];
     for (const entry of eventEntries) {
-      if (entry.type !== "blob" || !entry.name.endsWith(".json")) continue;
+      if (entry.type !== "blob") continue;
       let parsed: unknown;
       try {
+        requireEventSeq(
+          entry.name,
+          `${runPath}/${WORKFLOW_RUN_EVENTS_DIR}/${entry.name}`,
+        );
         parsed = JSON.parse(
           decoder.decode(await reads.readBlobByOid(entry.oid)),
         );
