@@ -44,7 +44,6 @@ import type {
   MessageTransport,
   PersistedPendingOperation,
 } from "@intx/types/runtime-core";
-import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
 import type { MailSigner } from "@intx/types/mail-signer";
 import {
   type AdapterManifest,
@@ -73,6 +72,8 @@ import {
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions/substrate";
 import { createIsogitStore } from "@intx/storage-isogit/node";
+import type { MailToolEnv } from "@intx/tools-mail";
+import type { PosixToolEnv } from "@intx/tools-posix";
 import {
   baseStepId,
   collectDeclaredPluginNames,
@@ -122,7 +123,6 @@ import {
 import {
   createWorkflowStepInvoker,
   type StepBuild,
-  type StepEnvBase,
 } from "../adapters/step-invoker";
 import {
   createDurableConversationStore,
@@ -1125,8 +1125,8 @@ export function createSidecarStepBuildEnv(
     // registered the agent's `CryptoProvider` against, so the outbound mail
     // carries the agent's signature with parity to the in-process path.
     // Inbound (`deps.inbound`) forwards every mailbox method other than `send`
-    // to the supervisor. Both `transport` and `address` are the env
-    // keys `@intx/tools-mail`'s sidecar bundle declares in its `requires`.
+    // to the supervisor. The mail tools reach this transport through the
+    // `mail.transport` capability below, not through `env.transport`.
     const transport = createSupervisorBackedTransport(
       deps.outboundMailBridge,
       deps.mailboxAddress,
@@ -1144,20 +1144,16 @@ export function createSidecarStepBuildEnv(
       signer: deps.mailSigner,
     });
 
-    // The step env carries `toolCwd`, `transport`, `address`, and the
-    // assembled `capabilities` beyond `BaseEnv`. `toolCwd` is the working
-    // tree the posix tools operate on; `capabilities` is what the mail bundle
-    // reads; `transport` remains a raw env surface for tool packages that
-    // read it directly. `address` is observability-only. These widen the
-    // returned `StepEnvBase` structurally, which the build's `env`
+    // The step env carries the keys the posix and mail bundles declare beyond
+    // `BaseEnv`, and the `satisfies` check holds it to both bundles' env
+    // types, so a key a bundle renames fails the type check here. `toolCwd`
+    // is the working tree the posix tools operate on; `capabilities` is what
+    // the mail bundle reads; `transport` remains a raw env surface for tool
+    // packages that read it directly. `address` is observability-only. These
+    // widen the returned `StepEnvBase` structurally, which the build's `env`
     // (`StepEnvBase`) accepts (a wider object is assignable to the narrower
     // type).
-    const env: StepEnvBase & {
-      toolCwd: string;
-      transport: MessageTransport;
-      address: string;
-      capabilities: RuntimeCapabilities;
-    } = {
+    const env = {
       // Feed the reactor the step's full ordered failover chain and pin
       // its initial source to element 0. The reactor resolves the initial
       // source by id and fails over forward through `sources`, so this
@@ -1181,6 +1177,18 @@ export function createSidecarStepBuildEnv(
       transport,
       address: deps.mailboxAddress,
       capabilities,
+      // Inference resolves its source's secret from the SAME live cell binding
+      // credentials resolve from, by `credentialId`, so the step's sources
+      // carry no inline key and the child never holds the cipher key.
+      ...(credentialContext !== undefined
+        ? {
+            readCurrentMaterial: createInferenceCredentialResolver(
+              credentialContext.materialCell,
+            ),
+          }
+        : {}),
+    } satisfies Omit<PosixToolEnv & MailToolEnv, "authorize"> & {
+      transport: MessageTransport;
     };
     // Carry the tool runtime to the tool-bearing
     // `agentFactory` via the env's symbol-keyed slot. The step-invoker
@@ -1197,12 +1205,6 @@ export function createSidecarStepBuildEnv(
     // threaded, in which case a credential-consuming tool fails closed and loud
     // at its own `resolve("credentials")`.
     if (credentialContext !== undefined) {
-      // Inference resolves its source's secret from the SAME live cell binding
-      // credentials resolve from, by `credentialId`, so the step's sources
-      // carry no inline key and the child never holds the cipher key.
-      env.readCurrentMaterial = createInferenceCredentialResolver(
-        credentialContext.materialCell,
-      );
       attachStepCredentialWiring(env, {
         materialCell: credentialContext.materialCell,
         resolveGrants: stepGrantsResolver(credentialContext, stepId),

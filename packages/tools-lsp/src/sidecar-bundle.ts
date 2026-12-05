@@ -10,7 +10,7 @@
 // `createPosixTools({ plugins })`.
 
 import { definePlugin } from "@intx/agent";
-import type { PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
+import type { PosixToolEnv } from "@intx/tools-posix";
 
 import { createLSPPlugin, LSP_TOOL_DEFINITION } from "./index";
 

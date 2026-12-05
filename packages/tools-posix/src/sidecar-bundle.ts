@@ -9,27 +9,12 @@
 // `createPosixTools`. This is how LSP (a plugin factory) plugs into
 // posix without posix needing to know about LSP by name.
 
-import { defineTool, isToolPluginInstance, type BaseEnv } from "@intx/agent";
+import { defineTool, isToolPluginInstance } from "@intx/agent";
 import { createBlobReader } from "@intx/types/runtime";
 
-import { createPosixTools } from "./index";
+import { createPosixTools, type PosixToolEnv } from "./index";
 import type { ToolPlugin } from "./plugin";
 import { GATED_TOOL_NAMES, TOOL_DEFINITIONS } from "./registry";
-
-/**
- * Env contract for the posix sidecar bundle. `toolCwd` is the working
- * tree the posix filesystem tools operate on: read, write, edit, shell,
- * search, and grep resolve relative paths against it.
- *
- * It is independent of the `BaseEnv` `workdir` lock and storage
- * boundary. Two agents may share one `toolCwd` while holding distinct
- * `workdir` values; the posix tools apply no lock to `toolCwd`, so
- * concurrent writes to a shared tree are the caller's corruption risk
- * to own.
- */
-export interface PosixToolEnv extends BaseEnv {
-  toolCwd: string;
-}
 
 function isToolPlugin(value: unknown): value is ToolPlugin {
   // Require the `kind: "tool-plugin"` marker minted by definePlugin

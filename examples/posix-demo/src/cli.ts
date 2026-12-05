@@ -14,7 +14,8 @@ import { setup, getLogger } from "@intx/log";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { generateKeyPair, createEd25519Crypto } from "@intx/crypto";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import { posix, type PosixToolEnv } from "@intx/tools-posix/sidecar-bundle";
+import type { PosixToolEnv } from "@intx/tools-posix";
+import { posix } from "@intx/tools-posix/sidecar-bundle";
 import { createMailTools } from "@intx/tools-mail";
 import {
   createHarness,
