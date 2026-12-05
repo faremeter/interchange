@@ -4,10 +4,8 @@
 // of these checks surfaces here.
 
 import { describe, test, expect } from "bun:test";
-import {
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "./workflow-run-kind";
+import { workflowRunKindHandler } from "./workflow-run-kind";
+import { WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-layout";
 import type { Principal } from "./repo-store";
 import { validatePushArgs } from "./repo-store/validate-push.test-helpers";
 

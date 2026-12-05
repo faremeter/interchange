@@ -8,7 +8,7 @@ import {
   type SignalReceived as SignalReceivedEvent,
 } from "@intx/workflow/state-machine";
 
-import type { OnDiskEvent } from "./workflow-run-kind";
+import type { OnDiskEvent } from "./workflow-run-layout";
 
 /**
  * A consumed claim-check entry. `deliveryKey` is absent on a legacy entry,

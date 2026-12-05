@@ -21,7 +21,7 @@ import type {
   WorkflowRunEvent,
   WorkflowRunReader,
 } from "./workflow-run-reader";
-import { WORKFLOW_RUN_REF } from "./workflow-run-kind";
+import { WORKFLOW_RUN_REF } from "./workflow-run-layout";
 
 export type ParkedRunVerdict = "parked" | "not-parked" | "unknown";
 

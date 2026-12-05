@@ -53,7 +53,7 @@ import {
   WORKFLOW_RUN_REF,
   WORKFLOW_RUN_STEP_SEED_FILE,
   workflowRunStepSeedPath,
-} from "./workflow-run-kind";
+} from "./workflow-run-layout";
 
 const HUB_PRINCIPAL = { kind: "hub" } as const;
 

@@ -7,12 +7,10 @@ import type { RepoStore } from "./repo-store/types";
 import {
   requireEventSeq,
   WORKFLOW_RUN_EVENTS_DIR,
-  WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-kind";
-import {
   WORKFLOW_RUN_EVENTS_FILE,
-  splitCombinedEventLog,
-} from "./workflow-run-event-log";
+  WORKFLOW_RUN_RUNS_PREFIX,
+} from "./workflow-run-layout";
+import { splitCombinedEventLog } from "./workflow-run-event-log";
 
 /**
  * A workflow-run event as committed under
