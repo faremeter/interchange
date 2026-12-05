@@ -89,7 +89,6 @@ import {
   type CommitSigner,
 } from "@intx/storage-isogit/node";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -101,6 +100,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -418,10 +418,10 @@ async function runUnified(opts: {
   });
 
   try {
-    const deploymentMailAddress = deriveRunAddress({
-      runId: DEPLOYMENT_ID,
-      domain: DEPLOYMENT_DOMAIN,
-    });
+    const deploymentMailAddress = formatRunAddress(
+      DEPLOYMENT_ID,
+      DEPLOYMENT_DOMAIN,
+    );
 
     const inferenceSource: InferenceSource = {
       id: "anthropic:mock-model",

@@ -42,11 +42,7 @@ import type { HarnessConfig } from "@intx/types/runtime";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import type { Packument, PackumentFetcher } from "@intx/tool-packaging";
 import { generateId } from "@intx/hub-common";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -54,6 +50,7 @@ import {
 } from "@intx/test-harness/db-harness";
 import { seedAsset, seedPrincipal } from "@intx/test-harness/seed";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   fireMailTrigger,
@@ -77,19 +74,13 @@ const MEMBER_DIRECTOR_MARKER = "[director @wf/director-lib/coding]";
 const MEMBER_WORKFLOW_ID = "wf_closure_director_member";
 const MEMBER_STEP_ID = "run";
 const MEMBER_DEPLOYMENT_ID = generateId("workflowRun");
-const memberAddress = deriveRunAddress({
-  runId: MEMBER_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const memberAddress = formatRunAddress(MEMBER_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 const CHILD_PACKAGE_NAME = "@wf/app-child";
 const CHILD_WORKFLOW_ID = "wf_closure_director_child";
 const CHILD_STEP_ID = "spawn";
 const CHILD_DEPLOYMENT_ID = generateId("workflowRun");
-const childAddress = deriveRunAddress({
-  runId: CHILD_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const childAddress = formatRunAddress(CHILD_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 const EXT_PACKAGE_NAME = "wf-ext-director";
 const EXT_PACKAGE_VERSION = "1.0.0";
@@ -100,10 +91,7 @@ const EXT_DIRECTOR_MARKER = "[director wf-ext-director/coding]";
 const EXT_WORKFLOW_ID = "wf_closure_director_ext";
 const EXT_STEP_ID = "run";
 const EXT_DEPLOYMENT_ID = generateId("workflowRun");
-const extAddress = deriveRunAddress({
-  runId: EXT_DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const extAddress = formatRunAddress(EXT_DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
 
 const REGISTRY_NAME = "ext-reg";
 const PACKAGE_VERSION = "1.0.0";

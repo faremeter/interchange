@@ -26,7 +26,6 @@ import type { HarnessConfig } from "@intx/types/runtime";
 import type { AgentDeployFrame } from "@intx/types/sidecar";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -37,6 +36,7 @@ import {
   seedTenants,
   seedWorkflowRun,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import { buildSyntheticNpmPackageTarball } from "../hub-agent/lib/synthetic-npm-package-tarball";
 
@@ -44,10 +44,7 @@ const TENANT_ID = "tnt-pinned-asset-deploy";
 const ASSET_ID = "ast-pinned-asset-deploy";
 const ANCHOR_RUN_ID = "run_0123456789abcdef0123456789abcdef";
 const DEPLOYMENT_DOMAIN = "workflow.interchange";
-const DEPLOY_ADDRESS = deriveRunAddress({
-  runId: ANCHOR_RUN_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const DEPLOY_ADDRESS = formatRunAddress(ANCHOR_RUN_ID, DEPLOYMENT_DOMAIN);
 const ALLOC_ID = "alloc-pinned-asset-deploy";
 const ALLOC_GENERATION = 1;
 const PROJECTION = { id: "pinned", triggers: [], stepOrder: [], steps: {} };

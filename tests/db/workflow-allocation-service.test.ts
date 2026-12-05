@@ -54,7 +54,7 @@ import {
   DeploymentRejectedError,
   type WorkflowProjectionDefinition,
 } from "@intx/types/sidecar";
-import { createApprovalSet, deriveRunAddress } from "@intx/workflow-deploy";
+import { createApprovalSet } from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -73,6 +73,7 @@ import {
   seedWorkflowRun,
 } from "@intx/test-harness/seed";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 const TEST_DEFAULT_LIFECYCLE_POLICY: WorkflowLifecycleDefaults = {
   maxLifetime: "7d",
@@ -2534,10 +2535,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     function importedRepoId(anchorRunId: string) {
       return workflowRunRepoIdForAddress(
-        deriveRunAddress({
-          runId: anchorRunId,
-          domain: `${TENANT_ID}.example.test`,
-        }),
+        formatRunAddress(anchorRunId, `${TENANT_ID}.example.test`),
       );
     }
 

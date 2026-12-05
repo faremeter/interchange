@@ -22,11 +22,7 @@ import fs from "node:fs";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  createApprovalSet,
-  deriveRunAddress,
-  type ApprovalSet,
-} from "@intx/workflow-deploy";
+import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -38,6 +34,7 @@ import {
   seedPrincipal,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -175,10 +172,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // exercises inbox -> processing -> trigger.fire -> wait for terminal ->
       // markConsumed; the rest exercise FIFO dequeue and durable terminal
       // rejection. The invariant under test does not depend on step count.
-      const deploymentMailAddress = deriveRunAddress({
-        runId: DEPLOYMENT_ID_LOAD,
-        domain: DEPLOYMENT_DOMAIN,
-      });
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID_LOAD,
+        DEPLOYMENT_DOMAIN,
+      );
 
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",

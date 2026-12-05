@@ -55,7 +55,7 @@ import {
   seedPrincipalKey,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
-import { deriveRunAddress } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -78,10 +78,10 @@ const DEFINITION_ASSET_ID = "ast_run_mail_send_route_wf";
 const STEP_ID = "step1";
 const AGENT_ID = "agent-run-mail-send-route";
 
-const deploymentMailAddress = deriveRunAddress({
-  runId: DEPLOYMENT_ID,
-  domain: DEPLOYMENT_DOMAIN,
-});
+const deploymentMailAddress = formatRunAddress(
+  DEPLOYMENT_ID,
+  DEPLOYMENT_DOMAIN,
+);
 
 // The run-surface send's 202 body shape (the shared trigger response). Validated
 // rather than cast so a route response drift surfaces at the boundary.

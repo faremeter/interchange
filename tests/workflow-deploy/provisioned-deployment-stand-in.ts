@@ -8,11 +8,9 @@ import {
 } from "@intx/hub-sessions";
 import type { CredentialCipher } from "@intx/types";
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import {
-  buildInertProjectionStepSources,
-  deriveRunAddress,
-} from "@intx/workflow-deploy";
+import { buildInertProjectionStepSources } from "@intx/workflow-deploy";
 import type { TestDb } from "@intx/test-harness/db-harness";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   seedInferenceCredentials,
@@ -41,10 +39,10 @@ export function createProvisionedDeploymentStandIn(opts: {
         throw new Error("route-deploy test requires an asset source");
       }
       const source = args.source;
-      const agentAddress = deriveRunAddress({
-        runId: args.anchorRunId,
-        domain: args.deploymentDomain,
-      });
+      const agentAddress = formatRunAddress(
+        args.anchorRunId,
+        args.deploymentDomain,
+      );
       const allocationTarget = opts.env.hub.prepareAllocationIdentity(
         args.anchorRunId,
         agentAddress,

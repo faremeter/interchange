@@ -53,7 +53,6 @@ import {
   type WorkflowDefinition,
 } from "@intx/workflow/definition";
 import {
-  deriveRunAddress,
   walkCapabilities,
   WorkflowDefinitionInvalidError,
 } from "@intx/workflow-deploy";
@@ -78,6 +77,7 @@ import {
   WorkflowProvisioningError,
   WORKFLOW_RUN_CLAIM_CHECK_REF,
 } from "@intx/hub-sessions";
+import { formatRunAddress } from "@intx/types/agent-address";
 import type { GetSession } from "../session";
 
 const TENANT_ID = "tnt_test";
@@ -97,10 +97,7 @@ const DEPLOYMENT_ID = "run_abc";
 // pre-fix behavior) would make these tests pass against the buggy
 // bare-id reader and fail against the corrected derivation.
 const WORKFLOW_RUN_REPO_ID = workflowRunRepoIdForAddress(
-  deriveRunAddress({
-    runId: DEPLOYMENT_ID,
-    domain: DOMAIN,
-  }),
+  formatRunAddress(DEPLOYMENT_ID, DOMAIN),
 ).id;
 
 const testTenant = {

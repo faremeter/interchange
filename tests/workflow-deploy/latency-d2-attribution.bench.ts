@@ -55,7 +55,6 @@ import path from "node:path";
 import os from "node:os";
 
 import type { HarnessConfig, InferenceSource } from "@intx/types/runtime";
-import { deriveRunAddress } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -63,6 +62,7 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import { seedAsset, seedPrincipal } from "@intx/test-harness/seed";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
   deployWorkflowSourceForTest,
@@ -362,10 +362,10 @@ async function runUnifiedD2(opts: {
   });
 
   try {
-    const deploymentMailAddress = deriveRunAddress({
-      runId: DEPLOYMENT_ID,
-      domain: DEPLOYMENT_DOMAIN,
-    });
+    const deploymentMailAddress = formatRunAddress(
+      DEPLOYMENT_ID,
+      DEPLOYMENT_DOMAIN,
+    );
 
     const inferenceSource: InferenceSource = {
       id: "anthropic:mock-model",

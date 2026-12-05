@@ -46,10 +46,8 @@ import {
   workflowSourceRepoKind,
 } from "@intx/hub-sessions";
 import { generateId } from "@intx/hub-common";
-import {
-  deriveRunAddress,
-  WorkflowDefinitionInvalidError,
-} from "@intx/workflow-deploy";
+import { WorkflowDefinitionInvalidError } from "@intx/workflow-deploy";
+import { formatRunAddress } from "@intx/types/agent-address";
 
 import type { TenantEnv } from "../context";
 import { errorResponse, tenantConfigErrorResponse } from "../error-response";
@@ -276,10 +274,7 @@ export function createWorkflowRoutes({
     tenantDomain: string,
     runId: string,
   ) {
-    const deploymentAddress = deriveRunAddress({
-      runId: anchorRunId,
-      domain: tenantDomain,
-    });
+    const deploymentAddress = formatRunAddress(anchorRunId, tenantDomain);
     return readDurableWorkflowRunLifecycle(repoStore, deploymentAddress, runId);
   }
 
@@ -596,10 +591,7 @@ export function createWorkflowRoutes({
       const tenant = c.get("tenant");
       const anchorRunId = c.req.param("runId");
       const body = c.req.valid("json");
-      const agentAddress = deriveRunAddress({
-        runId: anchorRunId,
-        domain: tenant.domain,
-      });
+      const agentAddress = formatRunAddress(anchorRunId, tenant.domain);
       const runId = deriveWorkflowRunId(agentAddress);
       const signalRun = alias(workflowRun, "signal_top_level_run");
 
