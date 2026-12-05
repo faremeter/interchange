@@ -17,19 +17,12 @@ import { join as pathJoin } from "node:path";
 
 import { type } from "arktype";
 
-import type { RepoStore } from "@intx/hub-sessions/substrate";
+import {
+  workflowRunGrantsPath,
+  type RepoStore,
+} from "@intx/hub-sessions/substrate";
 
 import { isErrnoNotFound } from "./supervisor/credentials";
-
-/**
- * Path inside a deployment's `workflow-run` repo that carries a single
- * run's grants. It sits under the run's own `runs/<runId>/` subtree --
- * sibling to that run's `events/` blobs -- so a run's grants live and are
- * reclaimed with the rest of the run's state.
- */
-export function runGrantsPath(runId: string): string {
-  return `runs/${runId}/grants.json`;
-}
 
 /**
  * Envelope the per-run grants file carries: the canonical `{ grants: [] }`
@@ -62,7 +55,7 @@ export async function readRunGrants(args: {
     kind: "workflow-run",
     id: args.anchorRunId,
   });
-  const filePath = pathJoin(dir, runGrantsPath(args.runId));
+  const filePath = pathJoin(dir, workflowRunGrantsPath(args.runId));
   let raw: string;
   try {
     raw = await readFile(filePath, "utf8");
@@ -75,14 +68,14 @@ export async function readRunGrants(args: {
     parsed = JSON.parse(raw);
   } catch (cause) {
     throw new Error(
-      `workflow-run/${args.anchorRunId}:${runGrantsPath(args.runId)} is not valid JSON`,
+      `workflow-run/${args.anchorRunId}:${workflowRunGrantsPath(args.runId)} is not valid JSON`,
       { cause },
     );
   }
   const validated = RunGrantsFile(parsed);
   if (validated instanceof type.errors) {
     throw new Error(
-      `workflow-run/${args.anchorRunId}:${runGrantsPath(args.runId)} failed validation: ${validated.summary}`,
+      `workflow-run/${args.anchorRunId}:${workflowRunGrantsPath(args.runId)} failed validation: ${validated.summary}`,
     );
   }
   return validated.grants;

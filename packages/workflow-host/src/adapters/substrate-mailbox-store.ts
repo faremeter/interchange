@@ -39,13 +39,18 @@
 // whole history on each append or flag change. The committed subtree the delta
 // leaves behind is byte-identical in shape to a full rewrite of the same live
 // set. The kind handler's push-time validation of this subtree is owned
-// separately by the hub replication layer. The `index.json` format is
-// `MailboxIndex` from `@intx/hub-sessions/substrate`, shared with the Hub;
-// this module owns the rest of the on-disk shape.
+// separately by the hub replication layer. The `index.json` format
+// (`MailboxIndex`) and the subtree's directory and file names come from
+// `@intx/hub-sessions/substrate`, shared with the Hub.
 
 import {
   MAILBOX_INDEX_VERSION,
+  mailboxEmlFileName,
   parseMailboxIndex,
+  WORKFLOW_RUN_MAILBOX_EML_SUFFIX,
+  WORKFLOW_RUN_MAILBOX_INBOX_DIR,
+  WORKFLOW_RUN_MAILBOX_INDEX_FILE,
+  WORKFLOW_RUN_MAILBOX_PREFIX,
   type MailboxIndex,
   type Principal,
   type RepoId,
@@ -57,24 +62,15 @@ import type {
   StoredMessage,
 } from "@intx/mailbox";
 
-/** Top-level subtree of the workflow-run repo that holds the mailbox. */
-export const MAILBOX_PREFIX = "mailbox";
-/** The single mailbox this backing persists, an IMAP INBOX. */
-export const MAILBOX_INBOX_DIR = "INBOX";
-/** Committed metadata blob name directly under `mailbox/INBOX/`. */
-export const MAILBOX_INDEX_FILE = "index.json";
-/** Suffix of a per-message raw-bytes blob (`<uid>.eml`). */
-export const MAILBOX_EML_SUFFIX = ".eml";
-
 /**
  * The `mailbox/INBOX/` prefix, ending in `/` as
  * `writeTreePreservingPrefix` requires. Every blob this backing writes is a
  * direct child of it.
  */
-export const MAILBOX_INBOX_PREFIX = `${MAILBOX_PREFIX}/${MAILBOX_INBOX_DIR}/`;
+export const MAILBOX_INBOX_PREFIX = `${WORKFLOW_RUN_MAILBOX_PREFIX}/${WORKFLOW_RUN_MAILBOX_INBOX_DIR}/`;
 
 /** Relative directory path of the INBOX, for `CommittedReads.listDir`. */
-const MAILBOX_INBOX_DIR_PATH = `${MAILBOX_PREFIX}/${MAILBOX_INBOX_DIR}`;
+const MAILBOX_INBOX_DIR_PATH = `${WORKFLOW_RUN_MAILBOX_PREFIX}/${WORKFLOW_RUN_MAILBOX_INBOX_DIR}`;
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -179,11 +175,6 @@ function deserializeEnvelope(
   };
 }
 
-/** The `<uid>.eml` blob name for a message. */
-function emlName(uid: number): string {
-  return `${String(uid)}${MAILBOX_EML_SUFFIX}`;
-}
-
 /**
  * A pinned committed-read snapshot of the repo the store opened against, the
  * source `readRaw` resolves a live message's `<uid>.eml` from. `null` when the
@@ -241,31 +232,34 @@ async function loadCommittedState(
 
   const entries = await reads.listDir(MAILBOX_INBOX_DIR_PATH);
   const indexEntry = entries.find(
-    (e) => e.name === MAILBOX_INDEX_FILE && e.type === "blob",
+    (e) => e.name === WORKFLOW_RUN_MAILBOX_INDEX_FILE && e.type === "blob",
   );
   if (indexEntry === undefined) return empty(reads);
 
   const indexBytes = await reads.readBlobByOid(indexEntry.oid);
   const index = parseMailboxIndex(
     decoder.decode(indexBytes),
-    `substrate mailbox store: ${MAILBOX_INBOX_PREFIX}${MAILBOX_INDEX_FILE}`,
+    `substrate mailbox store: ${MAILBOX_INBOX_PREFIX}${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`,
   );
 
   const emlByName = new Map(
     entries
-      .filter((e) => e.type === "blob" && e.name.endsWith(MAILBOX_EML_SUFFIX))
+      .filter(
+        (e) =>
+          e.type === "blob" && e.name.endsWith(WORKFLOW_RUN_MAILBOX_EML_SUFFIX),
+      )
       .map((e) => [e.name, e.oid]),
   );
 
   const messages: StoredMessage[] = [];
   const oidByUid = new Map<number, string>();
   for (const entry of index.messages) {
-    const oid = emlByName.get(emlName(entry.uid));
+    const oid = emlByName.get(mailboxEmlFileName(entry.uid));
     if (oid === undefined) {
       throw new Error(
         `substrate mailbox store: index references message uid ${String(
           entry.uid,
-        )} but ${MAILBOX_INBOX_PREFIX}${emlName(entry.uid)} is absent`,
+        )} but ${MAILBOX_INBOX_PREFIX}${mailboxEmlFileName(entry.uid)} is absent`,
       );
     }
     // The blob's presence is asserted by its object id; its bytes are not read
@@ -361,18 +355,17 @@ export async function createSubstrateMailboxStore(
     // carried forward by object id, so the flush never re-hashes the mailbox's
     // whole history.
     const puts: Record<string, string | Uint8Array> = {
-      [`${MAILBOX_INBOX_PREFIX}${MAILBOX_INDEX_FILE}`]: encoder.encode(
-        JSON.stringify(index),
-      ),
+      [`${MAILBOX_INBOX_PREFIX}${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`]:
+        encoder.encode(JSON.stringify(index)),
     };
     const flushedUids: number[] = [];
     for (const [uid, raw] of pendingRawByUid) {
-      puts[`${MAILBOX_INBOX_PREFIX}${emlName(uid)}`] = raw;
+      puts[`${MAILBOX_INBOX_PREFIX}${mailboxEmlFileName(uid)}`] = raw;
       flushedUids.push(uid);
     }
     const deletes = Array.from(
       removedSinceFlush,
-      (uid) => `${MAILBOX_INBOX_PREFIX}${emlName(uid)}`,
+      (uid) => `${MAILBOX_INBOX_PREFIX}${mailboxEmlFileName(uid)}`,
     );
 
     await opts.substrate.writeTreeDelta(opts.principal, opts.repoId, opts.ref, {
