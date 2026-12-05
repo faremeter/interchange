@@ -30,7 +30,7 @@ const utf8Encoder = new TextEncoder();
  * Outcome of finding the top-level `package.json` entry in an npm-style
  * tarball: its raw bytes, or why the archive has no single such entry.
  */
-type ExtractPackageJSONBytesOutcome =
+export type ExtractPackageJSONBytesOutcome =
   | { kind: "ok"; bytes: Uint8Array }
   | { kind: "missing-entry" }
   | { kind: "multiple-entries"; paths: string[] }
@@ -442,8 +442,11 @@ function tarPadding(size: number): number {
 /**
  * Stream the tarball bytes through the tar parser and return the raw bytes of
  * the unique top-level `package.json` entry (matching `tar.extract({ strip: 1 })`).
+ * Shared by `extractTarballPackageJSON` on the Hub and the sidecar's tarball
+ * cache, which refuses an archive this reader refuses before node-tar unpacks
+ * it.
  */
-async function extractTarballPackageJSONBytes(
+export async function extractTarballPackageJSONBytes(
   bytes: Uint8Array,
   opts?: ExtractTarballPackageJSONOpts,
 ): Promise<ExtractPackageJSONBytesOutcome> {
@@ -713,7 +716,8 @@ async function extractTarballPackageJSONBytes(
  * The entry is matched by the path `tar.extract({ strip: 1 })` writes it to,
  * not by the literal `package/package.json`: the sidecar drops any first
  * segment and skips `.` and empty ones, so the Hub validates the file the
- * sidecar loads.
+ * sidecar loads. node-tar rewrites a few paths further, such as a drive
+ * letter, so the sidecar also compares the file it unpacked with this one.
  *
  * The raw parsed JSON is surfaced alongside the validated descriptor on
  * success so callers that need fields outside `PackageJSON`'s minimum

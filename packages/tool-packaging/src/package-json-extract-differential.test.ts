@@ -1,13 +1,16 @@
 // Differential check: whenever the Hub's tarball reader accepts an archive,
 // the sidecar's `tar.extract({ strip: 1 })` must end up with the same
-// package.json.
+// package.json, and the sidecar's tarball cache must reject crafted archives
+// before publishing an extracted directory.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import ssri from "ssri";
 import * as tar from "tar";
 
+import { createTarballCache } from "./cache";
 import { extractTarballPackageJSON } from "./package-json-extract";
 
 const enc = new TextEncoder();
@@ -296,6 +299,35 @@ describe("hub tarball reader agrees with node-tar extract (strip:1)", () => {
     await expectAgreement(archive([first, l, file("x", new Uint8Array(0))]));
   });
 
+  test("sidecar tarball cache verifies asset tarballs on fresh unpack and cache hits, without gating public-registry unpacks", async () => {
+    const cacheDir = await mkdtemp(path.join(scratchRoot, "cache-"));
+    const cache = createTarballCache({
+      rootDir: cacheDir,
+      maxBytes: 10_000_000,
+    });
+    const badShadow = archive([first, file("package/./package.json", B)]);
+    const integrity = ssri
+      .fromData(badShadow, { algorithms: ["sha512"] })
+      .toString();
+    await cache.put(integrity, badShadow);
+
+    // Asset-registry extraction rejects the crafted archive before publishing.
+    await expect(
+      cache.extractTarball(integrity, { verifyPackageJSON: true }),
+    ).rejects.toThrow(/multiple top-level package\.json/);
+
+    // Public-registry extraction (verifyPackageJSON omitted) unpacks through
+    // node-tar without running the Hub's strict tar reader.
+    const handle = await cache.extractTarball(integrity);
+    handle.release();
+
+    // Even after an unverified extraction is cached, an asset-registry extract
+    // for the same integrity still verifies and refuses the crafted archive.
+    await expect(
+      cache.extractTarball(integrity, { verifyPackageJSON: true }),
+    ).rejects.toThrow(/multiple top-level package\.json/);
+  });
+
   test("file times node-tar keeps in the ustar prefix field", async () => {
     const timed = file("package.json", A, { prefix: "package", times: true });
     expect(await hubView(archive([timed]))).toBe("seen-by-hub");
@@ -317,6 +349,25 @@ describe("hub tarball reader agrees with node-tar extract (strip:1)", () => {
       const out = await extractTarballPackageJSON(archive([first, ...parts]));
       expect(out.kind).toBe("parse-error");
     }
+  });
+
+  test("the sidecar refuses a NUL path before node-tar unpacks it", async () => {
+    const cache = createTarballCache({
+      rootDir: await mkdtemp(path.join(scratchRoot, "cache-")),
+      maxBytes: 10_000_000,
+    });
+    const nulPath = archive([
+      first,
+      meta("x", enc.encode(paxRecord("path", "package/a\0b"))),
+      hidden,
+    ]);
+    const integrity = ssri
+      .fromData(nulPath, { algorithms: ["sha512"] })
+      .toString();
+    await cache.put(integrity, nulPath);
+    await expect(
+      cache.extractTarball(integrity, { verifyPackageJSON: true }),
+    ).rejects.toThrow(/strict tar validation.*NUL/);
   });
 
   test("the Hub reader refuses PAX records node-tar reads differently", async () => {
@@ -411,6 +462,34 @@ describe("hub tarball reader agrees with node-tar extract (strip:1)", () => {
     }
   });
 
+  test("the sidecar refuses PAX values that crash node-tar before it unpacks them", async () => {
+    const cache = createTarballCache({
+      rootDir: await mkdtemp(path.join(scratchRoot, "cache-")),
+      maxBytes: 10_000_000,
+    });
+    const cases = [
+      [
+        meta("x", enc.encode(paxRecord("path", "77"))),
+        header({ name: "package/d", size: 0, typeflag: "5" }),
+      ],
+      [
+        meta("x", enc.encode(paxRecord("path", "77"))),
+        header({ name: "package/l", size: 0, typeflag: "2", linkname: "t" }),
+      ],
+      [meta("x", enc.encode(paxRecord("mtime", "abc"))), file("package/f", B)],
+    ];
+    for (const parts of cases) {
+      const bytes = archive([first, ...parts]);
+      const integrity = ssri
+        .fromData(bytes, { algorithms: ["sha512"] })
+        .toString();
+      await cache.put(integrity, bytes);
+      await expect(
+        cache.extractTarball(integrity, { verifyPackageJSON: true }),
+      ).rejects.toThrow(/strict tar validation/);
+    }
+  });
+
   test("PAX records from common tar writers", async () => {
     // macOS tar writes an xattr's raw bytes, which need not be UTF-8.
     const binaryXattr = rawPaxRecord(
@@ -445,5 +524,26 @@ describe("hub tarball reader agrees with node-tar extract (strip:1)", () => {
     ]);
     expect(await hubView(nonAsciiName)).toBe("seen-by-hub");
     await expectAgreement(nonAsciiName);
+  });
+
+  test("the sidecar refuses a package.json node-tar writes from a path the Hub reads apart", async () => {
+    const cache = createTarballCache({
+      rootDir: await mkdtemp(path.join(scratchRoot, "cache-")),
+      maxBytes: 10_000_000,
+    });
+    const driveLetter = file("package/C:package.json", B);
+    const cases: [Uint8Array, RegExp][] = [
+      [archive([first, driveLetter]), /bytes differ/],
+      [archive([driveLetter]), /unexpected entry/],
+    ];
+    for (const [bytes, refusal] of cases) {
+      const integrity = ssri
+        .fromData(bytes, { algorithms: ["sha512"] })
+        .toString();
+      await cache.put(integrity, bytes);
+      await expect(
+        cache.extractTarball(integrity, { verifyPackageJSON: true }),
+      ).rejects.toThrow(refusal);
+    }
   });
 });

@@ -1,5 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference -- npm-team packages ship no types; declarations.d.ts must be visible to downstream typecheckers that import from this package's source.
-/// <reference path="./declarations.d.ts" />
 // Content-addressable tarball cache, shared across agent instances on
 // the sidecar.
 //
@@ -38,6 +36,8 @@ import * as tar from "tar";
 import { getLogger } from "@intx/log";
 import { hexEncode } from "@intx/types/hex";
 
+import { extractTarballPackageJSONBytes } from "./package-json-extract";
+
 const logger = getLogger(["sidecar", "tool-packaging", "cache"]);
 
 // Defense-in-depth bound for dirSize recursion. Real npm extractions
@@ -56,6 +56,18 @@ const MIN_INTEGRITY_PAYLOAD = 2;
 export interface TarballCacheConfig {
   readonly rootDir: string;
   readonly maxBytes: number;
+}
+
+export interface ExtractTarballOpts {
+  /**
+   * Refuse an archive the Hub's tar reader refuses before unpacking it, and
+   * verify after unpacking that the extracted top-level `package.json` matches
+   * the bytes that reader extracts from the same SRI-verified archive.
+   * Enabled for asset-registry tarballs (which the Hub validates with that
+   * reader) and omitted for public-registry tarballs (which the Hub reads from
+   * packuments and which may exceed the Hub's 128 MiB unpacked cap).
+   */
+  readonly verifyPackageJSON?: boolean;
 }
 
 export interface TarballCache {
@@ -108,7 +120,10 @@ export interface TarballCache {
    * `put` (or otherwise materialize) the bytes first. Also throws while
    * a reader holds an extraction that `evict` poisoned.
    */
-  extractTarball(integrity: string): Promise<{
+  extractTarball(
+    integrity: string,
+    opts?: ExtractTarballOpts,
+  ): Promise<{
     readonly dir: string;
     readonly release: () => void;
   }>;
@@ -197,6 +212,11 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
   // pin waits for them before checking presence or fetching, and an extraction
   // waits before using the tree. Removals of one entry run in order.
   const reclaims = new Map<string, Promise<unknown>>();
+  // Integrities whose on-disk extraction has already passed
+  // `verifyExtractedPackageJSON` in this process. Cleared whenever the
+  // extraction is removed or poisoned so a cache hit from an earlier unverified
+  // (registry-sourced) unpack still verifies before serving an asset entry.
+  const verifiedPackageJSON = new Set<string>();
 
   async function reclaimEntry(
     integrity: string,
@@ -232,6 +252,7 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
     await reclaimEntry(integrity, async () => {
       if (!poisonedExtractions.has(integrity)) return;
       await fs.rm(extractedDir(integrity), { recursive: true, force: true });
+      verifiedPackageJSON.delete(integrity);
       poisonedExtractions.delete(integrity);
       pendingEvictions.delete(integrity);
     });
@@ -262,6 +283,7 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
       if (pendingEvictions.has(integrity)) {
         pendingEvictions.delete(integrity);
         poisonedExtractions.delete(integrity);
+        verifiedPackageJSON.delete(integrity);
         const entryDirPath = entryDir(integrity);
         try {
           await reclaimEntry(integrity, async () => {
@@ -531,6 +553,7 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
             pendingEvictions.add(e.integrity);
           } else {
             await fs.rm(e.extractedPath, { recursive: true, force: true });
+            verifiedPackageJSON.delete(e.integrity);
             // Sweep the now-empty entry/shard/algorithm directories so
             // listEntries does not accumulate O(historical-evictions)
             // cost over the cache's lifetime. ENOTEMPTY means a sibling
@@ -673,6 +696,7 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
         // every outstanding `release` from `extractTarball` has fired.
         // With no outstanding readers the reclaim runs inline.
         const inFlight = extractionRefcounts.get(integrity) ?? 0;
+        verifiedPackageJSON.delete(integrity);
         if (inFlight > 0) {
           pendingEvictions.add(integrity);
           poisonedExtractions.add(integrity);
@@ -691,7 +715,8 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
       });
     },
 
-    async extractTarball(integrity) {
+    async extractTarball(integrity, opts) {
+      const verifyPkgJson = opts?.verifyPackageJSON === true;
       const finalDir = extractedDir(integrity);
       const releaseReader = (): void => {
         countExtractionReader(integrity, -1);
@@ -743,6 +768,26 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
       try {
         const stat = await fs.stat(finalDir);
         if (stat.isDirectory()) {
+          if (verifyPkgJson && !verifiedPackageJSON.has(integrity)) {
+            const bytes = await fs
+              .readFile(entryPath(integrity))
+              .catch((err) => {
+                if (isENOENT(err)) {
+                  throw new Error(
+                    `extractTarball: tarball bytes for ${integrity} are not in the cache`,
+                  );
+                }
+                throw err;
+              });
+            if (ssri.checkData(bytes, integrity) === false) {
+              throw new TarballIntegrityMismatchError(integrity);
+            }
+            await verifyExtractedPackageJSON(
+              await expectedPackageJSON(bytes),
+              finalDir,
+            );
+            verifiedPackageJSON.add(integrity);
+          }
           // Touch the tarball's atime so the cap-driven LRU sweep
           // sees this access. Materialization's hot path is `cache.has` +
           // `cache.extractTarball`; `cache.get` is the only other
@@ -808,6 +853,9 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
         // mid-unpack leaves an orphaned `.tmp.*` directory that
         // `sweepOrphans` clears on the next boot; a crash after the
         // rename leaves a valid extraction for the next caller.
+        const expected = verifyPkgJson
+          ? await expectedPackageJSON(bytes)
+          : undefined;
         const stagingDir = `${finalDir}.tmp.${String(process.pid)}.${hexEncode(crypto.getRandomValues(new Uint8Array(8)))}`;
         await fs.mkdir(stagingDir, { recursive: true });
         try {
@@ -822,6 +870,12 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
             stream.on("close", resolve);
             stream.end(bytes);
           });
+          if (expected !== undefined) {
+            // Confirm the unpacked `package.json` matches the bytes the Hub's
+            // tar reader validates from the same SRI-verified archive so no
+            // parser differential between the two can smuggle a different manifest.
+            await verifyExtractedPackageJSON(expected, stagingDir);
+          }
         } catch (err) {
           await fs.rm(stagingDir, { recursive: true, force: true });
           throw err;
@@ -839,6 +893,9 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
           // staging and return the existing path.
           await fs.rm(stagingDir, { recursive: true, force: true });
           if (!isEEXIST(err) && !isENOTEMPTY(err)) throw err;
+        }
+        if (verifyPkgJson) {
+          verifiedPackageJSON.add(integrity);
         }
 
         // Extraction is a write that the eviction sweep needs to
@@ -925,6 +982,64 @@ function isOrphanTmpName(name: string): boolean {
   return (
     name.startsWith("tarball.tgz.tmp.") || name.startsWith("extracted.tmp.")
   );
+}
+
+// The top-level package.json bytes the Hub's tar reader takes from the
+// archive, or null when it has none. Throws for an archive that reader
+// refuses, which node-tar must not unpack: some crash it.
+async function expectedPackageJSON(
+  tarballBytes: Uint8Array,
+): Promise<Uint8Array | null> {
+  const expected = await extractTarballPackageJSONBytes(tarballBytes);
+  if (expected.kind === "parse-error") {
+    throw new Error(
+      `extractTarball: tarball failed strict tar validation: ${expected.message}`,
+    );
+  }
+  if (expected.kind === "multiple-entries") {
+    throw new Error(
+      `extractTarball: tarball contains multiple top-level package.json entries (${expected.paths.map((p) => JSON.stringify(p)).join(", ")})`,
+    );
+  }
+  return expected.kind === "ok" ? expected.bytes : null;
+}
+
+async function verifyExtractedPackageJSON(
+  expected: Uint8Array | null,
+  extractedDir: string,
+): Promise<void> {
+  const pkgPath = path.join(extractedDir, "package.json");
+  if (expected === null) {
+    const stat = await fs.lstat(pkgPath).catch((err) => {
+      if (isENOENT(err)) return null;
+      throw err;
+    });
+    if (stat !== null) {
+      throw new Error(
+        "extractTarball: unpacked package.json disagrees with Hub tar validation (unexpected entry)",
+      );
+    }
+    return;
+  }
+  const stat = await fs.lstat(pkgPath).catch((err) => {
+    if (isENOENT(err)) {
+      throw new Error(
+        "extractTarball: unpacked archive is missing top-level package.json expected by Hub tar validation",
+      );
+    }
+    throw err;
+  });
+  if (!stat.isFile()) {
+    throw new Error(
+      "extractTarball: unpacked top-level package.json is not a regular file",
+    );
+  }
+  const actual = await fs.readFile(pkgPath);
+  if (Buffer.compare(actual, expected) !== 0) {
+    throw new Error(
+      "extractTarball: unpacked package.json bytes differ from Hub tar validation",
+    );
+  }
 }
 
 function isENOENT(err: unknown): boolean {

@@ -196,7 +196,9 @@ export async function materializeClosure(
     }
 
     try {
-      return await args.cache.extractTarball(integrity);
+      return await args.cache.extractTarball(integrity, {
+        verifyPackageJSON: entry.source.kind === "asset",
+      });
     } catch (err) {
       // Eviction is reserved for the integrity-mismatch path: the bytes
       // on disk no longer match the pinned hash, so the entry is poison
