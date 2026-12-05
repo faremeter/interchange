@@ -1,7 +1,4 @@
-import { isMailSendNamespaceResource } from "@intx/types/mail-send";
-
 import { validateConditions } from "./conditions";
-import { MAIL_SEND_CONDITION_REGISTRY } from "./mail-send-condition-registry";
 import { matchPattern } from "./patterns";
 import { RUN_CHILD_CONDITION_REGISTRY } from "./run-child-condition-registry";
 import { CREDENTIAL_USE_CONDITIONS } from "./tool-consumer";
@@ -43,14 +40,47 @@ function canMatchNonCredential(resource: string): boolean {
 }
 
 /**
+ * A place, other than the hub's own check, that evaluates some grants with a
+ * narrower registry. `applies` says whether the place evaluates `target`, and
+ * `place` names it in a problem that only `registry` reports.
+ */
+export type GrantConditionCheck = {
+  readonly place: string;
+  applies(target: GrantConditionTarget): boolean;
+  readonly registry: Readonly<ConditionRegistry>;
+};
+
+/**
+ * The run child evaluates a row on a workflow run's principal for any
+ * resource its pattern can match outside `credential:`.
+ */
+export const RUN_CHILD_CONDITIONS_CHECK: GrantConditionCheck = {
+  place: "a workflow run",
+  applies: (target) =>
+    target.onRunPrincipal && canMatchNonCredential(target.resource),
+  registry: RUN_CHILD_CONDITION_REGISTRY,
+};
+
+/**
+ * The credential gate evaluates a row on a workflow run's principal for
+ * `credential:<id>` / `use`.
+ */
+export const CREDENTIAL_USE_CONDITIONS_CHECK: GrantConditionCheck = {
+  place: "credential use",
+  applies: (target) =>
+    target.onRunPrincipal &&
+    canMatchCredential(target.resource) &&
+    matchPattern(target.action, "use"),
+  registry: CREDENTIAL_USE_CONDITIONS,
+};
+
+/**
  * Check a grant's conditions against every registry that will evaluate the
  * grant, not only the hub's. The hub evaluates every grant, with
- * `hubRegistry`. The hub's mail send check evaluates a `mail.send` grant on
- * any holder with a narrower registry. A row on a workflow run's principal
- * is also evaluated by the run child, for any resource its pattern can match
- * outside `credential:`, and by the credential gate, for `credential:<id>` /
- * `use`. Each of those has a narrower registry, and a condition outside it
- * throws there.
+ * `hubRegistry`. Each of `checks` that applies to the grant evaluates it as
+ * well, with a narrower registry, and a condition outside that registry
+ * throws there. The caller passes every such place that can evaluate the
+ * grants it checks.
  *
  * Returns one problem per bad entry. A problem only a narrower registry
  * reports names the place that rejects it.
@@ -58,29 +88,18 @@ function canMatchNonCredential(resource: string): boolean {
 export function validateGrantConditions(
   target: GrantConditionTarget,
   hubRegistry: Readonly<ConditionRegistry>,
+  checks: readonly GrantConditionCheck[],
 ): string[] {
   const problems = validateConditions(target.conditions, hubRegistry);
 
-  const narrower: [string, Readonly<ConditionRegistry>][] = [];
-  if (isMailSendNamespaceResource(target.resource)) {
-    narrower.push(["a mail send", MAIL_SEND_CONDITION_REGISTRY]);
-  }
-  if (target.onRunPrincipal) {
-    if (canMatchNonCredential(target.resource)) {
-      narrower.push(["a workflow run", RUN_CHILD_CONDITION_REGISTRY]);
-    }
-    if (
-      canMatchCredential(target.resource) &&
-      matchPattern(target.action, "use")
-    ) {
-      narrower.push(["credential use", CREDENTIAL_USE_CONDITIONS]);
-    }
-  }
-
-  for (const [place, registry] of narrower) {
-    for (const problem of validateConditions(target.conditions, registry)) {
+  for (const check of checks) {
+    if (!check.applies(target)) continue;
+    for (const problem of validateConditions(
+      target.conditions,
+      check.registry,
+    )) {
       if (!problems.includes(problem)) {
-        problems.push(`${place} cannot evaluate this grant: ${problem}`);
+        problems.push(`${check.place} cannot evaluate this grant: ${problem}`);
       }
     }
   }

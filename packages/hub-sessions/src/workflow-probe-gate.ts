@@ -42,7 +42,12 @@
 import { type } from "arktype";
 import { and, eq } from "drizzle-orm";
 
-import { HUB_CONDITION_REGISTRY, validateGrantConditions } from "@intx/authz";
+import {
+  CREDENTIAL_USE_CONDITIONS_CHECK,
+  HUB_CONDITION_REGISTRY,
+  RUN_CHILD_CONDITIONS_CHECK,
+  validateGrantConditions,
+} from "@intx/authz";
 import type { DBExecutor } from "@intx/db";
 import { workflowDefinitionVersion } from "@intx/db/schema";
 import {
@@ -839,6 +844,9 @@ export async function gateAndFreezeProbeResult(
         onRunPrincipal: true,
       },
       HUB_CONDITION_REGISTRY,
+      // The reserved-namespace check above refuses every `mail.send`
+      // requirement, so the mail send check never sees one of these rows.
+      [RUN_CHILD_CONDITIONS_CHECK, CREDENTIAL_USE_CONDITIONS_CHECK],
     );
     if (problems.length > 0) {
       invalidGrantRequirements.push({ requirement, problems });
