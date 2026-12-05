@@ -104,12 +104,9 @@ import {
 } from "@intx/workflow";
 import type { MailSigner } from "@intx/types/mail-signer";
 import {
-  activityStarts,
+  activitySnapshot,
   beginDelivery,
-  flushAllBuffers,
-  isQuiet,
-  quietFor,
-  whenDelivered,
+  settleActivity,
   whenQuiet,
 } from "@intx/workflow/runtime";
 
@@ -1191,19 +1188,15 @@ async function answerQuiet(
   if (data.probe === true) {
     ctx.quietCheck.current = null;
     const nextTimer = ctx.bindings.earliestQueuedTimer();
+    const snapshot = activitySnapshot();
     await ctx.upstreamSender.send({
       type: "quiet.response",
       data: {
         requestId: data.requestId,
-        ...(isQuiet()
-          ? {
-              quiet: true as const,
-              quietForMs: quietFor(),
-              ...(nextTimer !== undefined
-                ? { wakeAt: nextTimer.toISOString() }
-                : {}),
-            }
-          : { quiet: false as const }),
+        ...snapshot,
+        ...(snapshot.quiet && nextTimer !== undefined
+          ? { wakeAt: nextTimer.toISOString() }
+          : {}),
       },
     });
     return;
@@ -1224,13 +1217,9 @@ async function answerQuiet(
     ended = await runEnded();
     for (let looks = 1; !ended; looks += 1) {
       if (data.wait) await whenQuiet(superseded.signal);
-      // Taken before the flush: work that starts and ends during these waits
-      // can leave an event buffered that the flush did not see.
-      const startsAtDecision = activityStarts();
-      await flushAllBuffers();
-      await whenDelivered();
-      quiet = isQuiet();
-      quietForMs = quietFor();
+      const decision = await settleActivity();
+      quiet = decision.quiet;
+      quietForMs = decision.quietForMs;
       // Read with `quiet`: a timer that leaves the queue after the decision
       // is still reported, and wakes the deployment at once.
       wakeAt = ctx.bindings.earliestQueuedTimer();
@@ -1238,13 +1227,13 @@ async function answerQuiet(
       ended = await runEnded();
       // Work that started meanwhile, such as a step a timer began, may
       // already have written history, so the decision no longer holds.
-      if (activityStarts() !== startsAtDecision) quiet = false;
+      if (!decision.stillHolds()) quiet = false;
       if (quiet) break;
       // A check that does not wait gives up on a working child at once. What
       // started may only have been the delivery of what this check's own
       // flush wrote, which leaves the child quiet with nothing more to
       // flush, so it looks once more before answering.
-      if (!data.wait && (!isQuiet() || looks > 1)) break;
+      if (!data.wait && (!activitySnapshot().quiet || looks > 1)) break;
     }
   } catch (cause) {
     if (superseded.signal.aborted) return;

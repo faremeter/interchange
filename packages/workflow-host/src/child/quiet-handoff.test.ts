@@ -63,11 +63,11 @@ import {
 import {
   beginDelivery,
   bufferedEvents,
-  isQuiet,
   isWorking,
   whenQuiet,
   withRunCommitBarrier,
 } from "@intx/workflow/runtime";
+import { isQuiet } from "@intx/workflow/testing";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
 import {
