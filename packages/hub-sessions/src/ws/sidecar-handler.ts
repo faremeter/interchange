@@ -2035,7 +2035,7 @@ export function createSidecarRouter(
         // frame here before either delivery path allocates on it. The socket's
         // maxPayloadLength has already closed the connection for a truly huge
         // frame; this catches one between the mail cap and that ceiling.
-        const bodyBytes = Buffer.byteLength(frame.rawMessage, "utf8");
+        const bodyBytes = utf8ByteLength(frame.rawMessage);
         if (bodyBytes > MAX_MAIL_OUTBOUND_BODY_BYTES) {
           logger.warn`Dropping mail.outbound from ${frame.senderAddress}: rawMessage of ${String(bodyBytes)} bytes exceeds the ${String(MAX_MAIL_OUTBOUND_BODY_BYTES)}-byte cap`;
           return;
@@ -6614,4 +6614,29 @@ export function createSidecarRouter(
     getConnectorState,
     events,
   };
+}
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i += 1;
+    } else {
+      // BMP code points and lone surrogates (encoded as U+FFFD) take 3 bytes.
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
