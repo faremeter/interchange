@@ -4,7 +4,6 @@
 // table of agentAddress → sidecar connection, and dispatches frames between
 // sidecars and the hub's internal systems.
 
-import type { MailSendAuthorization } from "@intx/authz";
 import { getLogger } from "@intx/log";
 import {
   WorkflowRunNotExecutableError,
@@ -68,6 +67,7 @@ import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import {
   createSidecarEmitter,
   MAIL_ADMISSION_DENIED_CODE,
+  type MailSendAuthorization,
   type SidecarEventEmitter,
   type SidecarLookups,
   type SidecarMailPersistedRow,

@@ -9,7 +9,7 @@ import {
   type SidecarRouterConfig,
   type WsHandle,
 } from "@intx/hub-sessions";
-import { permitAllMailSend } from "@intx/authz/testing";
+import { permitAllMailSend } from "@intx/hub-sessions/testing";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { createEd25519Crypto, generateKeyPair } from "@intx/crypto";
 import { base64Encode } from "@intx/types";
