@@ -301,6 +301,10 @@ export const DEFAULT_DISPATCH_RETRY_BACKOFF_MS = 1_000;
 // The longest wait before a failed write that puts mail back or rejects it is
 // tried again.
 const DISPATCH_SETTLE_BACKOFF_MAX_MS = 30_000;
+// Dequeues that keep failing this long stop the deployment: no mail can leave
+// its inbox. Mail that arrives meanwhile ends a retry's wait early, so a count
+// of tries alone could stop it within seconds of a passing fault.
+const DEQUEUE_FAILURE_LIMIT_MS = 120_000;
 
 /**
  * Public surface returned by `createWorkflowSupervisor`. Each method
@@ -554,6 +558,11 @@ class MailDeclinedError extends Error {
 /** A dispatch put its mail back behind earlier mail owed a way back. */
 class DispatchGaveWayError extends Error {
   override name = "DispatchGaveWayError";
+}
+
+/** A dispatch could not take mail out of the inbox. */
+class DequeueFailedError extends Error {
+  override name = "DequeueFailedError";
 }
 
 /** Mail a dispatch took out of the inbox that no run has committed. */
@@ -1555,6 +1564,36 @@ export function createWorkflowSupervisor(
     });
   }
 
+  // The RunFailed tombstone of a deployment that stopped itself.
+  async function commitDeploymentRunFailed(
+    atMs: number,
+    message: string,
+  ): Promise<void> {
+    // `anchorRunId` and the tombstone's `runId` are DISTINCT ids and must not
+    // be conflated. `bindings.anchorRunId` is the workflow-run repo slug
+    // (`workflowRunRepoIdForAddress`), which the supervisor principal's authz
+    // check keys on (`repoId.id === anchorRunId`). The RunFailed must land on
+    // the deployment's ONE top-level run, whose id is the local part of the
+    // deployment's mail address (`deriveWorkflowRunId`) -- the same id the
+    // dispatch loop writes every run event under. For a domain like
+    // `integration.interchange` the two ids differ (the repo slug carries a
+    // domain suffix), so writing the tombstone under the repo slug would
+    // strand it in a run subtree no reader consults.
+    const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
+    // The supervisor writes this end itself, so it releases the run's
+    // registers as the child does before a write that ends a run.
+    releaseSuspensions({ runId });
+    await commitRunFailed({
+      substrate: bindings.repoStore,
+      repoId: bindings.workflowRunRepoId,
+      ref: bindings.workflowRunRef,
+      anchorRunId: bindings.anchorRunId,
+      runId,
+      at: new Date(atMs).toISOString(),
+      message,
+    });
+  }
+
   // Handle one unexpected child exit: record it against the crash-loop
   // guard and either latch the deployment (guard tripped) or respawn.
   async function handleUnexpectedChildExit(reason: string): Promise<void> {
@@ -1595,32 +1634,11 @@ export function createWorkflowSupervisor(
         reason: `crash-loop: ${reason}`,
         terminalPhase: "crash-looping",
         selfTerminated: true,
-        terminalCommit: async () => {
-          // `anchorRunId` and the tombstone's `runId` are DISTINCT ids and
-          // must not be conflated. `bindings.anchorRunId` is the workflow-run
-          // repo slug (`workflowRunRepoIdForAddress`), which the supervisor
-          // principal's authz check keys on (`repoId.id === anchorRunId`).
-          // The RunFailed must land on the deployment's ONE top-level run,
-          // whose id is the local part of the deployment's mail address
-          // (`deriveWorkflowRunId`) -- the same id the dispatch loop writes
-          // every run event under. For a domain like `integration.interchange`
-          // the two ids differ (the repo slug carries a domain suffix), so
-          // writing the tombstone under the repo slug would strand it in a run
-          // subtree no reader consults.
-          const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
-          // The supervisor writes this end itself, so it releases the run's
-          // registers as the child does before a write that ends a run.
-          releaseSuspensions({ runId });
-          await commitRunFailed({
-            substrate: bindings.repoStore,
-            repoId: bindings.workflowRunRepoId,
-            ref: bindings.workflowRunRef,
-            anchorRunId: bindings.anchorRunId,
-            runId,
-            at: new Date(nowMs).toISOString(),
-            message: `workflow-process crash-looped: ${String(crashCount)} unexpected exits within ${String(crashLoopWindowMs)}ms`,
-          });
-        },
+        terminalCommit: () =>
+          commitDeploymentRunFailed(
+            nowMs,
+            `workflow-process crash-looped: ${String(crashCount)} unexpected exits within ${String(crashLoopWindowMs)}ms`,
+          ),
       });
       return;
     }
@@ -4540,12 +4558,19 @@ export function createWorkflowSupervisor(
   ): Promise<boolean> {
     if (cohortAbort.signal.aborted) return false;
     const beforeDequeueMs = dispatchTimingEnabled() ? performance.now() : 0;
-    const dequeued = await inboxPrimitives.dequeueToProcessing(
-      bindings.repoStore,
-      inboxWritePrincipal,
-      bindings.workflowRunRepoId,
-      bindings.deploymentMailAddress,
-    );
+    const dequeued = await inboxPrimitives
+      .dequeueToProcessing(
+        bindings.repoStore,
+        inboxWritePrincipal,
+        bindings.workflowRunRepoId,
+        bindings.deploymentMailAddress,
+      )
+      .catch((cause: unknown) => {
+        throw new DequeueFailedError(
+          cause instanceof Error ? cause.message : String(cause),
+          { cause },
+        );
+      });
     if (dequeued === null) return false;
     const envelope = dequeued.envelope;
     const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
@@ -5145,6 +5170,10 @@ export function createWorkflowSupervisor(
       await replayGate;
       if (cohortAbort.signal.aborted) return;
     }
+    // Belongs to this loop, so a recycled child's loop starts without the
+    // failures of the one it replaced.
+    let loopFailures = 0;
+    let dequeueFailingSince: number | null = null;
     while (!cohortAbort.signal.aborted) {
       // Capture the wake BEFORE the dispatch iteration (capture-before-check,
       // same discipline as the park-generation latch). `wakeDispatch` resolves
@@ -5168,20 +5197,25 @@ export function createWorkflowSupervisor(
         continue;
       }
       let dispatched: boolean;
+      let failed = false;
+      let dequeueFailure: string | null = null;
       dispatching = cohortAbort;
       try {
         dispatched = await dispatchOne(sender, cohortAbort, broadcaster);
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`dispatch loop iteration failed: ${message}`;
+        if (cause instanceof DequeueFailedError) dequeueFailure = message;
         // A stopped child leaves its untaken mail for the respawn's replay.
         if (!cohortAbort.signal.aborted && untakenMail !== null) {
           takeOverFailedMail(untakenMail, cause);
         }
         // A failure deep inside the substrate is one the operator
         // must see. The loop continues -- a transient failure should
-        // not wedge the deployment -- and mail no run took is tried again
-        // after a wait, so it does not busy-spin against a persistent fault.
+        // not wedge the deployment -- and tries again after a growing
+        // wait, so mail a failed dequeue left in the inbox is not stranded
+        // and a persistent fault is not busy-spun against.
+        failed = true;
         dispatched = false;
       } finally {
         if (dispatching === cohortAbort) dispatching = null;
@@ -5196,11 +5230,64 @@ export function createWorkflowSupervisor(
         }
         noteStandbyProgress();
       }
+      loopFailures = failed ? loopFailures + 1 : 0;
+      if (dequeueFailure === null) {
+        dequeueFailingSince = null;
+      } else {
+        const nowMs = drainNow();
+        dequeueFailingSince ??= nowMs;
+        const failingMs = nowMs - dequeueFailingSince;
+        if (failingMs >= DEQUEUE_FAILURE_LIMIT_MS) {
+          if (cohortAbort.signal.aborted) return;
+          stopOnFailedDequeue(
+            nowMs,
+            `the inbox dequeue has failed for ${String(Math.round(failingMs / 1000))}s: ${dequeueFailure}`,
+          );
+          return;
+        }
+      }
       if (dispatched || unsettledMail.size > 0) continue;
       if (cohortAbort.signal.aborted) return;
+      if (failed) {
+        // Mail that arrives during the wait ends it early, as it wakes an
+        // idle loop. A wake from before the wait, such as a respawn's, does
+        // not: the retry takes that mail anyway.
+        const early = dispatchWake.promise;
+        const pause = waitDeadline(
+          readySetTimer,
+          Math.min(
+            DISPATCH_SETTLE_BACKOFF_MAX_MS,
+            dispatchRetryBackoffMs * 2 ** (loopFailures - 1),
+          ),
+        );
+        try {
+          await raceAbort(
+            cohortAbort.signal,
+            Promise.race([pause.promise, early]),
+          );
+        } finally {
+          readyClearTimer(pause.handle);
+        }
+        continue;
+      }
       bindings.onDispatchIdle?.();
       await raceAbort(cohortAbort.signal, wake);
     }
+  }
+
+  // A failure that does not pass, such as an inbox entry that cannot be read,
+  // stops the deployment with a recorded RunFailed rather than retrying it
+  // forever. Not awaited: shutdown waits for the dispatch loop that calls this.
+  function stopOnFailedDequeue(atMs: number, reason: string): void {
+    logger.error`stopping the deployment: ${reason}`;
+    void shutdownInternal({
+      reason,
+      selfTerminated: true,
+      terminalCommit: () => commitDeploymentRunFailed(atMs, reason),
+    }).catch((cause: unknown) => {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      logger.error`shutdown after a failed dequeue threw: ${message}`;
+    });
   }
 
   // Take over mail whose dispatch failed before the child committed it. Mail

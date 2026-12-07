@@ -3901,6 +3901,7 @@ describe("supervisor standby and wake", () => {
       onDispatchWait?: WorkflowSupervisorBindings["onDispatchWait"];
       onDispatchIdle?: WorkflowSupervisorBindings["onDispatchIdle"];
       onDispatchAnswerWait?: WorkflowSupervisorBindings["onDispatchAnswerWait"];
+      onSelfTerminate?: WorkflowSupervisorBindings["onSelfTerminate"];
       parkedQueryWatchdogMs?: number;
       timers?: Pick<
         WorkflowSupervisorBindings,
@@ -3960,6 +3961,9 @@ describe("supervisor standby and wake", () => {
           : {}),
         ...(opts.onDispatchAnswerWait !== undefined
           ? { onDispatchAnswerWait: opts.onDispatchAnswerWait }
+          : {}),
+        ...(opts.onSelfTerminate !== undefined
+          ? { onSelfTerminate: opts.onSelfTerminate }
           : {}),
         ...(opts.parkedQueryWatchdogMs !== undefined
           ? { parkedQueryWatchdogMs: opts.parkedQueryWatchdogMs }
@@ -4330,6 +4334,127 @@ describe("supervisor standby and wake", () => {
     const inStandby = supervisor.enterStandby();
     await actAsChildEnteringStandby(first, firstSender);
     expect(await inStandby).toEqual({});
+
+    await supervisor.shutdown();
+  });
+
+  test("a dequeue that fails before it moves the mail is tried again after a wait", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    let failed = false;
+    const { supervisor, firstSender, first, mailBus } = await setup({
+      inboxPrimitives: {
+        ...inbox,
+        dequeueToProcessing: async (...args) => {
+          if (!failed && inbox.messageIds(ADDRESS).inbox.length > 0) {
+            failed = true;
+            throw new Error("EIO: dequeue write");
+          }
+          return inbox.dequeueToProcessing(...args);
+        },
+      },
+      dispatchRetryBackoffMs: 1,
+    });
+
+    // No later mail wakes the loop: the retry alone reaches the child.
+    await mailBus.deliverSettled(ADDRESS, textMail());
+    await takeTrigger(first, firstSender);
+    expect(failed).toBe(true);
+
+    await supervisor.shutdown();
+  });
+
+  test("dequeues that keep failing stop the deployment with a recorded RunFailed", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    let nowMs = 1_000_000;
+    const stopped = Promise.withResolvers<{ phase: string; reason: string }>();
+    const writes: string[] = [];
+    const { supervisor } = await setup({
+      inboxPrimitives: {
+        ...inbox,
+        dequeueToProcessing: async () => {
+          nowMs += 60_000;
+          throw new Error("claim_check_invalid_inbox_filename: inbox/x");
+        },
+      },
+      dispatchRetryBackoffMs: 1,
+      timers: { now: () => nowMs },
+      repoStore: (baseDir) => {
+        const store = createStubRepoStore(baseDir, {
+          writeTree: true,
+          refTip: HISTORY_TIP,
+        });
+        return new Proxy(store, {
+          get(target, prop, receiver) {
+            if (prop !== "writeTreeDelta") {
+              return Reflect.get(target, prop, receiver);
+            }
+            return (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+              writes.push(...(args[3].changedPathPrefixes ?? []));
+              return target.writeTreeDelta(...args);
+            };
+          },
+        });
+      },
+      onSelfTerminate: (info) => stopped.resolve(info),
+    });
+
+    const info = await stopped.promise;
+    expect(info.phase).toBe("stopped");
+    expect(info.reason).toBe(
+      "the inbox dequeue has failed for 120s: claim_check_invalid_inbox_filename: inbox/x",
+    );
+    expect(writes).toContain("runs/run_deployment-x/events/");
+
+    await supervisor.shutdown();
+  });
+
+  test("a recycled child's dispatch backs off from its own failures, not the replaced child's", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    const backoffMs = 3_333;
+    const pauseLengths = new Set([1, 2, 4, 8].map((n) => n * backoffMs));
+    const pauses: { ms: number; resume: () => void }[] = [];
+    const paused = createChangeNotifier();
+    let failing = true;
+    const { supervisor, tracker, mailBus, ipcKeypair } = await setup({
+      inboxPrimitives: {
+        ...inbox,
+        dequeueToProcessing: async (...args) => {
+          if (failing && inbox.messageIds(ADDRESS).inbox.length > 0) {
+            throw new Error("EIO: dequeue write");
+          }
+          return inbox.dequeueToProcessing(...args);
+        },
+      },
+      dispatchRetryBackoffMs: backoffMs,
+      timers: {
+        setTimer: (callback, ms) => {
+          if (!pauseLengths.has(ms)) return setTimeout(callback, ms);
+          pauses.push({ ms, resume: callback });
+          paused.notify();
+          return callback;
+        },
+        clearTimer: defaultClearTimer,
+      },
+    });
+
+    await mailBus.deliverSettled(ADDRESS, textMail());
+    await paused.until(() => pauses.length === 1);
+    pauses[0]?.resume();
+    await paused.until(() => pauses.length === 2);
+    expect(pauses.map((pause) => pause.ms)).toEqual([backoffMs, 2 * backoffMs]);
+
+    const recycled = supervisor.recycle({ reason: "operator-asked" });
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await recycled;
+    await paused.until(() => pauses.length === 3);
+    expect(pauses[2]?.ms).toBe(backoffMs);
+
+    failing = false;
+    pauses[2]?.resume();
+    await takeTrigger(second, secondSender);
 
     await supervisor.shutdown();
   });

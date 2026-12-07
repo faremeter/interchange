@@ -322,12 +322,13 @@ export interface WorkflowSupervisorBindings {
   /**
    * Self-termination sink. The supervisor invokes it when it reaches a terminal
    * phase on its own -- the crash-loop latch (`crash-looping`), a channel crash
-   * while recycling, or a recycle failure (both `stopped`) -- but NOT when the
-   * host drives it down through the public `shutdown()`, and NOT for a failure
-   * of the initial spawn handshake (that is the deploy's to unwind). Production
-   * wires this to the sidecar so it drops the supervisor, releases the
-   * address's routing state, and holds the deployment as stopped, reporting why
-   * it ended, until the Hub undeploys it.
+   * while recycling, a recycle failure or dequeues that keep failing (all
+   * `stopped`) -- but NOT when the host drives it down through the public
+   * `shutdown()`, and NOT for a failure of the initial spawn handshake (that
+   * is the deploy's to unwind). Production wires this to the sidecar so it
+   * drops the supervisor, releases the address's routing state, and holds
+   * the deployment as stopped, reporting why it ended, until the Hub
+   * undeploys it.
    *
    * The handler MUST be idempotent. Firing is not exactly-once: two
    * self-terminating callers interleaving through teardown (e.g. a channel
@@ -507,10 +508,11 @@ export interface WorkflowSupervisorBindings {
    */
   drainTimeoutAccumulatorFactory?: import("./drain-timeout").DrainTimeoutAccumulatorFactory;
   /**
-   * Clock the supervisor threads into the drainTimeout accumulator, and
-   * that times the standby wake timer against the earliest timer the
-   * child reported. Production wires `() => Date.now()`; tests inject a
-   * deterministic fake clock. Defaults to `Date.now` when omitted.
+   * Clock the supervisor threads into the drainTimeout accumulator, that
+   * times the standby wake timer against the earliest timer the child
+   * reported, and that times how long dequeues have kept failing.
+   * Production wires `() => Date.now()`; tests inject a deterministic fake
+   * clock. Defaults to `Date.now` when omitted.
    */
   now?: () => number;
   /**
@@ -642,7 +644,10 @@ export interface WorkflowSupervisorBindings {
   respawnBackoffInitialMs?: number;
   /**
    * Wait (ms) before the first new try of a mail whose dispatch failed before
-   * any run took it. Each further try waits four times as long. Absent,
+   * any run took it. Each further try waits four times as long. A dispatch
+   * that fails with no mail to put back waits this long too before the loop
+   * tries again, doubling up to 30s, and dequeues that keep failing for two
+   * minutes stop the deployment. Absent,
    * `DEFAULT_DISPATCH_RETRY_BACKOFF_MS` (1s) applies.
    */
   dispatchRetryBackoffMs?: number;
