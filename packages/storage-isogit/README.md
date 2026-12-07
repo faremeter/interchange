@@ -37,6 +37,11 @@ type StorageRuntime = {
   };
   flush?: () => Promise<void>;
   sync?: (path: string) => Promise<void>;
+  writeFileDurable?: (
+    path: string,
+    data: string | Uint8Array,
+    options: { mode: number },
+  ) => Promise<void>;
 };
 ```
 
@@ -84,6 +89,21 @@ durable: it syncs the nearest directory that survived the removal, and does
 nothing on a runtime without `sync`. A parent directory to sync comes from
 `path.dirname`, which keeps `..` so the runtime finds the parent the way it
 found the file, even through a symlink.
+
+The normalized runtime's `writeFileDurable` writes a file and syncs it before
+it resolves. A runtime that offers its own runs it instead: the Node runtime
+fsyncs through the handle that wrote the file, so a creation mode that denies
+reopening it, such as `0o000`, still works.
+
+`writeFileAtomicDurable` replaces a file through a temp file written with
+`writeFileDurable` and a rename, then syncs the directory and flushes. A
+failed directory sync or flush fails the write with
+`UncertainFileReplacementError`, since readers already see the new file.
+`removeFileAtomicDurable` fails a removal whose sync or flush fails with
+`UncertainFileRemovalError`, and one that failed after the file left view
+too, as a runtime that drops the entry before a later step fails can leave
+it. Code outside this package that must make a write durable before it acts
+on it syncs the paths it wrote and then flushes the runtime.
 
 Audit and error record paths are append-only. Repeating a byte-identical
 record is an idempotent retry, including after an uncertain persistence

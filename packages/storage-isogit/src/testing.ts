@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { browserPath } from "./browser-path";
-import { syncPathDurable } from "./node-runtime";
+import { syncPathDurable, writeFileSynced } from "./node-runtime";
 import type { StorageRuntime } from "./runtime";
 
 /**
@@ -47,5 +47,7 @@ export function createRootedStorageRuntime(root: string): StorageRuntime {
     path: browserPath,
     rename: (from, to) => p.rename(real(from), real(to)),
     sync: (target) => syncPathDurable(real(target)),
+    writeFileDurable: (file, data, options) =>
+      writeFileSynced(real(file), data, options),
   };
 }

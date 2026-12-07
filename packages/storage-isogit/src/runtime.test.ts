@@ -117,6 +117,134 @@ describe("normalizeRuntime", () => {
   });
 });
 
+describe("forced remove", () => {
+  // A concurrent remover takes each entry right after the walk lstats it.
+  function racingRuntime(): StorageRuntime {
+    return runtimeWith({
+      promises: {
+        ...fs.promises,
+        lstat: async (target: string) => {
+          const stat = await fs.promises.lstat(target);
+          await fs.promises.rm(target, { recursive: true });
+          return stat;
+        },
+      },
+    });
+  }
+
+  test("counts a file a concurrent remover took as removed", async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, "record.json");
+    await fs.promises.writeFile(file, "x");
+    const runtime = normalizeRuntime(racingRuntime());
+
+    await runtime.fs.remove(file, { force: true });
+
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("counts a tree a concurrent remover took as removed", async () => {
+    const dir = await tempDir();
+    await fs.promises.mkdir(path.join(dir, "tree"));
+    await fs.promises.writeFile(path.join(dir, "tree", "f"), "x");
+    const runtime = normalizeRuntime(racingRuntime());
+
+    await runtime.fs.remove(path.join(dir, "tree"), {
+      recursive: true,
+      force: true,
+    });
+
+    expect(fs.existsSync(path.join(dir, "tree"))).toBe(false);
+  });
+
+  // A concurrent remover takes the nested file right after the walk lstats it.
+  function nestedRace(nested: string): StorageRuntime {
+    return runtimeWith({
+      promises: {
+        ...fs.promises,
+        lstat: async (target: string) => {
+          const stat = await fs.promises.lstat(target);
+          if (target === nested) await fs.promises.unlink(target);
+          return stat;
+        },
+      },
+    });
+  }
+
+  test("counts a nested entry a concurrent remover took as removed", async () => {
+    const dir = await tempDir();
+    const tree = path.join(dir, "tree");
+    const nested = path.join(tree, "sub", "f");
+    await fs.promises.mkdir(path.dirname(nested), { recursive: true });
+    await fs.promises.writeFile(nested, "x");
+    const runtime = normalizeRuntime(nestedRace(nested));
+
+    await runtime.fs.remove(tree, { recursive: true, force: true });
+
+    expect(fs.existsSync(tree)).toBe(false);
+  });
+
+  test("still reports a nested entry a concurrent remover took without force", async () => {
+    const dir = await tempDir();
+    const tree = path.join(dir, "tree");
+    const nested = path.join(tree, "sub", "f");
+    await fs.promises.mkdir(path.dirname(nested), { recursive: true });
+    await fs.promises.writeFile(nested, "x");
+    const runtime = normalizeRuntime(nestedRace(nested));
+
+    await expect(
+      runtime.fs.remove(tree, { recursive: true }),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("still reports a missing entry without force", async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, "record.json");
+    await fs.promises.writeFile(file, "x");
+    const runtime = normalizeRuntime(racingRuntime());
+
+    await expect(runtime.fs.remove(file)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+});
+
+describe("writeFileDurable", () => {
+  test("uses the runtime's own durable write", async () => {
+    const written: string[] = [];
+    const runtime = normalizeRuntime({
+      ...runtimeWith(fs),
+      writeFileDurable: (filepath) => {
+        written.push(filepath);
+        return Promise.resolve();
+      },
+    });
+
+    await runtime.writeFileDurable("/repo/record.json", "x", { mode: 0o600 });
+
+    expect(written).toEqual(["/repo/record.json"]);
+  });
+
+  test("writes the file and syncs it on a runtime without its own", async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, "record.json");
+    const synced: string[] = [];
+    const runtime = normalizeRuntime({
+      ...runtimeWith(fs),
+      sync: (target) => {
+        synced.push(target);
+        return Promise.resolve();
+      },
+    });
+
+    await runtime.writeFileDurable(file, "x", { mode: 0o600 });
+
+    expect(await fs.promises.readFile(file, "utf8")).toBe("x");
+    expect((await fs.promises.stat(file)).mode & 0o777).toBe(0o600);
+    expect(synced).toEqual([file]);
+  });
+});
+
 describe("syncRemovedPath", () => {
   test("syncs the nearest surviving ancestor of a removed path", async () => {
     const dir = await tempDir();

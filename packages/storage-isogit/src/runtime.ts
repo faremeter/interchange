@@ -33,7 +33,9 @@ export interface StorageRuntime {
   /**
    * Atomically move one namespace entry from `oldPath` to `newPath`: a file,
    * or a directory with everything under it. Init publishes a repository by
-   * renaming its whole staging gitdir.
+   * renaming its whole staging gitdir. A rename that rejects moved nothing,
+   * so a runtime that can lose the outcome of one, as one over a network
+   * can, settles it before it rejects.
    */
   rename(oldPath: string, newPath: string): Promise<void>;
   /**
@@ -52,6 +54,19 @@ export interface StorageRuntime {
    * makes them durable in `flush`, leaves it out.
    */
   sync?(path: string): Promise<void>;
+  /**
+   * Write `data` to the file at `path` and make its contents durable, as
+   * `sync` would, before resolving. `mode` applies when this creates the
+   * file. A runtime with file modes and `sync` offers it and syncs through
+   * the handle that wrote the file, since a mode such as `0o000` denies
+   * reopening it. Without it, the storage layer writes the file and syncs
+   * its path.
+   */
+  writeFileDurable?(
+    path: string,
+    data: string | Uint8Array,
+    options: { mode: number },
+  ): Promise<void>;
 }
 
 export interface FileSystemStat {
@@ -242,6 +257,15 @@ export interface NormalizedStorageRuntime {
   flush?(): Promise<void>;
   sync?(path: string): Promise<void>;
   /**
+   * Write a file and make its contents durable as `sync` would. A runtime
+   * that makes writes durable only in `flush` still needs one.
+   */
+  writeFileDurable(
+    path: string,
+    data: string | Uint8Array,
+    options: { mode: number },
+  ): Promise<void>;
+  /**
    * Make the removal of `path` durable, including a prior removal whose
    * sync failed. When its parent was removed too, sync the nearest
    * surviving ancestor. Other failures propagate.
@@ -293,29 +317,35 @@ function createStorageFileSystem(runtime: StorageRuntime): StorageFileSystem {
     filepath: string,
     options: RemoveOptions = {},
   ): Promise<void> {
-    let entry: FileSystemStat;
+    const force = options.force === true;
     try {
-      entry = await lstat(filepath);
+      await removeEntry(filepath, options.recursive === true, force);
     } catch (cause) {
-      if (options.force === true && hasCode(cause) && cause.code === "ENOENT") {
-        return;
-      }
+      // A concurrent remover can take any entry between the walk's lstat
+      // and its unlink or rmdir; under force that entry is still removed.
+      if (force && hasCode(cause) && cause.code === "ENOENT") return;
       throw cause;
     }
+  }
 
+  async function removeEntry(
+    filepath: string,
+    recursive: boolean,
+    force: boolean,
+  ): Promise<void> {
+    const entry = await lstat(filepath);
     if (!entry.isDirectory()) {
       await callFs(runtime.fs, "unlink", [filepath]);
       return;
     }
-
-    if (options.recursive === true) {
+    if (recursive) {
       const entries = directoryEntries(
         await callFs(runtime.fs, "readdir", [filepath]),
       );
       for (const name of entries) {
         await remove(runtime.path.join(filepath, name), {
           recursive: true,
-          ...(options.force === undefined ? {} : { force: options.force }),
+          force,
         });
       }
     }
@@ -390,8 +420,9 @@ function createNormalizedRuntime(
     }
   }
 
+  const fs = createStorageFileSystem(runtime);
   return {
-    fs: createStorageFileSystem(runtime),
+    fs,
     path: runtime.path,
     ...(runtime.flush === undefined
       ? {}
@@ -399,6 +430,14 @@ function createNormalizedRuntime(
     ...(runtime.sync === undefined
       ? {}
       : { sync: (path: string) => runtime.sync?.(path) ?? Promise.resolve() }),
+    writeFileDurable: async (path, data, options) => {
+      if (runtime.writeFileDurable !== undefined) {
+        await runtime.writeFileDurable(path, data, options);
+        return;
+      }
+      await fs.writeFile(path, data, options);
+      await runtime.sync?.(path);
+    },
     syncRemovedPath,
   };
 }
