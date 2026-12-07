@@ -56,6 +56,7 @@ export {
   readOnlyFsClient,
   syncPath,
 } from "./runtime";
+export { posixStoragePath } from "./posix-path";
 export {
   removeFileAtomicDurable,
   writeFileAtomicDurable,

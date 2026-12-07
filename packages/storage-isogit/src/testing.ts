@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { browserPath } from "./browser-path";
+import { posixStoragePath } from "./posix-path";
 import { syncPathDurable, writeFileSynced } from "./node-runtime";
 import type { StorageRuntime } from "./runtime";
 
@@ -18,7 +18,7 @@ export function createRootedStorageRuntime(root: string): StorageRuntime {
   // Its paths resolve against `/`, which stops `..` from climbing out of
   // `root`.
   const real = (virtual: string) =>
-    path.join(root, browserPath.resolve(virtual));
+    path.join(root, posixStoragePath.resolve(virtual));
   const p = fs.promises;
   // isomorphic-git probes `readFile()` with no arguments and expects a
   // promise back, so each operation must reject rather than throw.
@@ -44,7 +44,7 @@ export function createRootedStorageRuntime(root: string): StorageRuntime {
           p.symlink(target, real(file)),
       },
     },
-    path: browserPath,
+    path: posixStoragePath,
     rename: (from, to) => p.rename(real(from), real(to)),
     sync: (target) => syncPathDurable(real(target)),
     writeFileDurable: (file, data, options) =>
