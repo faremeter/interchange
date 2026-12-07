@@ -126,7 +126,10 @@ export type SenderKeyCache = {
    * removal also clears any load fault recorded for `address`, and for the same
    * disk-first reason: the fault outlives a failed removal, because the file
    * that caused it is still there. A removal that took the file but could not
-   * sync its directory drops the key too.
+   * sync its directory drops the key and keeps the address in
+   * `rotatableAddresses`, so the next reconnect reports it to the hub, whose
+   * evict retries the sync. A power loss before that retry can bring the file
+   * back.
    */
   evict(address: string): Promise<void>;
   /**
@@ -141,16 +144,20 @@ export type SenderKeyCache = {
   addresses(): string[];
   /**
    * The cached addresses the hub should re-resolve on reconnect, minus run
-   * addresses. Two kinds qualify: an address the cache holds a key for, because
-   * a user sender's hub principal key can rotate while the sidecar is
-   * disconnected; and an address whose on-disk entry failed to load, because the
-   * hub's re-push is what replaces the file the cache cannot read. Run addresses
-   * are excluded in both cases -- a run sender's key changes only when its
-   * sidecar is replaced, the hub skips a reported run address whatever this
-   * returns, and a run sender's next grants barrier re-pushes its current key
-   * with its mail, which repairs a faulted file through `put` and carries a
-   * replacement sidecar's key. This is a work-saving filter, not
-   * a trust boundary -- the hub resolves every reported address on its own.
+   * addresses. Three kinds qualify: an address the cache holds a key for,
+   * because a user sender's hub principal key can rotate while the sidecar is
+   * disconnected; an address whose on-disk entry failed to load, because the
+   * hub's re-push is what replaces the file the cache cannot read; and an
+   * address whose removal is not yet durable, because the hub's evict is what
+   * retries it. The last two are repairs the cache is owed, and the hub
+   * reconciles only a bounded prefix of what a sidecar reports, so they come
+   * first. Run addresses are excluded in every case -- a run sender's key
+   * changes only when its sidecar is replaced, the hub skips a reported run
+   * address whatever this returns, and a run sender's next grants barrier
+   * re-pushes its current key with its mail, which repairs a faulted file
+   * through `put` and carries a replacement sidecar's key. This is a
+   * work-saving filter, not a trust boundary -- the hub resolves every
+   * reported address on its own.
    */
   rotatableAddresses(): string[];
 };
@@ -170,6 +177,11 @@ export async function createSenderKeyCache(
   // both. `rotatableAddresses` relies on that to concatenate this map's keys
   // with `addresses()` without deduplicating them.
   const loadFaults = new Map<string, string>();
+  // Addresses whose file an evict removed without syncing its directory.
+  // Disjoint from `keys` and `loadFaults` for the same reason: only that
+  // evict adds one, after dropping the address from both, and `put` and a
+  // later evict that lands take it out.
+  const unsyncedRemovals = new Set<string>();
   // Whether the keyring directory's entry in the data dir is in storage. An
   // earlier run may have made the directory and stopped before syncing it,
   // so each process syncs it once, before the first key goes in.
@@ -260,8 +272,10 @@ export async function createSenderKeyCache(
     return [...keys.keys()];
   }
 
+  // Unsynced removals and load faults lead the list so potentially revoked or
+  // unreadable keys are reconciled ahead of ordinary cached keys if capped.
   function rotatableAddresses(): string[] {
-    return [...addresses(), ...loadFaults.keys()].filter(
+    return [...unsyncedRemovals, ...loadFaults.keys(), ...addresses()].filter(
       (address) => !isRunAddress(address),
     );
   }
@@ -291,14 +305,24 @@ export async function createSenderKeyCache(
       if (cause instanceof UncertainFileReplacementError) {
         keys.set(address, publicKey);
         loadFaults.delete(address);
+        unsyncedRemovals.delete(address);
       }
       throw cause;
     }
     keys.set(address, publicKey);
     loadFaults.delete(address);
+    unsyncedRemovals.delete(address);
   }
 
   async function evict(address: string): Promise<void> {
+    // Every file the cache could hold belongs to an address in one of these,
+    // so any other address has none to remove.
+    if (
+      !keys.has(address) &&
+      !loadFaults.has(address) &&
+      !unsyncedRemovals.has(address)
+    )
+      return;
     // Memory follows the file: a removal that took the file but did not make
     // that durable drops the key too, so no revoked key stays in use.
     try {
@@ -307,11 +331,13 @@ export async function createSenderKeyCache(
       if (cause instanceof UncertainFileRemovalError) {
         keys.delete(address);
         loadFaults.delete(address);
+        unsyncedRemovals.add(address);
       }
       throw cause;
     }
     keys.delete(address);
     loadFaults.delete(address);
+    unsyncedRemovals.delete(address);
   }
 
   await loadFromDisk();

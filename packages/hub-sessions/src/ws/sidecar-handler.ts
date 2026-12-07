@@ -879,14 +879,16 @@ const MalformedPackDone = type({
 // The hub re-resolves and re-pushes a key for each rotatable sender a sidecar
 // reports on (re)connect. A legitimate sidecar caches keys for tens, maybe low
 // hundreds of distinct user senders, so this cap sits well above ten times that
-// ceiling: it NEVER truncates a real report -- dropping a genuine sender would
-// leave its key stale, the exact failure this refresh exists to prevent. It
-// bounds only a hostile or buggy sidecar, since a compromised authenticated
+// ceiling, where a real report should not reach it -- dropping a genuine sender
+// would leave its key stale, the exact failure this refresh exists to prevent.
+// It bounds a hostile or buggy sidecar, since a compromised authenticated
 // sidecar could otherwise report an unbounded set and drive that many sequential
-// DB resolves on every reconnect. The cap lives in the handler, not on the
-// arktype frame schema, on purpose: rejecting an over-cap frame at parse would
-// fail the whole reconnect (a hard outage) rather than degrade gracefully to a
-// bounded refresh.
+// DB resolves on every reconnect. Over the cap the hub reconciles the first
+// entries in the order reported, so the sidecar lists the senders that need a
+// repair first. The cap lives in the handler, not on the arktype frame
+// schema, on purpose: rejecting an over-cap frame at parse would fail the
+// whole reconnect (a hard outage) rather than degrade gracefully to a bounded
+// refresh.
 export const MAX_RESYNC_SENDER_ADDRESSES = 2048;
 
 export function createSidecarRouter(
