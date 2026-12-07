@@ -98,7 +98,13 @@ function requireEnv(name: string): string {
 // The repo store, the sender-key cache and the orchestrator's key stores all
 // keep their state in this one runtime.
 const storageRuntime = createNodeStorageRuntime();
-const dataDir = requireEnv("SIDECAR_DATA_DIR");
+const configuredDataDir = requireEnv("SIDECAR_DATA_DIR");
+// Resolved, an empty path would name the working directory.
+if (configuredDataDir === "") {
+  throw new Error("SIDECAR_DATA_DIR is empty; set it to the data directory");
+}
+// Every use of the data dir, the children's env included, takes this path.
+const dataDir = path.resolve(configuredDataDir);
 await makeDurableRoot(dataDir);
 
 // The sidecar seals its at-rest credential material (run-record apiKeys, and
