@@ -48,6 +48,8 @@ const log = getLogger(["interchange", "hub-agent", "orchestrator"]);
 
 export type SidecarCryptoOps = {
   generateKeyPair(): Promise<KeyPair>;
+  /** The public key a 32-byte private key seed signs for. */
+  derivePublicKey(privateKey: Uint8Array): Promise<Uint8Array>;
 };
 
 /**
@@ -124,6 +126,11 @@ export type SidecarOrchestratorConfig = {
    * pass `createNodeStorageRuntime()` from `@intx/storage-isogit/node`.
    */
   runtime: StorageRuntime;
+  /**
+   * Made durable by the host before the orchestrator starts, as
+   * `makeDurableRoot` does: the agent keys registered with the Hub sync only
+   * what they create under it.
+   */
   dataDir: string;
   transport: HubTransport;
   cryptoOps: SidecarCryptoOps;
@@ -305,6 +312,7 @@ export function createSidecarOrchestrator(
     runtime: config.runtime,
     dataDir,
     generateKeyPair: cryptoOps.generateKeyPair,
+    derivePublicKey: cryptoOps.derivePublicKey,
   });
 
   // Sink the multi-step deploy path routes a spawned child's verified
