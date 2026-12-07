@@ -1322,7 +1322,7 @@ describe("SidecarRouter sender-key resync cap", () => {
     expect(capWarnings()).toEqual([]);
   });
 
-  test("caps an over-large reported set and warns", async () => {
+  test("caps an over-large reported set to its first entries and warns", async () => {
     const key = "cd".repeat(32);
     const router = createSenderKeyRouter(() => Promise.resolve(key));
     const reported = Array.from(
@@ -1339,7 +1339,11 @@ describe("SidecarRouter sender-key resync cap", () => {
     );
     // Let any erroneous extra send settle, then confirm the cap held exactly.
     await tick();
-    expect(refreshAddresses(ws)).toHaveLength(MAX_RESYNC_SENDER_ADDRESSES);
+    // The sidecar lists the senders that need a repair first, so the cap must
+    // keep the head of the report, in order.
+    expect(refreshAddresses(ws)).toEqual(
+      reported.slice(0, MAX_RESYNC_SENDER_ADDRESSES),
+    );
 
     const warnings = capWarnings();
     expect(warnings).toHaveLength(1);

@@ -260,6 +260,25 @@ describe("SenderKeyCache", () => {
     expect(cache.rotatableAddresses()).toEqual(["corrupt@example.com"]);
   });
 
+  test("a load fault is reported ahead of the cached keys", async () => {
+    const dataDir = await tempDir();
+    const dir = senderKeysDir(dataDir);
+    await fs.mkdir(dir, { recursive: true });
+    const name = hexEncode(new TextEncoder().encode("corrupt@example.com"));
+    await fs.writeFile(path.join(dir, name), "{ not json");
+    const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+    });
+
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+
+    expect(cache.rotatableAddresses()).toEqual([
+      "corrupt@example.com",
+      "usr_alice@tenant.example",
+    ]);
+  });
+
   test("a run sender's load fault is not reported for the reconnect re-resolve", async () => {
     const dataDir = await tempDir();
     const dir = senderKeysDir(dataDir);
@@ -562,6 +581,74 @@ describe("SenderKeyCache", () => {
     expect(cache.addresses()).toEqual([]);
   });
 
+  test("an eviction whose removal failed after the key file left view drops the key", async () => {
+    const dataDir = await tempDir();
+    const cache = await createSenderKeyCache({
+      runtime: {
+        ...createNodeStorageRuntime(),
+        fs: {
+          promises: {
+            ...fs,
+            unlink: async (target: string) => {
+              await fs.unlink(target);
+              throw new Error("body delete failed");
+            },
+          },
+        },
+      },
+      dataDir,
+    });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "body delete failed",
+    );
+
+    expect(cache.get("usr_alice@tenant.example")).toBeUndefined();
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+    await cache.evict("usr_alice@tenant.example");
+    expect(cache.rotatableAddresses()).toEqual([]);
+  });
+
+  test("an eviction that could not sync stays reported until a retry lands", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail, recover } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+
+    recover();
+    await cache.evict("usr_alice@tenant.example");
+    expect(cache.rotatableAddresses()).toEqual([]);
+  });
+
+  test("an eviction that could not sync is reported ahead of the cached keys", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    await cache.put("usr_bob@tenant.example", makeKey(6));
+    fail();
+
+    await expect(cache.evict("usr_bob@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+
+    expect(cache.rotatableAddresses()).toEqual([
+      "usr_bob@tenant.example",
+      "usr_alice@tenant.example",
+    ]);
+  });
+
   test("syncs the data dir once, before the first key goes into the keyring", async () => {
     const dataDir = await tempDir();
     const node = createNodeStorageRuntime();
@@ -582,5 +669,34 @@ describe("SenderKeyCache", () => {
 
     expect(synced.filter((target) => target === dataDir)).toHaveLength(1);
     expect(synced[0]).toBe(dataDir);
+  });
+
+  test("an eviction of an address it does not hold touches nothing", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+
+    await cache.evict("usr_ghost@tenant.example");
+
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+  });
+
+  test("a key pushed after an eviction that could not sync ends the retry", async () => {
+    const dataDir = await tempDir();
+    const { runtime, fail, recover } = failingDirectorySyncs();
+    const cache = await createSenderKeyCache({ runtime, dataDir });
+    await cache.put("usr_alice@tenant.example", makeKey(5));
+    fail();
+    await expect(cache.evict("usr_alice@tenant.example")).rejects.toThrow(
+      "directory sync failed",
+    );
+    recover();
+
+    await cache.put("usr_alice@tenant.example", makeKey(6));
+
+    expect(cache.rotatableAddresses()).toEqual(["usr_alice@tenant.example"]);
+    expect(cache.get("usr_alice@tenant.example")).toEqual(makeKey(6));
   });
 });
