@@ -918,6 +918,17 @@ export interface WorkflowRuntimeEnv {
    * such a resume fails the container step.
    */
   loadParkedApproval?: LoadParkedApproval;
+  /**
+   * Optional signal aborted when the host stops without cancelling the run
+   * (standby, recycle, or shutdown). Parked waits detach storage and signal
+   * listeners and unwind with `WorkflowHostStoppedError` without writing to
+   * the run log. Active `invokeStep` / `invokeAction` calls also observe this
+   * signal as an abort and unwind without writing `StepFailed` or `RunFailed`
+   * (resume settles an unfinished invocation under the crash-mid-invocation
+   * path, while an invocation that already returned an output still commits if
+   * writes remain open).
+   */
+  hostStop?: AbortSignal;
 }
 
 /**

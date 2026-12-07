@@ -85,6 +85,7 @@ import {
   EphemeralResumeSeedError,
   RuntimeResumeUnsupportedError,
   StepOutcomeCommitError,
+  WorkflowHostStoppedError,
 } from "./errors";
 import { loopBodyRunId, scopedStepId, sectionBodyRunId } from "./step-scope";
 import { inlineBodyRef } from "../inline-body-ref";
@@ -371,6 +372,7 @@ async function executeRun(
       onStarted,
     );
   } catch (cause) {
+    rethrowIfHostStopped(env, cause);
     // The body escaped. A nested `commitDurable` would wait on this
     // settlement forever, so the terminal event is appended directly
     // once the chain's current link finishes and the pending buffer
@@ -384,6 +386,62 @@ async function executeRun(
     dropChain(runId);
     options.onSettle?.();
     endWork();
+  }
+}
+
+function isHostStopped(cause: unknown): cause is WorkflowHostStoppedError {
+  return cause instanceof WorkflowHostStoppedError;
+}
+
+function throwIfHostStopped(env: Pick<WorkflowRuntimeEnv, "hostStop">): void {
+  if (env.hostStop?.aborted) {
+    throw new WorkflowHostStoppedError();
+  }
+}
+
+function rethrowIfHostStopped(
+  env: Pick<WorkflowRuntimeEnv, "hostStop">,
+  cause: unknown,
+): void {
+  if (isHostStopped(cause)) throw cause;
+  if (env.hostStop?.aborted) {
+    throw new WorkflowHostStoppedError("workflow host stopped", { cause });
+  }
+}
+
+function createInvocationAbort(
+  abort: AbortSignal,
+  hostStop: AbortSignal | undefined,
+): { signal: AbortSignal; dispose: () => void } {
+  if (hostStop === undefined) {
+    return { signal: abort, dispose: () => undefined };
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => {
+    if (!controller.signal.aborted) controller.abort();
+  };
+  const detachOuter = bridgeAbort(abort, onAbort);
+  const detachHostStop = bridgeAbort(hostStop, onAbort);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      detachOuter();
+      detachHostStop();
+    },
+  };
+}
+
+async function waitChildDetached(
+  handle: SuspendableChildHandle | undefined,
+): Promise<void> {
+  if (handle === undefined) return;
+  try {
+    for (;;) {
+      const event = await waitIdle((resume) => handle.next(resume));
+      if (event.kind === "terminal") return;
+    }
+  } catch {
+    // Expected once the child detaches on hostStop or settles with an error.
   }
 }
 
@@ -693,6 +751,7 @@ async function executeRunBody(
   // idempotent seeds; conflicting kinds at the same seq throw rather
   // than being silently swallowed.
   const existing = await env.repoStore.read(runId);
+  throwIfHostStopped(env);
   const existingBySeq = new Map(existing.map((e) => [e.seq, e]));
   for (const event of initialEvents) {
     const already = existingBySeq.get(event.seq);
@@ -1119,6 +1178,7 @@ async function executeRunBody(
   // error and rethrow it; the loop stops every in-flight step before
   // the error leaves it.
   let repoWriteFailure: unknown;
+  let hostStoppedFailure: WorkflowHostStoppedError | undefined;
   // Whatever ends the loop's wait calls this first, while it still counts
   // itself. Outside a wait it is a spent resume and does nothing.
   let resumeLoop = (): void => undefined;
@@ -1128,6 +1188,9 @@ async function executeRunBody(
     resumeLoop();
   });
   function throwRememberedWriteFailure(): void {
+    if (hostStoppedFailure !== undefined) {
+      throw hostStoppedFailure;
+    }
     if (repoWriteFailure === undefined) {
       repoWriteFailure = flushFailureCause(runId);
     }
@@ -1148,6 +1211,10 @@ async function executeRunBody(
       (inFlight.size > 0 || !isRunDone(definition, state))
     ) {
       throwRememberedWriteFailure();
+      // Once the host is stopping, schedule no further branches or steps;
+      // active invocations observe env.hostStop directly and parked steps
+      // detach cleanly while the catch waits for all in-flight promises.
+      throwIfHostStopped(env);
       if (cancelController.signal.aborted && state.phase !== "cancelling") {
         state = await reloadState(env, runId);
       }
@@ -1220,6 +1287,14 @@ async function executeRunBody(
             stepOutputs[primitive.id] = output;
           })
           .catch((cause: unknown) => {
+            if (isHostStopped(cause) || env.hostStop?.aborted) {
+              hostStoppedFailure ??= isHostStopped(cause)
+                ? cause
+                : new WorkflowHostStoppedError("workflow host stopped", {
+                    cause,
+                  });
+              return;
+            }
             if (isRunFlushFailure(runId, cause)) {
               if (repoWriteFailure === undefined) repoWriteFailure = cause;
               return;
@@ -1308,12 +1383,18 @@ async function executeRunBody(
       justSettled.clear();
     }
   } catch (cause) {
-    // Nothing supervises a step once the error leaves the loop, so each one
-    // still running is stopped before the run settles.
-    for (const controller of stepAborts.values()) {
-      if (!controller.signal.aborted) controller.abort();
+    // On hostStop, do not abort sibling step controllers -- parked siblings
+    // observe env.hostStop directly and detach without writing StepFailed,
+    // while active invocations observe env.hostStop on their own signal.
+    if (!isHostStopped(cause) && !env.hostStop?.aborted) {
+      // Nothing supervises a step once the error leaves the loop, so each one
+      // still running is stopped before the run settles.
+      for (const controller of stepAborts.values()) {
+        if (!controller.signal.aborted) controller.abort();
+      }
     }
     await Promise.allSettled(stepPromises.values());
+    rethrowIfHostStopped(env, cause);
     throw cause;
   }
 
@@ -1659,6 +1740,7 @@ async function runPrimitiveSafe(
       lineage,
     );
   } catch (cause) {
+    rethrowIfHostStopped(env, cause);
     // Only this run's failed flush. A nested run stamps the same
     // marker on its own append error, and that error rejects the
     // child. The parent still records this step's failure; rethrowing
@@ -2018,24 +2100,35 @@ async function runStep(
       // does not change.
       const replyByMail = step.replyByMail ?? false;
       while (true) {
-        const result = await env.invokeStep({
-          agent: step.agent,
-          input,
-          ...(inference !== undefined ? { inference } : {}),
-          replyByMail,
-          authzContext: {
-            stepId: step.id,
-            attempt,
-            runId,
-          },
-          place,
-          signal: stepAbort.signal,
-          ...(resume !== undefined ? { resume } : {}),
-        });
+        throwIfHostStopped(env);
+        const invocationAbort = createInvocationAbort(
+          stepAbort.signal,
+          env.hostStop,
+        );
+        let result: Awaited<ReturnType<WorkflowRuntimeEnv["invokeStep"]>>;
+        try {
+          result = await env.invokeStep({
+            agent: step.agent,
+            input,
+            ...(inference !== undefined ? { inference } : {}),
+            replyByMail,
+            authzContext: {
+              stepId: step.id,
+              attempt,
+              runId,
+            },
+            place,
+            signal: invocationAbort.signal,
+            ...(resume !== undefined ? { resume } : {}),
+          });
+        } finally {
+          invocationAbort.dispose();
+        }
         if ("output" in result) {
           output = result.output;
           break;
         }
+        throwIfHostStopped(env);
         // The reactor parked. Park the step on the reserved signal channel
         // for this correlation. Unlike runAwaitSignal, the agent step
         // already emitted its own `StepStarted` on runStep entry, so the
@@ -2091,6 +2184,7 @@ async function runStep(
       }
       return output;
     } catch (cause) {
+      rethrowIfHostStopped(env, cause);
       const message = cause instanceof Error ? cause.message : String(cause);
       const exhausted = attempt >= maxAttempts;
       // A map item is never resumed in flight: its whole map fails instead.
@@ -2242,6 +2336,7 @@ async function runStep(
         env.drain,
         step.id,
       );
+      throwIfHostStopped(env);
       // Drain observation point #2: retry-between-attempts in
       // runStep. If drain has fired and the step's behavior is
       // `"cancel"`, abort before launching the next attempt. The
@@ -2335,9 +2430,11 @@ async function runAction(
   // the effect is started at all belongs to the invoker one layer down.
   const actionAbort = new AbortController();
   const onOuter = (): void => {
-    actionAbort.abort();
+    if (!actionAbort.signal.aborted) actionAbort.abort();
   };
-  bridgeAbort(abort, onOuter);
+  const detachOuter = bridgeAbort(abort, onOuter);
+  const detachHostStop =
+    env.hostStop === undefined ? undefined : bridgeAbort(env.hostStop, onOuter);
   let timer: ReturnType<typeof setTimeout> | undefined;
   if (primitive.timeout !== undefined) {
     timer = setTimeout(() => {
@@ -2346,6 +2443,7 @@ async function runAction(
   }
 
   try {
+    throwIfHostStopped(env);
     const result = await invokeAction({
       handler: primitive.handler,
       input,
@@ -2381,7 +2479,8 @@ async function runAction(
     }
     return result.output;
   } finally {
-    abort.removeEventListener("abort", onOuter);
+    detachOuter();
+    detachHostStop?.();
     if (timer !== undefined) clearTimeout(timer);
   }
 }
@@ -2542,6 +2641,7 @@ async function runLoop(
 
   let iterations = iteration;
   for (let i = iteration; !terminated && i < primitive.maxIterations; i += 1) {
+    throwIfHostStopped(env);
     iterations = i + 1;
     const stepId = scopedStepId(primitive.id, i);
     const childRunId = loopBodyRunId(runId, primitive.id, i);
@@ -2799,6 +2899,10 @@ async function driveSuspendableOccurrence(
       }
     }
   } catch (cause) {
+    if (isHostStopped(cause) || env.hostStop?.aborted) {
+      await waitChildDetached(child);
+      rethrowIfHostStopped(env, cause);
+    }
     // The run fails, so the body must not go on working. An abort stops it
     // already, and this close writes no `abortedTeardown`, so a resume under
     // `tolerate` would take the abort for a real failure.
@@ -2808,74 +2912,82 @@ async function driveSuspendableOccurrence(
     throw cause;
   }
 
-  for (;;) {
-    if (relayedTerminal !== undefined) {
-      terminalStatus = relayedTerminal;
-      break;
-    }
-    const bodyEvent =
-      pending ?? (await waitIdle((resume) => child.next(resume)));
-    pending = undefined;
-    if (bodyEvent.kind === "terminal") {
-      terminalStatus = bodyEvent.terminalStatus;
-      break;
-    }
-    if (bodyEvent.kind === "held") {
-      throw new Error(
-        `suspendable body ${childRunId} drive held a park; this drive reads the queue`,
-      );
-    }
-    if (bodyEvent.kind === "park" || bodyEvent.kind === "signal-park") {
-      const carried = carriedOut.indexOf(
-        bodyEvent.kind === "park"
-          ? signalName(bodyEvent.park.correlationId)
-          : bodyEvent.name,
-      );
-      if (carried !== -1) {
-        carriedOut.splice(carried, 1);
+  try {
+    for (;;) {
+      if (relayedTerminal !== undefined) {
+        terminalStatus = relayedTerminal;
+        break;
+      }
+      const bodyEvent =
+        pending ?? (await waitIdle((resume) => child.next(resume)));
+      pending = undefined;
+      if (bodyEvent.kind === "terminal") {
+        terminalStatus = bodyEvent.terminalStatus;
+        break;
+      }
+      if (bodyEvent.kind === "held") {
+        throw new Error(
+          `suspendable body ${childRunId} drive held a park; this drive reads the queue`,
+        );
+      }
+      if (bodyEvent.kind === "park" || bodyEvent.kind === "signal-park") {
+        const carried = carriedOut.indexOf(
+          bodyEvent.kind === "park"
+            ? signalName(bodyEvent.park.correlationId)
+            : bodyEvent.name,
+        );
+        if (carried !== -1) {
+          carriedOut.splice(carried, 1);
+          continue;
+        }
+      }
+      if (bodyEvent.kind === "park") {
+        // A body step parked on an approval. Proxy it up on the SAME
+        // correlation via THIS run's own park machinery, so the whole
+        // deployment-runId approval path (registerSuspension/hub/deliver) is
+        // reused unchanged and the approver sees the body step's real
+        // snapshot; then relay the granted decision back into the child so the
+        // body continues. A body that leaves the approval first, as a timed
+        // step does, retires the container's wait so it can relay the next.
+        try {
+          pending = await awaitChildPark(
+            env,
+            runId,
+            containerStepId,
+            child,
+            bodyEvent.park.correlationId,
+            bodyEvent.park.approvalSnapshot,
+            abort,
+          );
+        } catch (cause) {
+          if (!(cause instanceof ChildRelayRetiredError)) throw cause;
+          await abandonRelayIfOpen(env, runId, containerStepId, cause.parkName);
+        }
         continue;
       }
+      // A body step parked on an author `awaitSignal` gate. Proxy it up as a
+      // signal-relay await on THIS container run over the SAME author name and
+      // relay the resolved signal back into the body. The drive returns the
+      // body's next event (its `next()` was consumed in the race), so continue
+      // the loop with it.
+      pending = await driveContainerSignalRelay(
+        env,
+        runId,
+        containerStepId,
+        child,
+        bodyEvent.name,
+        signalRelayAddressing,
+        abort,
+        "next",
+        bodyEvent.timeout,
+      );
     }
-    if (bodyEvent.kind === "park") {
-      // A body step parked on an approval. Proxy it up on the SAME
-      // correlation via THIS run's own park machinery, so the whole
-      // deployment-runId approval path (registerSuspension/hub/deliver) is
-      // reused unchanged and the approver sees the body step's real
-      // snapshot; then relay the granted decision back into the child so the
-      // body continues. A body that leaves the approval first, as a timed
-      // step does, retires the container's wait so it can relay the next.
-      try {
-        pending = await awaitChildPark(
-          env,
-          runId,
-          containerStepId,
-          child,
-          bodyEvent.park.correlationId,
-          bodyEvent.park.approvalSnapshot,
-          abort,
-        );
-      } catch (cause) {
-        if (!(cause instanceof ChildRelayRetiredError)) throw cause;
-        await abandonRelayIfOpen(env, runId, containerStepId, cause.parkName);
-      }
-      continue;
+  } catch (cause) {
+    if (isHostStopped(cause) || env.hostStop?.aborted) {
+      await waitChildDetached(child);
+      rethrowIfHostStopped(env, cause);
     }
-    // A body step parked on an author `awaitSignal` gate. Proxy it up as a
-    // signal-relay await on THIS container run over the SAME author name and
-    // relay the resolved signal back into the body. The drive returns the
-    // body's next event (its `next()` was consumed in the race), so continue
-    // the loop with it.
-    pending = await driveContainerSignalRelay(
-      env,
-      runId,
-      containerStepId,
-      child,
-      bodyEvent.name,
-      signalRelayAddressing,
-      abort,
-      "next",
-      bodyEvent.timeout,
-    );
+    throw cause;
   }
 
   // A body can end under a relay of its approval, also before a crash that
@@ -3063,6 +3175,7 @@ async function runOnTrigger(
   }
 
   while (true) {
+    throwIfHostStopped(env);
     const childRunId = recordedSectionBodyRunId(
       runId,
       primitive.id,
@@ -3449,10 +3562,17 @@ async function raceChildSignalRelease(
       pull,
     );
   }
+  throwIfHostStopped(env);
   const raceAbort = new AbortController();
   const detachRaceAbort = bridgeAbort(abort, () => {
     raceAbort.abort();
   });
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, () => {
+          raceAbort.abort();
+        });
   const idle = createIdleWait();
   const onSignal = idle.waker();
   const onRelease = idle.waker();
@@ -3475,6 +3595,7 @@ async function raceChildSignalRelease(
   let logged: { payload: unknown; signalId: string } | undefined;
   try {
     const log = await env.repoStore.read(runId);
+    throwIfHostStopped(env);
     logged =
       correlationId === undefined
         ? signalBoundToAwait(runId, log, containerStepId, name)
@@ -3482,8 +3603,10 @@ async function raceChildSignalRelease(
   } catch (cause) {
     raceAbort.abort();
     detachRaceAbort();
+    detachHostStop?.();
     await signalWait.catch(() => undefined);
     await releaseWait.catch(() => undefined);
+    rethrowIfHostStopped(env, cause);
     throw cause;
   }
   if (logged !== undefined) {
@@ -3491,6 +3614,7 @@ async function raceChildSignalRelease(
     // would otherwise look like the gate timing out.
     raceAbort.abort();
     detachRaceAbort();
+    detachHostStop?.();
     await signalWait.catch(() => undefined);
     await releaseWait.catch(() => undefined);
     const again = await child.readParkRelease(name);
@@ -3521,9 +3645,11 @@ async function raceChildSignalRelease(
     raceAbort.abort();
     await signalWait.catch(() => undefined);
     await releaseWait.catch(() => undefined);
+    rethrowIfHostStopped(env, cause);
     throw cause;
   } finally {
     detachRaceAbort();
+    detachHostStop?.();
   }
 
   if (outcome.tag === "signal") {
@@ -3622,11 +3748,16 @@ async function raceContainerSignalRelay(
   }
   // `awaitNext` rejects on `raceAbort`; `next()` returns a terminal when the
   // body is cancelled, so abort is threaded through the awaitNext leg.
+  throwIfHostStopped(env);
   const raceAbort = new AbortController();
   const onOuterAbort = (): void => {
     raceAbort.abort();
   };
-  bridgeAbort(abort, onOuterAbort);
+  const detachOuterAbort = bridgeAbort(abort, onOuterAbort);
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, onOuterAbort);
   const idle = createIdleWait();
   const onNext = idle.waker();
   const race = { idle, waker: onNext };
@@ -3653,10 +3784,13 @@ async function raceContainerSignalRelay(
     // awaitNext rejected: the outer abort fired (the run is tearing down).
     // Drain the still-pending next() so it does not leak, then propagate.
     raceAbort.abort();
+    await pSignal.catch(() => undefined);
     await pNext.catch(() => undefined);
+    rethrowIfHostStopped(env, cause);
     throw cause;
   } finally {
-    abort.removeEventListener("abort", onOuterAbort);
+    detachOuterAbort();
+    detachHostStop?.();
   }
 
   if (outcome.tag === "signal") {
@@ -4880,6 +5014,7 @@ async function waitForTimer(
     wake();
     ac.abort();
   };
+  throwIfHostStopped(env);
   if (abort.aborted) {
     throw new Error("aborted");
   }
@@ -4895,6 +5030,10 @@ async function waitForTimer(
   // due timer this way before its resumed run waits on it.
   if (!settled.pendingTimers.has(timerId)) return;
   abort.addEventListener("abort", onOuterAbort, { once: true });
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, onOuterAbort);
   // Listen for drain transitions that land mid-wait. A drain that
   // fires after the subscription has armed must abort the local
   // controller so the `for await` ends cleanly.
@@ -4927,6 +5066,7 @@ async function waitForTimer(
         ? await idle.wait(waiting, [wake])
         : await waiting;
     if (fired) return;
+    if (env.hostStop?.aborted) throw new WorkflowHostStoppedError();
     if (abort.aborted) throw new Error("aborted");
     if (shouldAbortForDrain(drain, stepId)) {
       throw new Error("aborted: drain requested");
@@ -4942,6 +5082,7 @@ async function waitForTimer(
   } finally {
     dispose();
     abort.removeEventListener("abort", onOuterAbort);
+    detachHostStop?.();
     drain.signal.removeEventListener("abort", onDrain);
   }
 }
@@ -5829,6 +5970,7 @@ async function awaitSignalFor(
     race?: { idle: IdleWait; waker: () => void };
   },
 ): Promise<{ payload: unknown; signalId: string; correlationId?: string }> {
+  throwIfHostStopped(env);
   const correlationId = opts?.correlationId;
   const idle = opts?.race?.idle ?? createIdleWait();
   const onSignal = idle.waker();
@@ -5838,6 +5980,12 @@ async function awaitSignalFor(
   const detach = bridgeAbort(abort, () => {
     wait.abort();
   });
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, () => {
+          wait.abort();
+        });
   const waiting =
     correlationId === undefined
       ? env.signalChannel.awaitNext(signalName, onSignal, wait.signal)
@@ -5853,14 +6001,19 @@ async function awaitSignalFor(
   );
   try {
     const log = await env.repoStore.read(runId);
+    throwIfHostStopped(env);
     const bound = signalBoundToAwait(runId, log, stepId, signalName);
     if (bound !== undefined) {
       return correlationId === undefined ? bound : { ...bound, correlationId };
     }
     opts?.onWaiting?.();
     return await idle.wait(waiting, wakers);
+  } catch (cause) {
+    rethrowIfHostStopped(env, cause);
+    throw cause;
   } finally {
     detach();
+    detachHostStop?.();
     wait.abort();
     await waitSettled;
   }
@@ -6144,6 +6297,7 @@ async function parkOnSignalResult(
   // human-in-the-loop pause sits through drain untouched -- the
   // supervisor's drainTimeout accumulator pauses while this step is
   // the in-flight work.
+  throwIfHostStopped(env);
   if (shouldAbortForDrain(env.drain, opts.stepId)) {
     throw new Error("aborted: drain requested");
   }
@@ -6161,7 +6315,7 @@ async function parkOnSignalResult(
   // pre-delivery queue before the abort signal, so a signal that arrived
   // before the park is still consumed as durable progress; throwing would
   // discard it.
-  bridgeAbort(abort, onOuterAbort);
+  const detachOuterAbort = bridgeAbort(abort, onOuterAbort);
   // Listen for drain transitions that land mid-await.
   const onDrain = (): void => {
     if (shouldAbortForDrain(env.drain, opts.stepId)) {
@@ -6174,6 +6328,13 @@ async function parkOnSignalResult(
   const timerWatchFailure: { cause?: unknown } = {};
   let timerWaitAbort: AbortController | undefined;
   let timerWatch: Promise<void> | undefined;
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, () => {
+          combinedAbort.abort();
+          timerWaitAbort?.abort();
+        });
   if (
     opts.timeout !== undefined &&
     timerId !== undefined &&
@@ -6240,6 +6401,7 @@ async function parkOnSignalResult(
     void next;
     return { timedOut: false, payload: received.payload };
   } catch (cause) {
+    rethrowIfHostStopped(env, cause);
     // Distinguish timeout from outer cancellation: the safe-runner's
     // catch treats `cancelling` phase specially, but a timeout that
     // fires while the run is still `running` is not a failure here -- it
@@ -6254,7 +6416,8 @@ async function parkOnSignalResult(
     if ("cause" in timerWatchFailure) throw timerWatchFailure.cause;
     throw cause;
   } finally {
-    abort.removeEventListener("abort", onOuterAbort);
+    detachOuterAbort();
+    detachHostStop?.();
     env.drain.signal.removeEventListener("abort", onDrain);
     if (timerDispose !== undefined) timerDispose();
     if (timerWaitAbort !== undefined) timerWaitAbort.abort();
@@ -6651,6 +6814,7 @@ async function awaitChildPark(
   if (before.kind === "released") {
     throw new ChildRelayRetiredError(stepId, name);
   }
+  throwIfHostStopped(env);
   const parkAbort = new AbortController();
   const detachParkAbort = bridgeAbort(abort, () => {
     parkAbort.abort();
@@ -6659,6 +6823,13 @@ async function awaitChildPark(
   const detachWatchAbort = bridgeAbort(abort, () => {
     watchAbort.abort();
   });
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, () => {
+          parkAbort.abort();
+          watchAbort.abort();
+        });
   const parkRearm = await reloadState(env, parentRunId);
   const idle = createIdleWait();
   const onRelease = idle.waker();
@@ -6689,10 +6860,12 @@ async function awaitChildPark(
     watchAbort.abort();
     await decision.catch(() => undefined);
     await release.catch(() => undefined);
+    rethrowIfHostStopped(env, cause);
     throw cause;
   } finally {
     detachParkAbort();
     detachWatchAbort();
+    detachHostStop?.();
   }
   if (outcome.tag === "release") {
     parkAbort.abort();
@@ -6722,7 +6895,7 @@ async function awaitChildPark(
   // so the decision waits until the body waits on it again.
   const whenAwaiter = handle.whenSignalAwaiter;
   if (handDown === "after-rearm" && whenAwaiter !== undefined) {
-    const rearm = await awaitChildRearm(handle, name, whenAwaiter, abort);
+    const rearm = await awaitChildRearm(env, handle, name, whenAwaiter, abort);
     if (rearm.kind === "terminal") {
       return { kind: "terminal", terminalStatus: rearm.terminalStatus };
     }
@@ -7355,15 +7528,23 @@ async function planChildWorkflowResume(
  * already gone before the wait.
  */
 async function awaitChildRearm(
+  env: Pick<WorkflowRuntimeEnv, "hostStop">,
   handle: SuspendableChildHandle,
   name: string,
   whenAwaiter: NonNullable<SuspendableChildHandle["whenSignalAwaiter"]>,
   abort: AbortSignal,
 ): Promise<{ kind: "rearmed" } | ChildParkRelease> {
+  throwIfHostStopped(env);
   const watchAbort = new AbortController();
   const detachWatchAbort = bridgeAbort(abort, () => {
     watchAbort.abort();
   });
+  const detachHostStop =
+    env.hostStop === undefined
+      ? undefined
+      : bridgeAbort(env.hostStop, () => {
+          watchAbort.abort();
+        });
   const idle = createIdleWait();
   const onRearm = idle.waker();
   const onRelease = idle.waker();
@@ -7382,8 +7563,12 @@ async function awaitChildRearm(
       onRearm,
       onRelease,
     ]);
+  } catch (cause) {
+    rethrowIfHostStopped(env, cause);
+    throw cause;
   } finally {
     detachWatchAbort();
+    detachHostStop?.();
     watchAbort.abort();
     await released.catch(() => undefined);
     // The awaiter takes no abort. It settles when the park waits again or
@@ -7434,6 +7619,7 @@ async function drivePlannedChildRelay(
       const whenAwaiter = handle.whenSignalAwaiter;
       if (whenAwaiter !== undefined) {
         const rearm = await awaitChildRearm(
+          env,
           handle,
           relay.name,
           whenAwaiter,
@@ -7490,7 +7676,13 @@ async function drivePlannedChildRelay(
       if (snapshot.kind === "released") return { kind: "held" };
       const whenAwaiter = handle.whenSignalAwaiter;
       if (whenAwaiter !== undefined) {
-        const rearm = await awaitChildRearm(handle, name, whenAwaiter, abort);
+        const rearm = await awaitChildRearm(
+          env,
+          handle,
+          name,
+          whenAwaiter,
+          abort,
+        );
         if (rearm.kind === "terminal") {
           return { kind: "terminal", terminalStatus: rearm.terminalStatus };
         }
@@ -7733,6 +7925,10 @@ async function runChildWorkflow(
         }
         child = { terminalStatus };
       } catch (cause) {
+        if (isHostStopped(cause) || env.hostStop?.aborted) {
+          await waitChildDetached(handle);
+          rethrowIfHostStopped(env, cause);
+        }
         await closeFailedChild(
           env,
           parentRunId,

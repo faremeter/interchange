@@ -18,9 +18,11 @@ const logger = getLogger(["workflow-host", "child"]);
  * undeploy. A run that stays parked does not settle, so its storage stays
  * while the park is open.
  *
- * The handle does not await or catch the teardown, so the teardown must not
- * reject. It logs a failure of the channel stop and still reclaims the
- * storage of a terminal run. `cleanupRunStorage` must not reject.
+ * The handle runs a `terminal` teardown in the background and waits for an
+ * `uncommitted` one before it wakes the run's waiters, so a slow channel stop
+ * holds up the parent. It catches neither, so the teardown must not reject.
+ * It logs a failure of the channel stop and still reclaims the storage of a
+ * terminal run. `cleanupRunStorage` must not reject.
  */
 export function createSpawnedRunCleanup(args: {
   signalChannel: Pick<SignalChannelHandle, "stop">;

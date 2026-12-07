@@ -11,7 +11,12 @@ import {
 } from "../runlocal/index";
 import { beginWork, isQuiet, isWorking, waitIdle, whenQuiet } from "./activity";
 import { createNoopDrainController } from "./drain";
-import type { SuspendableChildHandle, WorkflowRuntimeEnv } from "./env";
+import type {
+  SuspendableChildHandle,
+  SuspendableChildSettlement,
+  WorkflowRuntimeEnv,
+} from "./env";
+import { WorkflowHostStoppedError } from "./errors";
 import {
   createSuspendableChildHandle,
   createTerminalChildHandle,
@@ -192,6 +197,124 @@ describe("createSuspendableChildHandle", () => {
     stop.abort();
     release.resolve(undefined);
     await watching;
+    await whenQuiet();
+  });
+
+  test("terminal settlement does not wait for async cleanup before waking next", async () => {
+    const cleanupStarted = Promise.withResolvers<SuspendableChildSettlement>();
+    const releaseCleanup = Promise.withResolvers<undefined>();
+    const handle = createSuspendableChildHandle(bodyEnv(), {
+      definition: body,
+      childRunId: "terminal-cleanup-child",
+      input: null,
+      depth: 0,
+      maxChildSpawnDepth: 32,
+      stepPathPrefix: [],
+      signal: new AbortController().signal,
+      cleanup: async (settlement) => {
+        cleanupStarted.resolve(settlement);
+        await releaseCleanup.promise;
+      },
+    });
+
+    const outcome = await handle.next(noWake);
+    expect(outcome).toEqual({ kind: "terminal", terminalStatus: "completed" });
+    expect(await cleanupStarted.promise).toEqual({
+      kind: "terminal",
+      terminalStatus: "completed",
+    });
+    releaseCleanup.resolve(undefined);
+    await whenQuiet();
+  });
+
+  test("uncommitted host-stop settlement waits for cleanup before waking next", async () => {
+    const hostStop = new AbortController();
+    const cleanupStarted = Promise.withResolvers<SuspendableChildSettlement>();
+    const releaseCleanup = Promise.withResolvers<undefined>();
+    let cleanupDone = false;
+    const handle = createSuspendableChildHandle(
+      { ...bodyEnv(), hostStop: hostStop.signal },
+      {
+        definition: gated,
+        childRunId: "uncommitted-cleanup-child",
+        input: null,
+        depth: 0,
+        maxChildSpawnDepth: 32,
+        stepPathPrefix: [],
+        signal: new AbortController().signal,
+        cleanup: async (settlement) => {
+          cleanupStarted.resolve(settlement);
+          await releaseCleanup.promise;
+          cleanupDone = true;
+        },
+      },
+    );
+
+    const park = await handle.next(noWake);
+    expect(park).toEqual({ kind: "signal-park", name: "go" });
+    await whenQuiet();
+
+    const nextPromise = handle.next(noWake).then(
+      () => ({ cause: null as unknown, cleanupDoneAtNext: cleanupDone }),
+      (cause: unknown) => ({ cause, cleanupDoneAtNext: cleanupDone }),
+    );
+
+    hostStop.abort();
+    expect(await cleanupStarted.promise).toEqual({ kind: "uncommitted" });
+
+    releaseCleanup.resolve(undefined);
+    const { cause, cleanupDoneAtNext } = await nextPromise;
+    expect(cleanupDoneAtNext).toBe(true);
+    expect(cause).toBeInstanceOf(WorkflowHostStoppedError);
+    await whenQuiet();
+  });
+
+  test("uncommitted host-stop waits for cleanup even when next is called after cleanup starts", async () => {
+    const hostStop = new AbortController();
+    const cleanupStarted = Promise.withResolvers<SuspendableChildSettlement>();
+    const releaseCleanup = Promise.withResolvers<undefined>();
+    let cleanupDone = false;
+    const handle = createSuspendableChildHandle(
+      { ...bodyEnv(), hostStop: hostStop.signal },
+      {
+        definition: gated,
+        childRunId: "uncommitted-late-next-child",
+        input: null,
+        depth: 0,
+        maxChildSpawnDepth: 32,
+        stepPathPrefix: [],
+        signal: new AbortController().signal,
+        cleanup: async (settlement) => {
+          cleanupStarted.resolve(settlement);
+          await releaseCleanup.promise;
+          cleanupDone = true;
+        },
+      },
+    );
+
+    const park = await handle.next(noWake);
+    expect(park).toEqual({ kind: "signal-park", name: "go" });
+    await whenQuiet();
+
+    hostStop.abort();
+    expect(await cleanupStarted.promise).toEqual({ kind: "uncommitted" });
+
+    // During cleanup, readParkRelease must not report the failed/stopped body
+    // as open, while next() still waits for cleanup to finish.
+    await expect(handle.readParkRelease("go")).rejects.toBeInstanceOf(
+      WorkflowHostStoppedError,
+    );
+
+    // Call next() only once cleanup is already running (the waitChildDetached path).
+    const nextPromise = handle.next(noWake).then(
+      () => ({ cause: null as unknown, cleanupDoneAtNext: cleanupDone }),
+      (cause: unknown) => ({ cause, cleanupDoneAtNext: cleanupDone }),
+    );
+
+    releaseCleanup.resolve(undefined);
+    const { cause, cleanupDoneAtNext } = await nextPromise;
+    expect(cleanupDoneAtNext).toBe(true);
+    expect(cause).toBeInstanceOf(WorkflowHostStoppedError);
     await whenQuiet();
   });
 });
