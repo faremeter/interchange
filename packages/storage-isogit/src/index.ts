@@ -47,9 +47,22 @@ export type {
   FileSystemStat,
   StoragePath,
   StorageRuntime,
+  StorageFileSystem,
   NormalizedStorageRuntime,
 } from "./runtime";
-export { flushRuntime, readOnlyFsClient, syncPath } from "./runtime";
+export {
+  flushRuntime,
+  normalizeRuntime,
+  readOnlyFsClient,
+  syncPath,
+} from "./runtime";
+export {
+  removeFileAtomicDurable,
+  writeFileAtomicDurable,
+  UncertainFileRemovalError,
+  UncertainFileReplacementError,
+  type AtomicWriteOptions,
+} from "./atomic-write";
 export { writeTreeToDisk } from "./write-tree";
 export { indexPackIntoGitDir } from "./index-pack";
 export { HUB_REF_NAMESPACE } from "./hub-refs";
