@@ -5,6 +5,7 @@ import { createInMemoryTransport } from "@intx/mail-memory";
 import {
   createEd25519Crypto,
   createEnvKeyCredentialCipher,
+  derivePublicKeyBytes,
   generateKeyPair,
 } from "@intx/crypto";
 import {
@@ -547,6 +548,7 @@ const orchestrator = createSidecarOrchestrator({
   transport,
   cryptoOps: {
     generateKeyPair,
+    derivePublicKey: derivePublicKeyBytes,
   },
   resolveSenderCrypto,
   lookupInboundMailPolicy,
