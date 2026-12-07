@@ -4,13 +4,19 @@
 // them on demand. Keypair generation is host-supplied so the package does
 // not pin a particular crypto backend.
 
-import fsp from "node:fs/promises";
+import {
+  normalizeRuntime,
+  type StorageRuntime,
+  type StorageFileSystem,
+} from "@intx/storage-isogit";
 import { hasCode } from "@intx/types/has-code";
 import type { KeyPair } from "@intx/types/key-pair";
 
 import { keysDir, privateKeyPath, publicKeyPath } from "./agent-paths";
 
 export type AgentKeyStoreDeps = {
+  /** Filesystem the keys live in. */
+  runtime: StorageRuntime;
   dataDir: string;
   generateKeyPair: () => Promise<KeyPair>;
 };
@@ -27,14 +33,15 @@ export type AgentKeyStore = {
 
 export function createAgentKeyStore(deps: AgentKeyStoreDeps): AgentKeyStore {
   const { dataDir, generateKeyPair } = deps;
+  const { fs, path } = normalizeRuntime(deps.runtime);
 
   async function loadKeyFromDisk(address: string): Promise<KeyPair | null> {
-    const privPath = privateKeyPath(dataDir, address);
-    const pubPath = publicKeyPath(dataDir, address);
+    const privPath = privateKeyPath(path, dataDir, address);
+    const pubPath = publicKeyPath(path, dataDir, address);
 
     const [privExists, pubExists] = await Promise.all([
-      fileExists(privPath),
-      fileExists(pubPath),
+      fileExists(fs, privPath),
+      fileExists(fs, pubPath),
     ]);
 
     if (privExists !== pubExists) {
@@ -47,8 +54,8 @@ export function createAgentKeyStore(deps: AgentKeyStoreDeps): AgentKeyStore {
     if (!privExists) return null;
 
     const [privateKey, publicKey] = await Promise.all([
-      fsp.readFile(privPath),
-      fsp.readFile(pubPath),
+      fs.readFile(privPath),
+      fs.readFile(pubPath),
     ]);
     const keyPair: KeyPair = {
       privateKey: new Uint8Array(privateKey),
@@ -64,12 +71,12 @@ export function createAgentKeyStore(deps: AgentKeyStoreDeps): AgentKeyStore {
     if (fromDisk !== null) return { keyPair: fromDisk, isNew: false };
 
     const keyPair = await generateKeyPair();
-    await fsp.mkdir(keysDir(dataDir, address), { recursive: true });
+    await fs.mkdir(keysDir(path, dataDir, address), { recursive: true });
     await Promise.all([
-      fsp.writeFile(privateKeyPath(dataDir, address), keyPair.privateKey, {
+      fs.writeFile(privateKeyPath(path, dataDir, address), keyPair.privateKey, {
         mode: 0o600,
       }),
-      fsp.writeFile(publicKeyPath(dataDir, address), keyPair.publicKey),
+      fs.writeFile(publicKeyPath(path, dataDir, address), keyPair.publicKey),
     ]);
     return { keyPair, isNew: true };
   }
@@ -79,9 +86,12 @@ export function createAgentKeyStore(deps: AgentKeyStoreDeps): AgentKeyStore {
   };
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
+async function fileExists(
+  fs: StorageFileSystem,
+  filePath: string,
+): Promise<boolean> {
   try {
-    await fsp.access(filePath);
+    await fs.access(filePath);
     return true;
   } catch (err: unknown) {
     if (hasCode(err) && err.code === "ENOENT") return false;

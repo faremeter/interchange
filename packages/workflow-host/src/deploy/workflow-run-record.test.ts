@@ -6,9 +6,11 @@ import path from "node:path";
 import { type } from "arktype";
 import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
+import * as atomicWrite from "@intx/storage-isogit";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 import { TEST_DEFINITION } from "@intx/workflow-host/testing";
 
-import * as atomicWrite from "./atomic-write";
 import {
   WorkflowRunRecord,
   writeWorkflowRunRecord,
@@ -27,6 +29,8 @@ const CIPHER = createEnvKeyCredentialCipher(new Uint8Array(32).fill(1));
 const OTHER_KEY_CIPHER = createEnvKeyCredentialCipher(
   new Uint8Array(32).fill(2),
 );
+
+const recordRuntime = atomicWrite.normalizeRuntime(createNodeStorageRuntime());
 
 async function makeDataDir(): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), "wdr-"));
@@ -51,13 +55,13 @@ function holdRecordWrite(file: string) {
   const write = atomicWrite.writeFileAtomicDurable;
   let held = false;
   const spy = spyOn(atomicWrite, "writeFileAtomicDurable").mockImplementation(
-    async (path, contents, options) => {
+    async (runtime, path, contents, options) => {
       if (!held && path === file) {
         held = true;
         entered.resolve(undefined);
         await release.promise;
       }
-      await write(path, contents, options);
+      await write(runtime, path, contents, options);
     },
   );
   return {
@@ -263,6 +267,17 @@ const WITH_BODIES: WorkflowRunRecord = {
   },
 };
 
+// A record write whose directory sync failed: readers see the new record,
+// and the write reports that it may not survive a restart.
+function uncertainReplacement(failure: Error) {
+  return { name: "UncertainFileReplacementError", cause: failure };
+}
+
+// A record removal whose directory sync failed: readers no longer see the
+// record, and the removal reports that it may not survive a restart.
+function uncertainRemoval(failure: Error) {
+  return { name: "UncertainFileRemovalError", cause: failure };
+}
 describe("workflow run record store", () => {
   test("initial persistence waits for the directory links and retries their failed sync", async () => {
     const dataDir = await makeDataDir();
@@ -276,7 +291,9 @@ describe("workflow run record store", () => {
     const spy = spyOn(fs, "open").mockImplementation(
       async (target, flags, mode) => {
         const handle = await open(target, flags, mode);
-        if (flags === "r") {
+        // The temp file is synced through a read handle too; only the
+        // directory syncs are under test.
+        if (flags === "r" && !String(target).includes(".tmp.")) {
           directories.push(String(target));
           if (target === runsDirectory && fail) {
             spyOn(handle, "sync").mockRejectedValue(failure);
@@ -287,12 +304,24 @@ describe("workflow run record store", () => {
     );
     try {
       await expect(
-        writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER),
+        writeWorkflowRunRecord(
+          recordRuntime,
+          dataDir,
+          runId,
+          SINGLE_STEP,
+          CIPHER,
+        ),
       ).rejects.toBe(failure);
       expect(directories).toEqual([runDirectory, runsDirectory]);
       fail = false;
       directories.length = 0;
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
       expect(directories).toEqual([runDirectory, runsDirectory, dataDir]);
     } finally {
       spy.mockRestore();
@@ -304,7 +333,13 @@ describe("workflow run record store", () => {
     test(`${mutation} does not complete when its directory sync fails`, async () => {
       const dataDir = await makeDataDir();
       const runId = `durable-${mutation}`;
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
       const directory = path.dirname(recordPath(dataDir, runId));
       const failure = new Error("directory sync failed");
       const open = fs.open;
@@ -321,21 +356,23 @@ describe("workflow run record store", () => {
         switch (mutation) {
           case "stopped":
             await expect(
-              markWorkflowRunRecord(dataDir, runId, { state: "stopped" }),
-            ).rejects.toBe(failure);
+              markWorkflowRunRecord(recordRuntime, dataDir, runId, {
+                state: "stopped",
+              }),
+            ).rejects.toMatchObject(uncertainReplacement(failure));
             break;
           case "retention":
             await expect(
-              markWorkflowRunRecord(dataDir, runId, {
+              markWorkflowRunRecord(recordRuntime, dataDir, runId, {
                 state: "stopped",
                 retention: "kept",
               }),
-            ).rejects.toBe(failure);
+            ).rejects.toMatchObject(uncertainReplacement(failure));
             break;
           case "deletion":
-            await expect(deleteWorkflowRunRecord(dataDir, runId)).rejects.toBe(
-              failure,
-            );
+            await expect(
+              deleteWorkflowRunRecord(recordRuntime, dataDir, runId),
+            ).rejects.toMatchObject(uncertainRemoval(failure));
             break;
         }
       } finally {
@@ -348,20 +385,91 @@ describe("workflow run record store", () => {
   test("seal/unseal round-trips a source-ref record through disk", async () => {
     const dataDir = await makeDataDir();
     const anchorRunId = "src-tenant-example";
-    await writeWorkflowRunRecord(dataDir, anchorRunId, SOURCE_REF, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      SOURCE_REF,
+      CIPHER,
+    );
 
     // The scan unseals the credential cell, so the restored record matches the
     // original.
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     expect(scanned.map((s) => s.record)).toEqual([SOURCE_REF]);
 
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 
+  test("a data dir that does not exist fails the scan instead of reading as a first boot", async () => {
+    const root = await makeDataDir();
+    try {
+      const runtime = atomicWrite.normalizeRuntime(
+        createRootedStorageRuntime(root),
+      );
+      const dataDir = `/intx-missing-${crypto.randomUUID()}`;
+
+      await expect(
+        scanWorkflowRunRecords(runtime, dataDir, CIPHER),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the record in the runtime the run's repository lives in", async () => {
+    const root = await makeDataDir();
+    const runtime = atomicWrite.normalizeRuntime(
+      createRootedStorageRuntime(root),
+    );
+    const dataDir = `/intx-record-${crypto.randomUUID()}`;
+    const anchorRunId = "src-rooted";
+    try {
+      await writeWorkflowRunRecord(
+        runtime,
+        dataDir,
+        anchorRunId,
+        SOURCE_REF,
+        CIPHER,
+      );
+      expect(
+        await markWorkflowRunRecord(runtime, dataDir, anchorRunId, {
+          state: "stopped",
+        }),
+      ).toBe(true);
+
+      expect(
+        await fileExists(path.join(root, recordPath(dataDir, anchorRunId))),
+      ).toBe(true);
+      expect(await fileExists(dataDir)).toBe(false);
+      const scanned = await scanWorkflowRunRecords(runtime, dataDir, CIPHER);
+      expect(scanned.map((s) => [s.runId, s.record.state])).toEqual([
+        [anchorRunId, "stopped"],
+      ]);
+
+      await deleteWorkflowRunRecord(runtime, dataDir, anchorRunId);
+      expect(await scanWorkflowRunRecords(runtime, dataDir, CIPHER)).toEqual(
+        [],
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("seals each credential secret at rest and unseals it on scan", async () => {
     const dataDir = await makeDataDir();
     const anchorRunId = "abc123-tenant-example";
-    await writeWorkflowRunRecord(dataDir, anchorRunId, SINGLE_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      SINGLE_STEP,
+      CIPHER,
+    );
 
     // The record embeds credential secrets (sealed) plus the deployment's
     // identity, so it must not be group/world readable on a shared host.
@@ -379,7 +487,11 @@ describe("workflow run record store", () => {
     expect(sealedSecret).not.toBe("sk-x");
 
     // The scan unseals it back to the plaintext for the restored run.
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     expect(scanned[0]?.record.credentials?.materials[0]?.secret).toBe("sk-x");
 
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -388,7 +500,13 @@ describe("workflow run record store", () => {
   test("seals every credential in the cell, top-level and per-body alike", async () => {
     const dataDir = await makeDataDir();
     const anchorRunId = "bodies-tenant-example";
-    await writeWorkflowRunRecord(dataDir, anchorRunId, WITH_BODIES, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      WITH_BODIES,
+      CIPHER,
+    );
 
     // On disk every material secret is ciphertext, distinct from its plaintext,
     // and the AAD is namespaced by credential id so two materials never seal to
@@ -406,7 +524,11 @@ describe("workflow run record store", () => {
     expect(new Set(sealed.values()).size).toBe(3);
 
     // The scan unseals the whole cell back to the plaintext the caller handed in.
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     expect(scanned).toEqual([{ runId: anchorRunId, record: WITH_BODIES }]);
 
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -415,7 +537,13 @@ describe("workflow run record store", () => {
   test("soft-skips a credential decrypt failure, dropping the whole run", async () => {
     const dataDir = await makeDataDir();
     const anchorRunId = "bodies-corrupt-example";
-    await writeWorkflowRunRecord(dataDir, anchorRunId, WITH_BODIES, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      WITH_BODIES,
+      CIPHER,
+    );
 
     // Corrupt ONE material's sealed secret in place under the correct key. The
     // other materials are intact, so this isolates a single-credential decrypt
@@ -432,7 +560,11 @@ describe("workflow run record store", () => {
       "utf8",
     );
 
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     expect(scanned).toEqual([]);
 
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -441,9 +573,19 @@ describe("workflow run record store", () => {
   test("round-trips a record with the optional fields absent (multi-step)", async () => {
     const dataDir = await makeDataDir();
     const anchorRunId = "run_xyz-tenant-example";
-    await writeWorkflowRunRecord(dataDir, anchorRunId, MULTI_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      MULTI_STEP,
+      CIPHER,
+    );
 
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     const restored = scanned[0]?.record;
     expect(restored).toEqual(MULTI_STEP);
     expect(restored !== undefined && "sessionId" in restored).toBe(false);
@@ -458,9 +600,19 @@ describe("workflow run record store", () => {
     // the write seals nothing and the scan unseals nothing.
     const { credentials: _omit, ...noCreds } = SOURCE_REF;
     void _omit;
-    await writeWorkflowRunRecord(dataDir, anchorRunId, noCreds, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      noCreds,
+      CIPHER,
+    );
 
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     const restored = scanned[0]?.record;
     expect(restored).toEqual(noCreds);
     expect(restored !== undefined && "credentials" in restored).toBe(false);
@@ -517,13 +669,29 @@ describe("workflow run record store", () => {
     // A second write for the same run replaces the existing record. The
     // atomic write must replace it cleanly, leaving only the record and
     // no `.tmp` staging file behind.
-    await writeWorkflowRunRecord(dataDir, anchorRunId, SINGLE_STEP, CIPHER);
-    await writeWorkflowRunRecord(dataDir, anchorRunId, MULTI_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      SINGLE_STEP,
+      CIPHER,
+    );
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      MULTI_STEP,
+      CIPHER,
+    );
 
     const dir = path.join(dataDir, "workflow-runs", anchorRunId);
     expect(await fs.readdir(dir)).toEqual(["deployment.json"]);
 
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     expect(scanned.map((s) => s.record)).toEqual([MULTI_STEP]);
 
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -534,12 +702,18 @@ describe("workflow run record store", () => {
     const anchorRunId = "gone-1";
 
     // No-op when the record was never written.
-    await deleteWorkflowRunRecord(dataDir, anchorRunId);
+    await deleteWorkflowRunRecord(recordRuntime, dataDir, anchorRunId);
 
-    await writeWorkflowRunRecord(dataDir, anchorRunId, SINGLE_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      SINGLE_STEP,
+      CIPHER,
+    );
     expect(await fileExists(recordPath(dataDir, anchorRunId))).toBe(true);
 
-    await deleteWorkflowRunRecord(dataDir, anchorRunId);
+    await deleteWorkflowRunRecord(recordRuntime, dataDir, anchorRunId);
     expect(await fileExists(recordPath(dataDir, anchorRunId))).toBe(false);
 
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -548,17 +722,27 @@ describe("workflow run record store", () => {
     const dataDir = await makeDataDir();
     const anchorRunId = "marked-1";
     expect(
-      await markWorkflowRunRecord(dataDir, anchorRunId, { state: "stopped" }),
+      await markWorkflowRunRecord(recordRuntime, dataDir, anchorRunId, {
+        state: "stopped",
+      }),
     ).toBe(false);
 
-    await writeWorkflowRunRecord(dataDir, anchorRunId, SINGLE_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      SINGLE_STEP,
+      CIPHER,
+    );
     expect(
-      await markWorkflowRunRecord(dataDir, anchorRunId, {
+      await markWorkflowRunRecord(recordRuntime, dataDir, anchorRunId, {
         state: "stopped",
         error: "The child ended itself",
       }),
     ).toBe(true);
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([
       {
         runId: anchorRunId,
         record: {
@@ -570,10 +754,12 @@ describe("workflow run record store", () => {
     ]);
 
     // A later mark replaces the state and drops an error it does not carry.
-    await markWorkflowRunRecord(dataDir, anchorRunId, {
+    await markWorkflowRunRecord(recordRuntime, dataDir, anchorRunId, {
       state: "tearing-down",
     });
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([
       { runId: anchorRunId, record: { ...SINGLE_STEP, state: "tearing-down" } },
     ]);
 
@@ -585,12 +771,25 @@ describe("workflow run record store", () => {
     async (first) => {
       const dataDir = await makeDataDir();
       const runId = "concurrent-record";
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
-      await writeWorkflowRunRecord(dataDir, "independent", SINGLE_STEP, CIPHER);
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        "independent",
+        SINGLE_STEP,
+        CIPHER,
+      );
       const later = deliveryOf({ "cred-x": "sk-x2" });
       const held = holdRecordWrite(recordPath(dataDir, runId));
       const update = () =>
         updateWorkflowRunRecordCredentials(
+          recordRuntime,
           dataDir,
           runId,
           SINGLE_STEP.generation,
@@ -598,7 +797,7 @@ describe("workflow run record store", () => {
           CIPHER,
         );
       const mark = () =>
-        markWorkflowRunRecord(dataDir, runId, {
+        markWorkflowRunRecord(recordRuntime, dataDir, runId, {
           state: "stopped",
           error: "The child ended itself",
         });
@@ -616,6 +815,7 @@ describe("workflow run record store", () => {
         void following.catch(() => undefined);
         // One blocked record must not stall a different deployment.
         await updateWorkflowRunRecordCredentials(
+          recordRuntime,
           dataDir,
           "independent",
           SINGLE_STEP.generation,
@@ -624,7 +824,11 @@ describe("workflow run record store", () => {
         );
         held.release();
         await Promise.all([leading, following]);
-        const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+        const scanned = await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          CIPHER,
+        );
         expect(scanned.find((entry) => entry.runId === runId)?.record).toEqual({
           ...SINGLE_STEP,
           state: "stopped",
@@ -643,10 +847,18 @@ describe("workflow run record store", () => {
   test("repository deletion waits for a marker and rejects later credentials updates", async () => {
     const dataDir = await makeDataDir();
     const runId = "deleting-record";
-    await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      runId,
+      SINGLE_STEP,
+      CIPHER,
+    );
     const file = recordPath(dataDir, runId);
     const held = holdRecordWrite(file);
-    const marking = markWorkflowRunRecord(dataDir, runId, { state: "stopped" });
+    const marking = markWorkflowRunRecord(recordRuntime, dataDir, runId, {
+      state: "stopped",
+    });
     void marking.catch(() => undefined);
     let deleting: Promise<void> | undefined;
     let updating: Promise<unknown> | undefined;
@@ -657,12 +869,18 @@ describe("workflow run record store", () => {
           throw new Error("Record write was not intercepted");
         }),
       ]);
-      deleting = withWorkflowRunRecord(dataDir, runId, async () => {
-        expect((await readRawRecord(dataDir, runId)).state).toBe("stopped");
-        await fs.rm(path.dirname(file), { recursive: true, force: true });
-      });
+      deleting = withWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        async () => {
+          expect((await readRawRecord(dataDir, runId)).state).toBe("stopped");
+          await fs.rm(path.dirname(file), { recursive: true, force: true });
+        },
+      );
       void deleting.catch(() => undefined);
       updating = updateWorkflowRunRecordCredentials(
+        recordRuntime,
         dataDir,
         runId,
         SINGLE_STEP.generation,
@@ -675,7 +893,9 @@ describe("workflow run record store", () => {
         message: expect.stringContaining("record is missing or invalid"),
       });
       expect(
-        await markWorkflowRunRecord(dataDir, runId, { state: "stopped" }),
+        await markWorkflowRunRecord(recordRuntime, dataDir, runId, {
+          state: "stopped",
+        }),
       ).toBe(false);
       expect(await fileExists(path.dirname(file))).toBe(false);
     } finally {
@@ -690,10 +910,19 @@ describe("workflow run record store", () => {
     const dataDir = await makeDataDir();
     const runId = "credentials-update";
     try {
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
-      await markWorkflowRunRecord(dataDir, runId, { state: "tearing-down" });
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
+      await markWorkflowRunRecord(recordRuntime, dataDir, runId, {
+        state: "tearing-down",
+      });
       const later = deliveryOf({ "cred-x": "sk-x2", "hub:mail": "itx-token" });
       await updateWorkflowRunRecordCredentials(
+        recordRuntime,
         dataDir,
         runId,
         SINGLE_STEP.generation,
@@ -710,7 +939,11 @@ describe("workflow run record store", () => {
       expect(secrets).not.toContain("sk-x2");
       expect(secrets).not.toContain("itx-token");
 
-      const [scanned] = await scanWorkflowRunRecords(dataDir, CIPHER);
+      const [scanned] = await scanWorkflowRunRecords(
+        recordRuntime,
+        dataDir,
+        CIPHER,
+      );
       expect(scanned?.record.credentials).toEqual(later);
     } finally {
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -721,16 +954,27 @@ describe("workflow run record store", () => {
     const dataDir = await makeDataDir();
     const runId = "credentials-revoked";
     try {
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
       const empty: CredentialDelivery = { bindings: [], materials: [] };
       await updateWorkflowRunRecordCredentials(
+        recordRuntime,
         dataDir,
         runId,
         SINGLE_STEP.generation,
         empty,
         CIPHER,
       );
-      const [scanned] = await scanWorkflowRunRecords(dataDir, CIPHER);
+      const [scanned] = await scanWorkflowRunRecords(
+        recordRuntime,
+        dataDir,
+        CIPHER,
+      );
       expect(scanned?.record.credentials).toEqual(empty);
     } finally {
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -747,6 +991,7 @@ describe("workflow run record store", () => {
       await fs.writeFile(file, JSON.stringify({ ...SINGLE_STEP, version: 1 }));
       const later = deliveryOf({ "cred-x": "sk-x2" });
       await updateWorkflowRunRecordCredentials(
+        recordRuntime,
         dataDir,
         runId,
         SINGLE_STEP.generation,
@@ -757,7 +1002,11 @@ describe("workflow run record store", () => {
       const raw = await readRawRecord(dataDir, runId);
       expect(raw.version).toBe(2);
       expect(raw.credentials?.materials[0]?.secret).not.toBe("sk-x2");
-      const [scanned] = await scanWorkflowRunRecords(dataDir, CIPHER);
+      const [scanned] = await scanWorkflowRunRecords(
+        recordRuntime,
+        dataDir,
+        CIPHER,
+      );
       expect(scanned?.record.credentials).toEqual(later);
     } finally {
       await fs.rm(dataDir, { recursive: true, force: true });
@@ -768,10 +1017,17 @@ describe("workflow run record store", () => {
     const dataDir = await makeDataDir();
     const runId = "credentials-stale";
     try {
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
       const original = await readRawRecord(dataDir, runId);
       await expect(
         updateWorkflowRunRecordCredentials(
+          recordRuntime,
           dataDir,
           runId,
           SINGLE_STEP.generation - 1,
@@ -812,21 +1068,42 @@ describe("workflow run record store", () => {
       definition: TEST_DEFINITION,
     };
     expect(
-      await markWorkflowRunRecordInStandby(dataDir, anchorRunId, standby),
+      await markWorkflowRunRecordInStandby(
+        recordRuntime,
+        dataDir,
+        anchorRunId,
+        standby,
+      ),
     ).toBe(false);
 
-    await writeWorkflowRunRecord(dataDir, anchorRunId, SINGLE_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      SINGLE_STEP,
+      CIPHER,
+    );
     expect(
-      await markWorkflowRunRecordInStandby(dataDir, anchorRunId, standby),
+      await markWorkflowRunRecordInStandby(
+        recordRuntime,
+        dataDir,
+        anchorRunId,
+        standby,
+      ),
     ).toBe(true);
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([
-      { runId: anchorRunId, record: { ...SINGLE_STEP, standby } },
-    ]);
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([{ runId: anchorRunId, record: { ...SINGLE_STEP, standby } }]);
 
-    await markWorkflowRunRecordInStandby(dataDir, anchorRunId, null);
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([
-      { runId: anchorRunId, record: SINGLE_STEP },
-    ]);
+    await markWorkflowRunRecordInStandby(
+      recordRuntime,
+      dataDir,
+      anchorRunId,
+      null,
+    );
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([{ runId: anchorRunId, record: SINGLE_STEP }]);
   });
 
   test("marking leaves a record the boot scan would skip as it is", async () => {
@@ -841,11 +1118,15 @@ describe("workflow run record store", () => {
       await fs.writeFile(file, contents);
 
       expect(
-        await markWorkflowRunRecord(dataDir, runId, { state: "tearing-down" }),
+        await markWorkflowRunRecord(recordRuntime, dataDir, runId, {
+          state: "tearing-down",
+        }),
       ).toBe(false);
       expect(await fs.readFile(file, "utf8")).toBe(contents);
     }
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([]);
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([]);
 
     await fs.rm(dataDir, { recursive: true, force: true });
   });
@@ -865,7 +1146,13 @@ describe("scanWorkflowRunRecords", () => {
       const runDirectory = path.dirname(file);
       const directory =
         mutation === "run removal" ? path.dirname(runDirectory) : runDirectory;
-      await writeWorkflowRunRecord(dataDir, runId, SINGLE_STEP, CIPHER);
+      await writeWorkflowRunRecord(
+        recordRuntime,
+        dataDir,
+        runId,
+        SINGLE_STEP,
+        CIPHER,
+      );
       const failure = new Error("directory sync failed");
       let fail = true;
       let syncAttempts = 0;
@@ -888,42 +1175,46 @@ describe("scanWorkflowRunRecords", () => {
         switch (mutation) {
           case "stopped":
             await expect(
-              markWorkflowRunRecord(dataDir, runId, { state: "stopped" }),
-            ).rejects.toBe(failure);
+              markWorkflowRunRecord(recordRuntime, dataDir, runId, {
+                state: "stopped",
+              }),
+            ).rejects.toMatchObject(uncertainReplacement(failure));
             break;
           case "retention":
             await expect(
-              markWorkflowRunRecord(dataDir, runId, {
+              markWorkflowRunRecord(recordRuntime, dataDir, runId, {
                 state: "stopped",
                 retention: "kept",
               }),
-            ).rejects.toBe(failure);
+            ).rejects.toMatchObject(uncertainReplacement(failure));
             expect((await readRawRecord(dataDir, runId)).retention).toBe(
               "kept",
             );
             break;
           case "record removal":
-            await expect(deleteWorkflowRunRecord(dataDir, runId)).rejects.toBe(
-              failure,
-            );
+            await expect(
+              deleteWorkflowRunRecord(recordRuntime, dataDir, runId),
+            ).rejects.toMatchObject(uncertainRemoval(failure));
             expect(await fileExists(file)).toBe(false);
             break;
           case "run removal":
             await fs.rm(runDirectory, { recursive: true, force: true });
             await expect(
-              atomicWrite.removeFileAtomicDurable(file, {
-                requireDirectorySync: true,
-              }),
-            ).rejects.toBe(failure);
+              atomicWrite.removeFileAtomicDurable(recordRuntime, file),
+            ).rejects.toMatchObject(uncertainRemoval(failure));
             break;
         }
         // Startup reads visible disk state without the old process's held
         // reservations, so it must complete the failed sync before returning.
-        await expect(scanWorkflowRunRecords(dataDir, CIPHER)).rejects.toBe(
-          failure,
-        );
+        await expect(
+          scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+        ).rejects.toBe(failure);
         fail = false;
-        const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+        const scanned = await scanWorkflowRunRecords(
+          recordRuntime,
+          dataDir,
+          CIPHER,
+        );
         expect(syncAttempts).toBe(3);
         if (mutation === "stopped") {
           expect(scanned).toMatchObject([
@@ -947,16 +1238,66 @@ describe("scanWorkflowRunRecords", () => {
     const dataDir = await makeDataDir();
     // First boot: nothing has been deployed, so `workflow-runs/` does not
     // exist. That is the legitimate empty case, not an error.
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([]);
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([]);
     await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  test("fails when dataDir is missing even on a flush-only runtime without sync", async () => {
+    const parent = await makeDataDir();
+    const missingDataDir = path.join(parent, "unmounted");
+    const node = createNodeStorageRuntime();
+    let flushes = 0;
+    const flushOnly = atomicWrite.normalizeRuntime({
+      fs: node.fs,
+      path: node.path,
+      rename: node.rename,
+      flush: () => {
+        flushes += 1;
+        return Promise.resolve();
+      },
+    });
+    try {
+      await expect(
+        scanWorkflowRunRecords(flushOnly, missingDataDir, CIPHER),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      expect(flushes).toBe(0);
+
+      // Once dataDir exists with no workflow-runs/ yet, the flush-only
+      // runtime treats it as an empty first boot and flushes.
+      await fs.mkdir(missingDataDir);
+      expect(
+        await scanWorkflowRunRecords(flushOnly, missingDataDir, CIPHER),
+      ).toEqual([]);
+      expect(flushes).toBe(1);
+    } finally {
+      await fs.rm(parent, { recursive: true, force: true });
+    }
   });
 
   test("returns every schema-valid record keyed by its directory name", async () => {
     const dataDir = await makeDataDir();
-    await writeWorkflowRunRecord(dataDir, "dep-a", SINGLE_STEP, CIPHER);
-    await writeWorkflowRunRecord(dataDir, "dep-b", MULTI_STEP, CIPHER);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      "dep-a",
+      SINGLE_STEP,
+      CIPHER,
+    );
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      "dep-b",
+      MULTI_STEP,
+      CIPHER,
+    );
 
-    const scanned = await scanWorkflowRunRecords(dataDir, CIPHER);
+    const scanned = await scanWorkflowRunRecords(
+      recordRuntime,
+      dataDir,
+      CIPHER,
+    );
     const byId = new Map(scanned.map((s) => [s.runId, s.record]));
     expect(byId.size).toBe(2);
     expect(byId.get("dep-a")).toEqual(SINGLE_STEP);
@@ -970,8 +1311,16 @@ describe("scanWorkflowRunRecords", () => {
     // A record whose credential cell was sealed under one key cannot be
     // unsealed under a rotated/wrong key: the whole run is dropped as
     // corruption, not half-restored.
-    await writeWorkflowRunRecord(dataDir, "wrong-key", SINGLE_STEP, CIPHER);
-    expect(await scanWorkflowRunRecords(dataDir, OTHER_KEY_CIPHER)).toEqual([]);
+    await writeWorkflowRunRecord(
+      recordRuntime,
+      dataDir,
+      "wrong-key",
+      SINGLE_STEP,
+      CIPHER,
+    );
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, OTHER_KEY_CIPHER),
+    ).toEqual([]);
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 
@@ -980,7 +1329,9 @@ describe("scanWorkflowRunRecords", () => {
     const dir = path.join(dataDir, "workflow-runs", "dep-corrupt");
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, "deployment.json"), "{ not json", "utf8");
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([]);
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([]);
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 
@@ -993,7 +1344,9 @@ describe("scanWorkflowRunRecords", () => {
       JSON.stringify({ version: 2 }),
       "utf8",
     );
-    expect(await scanWorkflowRunRecords(dataDir, CIPHER)).toEqual([]);
+    expect(
+      await scanWorkflowRunRecords(recordRuntime, dataDir, CIPHER),
+    ).toEqual([]);
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 });

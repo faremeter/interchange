@@ -18,6 +18,7 @@ import {
   readCommittedFile,
   WORKFLOW_RUN_REF,
   workflowRunGrantsPath,
+  type LocalRepoStore,
   type Principal,
   type RepoId,
   type RepoStore,
@@ -756,7 +757,12 @@ export function createSidecarDeployRouter<
     ): Promise<{ keyPair: KeyPair; isNew: boolean }>;
   };
   transport: HubTransport;
-  repoStore: RepoStore;
+  /**
+   * The store the deployments' workflow-run repositories live in. Its
+   * runtime also holds their run records, so the router reaches those
+   * through it rather than through a runtime of its own.
+   */
+  repoStore: RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
   signingKeySeed: Uint8Array;
   /**
    * The sidecar cipher that seals credential material at rest. Used to seal
@@ -1165,6 +1171,7 @@ export function createSidecarDeployRouter<
   // no child ever rooted scratch and the undeploy reclaim is correctly
   // skipped.
   const stepStateDataDir = multistepSubstrateEnv.SIDECAR_DATA_DIR;
+  const storage = deps.repoStore.normalizedRuntime;
   if (deps.multistepBinaryPath.length === 0) {
     throw new Error(
       "sidecar deploy router: multistepBinaryPath must name the workflow child binary",
@@ -1235,6 +1242,7 @@ export function createSidecarDeployRouter<
     hosted.retentionPending = retention;
     if (retention === "kept") retaining.add(hosted);
     const marked = await markWorkflowRunRecord(
+      storage,
       stepStateDataDir,
       workflowRunRepoIdForAddress(agentAddress).id,
       {
@@ -1403,7 +1411,12 @@ export function createSidecarDeployRouter<
       report();
       return;
     }
-    void markWorkflowRunRecordInStandby(stepStateDataDir, args.runId, null)
+    void markWorkflowRunRecordInStandby(
+      storage,
+      stepStateDataDir,
+      args.runId,
+      null,
+    )
       .catch((cause: unknown) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`Could not clear the standby mark of ${args.agentAddress}; a restart could restore it in standby: ${message}`;
@@ -1479,7 +1492,7 @@ export function createSidecarDeployRouter<
       report();
       return;
     }
-    void markWorkflowRunRecord(stepStateDataDir, args.runId, {
+    void markWorkflowRunRecord(storage, stepStateDataDir, args.runId, {
       state: "stopped",
       error,
     })
@@ -1865,6 +1878,7 @@ export function createSidecarDeployRouter<
             // soft-failed deploy removes it;
             // failed removal keeps the record and its capacity reservation.
             await writeWorkflowRunRecord(
+              storage,
               spec.recordDataDir,
               runId,
               buildWorkflowRunRecord(spec, definition),
@@ -1914,6 +1928,7 @@ export function createSidecarDeployRouter<
           if (
             stepStateDataDir !== undefined &&
             !(await markWorkflowRunRecordInStandby(
+              storage,
               stepStateDataDir,
               runId,
               standby,
@@ -2132,6 +2147,7 @@ export function createSidecarDeployRouter<
           if (mirror === null || serialized === sealedCredentials) return;
           try {
             await persistWorkflowRunCredentials(
+              storage,
               stepStateDataDir,
               runId,
               spec.generation,
@@ -2343,7 +2359,7 @@ export function createSidecarDeployRouter<
         cause instanceof Error ? cause.message : String(cause),
       );
       try {
-        await markWorkflowRunRecord(dataDir, runId, {
+        await markWorkflowRunRecord(storage, dataDir, runId, {
           state: "stopped",
           error: hosted.error,
         });
@@ -2353,7 +2369,7 @@ export function createSidecarDeployRouter<
         logger.error`Could not mark failed deployment ${frame.agentAddress} stopped; attempting removal: ${message}`;
       }
       try {
-        await deleteWorkflowRunRecord(dataDir, runId);
+        await deleteWorkflowRunRecord(storage, dataDir, runId);
         if (deployments.get(frame.agentAddress) === hosted)
           deployments.delete(frame.agentAddress);
         releaseSlug(runId, frame.agentAddress);
@@ -2527,6 +2543,7 @@ export function createSidecarDeployRouter<
     await wired.supervisor.wake();
     if (stepStateDataDir !== undefined) {
       await markWorkflowRunRecordInStandby(
+        storage,
         stepStateDataDir,
         workflowRunRepoIdForAddress(frame.agentAddress).id,
         null,
@@ -2654,6 +2671,7 @@ export function createSidecarDeployRouter<
         await retainStoppedDeployment(frame.agentAddress, hosted);
       } else if (stepStateDataDir !== undefined) {
         await markWorkflowRunRecord(
+          storage,
           stepStateDataDir,
           workflowRunRepoIdForAddress(frame.agentAddress).id,
           {
@@ -2747,7 +2765,7 @@ export function createSidecarDeployRouter<
         const canDelete =
           dataDir === undefined ||
           (await attempt("marking its record", async () => {
-            await markWorkflowRunRecord(dataDir, runId, {
+            await markWorkflowRunRecord(storage, dataDir, runId, {
               state: "tearing-down",
             });
           }));
@@ -2804,7 +2822,7 @@ export function createSidecarDeployRouter<
             // reports the incarnation and the next undeploy finishes it.
             if (failures.length === 0) {
               await attempt("removing its run repository and record", () =>
-                withWorkflowRunRecord(dataDir, runId, () =>
+                withWorkflowRunRecord(storage, dataDir, runId, () =>
                   deps.removeRunRepository(runId),
                 ),
               );
@@ -2853,6 +2871,7 @@ export function createSidecarDeployRouter<
       }
 
       const scanned = await scanWorkflowRunRecords(
+        storage,
         dataDir,
         deps.credentialCipher,
       );
@@ -2985,7 +3004,7 @@ export function createSidecarDeployRouter<
             hosted.state = "stopped";
             hosted.error = `The sidecar could not restore it: ${reason}`;
             try {
-              await markWorkflowRunRecord(dataDir, runId, {
+              await markWorkflowRunRecord(storage, dataDir, runId, {
                 state: "stopped",
                 error: hosted.error,
               });

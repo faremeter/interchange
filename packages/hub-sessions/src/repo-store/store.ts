@@ -199,8 +199,10 @@ export type CreateRepoStoreConfig = {
  */
 export type LocalRepoStore = RepoStore & {
   /**
-   * The runtime the repositories live in. Consumers that only read a
-   * `RepoStore` get `directoryReads`.
+   * The runtime the repositories live in. The sidecar's deploy router
+   * reaches it through the pack-pushing wrapper, for the run records kept
+   * beside its repositories. Consumers that only read a `RepoStore` get
+   * `directoryReads`.
    */
   readonly normalizedRuntime: NormalizedStorageRuntime;
   /**

@@ -22,8 +22,4 @@ export {
   createWorkflowRunPackPushingRepoStore,
 } from "./workflow-run-pack-client";
 export { createWorkflowRunPackRestorer } from "./workflow-run-pack-restore";
-export {
-  removeFileAtomicDurable,
-  writeFileAtomicDurable,
-} from "./atomic-write";
 export { WORKFLOW_RUN_RECORD_FILENAME } from "./workflow-run-record";

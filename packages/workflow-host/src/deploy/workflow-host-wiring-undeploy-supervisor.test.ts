@@ -46,8 +46,14 @@ import {
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { stepWorkspaceDir } from "../child/substrate-factory";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
-import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import {
+  createNodeStorageRuntime,
+  normalizeRuntime,
+} from "@intx/storage-isogit/node";
+import {
+  createRepoDirectoryReads,
+  type LocalRepoStore,
+} from "@intx/hub-sessions/substrate";
 import { createSidecarDeployRouter } from "./workflow-host-wiring";
 import {
   createMultistepDrainRouter,
@@ -116,8 +122,11 @@ function deployHostBindings() {
   };
 }
 
-function createSpawnTestRepoStore(tempBase: string): RepoStore {
-  const stub: Partial<RepoStore> = {
+type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
+
+function createSpawnTestRepoStore(tempBase: string): StoreWithRuntime {
+  const stub: Partial<StoreWithRuntime> = {
+    normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(tempBase, repoId.kind, repoId.id);
@@ -148,7 +157,7 @@ function createSpawnTestRepoStore(tempBase: string): RepoStore {
     },
   };
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub
-  return new Proxy(stub as RepoStore, {
+  return new Proxy(stub as StoreWithRuntime, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (value !== undefined) return value;

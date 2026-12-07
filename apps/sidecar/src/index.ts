@@ -64,8 +64,6 @@ import {
   createWorkflowRunPackPushingRepoStore,
   createWorkflowRunPackRestorer,
   WORKFLOW_RUN_RECORD_FILENAME,
-  removeFileAtomicDurable,
-  writeFileAtomicDurable,
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
 import { nodeDispatchDiagnostics } from "@intx/workflow-host/deploy/node";
@@ -97,6 +95,9 @@ function requireEnv(name: string): string {
   return value;
 }
 
+// The repo store, the sender-key cache and the orchestrator's key stores all
+// keep their state in this one runtime.
+const storageRuntime = createNodeStorageRuntime();
 const dataDir = requireEnv("SIDECAR_DATA_DIR");
 await makeDurableRoot(dataDir);
 
@@ -302,7 +303,7 @@ const sidecarSigningKey = await loadOrMintSidecarKeypair(SIDECAR_SIGNING_DIR);
 // workflow-run write fires the pack push hook before its Promise
 // resolves.
 const agentRepoStore = createAgentRepoStore({
-  runtime: createNodeStorageRuntime(),
+  runtime: storageRuntime,
   dataDir,
   signingKey: sidecarSigningKey,
 });
@@ -311,14 +312,10 @@ const agentRepoStore = createAgentRepoStore({
 // are authorized to receive mail from. The hub-link writes each key the hub
 // co-delivers on a `run.grants` frame; the recipient's inbound-mail verify
 // reads it back. The keyring is loaded here at boot so a restart keeps every
-// previously-cached key. The durable-write primitive is injected so the cache
-// write is atomic and fsynced -- at least as durable as the run-grants write it
-// gates -- while the cache itself stays in @intx/hub-agent.
+// previously-cached key.
 const senderKeyCache = await createSenderKeyCache({
+  runtime: storageRuntime,
   dataDir,
-  writeFileDurable: (filePath, contents) =>
-    writeFileAtomicDurable(filePath, contents, { mode: 0o600 }),
-  removeFileDurable: (filePath) => removeFileAtomicDurable(filePath),
 });
 
 // The read side of the same cache: the inbound signature verify resolves a
@@ -535,6 +532,7 @@ const linkRouting = createWorkflowRunLinkRouting({
 });
 
 const orchestrator = createSidecarOrchestrator({
+  runtime: storageRuntime,
   hubURL: hubWsUrl,
   capacity,
   sidecarId,
