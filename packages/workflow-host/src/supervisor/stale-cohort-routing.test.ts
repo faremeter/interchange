@@ -355,7 +355,6 @@ describe("H-S2 stale-cohort routing pinch-point", () => {
       }),
       mailBus,
       subprocessSpawner: tracker.spawner,
-      binaryPath: "/fake/bin",
       substrateEnv: { DATA_DIR: baseDir },
       workflowRunRepoId: { kind: "workflow-run", id: "run_deployment-x" },
       workflowRunRef: "refs/heads/main",

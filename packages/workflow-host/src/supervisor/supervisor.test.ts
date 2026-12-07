@@ -1159,7 +1159,6 @@ async function buildBindings(opts: {
     signAsPrincipal: async (kind, payload) => opts.signSpy(kind, payload),
     mailBus: opts.mailBus,
     subprocessSpawner: opts.spawner,
-    binaryPath: "/fake/bin/workflow-child",
     substrateEnv: { DATA_DIR: opts.baseDir },
     workflowRunRepoId: { kind: "workflow-run", id: "run_deployment-x" },
     workflowRunRef: "refs/heads/main",
@@ -1225,9 +1224,7 @@ describe("createWorkflowSupervisor", () => {
     // Scoped here, not to the file: `first()` must resolve with THIS
     // fixture's spawn, not whichever spawn happened earliest in the run.
     const spawnObserver = createSpawnObserver();
-    let observedBinary: string | undefined;
-    const spawner: SubprocessSpawner = ({ binaryPath, env }) => {
-      observedBinary = binaryPath;
+    const spawner: SubprocessSpawner = ({ env }) => {
       observedEnv = env;
       spawnObserver.record(env);
       const handle: SubprocessHandle = {
@@ -1312,7 +1309,6 @@ describe("createWorkflowSupervisor", () => {
     await childSender.send({ type: "ready" });
 
     const result = await spawnPromise;
-    expect(observedBinary).toBe("/fake/bin/workflow-child");
     expect(observedEnv).toMatchObject({
       DATA_DIR: baseDir,
       DEPLOYMENT_ID: "run_deployment-x",

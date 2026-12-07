@@ -115,7 +115,6 @@ export interface ProbeChildHandle {
  * uses to exec `bun` and place temp files, and nothing else.
  */
 export type ProbeChildSpawner = (args: {
-  binaryPath: string;
   env: Record<string, string>;
 }) => ProbeChildHandle;
 
@@ -126,10 +125,8 @@ export type ProbeChildSpawner = (args: {
 export interface WorkflowProbeExecutorOpts {
   /** Host-side materializer for the frame's frozen closure. */
   materialize: MaterializeWorkflowClosure;
-  /** Child spawner. The sidecar process passes its `Bun.spawn` spawner. */
+  /** Child spawner. Process hosts close over their probe-child binary here. */
   spawnProbeChild: ProbeChildSpawner;
-  /** Path of `bin/workflow-probe-child`. The sidecar process resolves it. */
-  binaryPath: string;
   /**
    * Self-owned deadline before the child is reaped and the probe fails.
    * Independent of the hub's `probeTimeoutMs`.
@@ -153,7 +150,6 @@ export function createWorkflowProbeExecutor(opts: WorkflowProbeExecutorOpts): {
   probe(frame: WorkflowProbeRequestFrame): Promise<WorkflowProbeResult>;
 } {
   const spawnProbeChild = opts.spawnProbeChild;
-  const binaryPath = opts.binaryPath;
   const childTimeoutMs = opts.childTimeoutMs ?? DEFAULT_PROBE_CHILD_TIMEOUT_MS;
   const killTimeoutMs =
     opts.killTimeoutMs ?? DEFAULT_PROBE_CHILD_KILL_TIMEOUT_MS;
@@ -166,7 +162,6 @@ export function createWorkflowProbeExecutor(opts: WorkflowProbeExecutorOpts): {
       return await runOneShotProbeChild({
         closureRef: materialized.closureRef,
         spawnProbeChild,
-        binaryPath,
         childTimeoutMs,
         killTimeoutMs,
       });
@@ -181,7 +176,6 @@ export function createWorkflowProbeExecutor(opts: WorkflowProbeExecutorOpts): {
 interface RunOneShotProbeChildArgs {
   readonly closureRef: string;
   readonly spawnProbeChild: ProbeChildSpawner;
-  readonly binaryPath: string;
   readonly childTimeoutMs: number;
   readonly killTimeoutMs: number;
 }
@@ -203,7 +197,7 @@ async function runOneShotProbeChild(
     channelId,
     hmacKey,
   });
-  const handle = args.spawnProbeChild({ binaryPath: args.binaryPath, env });
+  const handle = args.spawnProbeChild({ env });
 
   let reaped = false;
   async function reap(): Promise<void> {

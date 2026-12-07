@@ -1,8 +1,8 @@
 // @intx/workflow-host/deploy -- the sidecar deploy program.
 //
 // Stages a workflow deployment onto a supervised workflow-process child.
-// The process that boots this program supplies the closure store and the
-// child spawner and binary; a Node sidecar takes its implementations from
+// The host that boots this program supplies the closure store and child
+// spawner; a Node sidecar takes its implementations from
 // `@intx/workflow-host/deploy/node`. The workflow child does not load this
 // entry.
 export {

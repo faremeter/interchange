@@ -480,7 +480,6 @@ async function buildBindings(opts: {
     }),
     mailBus: opts.mailBus,
     subprocessSpawner: opts.spawner,
-    binaryPath: "/fake/bin/workflow-child",
     // Source-ref is the only deploy lineage, so the child requires
     // CLOSURE_REF to evaluate its pinned closure. In production the
     // sidecar threads it through the frozen substrate env; the fake spawner

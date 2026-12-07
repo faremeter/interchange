@@ -552,10 +552,10 @@ object whose shape is:
   principal's private key.
 - `mailBus` — `MailBusBindings` (`registerAddress`,
   `unregisterAddress`, `subscribeMailForAddress`).
-- `subprocessSpawner` — invoked once per spawn against the
-  host-owned `apps/sidecar/bin/workflow-child` script.
-  Production wires it against `Bun.spawn`; tests inject a mock.
-- Per-deployment configuration: `binaryPath`, `substrateEnv`,
+- `subprocessSpawner` — invoked once per spawn to launch the workflow
+  child. Production closes it over `apps/sidecar/bin/workflow-child`
+  with `Bun.spawn`; tests inject a mock.
+- Per-deployment configuration: `substrateEnv`,
   `workflowRunRepoId`, `workflowRunRef`, `anchorRunId`,
   `deploymentMailAddress`.
 - `layoutSteps(definition)` — derives the deployment's step ids from the
@@ -810,18 +810,18 @@ for the deployment's own run. In
 `createSidecarRunChild` and `createSidecarSpawnSuspendableChild`
 both declare `true`.
 
-The supervisor's `binaryPath` binding resolves to the host's own
-binary statically. In the sidecar
-(`apps/sidecar/src/workflow-child-spawner.ts`) the resolution lives
-in a load-time constant computed via
-`import.meta.resolve("../bin/workflow-child")`; the same pattern
-applies to any alternative-sidecar implementation.
+For process hosts, the spawner closes over the host's binary path
+statically. In the sidecar (`apps/sidecar/src/workflow-child-spawner.ts`)
+the resolution lives in a load-time constant computed via
+`import.meta.resolve("../bin/workflow-child")`; the same pattern applies to
+any alternative process-based sidecar implementation.
 
 The in-tree sidecar's substrate factory is
 `packages/workflow-host/src/child/substrate-factory.ts` and the binary
 is `apps/sidecar/bin/workflow-child`. An alternative-sidecar
-implementer ships its own factory + binary and points its
-supervisor's `binaryPath` at the alternative binary.
+implementer ships its own factory + binary and closes its
+`SubprocessSpawner` over that binary (or spawns an isolate/worker without
+a binary at all).
 
 #### Drain semantics
 
@@ -1233,8 +1233,9 @@ The in-tree sidecar's wiring lives at
 composes the sidecar's `HubTransport`, signing keypair, and substrate
 `RepoStore` handle into the bindings shape the supervisor expects, and
 exposes `createSidecarWorkflowSupervisor(opts)` for the deploy handler to
-invoke per workflow deployment. The app passes the Bun spawner and the
-child binary path from `apps/sidecar/src/workflow-child-spawner.ts`.
+invoke per workflow deployment. The app passes the Bun spawner from
+`apps/sidecar/src/workflow-child-spawner.ts`, which closes over the child
+binary path.
 
 ### How This Differs From The Hub-Sidecar WebSocket Boundary
 

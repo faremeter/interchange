@@ -1,10 +1,9 @@
 // Sidecar deploy program for the workflow host.
 //
-// Stages a workflow deployment onto a supervised workflow-process child:
+// Stages a workflow deployment onto a supervised workflow child:
 // materializes the frozen closure, records the run, and registers the
-// deployment's mail, signal, drain, and grants routes. The process that
-// boots this program supplies the host bindings: the closure store and the
-// child spawner and binary.
+// deployment's mail, signal, drain, and grants routes. The host that
+// boots this program supplies the closure store and child spawner.
 
 import { signEd25519 } from "@intx/crypto";
 import { getLogger } from "@intx/log";
@@ -281,12 +280,10 @@ export type CreateSidecarWorkflowSupervisorOpts = {
   /** Substrate-config keys propagated to the child via spawn-time env. */
   substrateEnv: Record<string, string>;
   /**
-   * Subprocess spawner. The booting process passes the Bun-backed
-   * spawner; tests pass a deterministic mock.
+   * Child spawner. A process host passes a Bun/Node spawner closing over
+   * its child binary; another host passes its own worker/isolate spawner.
    */
   subprocessSpawner: SubprocessSpawner;
-  /** Path of the workflow-child binary the spawner launches. */
-  binaryPath: string;
   /**
    * Optional per-message dispatch-timing observer, forwarded verbatim to
    * the supervisor's `onDispatchTiming` binding. Absent in production;
@@ -716,16 +713,11 @@ export function createSidecarDeployRouter(deps: {
    */
   multistepSubstrateEnv?: Record<string, string>;
   /**
-   * Subprocess spawner the multi-step branch hands to the supervisor.
-   * The booting process passes the Bun-backed spawner; tests pass a
-   * deterministic mock.
+   * Child spawner the multi-step branch hands to the supervisor. A process
+   * host passes a spawner closing over its child binary; another host passes
+   * its own worker/isolate spawner.
    */
   multistepSubprocessSpawner: SubprocessSpawner;
-  /**
-   * Path of the workflow-child binary the spawner launches. Empty is
-   * rejected at construction.
-   */
-  multistepBinaryPath: string;
   /**
    * Callback the supervisor invokes for every verified InferenceEvent
    * the workflow-process child publishes. The router threads the
@@ -1012,11 +1004,6 @@ export function createSidecarDeployRouter(deps: {
   // skipped.
   const stepStateDataDir = multistepSubstrateEnv.SIDECAR_DATA_DIR;
   const storage = deps.repoStore.normalizedRuntime;
-  if (deps.multistepBinaryPath.length === 0) {
-    throw new Error(
-      "sidecar deploy router: multistepBinaryPath must name the workflow child binary",
-    );
-  }
   const persistWorkflowRunCredentials =
     deps.updateWorkflowRunRecordCredentials ??
     updateWorkflowRunRecordCredentials;
@@ -1717,7 +1704,6 @@ export function createSidecarDeployRouter(deps: {
         },
         substrateEnv,
         subprocessSpawner: multistepSpawner,
-        binaryPath: deps.multistepBinaryPath,
         ...(deps.onDispatchTiming !== undefined
           ? { onDispatchTiming: deps.onDispatchTiming }
           : {}),
@@ -2964,7 +2950,6 @@ export function createSidecarWorkflowSupervisor(
     },
     mailBus,
     subprocessSpawner: opts.subprocessSpawner,
-    binaryPath: opts.binaryPath,
     substrateEnv: opts.substrateEnv,
     workflowRunRepoId: opts.workflowRunRepoId,
     workflowRunRef: opts.workflowRunRef,

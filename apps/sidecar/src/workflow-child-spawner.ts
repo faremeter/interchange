@@ -1,8 +1,7 @@
 // Bun-backed spawn edge for the workflow child.
 //
-// The deploy program takes a spawner and a binary path as required
-// arguments. This module is the process that owns both: it resolves
-// `bin/workflow-child` and launches it in its own process group.
+// Resolves `bin/workflow-child` and returns a `SubprocessSpawner` that
+// launches it in its own process group.
 
 import { fileURLToPath } from "node:url";
 
@@ -17,11 +16,7 @@ import type {
 
 const logger = getLogger(["interchange", "sidecar", "workflow-host-wiring"]);
 
-/**
- * Path of this package's `bin/workflow-child`. Resolved at load so the
- * boot edge can hand the deploy program a concrete path.
- */
-export const SIDECAR_WORKFLOW_CHILD_BINARY: string = (() => {
+const SIDECAR_WORKFLOW_CHILD_BINARY: string = (() => {
   const url = import.meta.resolve("../bin/workflow-child");
   return fileURLToPath(url);
 })();
@@ -138,8 +133,8 @@ function frameReaderFromFd(fd: number): FrameReader {
 }
 
 /**
- * Real `Bun.spawn`-backed subprocess spawner. Constructs a fresh env
- * carrying exactly the trust anchors and substrate-config keys the
+ * Build a `Bun.spawn`-backed child spawner for `binaryPath`. Constructs a
+ * fresh env carrying exactly the trust anchors and substrate-config keys the
  * supervisor passed in (no inheritance of the sidecar's process env);
  * inherits stdio 0/1/2 as control + stderr; pipes fd 3 for the event
  * channel and surfaces the parent-side read fd as the supervisor's
@@ -156,91 +151,99 @@ function frameReaderFromFd(fd: number): FrameReader {
  * handshake; the ready timeout covers a child that keeps the channel
  * open without sending `ready`.
  */
-export const defaultSubprocessSpawner: SubprocessSpawner = ({
-  binaryPath,
-  env,
-}): SubprocessHandle => {
-  // The child leads its own process group so a stop reaches the tool
-  // subprocesses it started, not just the child's own pid.
-  const proc = Bun.spawn([binaryPath], {
-    stdio: ["pipe", "pipe", "inherit", "pipe"],
-    env,
-    detached: true,
-  });
-  // Once the final group kill has run, the group id may be reused by an
-  // unrelated process group, so later signals must not reach it.
-  let groupReleased = false;
-  function signalGroup(signal: number | NodeJS.Signals): void {
-    if (groupReleased) return;
-    try {
-      process.kill(-proc.pid, signal);
-    } catch (err) {
-      const code = err instanceof Error && "code" in err ? err.code : undefined;
-      if (code === "ESRCH") return;
-      // macOS refuses a group signal with EPERM once every process in the
-      // group has exited, where Linux reports success. Until Bun reaps the
-      // child its pid cannot be reused, so signal the child itself: that
-      // succeeds on an exited child and still fails on one we may not signal.
-      if (
-        code === "EPERM" &&
-        proc.exitCode === null &&
-        proc.signalCode === null
-      ) {
-        process.kill(proc.pid, signal);
-        return;
-      }
-      throw err;
-    }
-  }
-  const eventFd = proc.stdio[CHILD_EVENT_CHANNEL_FD];
-  if (typeof eventFd !== "number") {
-    // The throw drops the only handle to a child that leads its own group,
-    // so stop the group here or nothing will.
-    try {
-      signalGroup("SIGKILL");
-    } catch (err) {
-      logger.error`Cannot stop workflow child ${String(proc.pid)} that has no event channel: ${err instanceof Error ? err.message : String(err)}`;
-    }
+export function createSubprocessSpawner(binaryPath: string): SubprocessSpawner {
+  if (binaryPath.length === 0) {
     throw new Error(
-      `workflow-host-wiring: Bun.spawn did not return a numeric fd at stdio[${String(CHILD_EVENT_CHANNEL_FD)}] for the event channel; got ${typeof eventFd}`,
+      "workflow-child-spawner: binaryPath must name the workflow child binary",
     );
   }
-  return {
-    pid: proc.pid,
-    controlWriter: ndjsonWriterFromFileSink(proc.stdin),
-    controlReader: ndjsonReaderFromReadableStream(proc.stdout),
-    eventReader: frameReaderFromFd(eventFd),
-    kill(signal?: number | string): void {
-      // The supervisor's `SubprocessHandle.kill` widens the signal
-      // to `number | string`; `process.kill` accepts
-      // `number | NodeJS.Signals`. The supervisor's call sites pass
-      // `"SIGTERM"` / `"SIGKILL"` (recycle path) or no argument
-      // (shutdown path). Cast at the boundary so the inner call
-      // matches the narrower type without coercing valid input.
-      if (signal === undefined) {
-        signalGroup("SIGTERM");
-        return;
+  return ({ env }): SubprocessHandle => {
+    // The child leads its own process group so a stop reaches the tool
+    // subprocesses it started, not just the child's own pid.
+    const proc = Bun.spawn([binaryPath], {
+      stdio: ["pipe", "pipe", "inherit", "pipe"],
+      env,
+      detached: true,
+    });
+    // Once the final group kill has run, the group id may be reused by an
+    // unrelated process group, so later signals must not reach it.
+    let groupReleased = false;
+    function signalGroup(signal: number | NodeJS.Signals): void {
+      if (groupReleased) return;
+      try {
+        process.kill(-proc.pid, signal);
+      } catch (err) {
+        const code =
+          err instanceof Error && "code" in err ? err.code : undefined;
+        if (code === "ESRCH") return;
+        // macOS refuses a group signal with EPERM once every process in the
+        // group has exited, where Linux reports success. Until Bun reaps the
+        // child its pid cannot be reused, so signal the child itself: that
+        // succeeds on an exited child and still fails on one we may not signal.
+        if (
+          code === "EPERM" &&
+          proc.exitCode === null &&
+          proc.signalCode === null
+        ) {
+          process.kill(proc.pid, signal);
+          return;
+        }
+        throw err;
       }
-      if (typeof signal === "number") {
-        signalGroup(signal);
-        return;
-      }
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- supervisor's kill widens to `string`; the runtime accepts the same `"SIG*"` strings, narrowed back at the boundary.
-      signalGroup(signal as NodeJS.Signals);
-    },
-    // Tool subprocesses outlive a child that exits or is killed, so the
-    // group is killed before `exited` settles. If the group was already
-    // empty when Bun reaped the child, its id could be reused before this
-    // kill lands; the window is brief, and closing it needs a process
-    // handle such as a pidfd, which Bun does not expose.
-    exited: proc.exited.then((code) => {
+    }
+    const eventFd = proc.stdio[CHILD_EVENT_CHANNEL_FD];
+    if (typeof eventFd !== "number") {
+      // The throw drops the only handle to a child that leads its own group,
+      // so stop the group here or nothing will.
       try {
         signalGroup("SIGKILL");
-        groupReleased = true;
       } catch (err) {
-        logger.error`Cannot stop processes left by workflow child ${String(proc.pid)}: ${err instanceof Error ? err.message : String(err)}`;
+        logger.error`Cannot stop workflow child ${String(proc.pid)} that has no event channel: ${err instanceof Error ? err.message : String(err)}`;
       }
-      return code;
-    }),
+      throw new Error(
+        `workflow-host-wiring: Bun.spawn did not return a numeric fd at stdio[${String(CHILD_EVENT_CHANNEL_FD)}] for the event channel; got ${typeof eventFd}`,
+      );
+    }
+    return {
+      pid: proc.pid,
+      controlWriter: ndjsonWriterFromFileSink(proc.stdin),
+      controlReader: ndjsonReaderFromReadableStream(proc.stdout),
+      eventReader: frameReaderFromFd(eventFd),
+      kill(signal?: number | string): void {
+        // The supervisor's `SubprocessHandle.kill` widens the signal
+        // to `number | string`; `process.kill` accepts
+        // `number | NodeJS.Signals`. The supervisor's call sites pass
+        // `"SIGTERM"` / `"SIGKILL"` (recycle path) or no argument
+        // (shutdown path). Cast at the boundary so the inner call
+        // matches the narrower type without coercing valid input.
+        if (signal === undefined) {
+          signalGroup("SIGTERM");
+          return;
+        }
+        if (typeof signal === "number") {
+          signalGroup(signal);
+          return;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- supervisor's kill widens to `string`; the runtime accepts the same `"SIG*"` strings, narrowed back at the boundary.
+        signalGroup(signal as NodeJS.Signals);
+      },
+      // Tool subprocesses outlive a child that exits or is killed, so the
+      // group is killed before `exited` settles. If the group was already
+      // empty when Bun reaped the child, its id could be reused before this
+      // kill lands; the window is brief, and closing it needs a process
+      // handle such as a pidfd, which Bun does not expose.
+      exited: proc.exited.then((code) => {
+        try {
+          signalGroup("SIGKILL");
+          groupReleased = true;
+        } catch (err) {
+          logger.error`Cannot stop processes left by workflow child ${String(proc.pid)}: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        return code;
+      }),
+    };
   };
-};
+}
+
+export const defaultSubprocessSpawner: SubprocessSpawner =
+  createSubprocessSpawner(SIDECAR_WORKFLOW_CHILD_BINARY);

@@ -128,7 +128,6 @@ describe("supervisor park.notify and park.release arms", () => {
           exited,
         };
       },
-      binaryPath: "/fake/bin/workflow-child",
       substrateEnv: {},
       workflowRunRepoId: { kind: "workflow-run", id: DEPLOYMENT_ID },
       workflowRunRef: "refs/heads/main",

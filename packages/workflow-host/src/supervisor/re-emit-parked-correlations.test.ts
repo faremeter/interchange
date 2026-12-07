@@ -294,7 +294,6 @@ async function setup(opts: {
       releases.push(release);
     },
     subprocessSpawner: tracker.spawner,
-    binaryPath: "/fake/bin/workflow-child",
     substrateEnv: {},
     workflowRunRepoId: { kind: "workflow-run", id: DEPLOYMENT_ID },
     workflowRunRef: "refs/heads/main",
@@ -673,7 +672,6 @@ describe("supervisor reEmitParkedCorrelations", () => {
       subprocessSpawner: () => {
         throw new Error("spawner must not be called for the idle no-op path");
       },
-      binaryPath: "/fake/bin/workflow-child",
       substrateEnv: {},
       workflowRunRepoId: { kind: "workflow-run", id: DEPLOYMENT_ID },
       workflowRunRef: "refs/heads/main",

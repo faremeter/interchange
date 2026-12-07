@@ -60,7 +60,6 @@ const PROBE_CHILD_BINARY = path.resolve(
 );
 
 function localProbeChildSpawner(args: {
-  binaryPath: string;
   env: Record<string, string>;
 }): ProbeChildHandle {
   // The executor's env holds only the IPC anchors and the closure
@@ -71,7 +70,7 @@ function localProbeChildSpawner(args: {
     const value = process.env[key];
     if (value !== undefined) osEnv[key] = value;
   }
-  const proc = Bun.spawn([args.binaryPath], {
+  const proc = Bun.spawn([PROBE_CHILD_BINARY], {
     stdio: ["ignore", "pipe", "inherit"],
     env: { ...osEnv, ...args.env },
   });
@@ -257,7 +256,6 @@ describe("createWorkflowProbeExecutor", () => {
     async () => {
       const pids: number[] = [];
       const executor = createWorkflowProbeExecutor({
-        binaryPath: PROBE_CHILD_BINARY,
         materialize: fixtureMaterializer(MAIL_TRIGGER_ENTRY),
         spawnProbeChild: recordingSpawner(pids),
       });
@@ -355,7 +353,6 @@ describe("createWorkflowProbeExecutor", () => {
       });
 
     const executor = createWorkflowProbeExecutor({
-      binaryPath: PROBE_CHILD_BINARY,
       materialize,
       spawnProbeChild: raceSpawner,
     });
@@ -375,7 +372,6 @@ describe("createWorkflowProbeExecutor", () => {
     async () => {
       const pids: number[] = [];
       const executor = createWorkflowProbeExecutor({
-        binaryPath: PROBE_CHILD_BINARY,
         materialize: fixtureMaterializer(THROWING_ENTRY),
         spawnProbeChild: recordingSpawner(pids),
       });
@@ -396,7 +392,6 @@ describe("createWorkflowProbeExecutor", () => {
     "fails closed when the workflow references a director the closure does not ship",
     async () => {
       const executor = createWorkflowProbeExecutor({
-        binaryPath: PROBE_CHILD_BINARY,
         materialize: fixtureMaterializer(UNRESOLVABLE_DIRECTOR_ENTRY),
         spawnProbeChild: recordingSpawner([]),
       });
@@ -419,7 +414,6 @@ describe("createWorkflowProbeExecutor", () => {
     "refuses a step that sets triggers with an error that names onTrigger",
     async () => {
       const executor = createWorkflowProbeExecutor({
-        binaryPath: PROBE_CHILD_BINARY,
         materialize: fixtureMaterializer(OLD_BUNDLE_TRIGGERS_ENTRY),
         spawnProbeChild: recordingSpawner([]),
       });
@@ -447,7 +441,6 @@ describe("createWorkflowProbeExecutor", () => {
       };
 
       const executor = createWorkflowProbeExecutor({
-        binaryPath: PROBE_CHILD_BINARY,
         materialize,
         spawnProbeChild: recordingSpawner([]),
       });

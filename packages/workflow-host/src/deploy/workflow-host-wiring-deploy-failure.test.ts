@@ -79,7 +79,6 @@ function deployHostBindings() {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    multistepBinaryPath: "/fake/bin/workflow-child",
     multistepSubprocessSpawner: (): never => {
       throw new Error("workflow child spawner was not provided");
     },

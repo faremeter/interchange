@@ -198,7 +198,6 @@ async function buildBindings(opts: {
     }),
     mailBus: opts.mailBus,
     subprocessSpawner: opts.spawner,
-    binaryPath: "/fake/bin/workflow-child",
     substrateEnv: { DATA_DIR: opts.baseDir },
     workflowRunRepoId: { kind: "workflow-run", id: "deployment-x" },
     workflowRunRef: "refs/heads/main",

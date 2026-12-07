@@ -396,7 +396,6 @@ async function boot(opts: { prefix: string }): Promise<
     }),
     mailBus,
     subprocessSpawner: spawner,
-    binaryPath: "/fake/bin/workflow-child",
     substrateEnv: { DATA_DIR: baseDir },
     workflowRunRepoId,
     workflowRunRef: "refs/heads/main",

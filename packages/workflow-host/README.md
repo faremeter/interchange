@@ -136,12 +136,9 @@ The constructor argument shape:
   registers the deployment's address at spawn time, subscribes to
   inbound mail, and unregisters on teardown.
 - `subprocessSpawner` — invoked once per spawn to launch the
-  host-owned `bin/workflow-child` script. Production wires it
-  against `Bun.spawn`; tests inject a deterministic mock.
-- `binaryPath` — absolute path to the host-owned binary the
-  spawner invokes (resolved by the host via
-  `require.resolve` / `import.meta.resolve` against the host's own
-  package, `@intx/<host>`).
+  workflow child. A process host closes its spawner over its
+  `bin/workflow-child` script (production wires `Bun.spawn`); another host
+  supplies its own worker/isolate spawner, and tests inject a mock.
 - `layoutSteps` — derives the deployment's step ids
   from the definition the first child reported,
   once the supervisor has checked it against the approved hash. The
@@ -518,14 +515,12 @@ supervisor's `subprocessSpawner` invokes.
 
 The contract is intentionally narrow:
 
-1. **The host owns the binary.** It is typically five lines: a
-   `bun` shebang, an `import` of
-   `runWorkflowChildFromProcessEnv`, an `import` of the host's
-   substrate factory, and an `await` of the helper. The supervisor's
-   `binaryPath` binding is resolved statically by the host's wiring
-   module (e.g. `import.meta.resolve("@intx/<host>/bin/workflow-child")`)
-   so the path is fixed at wiring-module load time, not via runtime
-   env.
+1. **The host owns the binary (for process hosts).** It is typically five
+   lines: a `bun` shebang, an `import` of `runWorkflowChildFromProcessEnv`,
+   an `import` of the host's substrate factory, and an `await` of the
+   helper. The host's spawner closes over the binary path statically (e.g.
+   `import.meta.resolve("@intx/<host>/bin/workflow-child")`) so the path is
+   fixed at wiring-module load time, not via runtime env.
 2. **The host owns the substrate factory.** A `SubstrateFactory`
    is a callback that receives the typed `SubstrateFactoryEnv`
    struct -- the parsed `SpawnTimeEnv` (IPC trust anchors +
@@ -590,12 +585,12 @@ The reference in-tree binary passes `SIDECAR_SUBSTRATE_CONFIG_KEYS` and
 `createSidecarSubstrateFactory` over the Node storage runtime and the Node
 workspace hooks, which both take host paths. The factory imports the grant
 cap from `@intx/workflow-deploy/child-grants`. The child
-binary path is resolved in
-`apps/sidecar/src/workflow-child-spawner.ts`. An alternative host
+binary path is resolved and bound in
+`apps/sidecar/src/workflow-child-spawner.ts`. An alternative process host
 follows the same pattern: build a substrate factory against its own
 infrastructure, such as `createSidecarSubstrateFactory({ runtime,
-hostWorkspaces })` over its own storage runtime, ship a short entry
-script, and pass that script as `binaryPath`.
+hostWorkspaces })` over its own storage runtime, ship a short entry script,
+and close its `SubprocessSpawner` over that script.
 
 A host that does not run the child as a Node process boots it from
 `@intx/workflow-host/child/core` instead. It parses the spawn env with
