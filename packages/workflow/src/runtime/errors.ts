@@ -80,3 +80,21 @@ export class StepOutcomeCommitError extends Error {
     this.name = "StepOutcomeCommitError";
   }
 }
+
+/**
+ * Thrown when `env.hostStop` aborts while a run is executing, parked, or
+ * between steps. Parked waits unwind without writing terminal or failure
+ * events, active step/action invocations receive an abort signal and unwind
+ * without recording `StepFailed` or `RunFailed` (settled on resume under the
+ * crash-mid-invocation path if they did not complete), and a step/action that
+ * already returned an output commits normally if writes are still accepted.
+ */
+export class WorkflowHostStoppedError extends Error {
+  constructor(
+    message = "workflow host stopped",
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = "WorkflowHostStoppedError";
+  }
+}

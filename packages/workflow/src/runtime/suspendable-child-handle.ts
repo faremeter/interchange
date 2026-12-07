@@ -26,6 +26,7 @@ import type {
 import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
 import { bridgeAbort } from "./abort-bridge";
 import { beginDelivery } from "./activity";
+import { WorkflowHostStoppedError } from "./errors";
 import { runtimeRun } from "./run";
 
 /**
@@ -86,7 +87,11 @@ export function createSuspendableChildHandle(
      * caller that created the child's channel supplies its teardown here rather
      * than the helper reaching for it on `env.signalChannel`. The handle
      * calls it on every settlement and passes how the run settled, so a
-     * caller can keep state that recovery of an `uncommitted` run reads.
+     * caller can keep state that recovery of an `uncommitted` run reads. On an
+     * `uncommitted` settlement the handle waits for teardown before waking
+     * waiters so host-stop detach finishes before the parent unwinds; on a
+     * `terminal` settlement teardown runs in the background so storage cleanup
+     * does not hold up the parent.
      */
     cleanup?: (settlement: SuspendableChildSettlement) => void | Promise<void>;
   },
@@ -260,6 +265,7 @@ export function createSuspendableChildHandle(
     terminalStatus: "completed" | "failed" | "cancelled";
   } | null = null;
   let failure: Error | null = null;
+  let caughtFailure: Error | null = null;
   // Separate from `nextWaiter`. `next` has one consumer; a park-release watch is
   // the other, and it must not take the event-queue slot.
   const releaseWaiters = new Set<() => void>();
@@ -272,25 +278,48 @@ export function createSuspendableChildHandle(
       settled = { terminalStatus: result.terminalStatus };
     })
     .catch((cause) => {
-      failure = cause instanceof Error ? cause : new Error(String(cause));
+      caughtFailure = cause instanceof Error ? cause : new Error(String(cause));
+      if (caughtFailure instanceof WorkflowHostStoppedError) {
+        events.length = 0;
+      }
     })
     .finally(() => {
       detachParentAbort();
-      if (cleanup !== undefined) {
-        const settlement: SuspendableChildSettlement =
-          settled === null
-            ? { kind: "uncommitted" }
-            : { kind: "terminal", terminalStatus: settled.terminalStatus };
-        void cleanup(settlement);
+      const finish = (): void => {
+        if (caughtFailure !== null) failure = caughtFailure;
+        notify();
+        notifyReleaseWaiters();
+        rejectAwaiterWaiters(
+          failure ??
+            new Error(
+              `child run ${childRunId} settled before a resumed gate re-armed`,
+            ),
+        );
+      };
+      if (cleanup === undefined) {
+        finish();
+        return;
       }
-      notify();
-      notifyReleaseWaiters();
-      rejectAwaiterWaiters(
-        failure ??
-          new Error(
-            `child run ${childRunId} settled before a resumed gate re-armed`,
-          ),
-      );
+      if (settled !== null) {
+        void cleanup({
+          kind: "terminal",
+          terminalStatus: settled.terminalStatus,
+        });
+        finish();
+        return;
+      }
+      let pending: void | Promise<void>;
+      try {
+        pending = cleanup({ kind: "uncommitted" });
+      } catch (cause) {
+        finish();
+        throw cause;
+      }
+      if (pending !== undefined) {
+        void pending.finally(finish);
+        return;
+      }
+      finish();
     });
 
   // One read of the child log. `open` means a step is still awaiting
@@ -307,9 +336,9 @@ export function createSuspendableChildHandle(
         terminalStatus: "completed" | "failed" | "cancelled";
       }
   > => {
-    if (failure !== null) throw failure;
+    if (caughtFailure !== null) throw caughtFailure;
     const log = await env.repoStore.read(childRunId);
-    if (failure !== null) throw failure;
+    if (caughtFailure !== null) throw caughtFailure;
     if (settled !== null) {
       return { kind: "terminal", terminalStatus: settled.terminalStatus };
     }
@@ -382,9 +411,15 @@ export function createSuspendableChildHandle(
     openParkWatch = name;
     watchResume = onWake;
     let endRead: (() => void) | undefined = beginDelivery();
+    const hostStoppedError = (): WorkflowHostStoppedError =>
+      caughtFailure instanceof WorkflowHostStoppedError
+        ? caughtFailure
+        : new WorkflowHostStoppedError();
     try {
+      if (env.hostStop?.aborted) throw hostStoppedError();
       if (abort.aborted) throw new Error("aborted");
       for (;;) {
+        if (env.hostStop?.aborted) throw hostStoppedError();
         if (abort.aborted) throw new Error("aborted");
         const read = await classifyPark(name);
         if (read.kind !== "open") return read;
@@ -394,6 +429,13 @@ export function createSuspendableChildHandle(
           onWake();
           poke.abort();
         });
+        const detachHostStop =
+          env.hostStop === undefined
+            ? undefined
+            : bridgeAbort(env.hostStop, () => {
+                onWake();
+                poke.abort();
+              });
         const onSettle = (): void => {
           poke.abort();
         };
@@ -407,7 +449,12 @@ export function createSuspendableChildHandle(
             >
           | undefined;
         try {
-          if (settled !== null || failure !== null || abort.aborted) {
+          if (
+            settled !== null ||
+            caughtFailure !== null ||
+            abort.aborted ||
+            env.hostStop?.aborted
+          ) {
             continue;
           }
           subscription = env.repoStore.subscribe(childRunId, {
@@ -421,6 +468,7 @@ export function createSuspendableChildHandle(
           void pending.catch(() => undefined);
           const again = await classifyPark(name);
           if (again.kind !== "open") return again;
+          if (env.hostStop?.aborted) throw hostStoppedError();
           if (abort.aborted) throw new Error("aborted");
           // The log moved before this tail could see it. A store that
           // does not replay `from` would wait forever on the old cursor.
@@ -433,12 +481,14 @@ export function createSuspendableChildHandle(
           endRead = beginDelivery();
           pending = undefined;
           if (first.done !== true) sawEvent = true;
+          if (env.hostStop?.aborted) throw hostStoppedError();
           if (abort.aborted) throw new Error("aborted");
           if (
             !sawEvent &&
             settled === null &&
-            failure === null &&
-            !abort.aborted
+            caughtFailure === null &&
+            !abort.aborted &&
+            !env.hostStop?.aborted
           ) {
             throw new Error(
               `child ${childRunId} park-release watch on ${name} ended before ` +
@@ -448,6 +498,7 @@ export function createSuspendableChildHandle(
         } finally {
           releaseWaiters.delete(onSettle);
           detachPoke();
+          detachHostStop?.();
           poke.abort();
           const abandoned = pending;
           pending = undefined;
@@ -469,6 +520,7 @@ export function createSuspendableChildHandle(
     next: async (onWake) => {
       try {
         for (;;) {
+          if (failure instanceof WorkflowHostStoppedError) throw failure;
           const event = events.shift();
           if (event !== undefined) {
             if (event.kind === "error") {

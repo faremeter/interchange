@@ -81,6 +81,7 @@ export {
 export {
   RuntimeResumeUnsupportedError,
   StepOutcomeCommitError,
+  WorkflowHostStoppedError,
 } from "./errors";
 
 export {

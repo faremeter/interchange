@@ -59,6 +59,7 @@ export {
   assertSpawnDepthWithinLimit,
   RuntimeResumeUnsupportedError,
   StepOutcomeCommitError,
+  WorkflowHostStoppedError,
   createNoopDrainController,
   createEffectContext,
   resolveDrainBehavior,
