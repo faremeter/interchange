@@ -117,8 +117,6 @@ export {
 export { subscribeKind } from "./repo-store/subscribe-kind";
 export type { SubscribeKindEntry } from "./repo-store/subscribe-kind";
 
-export { createAgentRepoStore, makeDurableRoot } from "./agent-repo";
-
 export type {
   CommittedReads,
   CommittedTreeEntry,
@@ -133,3 +131,4 @@ export type {
 export type { LocalRepoStore } from "./repo-store/store";
 export { isPlainPathSegment, WriteNotDurableError } from "./repo-store/types";
 export { createRepoDirectoryReads } from "./repo-store/directory-reads";
+export { createWorkflowRunLocalRepoStore } from "./workflow-run-repo-store";

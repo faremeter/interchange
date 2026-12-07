@@ -57,7 +57,6 @@ import {
   createWorkflowHistoryReceiveTracker,
   recoverSenderDeploy,
   DEFAULT_SIDECAR_ALLOCATION_CONCURRENCY,
-  makeDurableRoot,
   pushCredentialReconcile,
   type SidecarLookups,
   type SidecarProvisioner,
@@ -68,7 +67,10 @@ import { generateKeyPair } from "@intx/crypto";
 import { MAX_SIDECAR_FRAME_BYTES } from "@intx/types/sidecar";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import { setup, getLogger } from "@intx/log";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import {
+  createNodeStorageRuntime,
+  makeDurableRoot,
+} from "@intx/storage-isogit/node";
 
 import { resolveHubApiOrigin } from "./hub-api-origin";
 
