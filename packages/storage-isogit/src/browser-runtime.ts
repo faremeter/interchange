@@ -1,7 +1,7 @@
 import FS from "@isomorphic-git/lightning-fs";
 import { Buffer as BrowserBuffer } from "buffer";
 
-import { browserPath } from "./browser-path";
+import { posixStoragePath } from "./posix-path";
 import type { StorageRuntime } from "./runtime";
 
 export type BrowserStorageRuntime = {
@@ -30,7 +30,7 @@ export function createBrowserStorageRuntime(
   return {
     runtime: {
       fs,
-      path: browserPath,
+      path: posixStoragePath,
       rename: (oldPath, newPath) => fs.promises.rename(oldPath, newPath),
       flush: () => fs.promises.flush(),
     },

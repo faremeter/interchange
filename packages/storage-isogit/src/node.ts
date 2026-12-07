@@ -33,6 +33,7 @@ export {
   type IncludeShaPredicate,
   type InitRepoOpts,
   type StoragePath,
+  posixStoragePath,
   type StorageRuntime,
   type StorageFileSystem,
   type NormalizedStorageRuntime,

@@ -46,6 +46,9 @@ type StorageRuntime = {
 };
 ```
 
+A host over `/`-separated virtual paths can pass `posixStoragePath`, exported
+from the package root, as `path`.
+
 The storage layer derives its other filesystem operations from `FsClient`,
 including recursive directory creation and removal, existence checks, and
 UTF-8 text reads. `rename` remains explicit because packs, loose objects, refs
