@@ -303,7 +303,6 @@ function deployHostBindings() {
   return {
     inertFlatNamespaceStepIds,
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    multistepBinaryPath: "/fake/bin/workflow-child",
     removeChildState: removeTree,
   };
 }

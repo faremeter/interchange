@@ -185,16 +185,15 @@ export interface SubprocessHandle {
 }
 
 /**
- * Subprocess spawner the supervisor invokes to spawn the workflow-
- * process. The host injects `Bun.spawn` in production; tests inject
- * a deterministic mock. The supervisor invokes this with the
- * resolved binary path, the spawn-time env (carrying only the IPC
- * trust anchors plus substrate-config keys -- never the supervisor's
- * private key), and the prepared event-channel socketpair handle.
+ * Child spawner the supervisor invokes to start the workflow child. The
+ * host injects a process spawner (such as `Bun.spawn`) or an in-isolate /
+ * worker spawner; tests inject a deterministic mock. Any process-specific
+ * launch details, such as the child binary path, belong in the spawner
+ * closure itself. The supervisor invokes this with only the spawn-time env
+ * (carrying the IPC trust anchors plus substrate-config keys -- never the
+ * supervisor's private key).
  */
 export type SubprocessSpawner = (args: {
-  /** Absolute path to the host-owned `bin/workflow-child` script. */
-  binaryPath: string;
   /** Fresh env object containing IPC trust anchors + substrate-config keys. */
   env: Record<string, string>;
 }) => SubprocessHandle;
@@ -433,17 +432,10 @@ export interface WorkflowSupervisorBindings {
    * rotation flows through `deliverCredentials`, not this static binding.
    */
   credentialDelivery?: import("@intx/types/credential-delivery").CredentialDelivery;
-  /** Subprocess spawner the supervisor invokes per spawn. */
+  /** Child spawner the supervisor invokes per spawn. */
   subprocessSpawner: SubprocessSpawner;
   /**
-   * Absolute path to the host-owned `bin/workflow-child` script
-   * the spawner invokes. Pre-resolved by the host so the supervisor
-   * does not have to consult `require.resolve` / `import.meta.resolve`
-   * itself (tests inject a sentinel path the spawner mock asserts on).
-   */
-  binaryPath: string;
-  /**
-   * Substrate-config keys the binary needs to construct a RepoStore.
+   * Substrate-config keys the child needs to construct its RepoStore.
    * The supervisor carries these straight from the host into the
    * child's spawn-time env without inspecting them; the binary's
    * construction logic owns the shape.

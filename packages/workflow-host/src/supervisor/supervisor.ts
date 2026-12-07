@@ -17,9 +17,9 @@
 //        - `HOST_PUBKEY` (the IPC keypair's 32-byte public key, hex;
 //          NEVER the private key, NEVER the principal-signing key)
 //      plus the substrate-config keys the host injected.
-//   5. Invoke `bindings.subprocessSpawner` with the binary path and
-//      env. The spawner returns a handle exposing the control
-//      channel writer/reader and the event channel reader.
+//   5. Invoke `bindings.subprocessSpawner` with the env. The spawner
+//      returns a handle exposing the control channel writer/reader
+//      and the event channel reader.
 //   6. Wire the control-channel sender (Ed25519-signed by the IPC
 //      private key) and the event-channel receiver (HMAC-verified).
 //   7. Wait for the child's `ready` frame on the control channel;
@@ -27,9 +27,9 @@
 //   8. Register the deployment's mail address via the mail bus.
 //   9. Forward inbound mail to the child via `trigger.fire` frames.
 //
-// The supervisor's `Bun.spawn` is invoked via the injected
-// `bindings.subprocessSpawner` callback so tests stub it. The
-// supervisor spawns the binary and does not depend on the
+// The supervisor starts the child only through the injected
+// `bindings.subprocessSpawner`, so a host chooses how (a process, an
+// isolate) and tests stub it. It does not depend on the
 // `runWorkflowChild` body.
 //
 // CancelRequested signing:
@@ -3675,10 +3675,7 @@ export function createWorkflowSupervisor(
       });
 
       // The spawner throws synchronously when it cannot start the child.
-      handle = bindings.subprocessSpawner({
-        binaryPath: bindings.binaryPath,
-        env,
-      });
+      handle = bindings.subprocessSpawner({ env });
     } catch (cause) {
       settlePending();
       throw cause;

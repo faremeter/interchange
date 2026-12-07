@@ -167,7 +167,6 @@ async function startOutboundHarness(
         exited,
       };
     },
-    binaryPath: "/fake/bin/workflow-child",
     substrateEnv: {},
     workflowRunRepoId: { kind: "workflow-run", id: "outbound-dep" },
     workflowRunRef: "refs/heads/main",

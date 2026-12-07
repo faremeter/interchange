@@ -83,14 +83,8 @@ import {
 } from "./sidecar-materialization-config";
 import { loadOrMintSidecarKeypair } from "./signing-keypair";
 import { createWorkflowRunLinkRouting } from "./workflow-run-link-routing";
-import {
-  defaultSubprocessSpawner,
-  SIDECAR_WORKFLOW_CHILD_BINARY,
-} from "./workflow-child-spawner";
-import {
-  defaultProbeChildSpawner,
-  SIDECAR_WORKFLOW_PROBE_CHILD_BINARY,
-} from "./workflow-probe-spawner";
+import { defaultSubprocessSpawner } from "./workflow-child-spawner";
+import { defaultProbeChildSpawner } from "./workflow-probe-spawner";
 import { childOsEnv } from "./child-os-env";
 
 await setup();
@@ -503,7 +497,6 @@ const buildHarness = createDefaultHarnessBuilder({ adapters });
 // inline-payload cap is the signal to move the probe's asset delivery to the
 // streamed transfer the deploy path uses.
 const workflowProbeExecutor = createWorkflowProbeExecutor({
-  binaryPath: SIDECAR_WORKFLOW_PROBE_CHILD_BINARY,
   spawnProbeChild: defaultProbeChildSpawner,
   materialize: createWorkflowClosureMaterializer({
     cache: probeTarballCache,
@@ -640,7 +633,6 @@ const orchestrator = createSidecarOrchestrator({
       multistepCredentialsRouter,
       multistepSubstrateEnv,
       multistepSubprocessSpawner: defaultSubprocessSpawner,
-      multistepBinaryPath: SIDECAR_WORKFLOW_CHILD_BINARY,
       closureStore: createNodeDeploymentClosureStore({
         dataDir,
         createWorkflowCache: createTarballCache,

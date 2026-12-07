@@ -536,26 +536,24 @@ unit may need to run as a plain process today and a hardened container or
 namespace tomorrow without re-architecting the supervisor.
 
 **The seam — where it plugs in.** The supervisor takes its child-launch
-strategy as two injected bindings. The types `SubprocessSpawner` and
+strategy as an injected binding. The types `SubprocessSpawner` and
 `SubprocessHandle` live on `packages/workflow-host/src/supervisor/types.ts`.
-The in-tree Bun spawner resolves the binary in
+The in-tree Bun spawner resolves the binary and closes over it in
 `apps/sidecar/src/workflow-child-spawner.ts`, and the deploy router
-(`packages/workflow-host/src/deploy/workflow-host-wiring.ts`) threads the two
-bindings through to the per-deployment supervisor:
+(`packages/workflow-host/src/deploy/workflow-host-wiring.ts`) threads the
+spawner through to the per-deployment supervisor:
 
-- `binaryPath` — the executable the child runs. The sidecar resolves
-  `SIDECAR_WORKFLOW_CHILD_BINARY` (`bin/workflow-child`) and passes it in.
 - `subprocessSpawner: SubprocessSpawner` — the function that launches the child
-  and returns a `SubprocessHandle` (`pid`, `controlWriter`, `controlReader`,
-  `eventReader`, `kill`, `exited`). The in-tree default is
-  `defaultSubprocessSpawner`, which calls
-  `Bun.spawn([binaryPath], { stdio: [...], env })`. The deploy router threads
-  `multistepSubprocessSpawner` / `multistepBinaryPath` through
+  from the spawn env and returns a `SubprocessHandle` (`pid`, `controlWriter`,
+  `controlReader`, `eventReader`, `kill`, `exited`). The in-tree default is
+  `defaultSubprocessSpawner` (`createSubprocessSpawner(SIDECAR_WORKFLOW_CHILD_BINARY)`),
+  which calls `Bun.spawn([binaryPath], { stdio: [...], env })`. The deploy
+  router threads `multistepSubprocessSpawner` through
   `createSidecarDeployRouter`.
 
 This seam **is** the sandbox-boundary plug point. A sandbox implementation is a
-`SubprocessSpawner` (plus, where needed, a `binaryPath` that points at a
-launcher) that stands the child up inside the chosen boundary and returns a
+`SubprocessSpawner` (closing over its own launcher binary or isolate runtime)
+that stands the child up inside the chosen boundary and returns a
 `SubprocessHandle` whose four IPC surfaces (control reader/writer, event
 reader, kill/exited) behave identically to the plain case. The supervisor and
 child are already written against `SubprocessHandle`/`SubprocessSpawner` and do
@@ -569,7 +567,7 @@ the sidecar selects per child:
   (`Bun.spawn`). No isolation beyond the OS process.
 - `os-namespace` (later) — launches the child under `unshare` + `chroot` /
   `pivot_root` with an `overlayfs` rootfs, mapped uid/gid, restricted mounts.
-  Provided as a `SubprocessSpawner` whose `binaryPath` is a namespace launcher
+  Provided as a `SubprocessSpawner` closing over a namespace launcher
   that execs `bin/workflow-child` inside the new namespaces.
 - `oci-container` (later) — launches the child as a container
   (runc/containerd/Docker) from an image, with the IPC channels (stdio control,
@@ -1292,9 +1290,10 @@ the field is needed.
   defaulting/validation and `projectForHash` inclusion for every occurrence
   (`packages/workflow/src/definition/workflow.ts`). (2) Introduce the
   `SandboxBoundary` strategy + THE CONTRACT around the existing
-  `SubprocessSpawner`/`binaryPath` seam (`SubprocessSpawner` /
+  `SubprocessSpawner` seam (`SubprocessSpawner` /
   `SubprocessHandle` on `packages/workflow-host/src/supervisor/types.ts`,
-  `defaultSubprocessSpawner` and `SIDECAR_WORKFLOW_CHILD_BINARY` in
+  `createSubprocessSpawner` / `defaultSubprocessSpawner` and
+  `SIDECAR_WORKFLOW_CHILD_BINARY` in
   `apps/sidecar/src/workflow-child-spawner.ts`, threaded by
   `packages/workflow-host/src/deploy/workflow-host-wiring.ts`),
   with only the `host-subprocess` implementation (the existing
@@ -1868,9 +1867,10 @@ are explicitly **not** a go-live gate for INTR-209.
   (`packages/types/src/workflow-run-id.ts`).
 - Child-launch / sandbox-boundary seam (Decision 1): `SubprocessSpawner` and
   `SubprocessHandle` on `packages/workflow-host/src/supervisor/types.ts`;
-  `defaultSubprocessSpawner` and `SIDECAR_WORKFLOW_CHILD_BINARY` in
-  `apps/sidecar/src/workflow-child-spawner.ts`; `multistepSubprocessSpawner` /
-  `multistepBinaryPath` threaded through `createSidecarDeployRouter`
+  `createSubprocessSpawner`, `defaultSubprocessSpawner`, and
+  `SIDECAR_WORKFLOW_CHILD_BINARY` in
+  `apps/sidecar/src/workflow-child-spawner.ts`; `multistepSubprocessSpawner`
+  threaded through `createSidecarDeployRouter`
   (`packages/workflow-host/src/deploy/workflow-host-wiring.ts`).
 - Workflow-definition surface (Decision 2, isolation not yet added):
   `packages/workflow/src/definition/workflow.ts` (`WorkflowDefinition`,

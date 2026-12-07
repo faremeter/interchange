@@ -365,10 +365,7 @@ export async function triggerRecycle(
     definitionHash: ctx.definitionHash,
   });
 
-  const handle = ctx.bindings.subprocessSpawner({
-    binaryPath: ctx.bindings.binaryPath,
-    env,
-  });
+  const handle = ctx.bindings.subprocessSpawner({ env });
 
   const controlSender = createControlChannelSender({
     privateKeySeed: ipcKeypair.privateKey,

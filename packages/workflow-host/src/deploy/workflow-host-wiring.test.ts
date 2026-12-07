@@ -125,7 +125,6 @@ function deployHostBindings() {
       definition: { readonly stepOrder: readonly string[] };
     }) => args.definition.stepOrder,
     resolveInboundMailPolicy: () => resolvedInboundMailPolicy,
-    multistepBinaryPath: "/fake/bin/workflow-child",
     multistepSubprocessSpawner: (): never => {
       throw new Error("workflow child spawner was not provided");
     },
@@ -201,7 +200,6 @@ describe("createSidecarWorkflowSupervisor", () => {
       deploymentMailAddress: "wire-test@example.com",
       layoutSteps: () => Promise.resolve(["step1"]),
       substrateEnv: { DATA_DIR: "/tmp/wire" },
-      binaryPath: "/fake/bin/workflow-child",
       subprocessSpawner: spawner,
     });
 
@@ -234,7 +232,6 @@ describe("createSidecarWorkflowSupervisor", () => {
       deploymentMailAddress: "inbound@example.com",
       layoutSteps: () => Promise.resolve(["step1"]),
       substrateEnv: {},
-      binaryPath: "/fake/bin/workflow-child",
       subprocessSpawner: () => {
         throw new Error("spawner not invoked in this test");
       },
@@ -298,7 +295,6 @@ describe("createSidecarWorkflowSupervisor", () => {
       deploymentMailAddress: `${anchorRunId}@example.com`,
       layoutSteps: () => Promise.resolve(["step-1"]),
       substrateEnv: {},
-      binaryPath: "/fake/bin/workflow-child",
       subprocessSpawner: () => {
         throw new Error("spawner not invoked in this test");
       },
@@ -902,7 +898,6 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       event: EventPayload,
       sessionId: string | undefined,
     ) => void;
-    multistepBinaryPath?: string;
     multistepSubstrateEnv?: Record<string, string>;
     multistepMailRouter?: MultistepMailRouter;
     multistepGrantsRouter?: MultistepGrantsRouter;
@@ -1068,9 +1063,6 @@ describe("createSidecarDeployRouter multi-step branch", () => {
           }
         : {}),
       multistepSubprocessSpawner: opts.spawner,
-      ...(opts.multistepBinaryPath !== undefined
-        ? { multistepBinaryPath: opts.multistepBinaryPath }
-        : {}),
       ...(opts.maxActiveDeployments !== undefined
         ? { maxActiveDeployments: opts.maxActiveDeployments }
         : {}),
@@ -1129,13 +1121,11 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       exited,
       resolveExit,
     } = createChildStreams();
-    let observedBinary: string | undefined;
     let observedEnv: Record<string, string> | undefined;
     // Scoped here, not to the file: `first()` must resolve with THIS
     // fixture's spawn, not whichever spawn happened earliest in the run.
     const spawnObserver = createSpawnObserver();
-    const spawner: SubprocessSpawner = ({ binaryPath, env }) => {
-      observedBinary = binaryPath;
+    const spawner: SubprocessSpawner = ({ env }) => {
       observedEnv = env;
       spawnObserver.record(env);
       const handle: SubprocessHandle = {
@@ -1160,7 +1150,6 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const { router } = await buildMultistepFixture({
       spawner,
       headKeyPair: deploymentKeyPair,
-      multistepBinaryPath: "/fake/bin/multistep-workflow-child",
       multistepSubstrateEnv: {
         SIDECAR_DATA_DIR: multiDataDir,
       },
@@ -1195,7 +1184,6 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     observedEnv = await spawnObserver.first();
 
     const env = observedEnv;
-    expect(observedBinary).toBe("/fake/bin/multistep-workflow-child");
     expect(env).toMatchObject({
       SIDECAR_DATA_DIR: multiDataDir,
       DEPLOYMENT_ID: "multi-example-com",
@@ -2671,7 +2659,6 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     const multiDataDir = await createTempBaseDir("sidecar-multi-unwind-");
     const { router } = await buildMultistepFixture({
       spawner,
-      multistepBinaryPath: "/fake/bin/multistep-workflow-child",
       multistepSubstrateEnv: { SIDECAR_DATA_DIR: multiDataDir },
       registerDeployment: () => {
         registerCallCount += 1;
