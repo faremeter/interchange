@@ -13,11 +13,8 @@ export {
   type WorkflowDispatchProjection,
   DEFAULT_WORKFLOW_PROJECTION_CONCURRENCY,
 } from "./workflow-dispatch-projection";
-export {
-  createAgentRepoStore,
-  makeDurableRoot,
-  type AgentRepoStore,
-} from "./agent-repo";
+export { createAgentRepoStore, type AgentRepoStore } from "./agent-repo";
+export { createWorkflowRunLocalRepoStore } from "./workflow-run-repo-store";
 export {
   createSessionService,
   recoverSenderDeploy,

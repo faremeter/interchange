@@ -32,10 +32,13 @@ grouped by concern. A db-free repo substrate — the `RepoStore`, the
 workflow-run claim-check and event-log primitives, and the
 kind-subscription protocol — is additionally exported from the
 `@intx/hub-sessions/substrate` subpath, which the agent-runtime host
-consumes without linking the database layer. The
-`@intx/hub-sessions/testing` subpath exports `permitAllMailSend`, a
-`MailSendAuthorizer` that allows every recipient, for tests only. See
-the source modules for the authoritative type shapes.
+consumes without linking the database layer. The agent repository
+store, with every repo kind's handler registered, is db-free but
+exported from the barrel alone, so a `/substrate` consumer does not
+load those handlers. The `@intx/hub-sessions/testing` subpath exports
+`permitAllMailSend`, a `MailSendAuthorizer` that allows every
+recipient, for tests only. See the source modules for the
+authoritative type shapes.
 
 ### Session orchestration
 
@@ -73,7 +76,10 @@ the source modules for the authoritative type shapes.
 ### Agent repository store
 
 - `createAgentRepoStore` / `AgentRepoStore` — the agent-specific
-  repository store.
+  repository store with every repo kind's handler registered.
+- `createWorkflowRunLocalRepoStore` — workflow-run-only `LocalRepoStore`
+  exported from `@intx/hub-sessions/substrate` (and the package barrel)
+  so sidecar and workflow-child hosts do not load Hub asset kind handlers.
 - `createRepoStore`, `UserPrincipal`, and the supporting types
   `AuthorizeFn`, `CreateRepoStoreConfig`, `InitRepoOpts`,
   `KindHandler`, `Principal`, `RefEntry`, `RepoAction`, `RepoId`,

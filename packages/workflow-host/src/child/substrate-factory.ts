@@ -1,6 +1,6 @@
 // Substrate factory the sidecar's `bin/workflow-child` hands to
 // `runWorkflowChildFromProcessEnv`. The factory closes over the
-// production substrate (`createAgentRepoStore`-backed `RepoStore`),
+// production substrate (`createWorkflowRunLocalRepoStore`-backed `RepoStore`),
 // the host-process scheduler singleton (adapted to the runtime's
 // `Scheduler` shape), and the sidecar's grant-rule evaluator.
 //
@@ -13,8 +13,8 @@
 //
 // Single-writer architecture: the workflow-run repo's ref has exactly
 // one writer at a time -- the supervisor. The child opens a bare
-// `createAgentRepoStore` against the data dir in the injected runtime for
-// read-only operations (`getRepoDir`, `subscribe`, `resolveRef`,
+// `createWorkflowRunLocalRepoStore` against the data dir in the injected
+// runtime for read-only operations (`getRepoDir`, `subscribe`, `resolveRef`,
 // etc.) and exposes a proxy `RepoStore` whose
 // `writeTreePreservingPrefix` and `writeTreeDelta` forward every write
 // over the control IPC into the supervisor's substrate. The supervisor's
@@ -60,7 +60,7 @@ import {
 import { createSSHSignature } from "@intx/crypto";
 import { getLogger } from "@intx/log";
 import {
-  createAgentRepoStore,
+  createWorkflowRunLocalRepoStore,
   workflowRunGrantsPath,
   type Principal,
   type ReconstructedStepState,
@@ -440,7 +440,7 @@ interface SidecarSubstrateFactoryDeps {
   runtime: StorageRuntime;
   /**
    * Override the bare-store constructor. Production callers omit this
-   * to get the `createAgentRepoStore`-backed `RepoStore` against
+   * to get the `createWorkflowRunLocalRepoStore`-backed `RepoStore` against
    * `SIDECAR_DATA_DIR`; tests inject an in-memory recording stub.
    *
    * The bare store backs the child's read-only operations
@@ -2358,7 +2358,7 @@ export function createDeploymentHostScheduler(args: {
  *   1. Narrow the `substrateConfig` record against the typed schema.
  *      A missing or empty key already threw inside the helper; this
  *      pass enforces the exact shape the factory consumes.
- *   2. Open a bare `RepoStore` via `createAgentRepoStore` against the
+ *   2. Open a bare `RepoStore` via `createWorkflowRunLocalRepoStore` against the
  *      sidecar's data dir and Ed25519 keypair. This store backs the
  *      child's read-only operations against the workflow-run repo;
  *      the injected runtime reaches the repositories the supervisor's
@@ -2382,11 +2382,11 @@ export function createSidecarSubstrateFactory(
   const createBareRepoStore =
     deps.createBareRepoStore ??
     (({ dataDir, signingKey }) =>
-      createAgentRepoStore({
+      createWorkflowRunLocalRepoStore({
         runtime: deps.runtime,
         dataDir,
         signingKey,
-      }).repoStore);
+      }));
 
   const isogit = createIsogitStorage(deps.runtime);
 

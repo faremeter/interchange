@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import { WORKFLOW_RUN_GITIGNORE_PATH } from "@intx/hub-sessions";
 import {
   createAgentRepoStore,
+  WORKFLOW_RUN_GITIGNORE_PATH,
+} from "@intx/hub-sessions";
+import {
   enqueueInbox,
   type Principal,
   type RepoId,
