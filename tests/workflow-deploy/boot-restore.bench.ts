@@ -82,8 +82,14 @@ import {
   type SidecarDeployRouter,
 } from "@intx/workflow-host/deploy";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
-import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
+import {
+  createNodeStorageRuntime,
+  normalizeRuntime,
+} from "@intx/storage-isogit/node";
+import {
+  createRepoDirectoryReads,
+  type LocalRepoStore,
+} from "@intx/hub-sessions/substrate";
 
 const DEFAULT_SIZES = [1, 5, 10, 20];
 
@@ -201,8 +207,11 @@ function makeReadyDrivingSpawner(pidBase: number) {
 
 // --- router fixture wiring (mirrors buildMultistepFixture) ----------------
 
-function createSpawnTestRepoStore(tempBase: string): RepoStore {
-  const stub: Partial<RepoStore> = {
+type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
+
+function createSpawnTestRepoStore(tempBase: string): StoreWithRuntime {
+  const stub: Partial<StoreWithRuntime> = {
+    normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(tempBase, repoId.kind, repoId.id);
@@ -222,7 +231,7 @@ function createSpawnTestRepoStore(tempBase: string): RepoStore {
     },
   };
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- bench stub; only getRepoDir + writeTree(PreservingPrefix) are exercised on the restore spawn path
-  return new Proxy(stub as RepoStore, {
+  return new Proxy(stub as StoreWithRuntime, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (value !== undefined) return value;

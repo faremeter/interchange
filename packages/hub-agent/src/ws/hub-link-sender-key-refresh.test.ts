@@ -40,6 +40,7 @@ import {
 } from "@intx/types/sidecar";
 import { configureSync, getConfig } from "@intx/log";
 import { waitUntil } from "@intx/types/testing";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import { createHubLink, type DeployRouter } from "./hub-link";
 import { resolveInboundMailPolicy } from "./inbound-signature";
@@ -64,17 +65,6 @@ function createStubSessionManager(): SessionManager {
     deleteAgentDir: () => Promise.resolve(),
     getSessionId: () => undefined,
   };
-}
-
-async function writeFileDurable(
-  filePath: string,
-  contents: string,
-): Promise<void> {
-  await fs.writeFile(filePath, contents);
-}
-
-async function removeFileDurable(filePath: string): Promise<void> {
-  await fs.rm(filePath, { force: true });
 }
 
 const tempDirs: string[] = [];
@@ -298,9 +288,8 @@ describe("hub-link sender.key.refresh", () => {
   test("updates the cache with the refreshed key through the real edge", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     const client = createTestLink(
       (address, publicKey) => cache.put(address, hexDecode(publicKey)),
@@ -363,9 +352,8 @@ describe("hub-link sender.key.refresh", () => {
   test("a wrong-length key is rejected without partially updating the cache", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     const client = createTestLink(
       (address, publicKey) => cache.put(address, hexDecode(publicKey)),
@@ -406,9 +394,8 @@ describe("hub-link sender.key.evict", () => {
   test("removes the cached key through the real edge", async () => {
     const dataDir = await tempDir();
     const cache = await createSenderKeyCache({
+      runtime: createNodeStorageRuntime(),
       dataDir,
-      writeFileDurable,
-      removeFileDurable,
     });
     const address = "usr_deleted@tenant.example";
     await cache.put(address, makeKey(11));

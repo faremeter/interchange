@@ -30,6 +30,7 @@ import { hexDecode, hexEncode } from "@intx/types";
 import { waitUntil } from "@intx/types/testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import { createHubLink, type DeployRouter } from "./hub-link";
 import { resolveInboundMailPolicy } from "./inbound-signature";
 import { createSenderKeyCache } from "../sender-key-cache";
@@ -53,17 +54,6 @@ function createStubSessionManager(): SessionManager {
     deleteAgentDir: () => Promise.resolve(),
     getSessionId: () => undefined,
   };
-}
-
-async function writeFileDurable(
-  filePath: string,
-  contents: string,
-): Promise<void> {
-  await fs.writeFile(filePath, contents);
-}
-
-async function removeFileDurable(filePath: string): Promise<void> {
-  await fs.rm(filePath, { force: true });
 }
 
 const tempDirs: string[] = [];
@@ -211,18 +201,16 @@ describe("hub-link sender-key rotation on reconnect", () => {
     try {
       // The sidecar already holds the sender's OLD key before it ever connects.
       const seedCache = await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
         dataDir,
-        writeFileDurable,
-        removeFileDurable,
       });
       await seedCache.put(sender, oldKey);
 
       // First connection: a live session that will drop. It reports the cached
       // sender and the hub pushes the still-current OLD key (a no-op refresh).
       const firstCache = await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
         dataDir,
-        writeFileDurable,
-        removeFileDurable,
       });
       const first = createHubLink({
         capacity: DEFAULT_SIDECAR_CAPACITY,
@@ -250,9 +238,8 @@ describe("hub-link sender-key rotation on reconnect", () => {
       // The sidecar reconnects, cold-loading its cache from the same data dir.
       // Reporting a restored incarnation makes this a genuine reconnect.
       const reconnectCache = await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
         dataDir,
-        writeFileDurable,
-        removeFileDurable,
       });
       expect(reconnectCache.get(sender)).toEqual(oldKey);
       const workflowAddress = "run_deploy@tenant.example";
@@ -312,18 +299,16 @@ describe("hub-link sender-key rotation on reconnect", () => {
     try {
       // The sidecar already holds the sender's key before it ever connects.
       const seedCache = await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
         dataDir,
-        writeFileDurable,
-        removeFileDurable,
       });
       await seedCache.put(sender, key);
 
       // First connection: the sender still exists, so the hub refreshes the
       // unchanged key -- a no-op that leaves the cache holding it.
       const firstCache = await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
         dataDir,
-        writeFileDurable,
-        removeFileDurable,
       });
       const first = createHubLink({
         capacity: DEFAULT_SIDECAR_CAPACITY,
@@ -353,9 +338,8 @@ describe("hub-link sender-key rotation on reconnect", () => {
       // now-revoked key) from the same data dir. A restored workflow address
       // makes this a genuine reconnect.
       const reconnectCache = await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
         dataDir,
-        writeFileDurable,
-        removeFileDurable,
       });
       // Precondition: the key IS present before reconnect, so the removal
       // assertion below is non-vacuous -- were the evict path dropped, the key

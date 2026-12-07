@@ -12,6 +12,7 @@
 // leaking up to the host entry point.
 
 import { getLogger } from "@intx/log";
+import type { StorageRuntime } from "@intx/storage-isogit";
 import type { HubTransport } from "@intx/mail-memory";
 import type { SignalKind } from "@intx/types";
 import type {
@@ -118,6 +119,11 @@ export type SidecarOrchestratorConfig = {
   hubURL: string;
   sidecarId: string;
   token: string;
+  /**
+   * Filesystem the sidecar keeps agent keys and directories in. Node hosts
+   * pass `createNodeStorageRuntime()` from `@intx/storage-isogit/node`.
+   */
+  runtime: StorageRuntime;
   dataDir: string;
   transport: HubTransport;
   cryptoOps: SidecarCryptoOps;
@@ -294,8 +300,9 @@ export function createSidecarOrchestrator(
     scheduleReconnect,
   } = config;
 
-  const repoStore = createAgentRepoStore({ dataDir });
+  const repoStore = createAgentRepoStore({ runtime: config.runtime, dataDir });
   const keyStore = createAgentKeyStore({
+    runtime: config.runtime,
     dataDir,
     generateKeyPair: cryptoOps.generateKeyPair,
   });

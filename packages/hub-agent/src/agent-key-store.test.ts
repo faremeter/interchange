@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import type { KeyPair } from "@intx/types/key-pair";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import { createAgentKeyStore } from "./agent-key-store";
 
@@ -36,6 +37,7 @@ describe("AgentKeyStore — load-or-generate", () => {
     const dataDir = await tempDir();
     let calls = 0;
     const store = createAgentKeyStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       generateKeyPair: async () => {
         calls++;
@@ -57,6 +59,7 @@ describe("AgentKeyStore — load-or-generate", () => {
     const dataDir = await tempDir();
     let calls = 0;
     const store = createAgentKeyStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       generateKeyPair: async () => {
         calls++;
@@ -77,6 +80,7 @@ describe("AgentKeyStore — load-or-generate", () => {
   test("missing one half of the key pair surfaces a corruption error", async () => {
     const dataDir = await tempDir();
     const store = createAgentKeyStore({
+      runtime: createNodeStorageRuntime(),
       dataDir,
       generateKeyPair: async () => makeKeyPair(1),
     });

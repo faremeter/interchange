@@ -39,6 +39,7 @@ import {
   generateMessageId,
   type MessageHeaders,
 } from "@intx/mime";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import {
   verifyInboundSignature,
@@ -241,13 +242,8 @@ async function cacheOverDir(entries: { filename: string; contents: string }[]) {
     await fsp.writeFile(path.join(dir, entry.filename), entry.contents, "utf8");
   }
   return createSenderKeyCache({
+    runtime: createNodeStorageRuntime(),
     dataDir,
-    writeFileDurable: async (filePath, contents) => {
-      await fsp.writeFile(filePath, contents, "utf8");
-    },
-    removeFileDurable: async (filePath) => {
-      await fsp.rm(filePath, { force: true });
-    },
   });
 }
 

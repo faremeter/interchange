@@ -2,13 +2,17 @@ import { describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 import { createAgentRepoStore } from "./agent-repo-store";
 
 describe("AgentRepoStore.remove", () => {
   test("removes an agent directory and treats a missing one as removed", async () => {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-repo-"));
-    const store = createAgentRepoStore({ dataDir });
+    const store = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+    });
     await fs.mkdir(store.getAgentDir("agent@local.test"), { recursive: true });
 
     await store.remove("agent@local.test");
@@ -23,7 +27,10 @@ describe("AgentRepoStore.remove", () => {
     const dataDir = await fs.mkdtemp(
       path.join(os.tmpdir(), "agent-repo-sync-"),
     );
-    const store = createAgentRepoStore({ dataDir });
+    const store = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+    });
     const address = "agent@local.test";
     await fs.mkdir(store.getAgentDir(address), { recursive: true });
     const parent = path.dirname(store.getAgentDir(address));

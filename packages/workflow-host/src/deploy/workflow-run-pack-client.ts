@@ -23,6 +23,7 @@ import { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { WorkflowRunRefTips } from "@intx/types/sidecar";
 import {
   WORKFLOW_RUN_RESTORE_REFS,
+  type LocalRepoStore,
   type RepoId,
   type RepoStore,
   type WorkflowRunSupervisorPrincipal,
@@ -616,7 +617,7 @@ export function createMultistepCredentialsRouter(): MultistepCredentialsRouter {
  * triggered by writes that arrived during it).
  */
 export type WorkflowRunPackPushingRepoStoreOpts = {
-  underlying: RepoStore;
+  underlying: RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
   packClient: Pick<WorkflowRunPackClient, "push" | "forget">;
   registry: DeploymentAddressRegistry;
   isConnectionLost: (error: unknown) => boolean;
@@ -632,6 +633,8 @@ export type WorkflowRunPackPushingRepoStoreOpts = {
  * cost.
  */
 export type WorkflowRunPackPushingRepoStore = RepoStore & {
+  /** The runtime of the store it wraps. */
+  readonly normalizedRuntime: LocalRepoStore["normalizedRuntime"];
   /**
    * Await the pack-push pipeline for `(repoId.id, ref)` to drain.
    * Resolves once no push is in flight and no follow-up push is
@@ -1003,6 +1006,7 @@ export function createWorkflowRunPackPushingRepoStore(
   }
 
   const wrapped: WorkflowRunPackPushingRepoStore = {
+    normalizedRuntime: underlying.normalizedRuntime,
     initRepo: underlying.initRepo.bind(underlying),
     writeTree: underlying.writeTree.bind(underlying),
     receivePack: underlying.receivePack.bind(underlying),
