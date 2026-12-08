@@ -34,6 +34,7 @@ import {
 
 import { decodeEnvelope, encodeEnvelope, MacedEnvelope } from "./envelope";
 import { verifyHmac } from "./crypto";
+import { splitLines } from "./lines";
 
 export type EventPayload = InferenceEvent;
 
@@ -79,54 +80,38 @@ export async function* receiveEventChannel(
   }
 
   const pump = (async () => {
-    // The channel rides a byte-stream pipe: the kernel can coalesce
-    // several sender writes into one read chunk or split one write
-    // across chunks, so a chunk boundary is not a frame boundary. The
-    // sender newline-delimits every frame; this decoder accumulates raw
-    // bytes and splits on `\n` so each complete line is exactly one
-    // envelope, mirroring the control channel's NDJSON reader. A partial
-    // trailing line stays buffered until its terminator arrives.
-    const decoder = new TextDecoder("utf-8");
-    let pending = "";
+    // The sender newline-delimits every frame, so each complete line is
+    // exactly one envelope, as on the control channel.
     try {
-      for await (const chunk of opts.reader.read()) {
+      for await (const { line, terminated } of splitLines(opts.reader.read())) {
         if (crashed) return;
-        pending += decoder.decode(chunk, { stream: true });
-        let nl = pending.indexOf("\n");
-        while (nl >= 0) {
-          const line = pending.slice(0, nl).replace(/\r$/, "");
-          pending = pending.slice(nl + 1);
-          nl = pending.indexOf("\n");
-          if (line.length === 0) continue;
-          if (crashed) return;
-
-          let raw: unknown;
-          try {
-            raw = JSON.parse(line);
-          } catch (cause) {
-            crashed = true;
-            opts.onCrash(
-              `event channel received non-JSON frame: ${errorMessage(cause)}`,
-            );
-            wake();
-            return;
-          }
-
-          const crashedOnLine = await processLine(raw);
-          if (crashedOnLine) return;
+        // An unterminated tail at EOF is a truncated final frame: the
+        // sender always terminates a frame with `\n`, so unterminated
+        // bytes mean the writer died mid-frame. Surface it as a crash
+        // rather than silently dropping a partial envelope.
+        if (!terminated) {
+          crashed = true;
+          opts.onCrash(
+            `event channel received truncated frame at EOF (${String(line.length)} bytes, no terminator)`,
+          );
+          wake();
+          return;
         }
-      }
-      // A non-empty trailing buffer at EOF is a truncated final frame:
-      // the sender always terminates a frame with `\n`, so unterminated
-      // bytes mean the writer died mid-frame. Surface it as a crash
-      // rather than silently dropping a partial envelope.
-      if (pending.length > 0) {
-        crashed = true;
-        opts.onCrash(
-          `event channel received truncated frame at EOF (${String(pending.length)} bytes, no terminator)`,
-        );
-        wake();
-        return;
+
+        let raw: unknown;
+        try {
+          raw = JSON.parse(line);
+        } catch (cause) {
+          crashed = true;
+          opts.onCrash(
+            `event channel received non-JSON frame: ${errorMessage(cause)}`,
+          );
+          wake();
+          return;
+        }
+
+        const crashedOnLine = await processLine(raw);
+        if (crashedOnLine) return;
       }
     } finally {
       producerDone = true;

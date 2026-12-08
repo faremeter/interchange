@@ -35,6 +35,7 @@ import {
 
 import { MacedEnvelope, encodeEnvelope } from "../ipc/envelope";
 import { generateChannelId, generateHmacKey, verifyHmac } from "../ipc/crypto";
+import { splitLines } from "../ipc/lines";
 import { DEFAULT_KILL_TIMEOUT_MS } from "../supervisor/child-termination";
 import { buildProbeChildEnv } from "./env";
 import { errorMessage } from "./errors";
@@ -349,33 +350,19 @@ async function parseProbeResult(
 
 /**
  * Read one newline-delimited line from a byte stream. Resolves the first
- * complete line, or `null` when the stream closes without one (the child
- * exited before writing). Releases the reader lock on every exit.
+ * line, or `null` when the stream closes without one (the child exited
+ * before writing). Releases the reader lock on every exit without
+ * cancelling the stream.
  */
 async function readResultLine(
   stream: ReadableStream<Uint8Array>,
 ): Promise<string | null> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let pending = "";
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (value !== undefined) {
-        pending += decoder.decode(value, { stream: true });
-        const nl = pending.indexOf("\n");
-        if (nl >= 0) {
-          return pending.slice(0, nl).replace(/\r$/, "");
-        }
-      }
-      if (done) {
-        const trailing = pending.replace(/\r?\n$/, "");
-        return trailing.length > 0 ? trailing : null;
-      }
-    }
-  } finally {
-    reader.releaseLock();
+  for await (const { line } of splitLines(
+    stream.values({ preventCancel: true }),
+  )) {
+    return line;
   }
+  return null;
 }
 
 function createDeadline(ms: number): {
