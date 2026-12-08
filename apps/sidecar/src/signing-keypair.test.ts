@@ -3,10 +3,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+
 import { loadOrMintSidecarKeypair } from "./signing-keypair";
 
 async function makeTempDir(): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), "sidecar-signing-keypair-"));
+}
+
+function load(dataDir: string) {
+  return loadOrMintSidecarKeypair(createNodeStorageRuntime(), dataDir);
 }
 
 const PRIVATE_KEY_PATH = (dir: string) => path.join(dir, "ed25519.private");
@@ -17,7 +23,7 @@ describe("loadOrMintSidecarKeypair", () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    const minted = await loadOrMintSidecarKeypair(signingDir);
+    const minted = await load(dataDir);
 
     expect(minted.privateKey).toHaveLength(32);
     expect(minted.publicKey).toHaveLength(32);
@@ -31,10 +37,9 @@ describe("loadOrMintSidecarKeypair", () => {
 
   test("reloads a consistent keypair and derives the public key from the seed", async () => {
     const dataDir = await makeTempDir();
-    const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    const minted = await loadOrMintSidecarKeypair(signingDir);
-    const reloaded = await loadOrMintSidecarKeypair(signingDir);
+    const minted = await load(dataDir);
+    const reloaded = await load(dataDir);
 
     expect(reloaded.privateKey).toEqual(minted.privateKey);
     expect(reloaded.publicKey).toEqual(minted.publicKey);
@@ -44,7 +49,7 @@ describe("loadOrMintSidecarKeypair", () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    const minted = await loadOrMintSidecarKeypair(signingDir);
+    const minted = await load(dataDir);
 
     const tampered = new Uint8Array(minted.publicKey);
     const firstByte = tampered[0];
@@ -54,8 +59,8 @@ describe("loadOrMintSidecarKeypair", () => {
     tampered[0] = firstByte ^ 0xff;
     await fs.writeFile(PUBLIC_KEY_PATH(signingDir), tampered);
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /does not match the key derived from the seed/,
+    await expect(load(dataDir)).rejects.toThrow(
+      /does not match the key derived from/,
     );
   });
 
@@ -63,11 +68,11 @@ describe("loadOrMintSidecarKeypair", () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    await loadOrMintSidecarKeypair(signingDir);
+    await load(dataDir);
     await fs.writeFile(PUBLIC_KEY_PATH(signingDir), new Uint8Array(5));
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /does not match the key derived from the seed/,
+    await expect(load(dataDir)).rejects.toThrow(
+      /does not match the key derived from/,
     );
   });
 
@@ -75,11 +80,11 @@ describe("loadOrMintSidecarKeypair", () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    await loadOrMintSidecarKeypair(signingDir);
+    await load(dataDir);
     await fs.writeFile(PUBLIC_KEY_PATH(signingDir), new Uint8Array(0));
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /does not match the key derived from the seed/,
+    await expect(load(dataDir)).rejects.toThrow(
+      /does not match the key derived from/,
     );
   });
 
@@ -87,51 +92,50 @@ describe("loadOrMintSidecarKeypair", () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    await loadOrMintSidecarKeypair(signingDir);
+    await load(dataDir);
 
     await fs.writeFile(PRIVATE_KEY_PATH(signingDir), new Uint8Array(16));
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /is not a valid Ed25519 seed/,
-    );
+    await expect(load(dataDir)).rejects.toThrow(/is not a valid seed/);
   });
 
   test("rejects a length-valid seed that derives to a different public key", async () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    await loadOrMintSidecarKeypair(signingDir);
+    await load(dataDir);
 
-    const otherDir = path.join(await makeTempDir(), ".sidecar-signing");
-    const other = await loadOrMintSidecarKeypair(otherDir);
+    const other = await load(await makeTempDir());
     await fs.writeFile(PRIVATE_KEY_PATH(signingDir), other.privateKey);
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /does not match the key derived from the seed/,
+    await expect(load(dataDir)).rejects.toThrow(
+      /does not match the key derived from/,
     );
   });
 
-  test("rejects a partial keypair where only the private key is present", async () => {
+  test("completes a keypair whose public key is missing", async () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    await loadOrMintSidecarKeypair(signingDir);
+    const minted = await load(dataDir);
     await fs.rm(PUBLIC_KEY_PATH(signingDir));
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /is partial/,
+    expect(await load(dataDir)).toEqual(minted);
+    expect(Array.from(await fs.readFile(PUBLIC_KEY_PATH(signingDir)))).toEqual(
+      Array.from(minted.publicKey),
     );
+    expect(await load(dataDir)).toEqual(minted);
   });
 
-  test("rejects a partial keypair where only the public key is present", async () => {
+  test("rejects a keypair whose private key is missing, with the recovery hint", async () => {
     const dataDir = await makeTempDir();
     const signingDir = path.join(dataDir, ".sidecar-signing");
 
-    await loadOrMintSidecarKeypair(signingDir);
+    await load(dataDir);
     await fs.rm(PRIVATE_KEY_PATH(signingDir));
 
-    await expect(loadOrMintSidecarKeypair(signingDir)).rejects.toThrow(
-      /is partial/,
+    await expect(load(dataDir)).rejects.toThrow(
+      /private key file is missing; restore the matching seed, or remove .*\.sidecar-signing to mint a fresh identity/,
     );
   });
 });
