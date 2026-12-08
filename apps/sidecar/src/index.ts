@@ -46,7 +46,6 @@ import {
   readCredentialEncryptionKey,
   readRegistryMaxTarballBytes,
 } from "./config";
-import { createDefaultHarnessBuilder } from "./default-harness";
 // `createSidecarDeployRouter` is the production routing the
 // orchestrator hands to the link's `agent.deploy` handler; every
 // inbound frame stages through the workflow-run substrate, spawning a
@@ -478,11 +477,6 @@ const multistepSubstrateEnv: Record<string, string> = {
   ...sidecarBootSubstrateEnv,
 };
 
-// The deploy router's source-admission gate reuses this exact
-// `canBuildSource` predicate, against the one adapter registry, rather
-// than a second copy of the check.
-const buildHarness = createDefaultHarnessBuilder({ adapters });
-
 // Airlocked workflow-probe executor, assembled at the boot edge and
 // injected through the orchestrator so the live sidecar answers
 // `workflow.probe.request` with a real inert projection instead of the
@@ -605,7 +599,15 @@ const orchestrator = createSidecarOrchestrator({
       signingKeySeed: sidecarSigningKey.privateKey,
       credentialCipher,
       createAgentCrypto: createEd25519Crypto,
-      assertSourceBuildable: buildHarness.canBuildSource,
+      // The child builds its registry from the same manifest, so a source
+      // this admits is one the child can build.
+      assertSourceBuildable: (source) => {
+        if (!adapters.has(source.provider)) {
+          throw new Error(
+            `Source provider "${source.provider}" is not registered`,
+          );
+        }
+      },
       registerDeployment: ({ runId, agentAddress, generation }) => {
         deploymentAddressRegistry.record(runId, { agentAddress, generation });
         linkRouting.deploymentRegistered(agentAddress);

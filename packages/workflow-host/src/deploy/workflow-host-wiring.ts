@@ -656,9 +656,8 @@ export function createSidecarDeployRouter(deps: {
    * names a provider this sidecar cannot build. The buildable-provider
    * set is sidecar config (the boot edge's adapter registry), so this
    * admission control lives at the sidecar -- the hub is a different
-   * process and cannot know a given sidecar's providers. Production wires
-   * the default harness builder's `canBuildSource` verbatim, so a rejected
-   * provider carries the same `"... is not registered"` message.
+   * process and cannot know a given sidecar's providers. The error the
+   * gate throws reaches the deploy caller unchanged.
    *
    * Distinct from the orchestrator's operator-approval check
    * (`pickStepInferenceSource`): that gates on whether the operator

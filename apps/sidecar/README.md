@@ -18,10 +18,9 @@ per-step environment
 isomorphic-git context store and the supervisor-backed mail transport
 the tools bind to. The factory imports `@intx/workflow-deploy`'s grant
 cap, and the binary imports the factory from `@intx/workflow-host/child`.
-`src/default-harness.ts` provides only
-the `HarnessBuilder` source-admission check (`canBuildSource`) the
-deploy router uses to reject an unbuildable inference source before
-spawning.
+The deploy router rejects an unbuildable inference source before
+spawning, with a membership check against the boot edge's adapter
+registry.
 
 The sidecar imports the repository substrate and workflow inspection entry
 points without loading Hub database services or the agent execution runtime.

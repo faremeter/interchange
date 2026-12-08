@@ -273,7 +273,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // The firewall: the operator registry holds only the built-ins plus the
       // manifest's "custom-x". A provider id that no manifest entry and no
       // built-in supplies is rejected by the sidecar deploy router's
-      // source-admission gate (which reuses `canBuildSource` against that same
+      // source-admission gate (a membership check against that same
       // registry) BEFORE the workflow-process child is spawned. The throw
       // propagates back through the source-ref deploy frame, so
       // `deployWorkflowSourceForTest` rejects synchronously at deploy time
