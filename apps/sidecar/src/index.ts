@@ -299,9 +299,10 @@ await probeTarballCache.sweepOrphans();
 // it; the workflow-host child's substrate factory re-uses it via the
 // `SIDECAR_SIGNING_*` spawn-time env vars. One key, one identity for
 // the sidecar process.
-const SIDECAR_SIGNING_DIR = path.join(dataDir, ".sidecar-signing");
-
-const sidecarSigningKey = await loadOrMintSidecarKeypair(SIDECAR_SIGNING_DIR);
+const sidecarSigningKey = await loadOrMintSidecarKeypair(
+  storageRuntime,
+  dataDir,
+);
 
 // Construct the substrate-backed RepoStore at the boot edge. The
 // supervisor consumes this through the deploy router; the supervisor's
