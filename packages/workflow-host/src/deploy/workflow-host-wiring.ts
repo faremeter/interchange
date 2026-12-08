@@ -611,7 +611,7 @@ export interface SidecarDeployRouter {
   reEmitParkedCorrelations(address: string): void;
 }
 
-export function createSidecarDeployRouter(deps: {
+export type SidecarDeployRouterDeps = {
   sessions: {
     /** Remove the directory durably before resolving; reject sync failures. */
     deleteAgentDir(address: string): Promise<void>;
@@ -954,7 +954,11 @@ export function createSidecarDeployRouter(deps: {
    * that do not exercise the report omit it.
    */
   publishDeploymentWoken?: (report: Omit<DeploymentWokenFrame, "type">) => void;
-}): SidecarDeployRouter {
+};
+
+export function createSidecarDeployRouter(
+  deps: SidecarDeployRouterDeps,
+): SidecarDeployRouter {
   // Validate the signing seed at construction so a malformed key fails
   // sidecar boot rather than the first deploy. The seed signs every
   // workflow-run event via the supervisor.

@@ -156,7 +156,13 @@ The constructor argument shape:
 The sidecar's deploy router is the single ingress for inbound
 `agent.deploy` frames; its production wiring lives at
 `src/deploy/workflow-host-wiring.ts` in
-`createSidecarDeployRouter`. Every deploy stages through the
+`createSidecarDeployRouter`. `createSidecarWorkflowRuntime`
+(`src/deploy/sidecar-workflow-runtime.ts`) builds the router together
+with what a hub link needs around it: the inbound mail, signal, drain,
+grants and credentials routers, the workflow-run pack client, restorer
+and pushing store, and the routing of deployment addresses on `welcome`
+and disconnect. Its `restore()` restores the persisted deployments; the
+host connects its link right after it resolves. Every deploy stages through the
 workflow-run substrate. The router constructs a fresh per-deployment
 supervisor and drives its `spawn(opts)` lifecycle: key minting, child spawn via
 `subprocessSpawner`, mail-bus registration, and IPC handshake.
@@ -415,7 +421,8 @@ report the deployment woken.
 A host that wants to instantiate a supervisor constructs the
 bindings against its own infrastructure. The in-tree sidecar's
 supervisor and deploy router live in this package
-(`src/deploy/workflow-host-wiring.ts`). The host entry passes the Bun
+(`src/deploy/workflow-host-wiring.ts`), and a host can build them
+through `createSidecarWorkflowRuntime`. The host entry passes the Bun
 spawners from `apps/sidecar/src/workflow-child-spawner.ts` and
 `apps/sidecar/src/workflow-probe-spawner.ts`, and from
 `@intx/workflow-host/deploy/node` the deployment closure store over its data
