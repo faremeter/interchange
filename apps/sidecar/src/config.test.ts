@@ -1,10 +1,15 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, afterEach } from "bun:test";
 
 import {
   DEFAULT_SIDECAR_CAPACITY,
   MAX_SIDECAR_INCARNATIONS,
 } from "@intx/types/sidecar";
-import { parseDeploymentCapacity, parseReconnectDelayMs } from "./config";
+import { DEFAULT_MAX_REGISTRY_TARBALL_BYTES } from "@intx/tool-packaging";
+import {
+  parseDeploymentCapacity,
+  parseReconnectDelayMs,
+  readRegistryMaxTarballBytes,
+} from "./config";
 
 describe("parseDeploymentCapacity", () => {
   test("uses the production defaults when unset or blank", () => {
@@ -121,4 +126,40 @@ describe("parseReconnectDelayMs", () => {
       /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got 2500\.9/,
     );
   });
+});
+
+describe("readRegistryMaxTarballBytes", () => {
+  const original = process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"];
+  afterEach(() => {
+    if (original === undefined)
+      delete process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"];
+    else process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"] = original;
+  });
+
+  test.each([undefined, "", " "])(
+    "uses the tool-packaging default when the value is %p",
+    (raw) => {
+      if (raw === undefined)
+        delete process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"];
+      else process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"] = raw;
+      expect(readRegistryMaxTarballBytes()).toBe(
+        DEFAULT_MAX_REGISTRY_TARBALL_BYTES,
+      );
+    },
+  );
+
+  test("uses an operator value", () => {
+    process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"] = "20971520";
+    expect(readRegistryMaxTarballBytes()).toBe(20971520);
+  });
+
+  test.each(["0", "-1", "NaN", "Infinity", "10MiB"])(
+    "rejects an invalid value: %s",
+    (raw) => {
+      process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"] = raw;
+      expect(() => readRegistryMaxTarballBytes()).toThrow(
+        "SIDECAR_REGISTRY_MAX_TARBALL_BYTES",
+      );
+    },
+  );
 });

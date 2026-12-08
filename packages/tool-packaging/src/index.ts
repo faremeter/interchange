@@ -21,6 +21,8 @@
 //       materializeClosure({ manifest, cache, fetchTarball, … }) — fetches,
 //       extracts, and lays out a closure without importing any of it.
 //       createTarballFetcher({ … }) — the production fetcher it takes.
+//       DEFAULT_MAX_REGISTRY_TARBALL_BYTES — the default per-tarball cap
+//       on a registry fetch, for the host to apply at its config edge.
 //       parseToolRegistries(raw) and hostPlatform(os, cpu) are the
 //       registry-map and host-platform boundary that apply consumes.
 //       applyFrozenWorkflowClosure({ …, host }) — lays out a frozen
@@ -56,6 +58,7 @@ export {
 export {
   type ClosureMaterializationErrorCategory,
   ClosureMaterializationError,
+  DEFAULT_MAX_REGISTRY_TARBALL_BYTES,
 } from "./materialization-internal";
 
 export { hostPlatform, parseToolRegistries } from "./materialization-config";

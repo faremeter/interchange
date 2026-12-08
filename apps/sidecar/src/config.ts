@@ -14,6 +14,7 @@ import {
 } from "@intx/types/adapter-manifest";
 import { hexDecode } from "@intx/types/hex";
 import { DEFAULT_SIDECAR_CAPACITY, SidecarCapacity } from "@intx/types/sidecar";
+import { DEFAULT_MAX_REGISTRY_TARBALL_BYTES } from "@intx/tool-packaging";
 import { type } from "arktype";
 
 const DEFAULT_CACHE_MAX_BYTES = 10 * 1024 * 1024 * 1024;
@@ -70,17 +71,15 @@ export function readCacheMaxBytes(): number {
   return n;
 }
 
-// Mirrors the hub's `DEFAULT_HUB_MAX_TARBALL_BYTES`. The sidecar's
-// HTTP-registry fetcher enforces this cap on every upstream registry
-// tarball pull. An operator pointing the sidecar at a third-party
-// registry whose curated tarballs run larger should raise the cap
-// explicitly via `SIDECAR_REGISTRY_MAX_TARBALL_BYTES`.
-const DEFAULT_REGISTRY_MAX_TARBALL_BYTES = 10 * 1024 * 1024;
-
+// The sidecar's HTTP-registry fetcher enforces this cap on every upstream
+// registry tarball pull. Unset or blank, it is tool-packaging's default. An
+// operator pointing the sidecar at a third-party registry whose curated
+// tarballs run larger should raise the cap explicitly via
+// `SIDECAR_REGISTRY_MAX_TARBALL_BYTES`.
 export function readRegistryMaxTarballBytes(): number {
   const raw = process.env["SIDECAR_REGISTRY_MAX_TARBALL_BYTES"];
   if (raw === undefined || raw.trim() === "")
-    return DEFAULT_REGISTRY_MAX_TARBALL_BYTES;
+    return DEFAULT_MAX_REGISTRY_TARBALL_BYTES;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) {
     throw new Error(
