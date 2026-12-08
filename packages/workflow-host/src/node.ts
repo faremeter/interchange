@@ -7,7 +7,6 @@ export {
   type OpenNodeWorkflowClosureOpts,
 } from "./node-workflow-closure";
 export {
-  EVENT_CHANNEL_FD,
   runWorkflowChildFromProcessEnv,
   type RunWorkflowChildFromProcessEnvOpts,
 } from "./child/from-process-env";

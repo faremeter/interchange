@@ -84,6 +84,10 @@ test("the workflow child core makes no unreviewed Node use", () => {
   ).toEqual([]);
 });
 
+test("the spawn entry makes no unreviewed Node use", () => {
+  expect(unreviewedNodeUses("packages/workflow-host/src/spawn.ts")).toEqual([]);
+});
+
 test("the deploy program makes no unreviewed Node use", () => {
   expect(
     unreviewedNodeUses("packages/workflow-host/src/deploy/index.ts"),

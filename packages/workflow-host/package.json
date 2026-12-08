@@ -59,6 +59,11 @@
       "intx-src": "./src/probe/child-core.ts",
       "types": "./dist/probe/child-core.d.ts",
       "default": "./dist/probe/child-core.js"
+    },
+    "./spawn": {
+      "intx-src": "./src/spawn.ts",
+      "types": "./dist/spawn.d.ts",
+      "default": "./dist/spawn.js"
     }
   },
   "dependencies": {

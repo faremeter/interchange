@@ -22,17 +22,10 @@ import { bootWorkflowChild, type SubstrateFactory } from "./boot-child";
 import { parseSpawnTimeEnv, readSubstrateConfig } from "./env-bootstrap";
 import type { RunWorkflowChildResult } from "./run-child";
 import type { NdjsonReader, NdjsonWriter } from "../ipc/control-sender";
+import { EVENT_CHANNEL_FD } from "../ipc/event-channel-fd";
 import type { FrameWriter } from "../ipc/event-sender";
+import { splitLines } from "../ipc/lines";
 import { openNodeWorkflowClosure } from "../node-workflow-closure";
-
-/**
- * File descriptor the supervisor's `Bun.spawn` wires the
- * event-channel socketpair onto. The supervisor's spawn convention
- * inherits stdio 0/1/2 for stdin/stdout/stderr and the
- * event-channel write side at fd 3 in the child's address space.
- * The wrapper opens fd 3 as the child's `FrameWriter`.
- */
-export const EVENT_CHANNEL_FD = 3;
 
 /**
  * Optional overrides for the process-shaped surfaces the wrapper
@@ -147,25 +140,5 @@ function defaultEventWriter(): FrameWriter {
 async function* readNdjsonLines(
   source: NodeJS.ReadableStream,
 ): AsyncIterableIterator<string> {
-  // Buffered line splitter over the source stream. Yields one JSON
-  // line per iteration; trailing newlines are stripped so callers
-  // see exactly what the sender wrote without a wire-shape
-  // re-decode.
-  const decoder = new TextDecoder("utf-8");
-  let pending = "";
-  for await (const chunk of source) {
-    const text =
-      typeof chunk === "string"
-        ? chunk
-        : decoder.decode(chunk as Uint8Array, { stream: true });
-    pending += text;
-    let nl = pending.indexOf("\n");
-    while (nl >= 0) {
-      const line = pending.slice(0, nl).replace(/\r$/, "");
-      pending = pending.slice(nl + 1);
-      if (line.length > 0) yield line;
-      nl = pending.indexOf("\n");
-    }
-  }
-  if (pending.length > 0) yield pending;
+  for await (const { line } of splitLines(source)) yield line;
 }

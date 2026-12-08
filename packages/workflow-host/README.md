@@ -102,9 +102,10 @@ with `runLocal` and the real step invoker, with no hub and no sidecar:
 Nothing this entry imports is a Node or Bun module, so it bundles for a
 browser; `tests/workflow/local-runtime-browser-bundle.test.ts` checks that.
 The package root, `/probe`, `/probe/child/core`, `/child/core` and `/deploy`
-load no Node module either: they take the host's pieces injected. Code that
-reaches isomorphic-git still expects a `Buffer` polyfill (such as
-`@intx/storage-isogit/browser` or workerd's `nodejs_compat`).
+load no Node module either: they take the host's pieces injected. `/spawn`
+also loads no Node module. Code that reaches isomorphic-git still expects
+a `Buffer` polyfill (such as `@intx/storage-isogit/browser` or workerd's
+`nodejs_compat`).
 Node-only adapters live on dedicated subpaths: `/node` (on-disk closure
 opening and process-env child booting), `/child` (Node child process wrapper),
 `/probe/child`, `/deploy/node`, and `/testing`.
@@ -591,6 +592,12 @@ follows the same pattern: build a substrate factory against its own
 infrastructure, such as `createSidecarSubstrateFactory({ runtime,
 hostWorkspaces })` over its own storage runtime, ship a short entry script,
 and close its `SubprocessSpawner` over that script.
+`@intx/workflow-host/spawn` holds what that spawner needs: the
+`SubprocessSpawner` and `SubprocessHandle` types, `EVENT_CHANNEL_FD`, and
+`ndjsonReaderFromStream` and `frameReaderFromStream`, which turn the child's
+stdout and event-channel pipe, as web streams, into the handle's readers. The
+host keeps only its process-specific code: how it launches and signals the
+child and how it writes to the child's stdin.
 
 A host that does not run the child as a Node process boots it from
 `@intx/workflow-host/child/core` instead. It parses the spawn env with
