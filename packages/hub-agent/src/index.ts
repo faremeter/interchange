@@ -10,17 +10,12 @@ export {
   type SenderKeyCache,
   type SenderKeyCacheDeps,
 } from "./sender-key-cache";
-export {
-  createPublicKeyCrypto,
-  createSenderCryptoResolver,
-} from "./sender-crypto";
+export { createPublicKeyCrypto } from "./sender-crypto";
 export {
   resolveInboundMailPolicy,
   type ResolvedInboundMailPolicy,
 } from "./ws/inbound-signature";
 export {
-  createInboundMailPolicyRegistry,
-  createInboundMailPolicyLookup,
   FULLY_CLOSED_INBOUND_MAIL_POLICY,
   type InboundMailPolicyRegistry,
 } from "./ws/inbound-mail-policy-registry";
@@ -50,7 +45,8 @@ export {
 } from "./asset-references";
 export {
   createSidecarOrchestrator,
-  type CreateDeployRouter,
+  type CreateWorkflowRuntime,
+  type HostedWorkflowRuntime,
   type SidecarOrchestrator,
   type SidecarOrchestratorConfig,
   type SidecarCryptoOps,

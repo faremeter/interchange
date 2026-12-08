@@ -3,13 +3,13 @@
 // returns a single start/close handle the host driver uses.
 //
 // The host supplies policy (the data directory, the low-level crypto
-// primitives, the hub credentials, the deploy-router factory); the
-// orchestrator does the composition. The multi-step deploy path
-// forwards a spawned child's verified InferenceEvents to the hub
-// through a sink the orchestrator owns: it points at a no-op closure
-// until HubLink is constructed, then is rewired to hubLink.sendEvent,
-// so the cross-reference is contained inside this module rather than
-// leaking up to the host entry point.
+// primitives, the hub credentials, the sender-key cache, the workflow
+// runtime factory); the orchestrator does the composition. The
+// multi-step deploy path forwards a spawned child's verified
+// InferenceEvents to the hub through a sink the orchestrator owns: it
+// points at a no-op closure until HubLink is constructed, then is
+// rewired to hubLink.sendEvent, so the cross-reference is contained
+// inside this module rather than leaking up to the host entry point.
 
 import { getLogger } from "@intx/log";
 import type { StorageRuntime } from "@intx/storage-isogit";
@@ -18,12 +18,10 @@ import type { SignalKind } from "@intx/types";
 import type {
   DeploymentStoppedFrame,
   DeploymentWokenFrame,
-  HostedIncarnation,
   SidecarCapacity,
-  WorkflowRunRefTips,
 } from "@intx/types/sidecar";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
-import type { CryptoProvider, KeyPair } from "@intx/types/key-pair";
+import type { KeyPair } from "@intx/types/key-pair";
 import type { InferenceEvent } from "@intx/types/inference-events";
 
 import { createAgentKeyStore, type AgentKeyStore } from "./agent-key-store";
@@ -33,6 +31,7 @@ import {
   createHubLink,
   type DeployRouter,
   type HubLink,
+  type HubLinkConfig,
   type MailInboundRouter,
   type SignalInboundRouter,
   type DrainInboundRouter,
@@ -42,7 +41,14 @@ import {
   type WorkflowProbeExecutor,
   type ReconnectScheduler,
 } from "./ws/hub-link";
-import type { ResolvedInboundMailPolicy } from "./ws/inbound-signature";
+import { hexDecode } from "@intx/types/hex";
+import { createSenderCryptoResolver } from "./sender-crypto";
+import type { SenderKeyCache } from "./sender-key-cache";
+import {
+  createInboundMailPolicyLookup,
+  createInboundMailPolicyRegistry,
+  type InboundMailPolicyRegistry,
+} from "./ws/inbound-mail-policy-registry";
 
 const log = getLogger(["interchange", "hub-agent", "orchestrator"]);
 
@@ -54,13 +60,14 @@ export type SidecarCryptoOps = {
 
 /**
  * Factory the orchestrator invokes once `sessions` and `keyStore`
- * are constructed. The host returns the `DeployRouter` the link
- * routes every inbound `agent.deploy` through; production wires
- * this against the sidecar's workflow-run deploy router. The host is
- * responsible for closing over any other state the router needs
- * (transport, substrate handle, signing keys) at the call site.
+ * are constructed. The host returns the workflow side of the link: the
+ * `DeployRouter` the link routes every inbound `agent.deploy` through,
+ * the inbound routers and pack applier for deployment frames, and the
+ * restore pass `start` runs before it connects. The host closes over any
+ * other state the runtime needs (transport, substrate handle, signing
+ * keys) at the call site.
  */
-export type CreateDeployRouter = (deps: {
+export type CreateWorkflowRuntime = (deps: {
   sessions: SessionManager;
   keyStore: AgentKeyStore;
   /**
@@ -115,7 +122,41 @@ export type CreateDeployRouter = (deps: {
    * hub-link's `sendDeploymentWoken`, like `publishDeploymentStopped`.
    */
   publishDeploymentWoken: (report: Omit<DeploymentWokenFrame, "type">) => void;
-}) => DeployRouter;
+  /**
+   * Sink for workflow-run packs. Wired to the hub-link's
+   * `pushWorkflowRunPack`; it rejects if called before the link exists.
+   */
+  pushWorkflowRunPack: HubLink["pushWorkflowRunPack"];
+  /**
+   * Registry the runtime records each deployment's resolved inbound-mail
+   * policy in. The hub link's `mail.inbound` seam reads it back.
+   */
+  inboundMailPolicyRegistry: InboundMailPolicyRegistry;
+}) => HostedWorkflowRuntime;
+
+/** The workflow side of the hub link, as a host's runtime provides it. */
+export type HostedWorkflowRuntime = {
+  deployRouter: DeployRouter;
+  applyWorkflowRunPack: WorkflowRunPackApplier;
+  mailInboundRouter: MailInboundRouter;
+  signalInboundRouter: SignalInboundRouter;
+  drainInboundRouter: DrainInboundRouter;
+  grantsInboundRouter: GrantsInboundRouter;
+  credentialsInboundRouter: CredentialsInboundRouter;
+  getIncarnations: NonNullable<HubLinkConfig["getIncarnations"]>;
+  onWorkflowAddressesRoutable: NonNullable<
+    HubLinkConfig["onWorkflowAddressesRoutable"]
+  >;
+  onWorkflowAddressesUnroutable: NonNullable<
+    HubLinkConfig["onWorkflowAddressesUnroutable"]
+  >;
+  /**
+   * Restore the deployments a prior process persisted. `start` awaits it
+   * before it connects, so each restored deployment is registered before
+   * the Hub can route to it.
+   */
+  restore(): Promise<void>;
+};
 
 export type SidecarOrchestratorConfig = {
   hubURL: string;
@@ -135,84 +176,16 @@ export type SidecarOrchestratorConfig = {
   transport: HubTransport;
   cryptoOps: SidecarCryptoOps;
   /**
-   * Resolves a sender address to the crypto that verifies its inbound mail.
-   * The host builds this over the sidecar's sender-key cache and the
-   * orchestrator forwards it unchanged to `createHubLink`, where the inbound
-   * signature verify uses it.
+   * The sender-key cache the hub link verifies inbound mail against and
+   * stores hub-vouched sender keys in. It loads its keyring when the host
+   * creates it, so the host builds it before the orchestrator.
    */
-  resolveSenderCrypto: (address: string) => CryptoProvider | undefined;
+  senderKeyCache: SenderKeyCache;
   /**
-   * Resolves a recipient deployment address to its total inbound-mail
-   * admission policy. The host builds this over the sidecar's per-address
-   * policy registry and the orchestrator forwards it unchanged to
-   * `createHubLink`, where the `mail.inbound` seam enforces it.
+   * Host-injected workflow runtime factory. The orchestrator calls it once
+   * after `sessions` and `keyStore` are constructed.
    */
-  lookupInboundMailPolicy: (address: string) => ResolvedInboundMailPolicy;
-  /**
-   * Persists the hub-vouched public key for a sender address. The host builds
-   * it over the same sender-key cache as `resolveSenderCrypto` and the
-   * orchestrator forwards it unchanged to `createHubLink`, where inbound
-   * `sender.key.refresh` and `run.grants` frames drive it.
-   */
-  cacheSenderKey: (address: string, publicKey: string) => Promise<void>;
-  /**
-   * Durably removes a sender's cached key. The host builds it over the same
-   * sender-key cache as `cacheSenderKey` and the orchestrator forwards it
-   * unchanged to `createHubLink`, where an inbound `sender.key.evict` frame
-   * drives it.
-   */
-  evictSenderKey: (address: string) => Promise<void>;
-  /**
-   * Host-injected `DeployRouter` factory. The orchestrator calls it
-   * once after `sessions` and `keyStore` are constructed; the
-   * returned router routes every `agent.deploy` frame on the link.
-   */
-  createDeployRouter: CreateDeployRouter;
-  /**
-   * Optional mail dispatcher the link consults on every
-   * inbound `mail.inbound` frame. Production wires this against the
-   * sidecar's multi-step deployment mail handler registry so a
-   * deployment-address inbound flows into the supervisor's mail-bus
-   * subscription. The orchestrator
-   * forwards the binding unchanged to `createHubLink`.
-   */
-  mailInboundRouter?: MailInboundRouter;
-  /**
-   * Optional pre-fallback signal dispatcher the link consults on every
-   * inbound `signal.deliver` frame. Production wires this against the
-   * sidecar's multi-step deployment signal handler registry so a
-   * deployment-address signal flows into the supervisor's
-   * `deliverSignal`. The orchestrator forwards the binding unchanged
-   * to `createHubLink`.
-   */
-  signalInboundRouter?: SignalInboundRouter;
-  /**
-   * Optional pre-fallback drain dispatcher the link consults on every
-   * inbound `drain.deliver` frame. Production wires this against the
-   * sidecar's multi-step deployment drain handler registry so a
-   * deployment-address drain flows into the supervisor's `drain`. The
-   * orchestrator forwards the binding unchanged to `createHubLink`.
-   */
-  drainInboundRouter?: DrainInboundRouter;
-  /**
-   * Optional inbound grants dispatcher the link consults on every inbound
-   * `run.grants` frame. Production wires this against the sidecar's
-   * multi-step deployment grants handler registry so a deployment-address
-   * grants frame flows into the deployment's wiring, which writes the
-   * run's grants to its `workflow-run` repo. The orchestrator forwards
-   * the binding unchanged to `createHubLink`.
-   */
-  grantsInboundRouter?: GrantsInboundRouter;
-  /** Apply Hub-authoritative workflow-run refs before a first deploy. */
-  applyWorkflowRunPack: WorkflowRunPackApplier;
-  /**
-   * Optional inbound credential-delivery dispatcher the link consults on every
-   * inbound `credentials.update` frame. Production wires this against the
-   * sidecar's per-deployment credential handler registry so a delivery flows
-   * into the supervisor's `deliverCredentials`. The orchestrator forwards the
-   * binding unchanged to `createHubLink`.
-   */
-  credentialsInboundRouter?: CredentialsInboundRouter;
+  createWorkflowRuntime: CreateWorkflowRuntime;
   /**
    * Optional workflow-probe executor. The orchestrator forwards it
    * unchanged to `createHubLink`, where it answers every inbound
@@ -221,58 +194,25 @@ export type SidecarOrchestratorConfig = {
    * placeholder so a probe is answered with an error rather than dropped.
    */
   workflowProbeExecutor?: WorkflowProbeExecutor;
-  /**
-   * Returns every deployment incarnation this sidecar holds. Forwarded to the
-   * hub link, which reports them in every `hello` and delivers a Hub frame
-   * only to one it holds live. Production wires this to the deploy router's
-   * `incarnations`; omitted, the link holds none.
-   */
-  getIncarnations?: () => HostedIncarnation[];
   capacity: SidecarCapacity;
-  /**
-   * Returns the rotatable (non-run) sender addresses this sidecar holds cached
-   * keys for. Forwarded to the hub link, which reports them on every
-   * (re)connect so the hub re-resolves and re-pushes each key. Production wires
-   * this to the sender-key cache's rotatable view; omitted, the link reports
-   * none.
-   */
-  getCachedSenderAddresses?: () => string[];
-  /**
-   * Invoked on `welcome` with the addresses of the held incarnations the Hub
-   * routes, and the tips of the history the Hub holds for each held
-   * incarnation it keeps. Forwarded to the hub link so the workflow-run pack
-   * pusher ships each branch from where the Hub's history stands, including a
-   * push a disconnect cancelled, and parked correlations are registered
-   * again. Production wires this to the boot-edge pack-pushing store's
-   * "address routable" notifier; omitted, the link fires nothing.
-   */
-  onWorkflowAddressesRoutable?: (
-    addresses: string[],
-    refTips: ReadonlyMap<string, WorkflowRunRefTips>,
-  ) => void;
-  /**
-   * Invoked when a connection opens and when it closes, with the address of
-   * every incarnation the link holds, so the workflow-run pack pusher blocks
-   * their pushes until the next `welcome` routes them. Paired with
-   * `onWorkflowAddressesRoutable`. Production wires this to the boot-edge
-   * pack-pushing store's block notifier; omitted, the link fires nothing.
-   */
-  onWorkflowAddressesUnroutable?: (addresses: string[]) => void;
   pingIntervalMs?: number;
   reconnectDelayMs?: number;
   scheduleReconnect?: ReconnectScheduler;
 };
 
 export type SidecarOrchestrator = {
-  /** Open the hub connection and put the runtime into service. */
-  start(): void;
+  /**
+   * Restore the workflow runtime's deployments, then open the hub
+   * connection and put the runtime into service. A `close` while the
+   * restore runs leaves the connection closed.
+   */
+  start(): Promise<void>;
   /** Tear the runtime down: close the hub connection. */
   close(): void;
   /** The store handles, for callers that need to inspect them. */
   readonly repoStore: AgentRepoStore;
   readonly keyStore: AgentKeyStore;
   readonly sessions: SessionManager;
-  readonly hubLink: HubLink;
 };
 
 export function createSidecarOrchestrator(
@@ -285,23 +225,10 @@ export function createSidecarOrchestrator(
     dataDir,
     transport,
     cryptoOps,
-    resolveSenderCrypto,
-    lookupInboundMailPolicy,
-    cacheSenderKey,
-    evictSenderKey,
-    createDeployRouter,
-    mailInboundRouter,
-    signalInboundRouter,
-    drainInboundRouter,
-    grantsInboundRouter,
-    credentialsInboundRouter,
-    applyWorkflowRunPack,
+    senderKeyCache,
+    createWorkflowRuntime,
     workflowProbeExecutor,
-    getIncarnations,
     capacity,
-    getCachedSenderAddresses,
-    onWorkflowAddressesRoutable,
-    onWorkflowAddressesUnroutable,
     pingIntervalMs,
     reconnectDelayMs,
     scheduleReconnect,
@@ -361,9 +288,18 @@ export function createSidecarOrchestrator(
     /* replaced after HubLink construction */
   };
 
+  // Unlike the sinks above, a pack push has a caller waiting on its
+  // result, so a push before the link exists fails rather than vanishing.
+  let dispatchWorkflowRunPack: HubLink["pushWorkflowRunPack"] = () =>
+    Promise.reject(
+      new Error("workflow-run pack push before the hub link was constructed"),
+    );
+
+  const inboundMailPolicyRegistry = createInboundMailPolicyRegistry();
+
   const sessions = createSessionManager({ repoStore });
 
-  const deployRouter = createDeployRouter({
+  const runtime = createWorkflowRuntime({
     sessions,
     keyStore,
     // Route a spawned child's verified InferenceEvents up the same
@@ -405,6 +341,8 @@ export function createSidecarOrchestrator(
     publishDeploymentWoken: (report) => {
       dispatchDeploymentWoken(report);
     },
+    pushWorkflowRunPack: (opts) => dispatchWorkflowRunPack(opts),
+    inboundMailPolicyRegistry,
   });
 
   const hubLink = createHubLink({
@@ -413,31 +351,29 @@ export function createSidecarOrchestrator(
     token,
     transport,
     sessions,
-    resolveSenderCrypto,
-    lookupInboundMailPolicy,
-    cacheSenderKey,
-    evictSenderKey,
-    deployRouter,
-    applyWorkflowRunPack,
-    ...(mailInboundRouter !== undefined ? { mailInboundRouter } : {}),
-    ...(signalInboundRouter !== undefined ? { signalInboundRouter } : {}),
-    ...(drainInboundRouter !== undefined ? { drainInboundRouter } : {}),
-    ...(grantsInboundRouter !== undefined ? { grantsInboundRouter } : {}),
-    ...(credentialsInboundRouter !== undefined
-      ? { credentialsInboundRouter }
-      : {}),
+    resolveSenderCrypto: createSenderCryptoResolver(senderKeyCache),
+    lookupInboundMailPolicy: createInboundMailPolicyLookup(
+      inboundMailPolicyRegistry,
+    ),
+    // `put` owns the 32-byte length check and `hexDecode` owns hex
+    // validity, so both faults surface to the link's handler.
+    cacheSenderKey: (address, publicKey) =>
+      senderKeyCache.put(address, hexDecode(publicKey)),
+    evictSenderKey: (address) => senderKeyCache.evict(address),
+    // The cache owns the "only user senders rotate" filter.
+    getCachedSenderAddresses: () => senderKeyCache.rotatableAddresses(),
+    deployRouter: runtime.deployRouter,
+    applyWorkflowRunPack: runtime.applyWorkflowRunPack,
+    mailInboundRouter: runtime.mailInboundRouter,
+    signalInboundRouter: runtime.signalInboundRouter,
+    drainInboundRouter: runtime.drainInboundRouter,
+    grantsInboundRouter: runtime.grantsInboundRouter,
+    credentialsInboundRouter: runtime.credentialsInboundRouter,
+    getIncarnations: runtime.getIncarnations,
+    onWorkflowAddressesRoutable: runtime.onWorkflowAddressesRoutable,
+    onWorkflowAddressesUnroutable: runtime.onWorkflowAddressesUnroutable,
     ...(workflowProbeExecutor !== undefined ? { workflowProbeExecutor } : {}),
-    ...(getIncarnations !== undefined ? { getIncarnations } : {}),
     capacity,
-    ...(getCachedSenderAddresses !== undefined
-      ? { getCachedSenderAddresses }
-      : {}),
-    ...(onWorkflowAddressesRoutable !== undefined
-      ? { onWorkflowAddressesRoutable }
-      : {}),
-    ...(onWorkflowAddressesUnroutable !== undefined
-      ? { onWorkflowAddressesUnroutable }
-      : {}),
     ...(pingIntervalMs !== undefined ? { pingIntervalMs } : {}),
     ...(reconnectDelayMs !== undefined ? { reconnectDelayMs } : {}),
     ...(scheduleReconnect !== undefined ? { scheduleReconnect } : {}),
@@ -448,8 +384,15 @@ export function createSidecarOrchestrator(
   dispatchSuspensionRelease = hubLink.releaseSignalCorrelationRegisters;
   dispatchDeploymentStopped = hubLink.sendDeploymentStopped;
   dispatchDeploymentWoken = hubLink.sendDeploymentWoken;
+  dispatchWorkflowRunPack = hubLink.pushWorkflowRunPack;
 
-  function start(): void {
+  // Restore can take long, since it spawns children; a close during it
+  // means the runtime is not to be put into service.
+  let closed = false;
+
+  async function start(): Promise<void> {
+    await runtime.restore();
+    if (closed) return;
     hubLink.connect();
     log.info("Sidecar {sidecarId} connecting to {hubURL}", {
       sidecarId,
@@ -458,8 +401,9 @@ export function createSidecarOrchestrator(
   }
 
   function close(): void {
+    closed = true;
     hubLink.close();
   }
 
-  return { start, close, repoStore, keyStore, sessions, hubLink };
+  return { start, close, repoStore, keyStore, sessions };
 }

@@ -8,9 +8,11 @@ hub.
 orphaned staging directories left by a crashed apply, then starts a
 `@intx/hub-agent` sidecar orchestrator. The orchestrator is wired
 with an in-memory mail transport (`@intx/mail-memory`), the Web
-Crypto provider (`@intx/crypto`), and a deploy router; on each
-inbound deploy the router creates an `@intx/workflow-host` supervisor
-for the deployment and spawns a supervised workflow-process child.
+Crypto provider (`@intx/crypto`), and the workflow runtime that
+`@intx/workflow-host/deploy`'s `createSidecarWorkflowRuntime` builds;
+on each inbound deploy its deploy router creates an
+`@intx/workflow-host` supervisor for the deployment and spawns a
+supervised workflow-process child.
 The child assembles the step's runtime: `@intx/workflow-host` composes the POSIX and LSP plugin chain
 (`packages/workflow-host/src/child/step-tools.ts`) and builds the
 per-step environment
