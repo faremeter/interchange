@@ -6,13 +6,14 @@
 import { fileURLToPath } from "node:url";
 
 import { getLogger } from "@intx/log";
-import type {
-  FrameReader,
-  NdjsonReader,
-  NdjsonWriter,
-  SubprocessHandle,
-  SubprocessSpawner,
-} from "@intx/workflow-host";
+import {
+  EVENT_CHANNEL_FD,
+  frameReaderFromStream,
+  ndjsonReaderFromStream,
+  type NdjsonWriter,
+  type SubprocessHandle,
+  type SubprocessSpawner,
+} from "@intx/workflow-host/spawn";
 
 const logger = getLogger(["interchange", "sidecar", "workflow-host-wiring"]);
 
@@ -20,28 +21,6 @@ const SIDECAR_WORKFLOW_CHILD_BINARY: string = (() => {
   const url = import.meta.resolve("../bin/workflow-child");
   return fileURLToPath(url);
 })();
-
-/**
- * Child fd the supervisor inherits the event-channel pipe on. The
- * supervisor's spawn-time convention is:
- *
- *   fd 0 stdin  -- downstream control channel (supervisor -> child)
- *   fd 1 stdout -- upstream control channel (child -> supervisor)
- *   fd 2 stderr -- inherited so child diagnostics land on the
- *                  sidecar's stderr
- *   fd 3        -- event-channel write side (child writes
- *                  HMAC-authenticated InferenceEvent frames here;
- *                  the supervisor reads the parent end as a
- *                  `FrameReader`)
- *
- * The child opens fd 3 via `EVENT_CHANNEL_FD` in
- * `@intx/workflow-host`'s `from-process-env`. The two ends of the
- * pipe are provisioned by `Bun.spawn`'s `stdio` slot: setting
- * `stdio[3] = "pipe"` makes Bun mint a pipe pair where the child
- * inherits the write half at fd 3 and the parent receives the read
- * half as a numeric fd at `proc.stdio[3]` in its own address space.
- */
-const CHILD_EVENT_CHANNEL_FD = 3;
 
 /**
  * Wrap a Bun `FileSink` as the supervisor's `NdjsonWriter`. The
@@ -58,76 +37,6 @@ function ndjsonWriterFromFileSink(sink: Bun.FileSink): NdjsonWriter {
       if (typeof result !== "number") await result;
       const flushed = sink.flush();
       if (typeof flushed !== "number") await flushed;
-    },
-  };
-}
-
-/**
- * Wrap a Bun stdout `ReadableStream` as the supervisor's
- * `NdjsonReader`. The pipe is a byte stream; this reader buffers
- * partial chunks and yields one complete line per iteration. The
- * receiver's iterator finalises only on EOF, which mirrors the
- * `defaultControlReader` shape the child wires for `process.stdin`.
- */
-function ndjsonReaderFromReadableStream(
-  stream: ReadableStream<Uint8Array>,
-): NdjsonReader {
-  return {
-    read(): AsyncIterableIterator<string> {
-      return (async function* () {
-        const decoder = new TextDecoder("utf-8");
-        let pending = "";
-        const reader = stream.getReader();
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (value !== undefined) {
-              pending += decoder.decode(value, { stream: true });
-              let nl = pending.indexOf("\n");
-              while (nl >= 0) {
-                const line = pending.slice(0, nl).replace(/\r$/, "");
-                pending = pending.slice(nl + 1);
-                if (line.length > 0) yield line;
-                nl = pending.indexOf("\n");
-              }
-            }
-            if (done) break;
-          }
-          if (pending.length > 0) yield pending;
-        } finally {
-          reader.releaseLock();
-        }
-      })();
-    },
-  };
-}
-
-/**
- * Wrap the parent-side read fd of the event-channel pipe as the
- * supervisor's `FrameReader`. The child publishes one HMAC-
- * authenticated envelope per `FileSink.write()` and the supervisor's
- * `receiveEventChannel` parses each yielded `Uint8Array` as one
- * complete envelope. The pipe is a byte stream; this reader yields
- * each raw chunk the kernel delivers and trusts the sender's
- * one-write-per-envelope discipline. The buffer-overflow / framing
- * discipline lives in `receiveEventChannel`'s parser.
- */
-function frameReaderFromFd(fd: number): FrameReader {
-  const stream = Bun.file(fd).stream();
-  return {
-    read(): AsyncIterableIterator<Uint8Array> {
-      return (async function* () {
-        const reader = stream.getReader();
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (value !== undefined && value.byteLength > 0) yield value;
-            if (done) break;
-          }
-        } finally {
-          reader.releaseLock();
-        }
-      })();
     },
   };
 }
@@ -160,6 +69,9 @@ export function createSubprocessSpawner(binaryPath: string): SubprocessSpawner {
   return ({ env }): SubprocessHandle => {
     // The child leads its own process group so a stop reaches the tool
     // subprocesses it started, not just the child's own pid.
+    // The fourth slot must stay "pipe": it gives the child the write end at
+    // `EVENT_CHANNEL_FD` and the parent the read end as a numeric fd at
+    // `proc.stdio[EVENT_CHANNEL_FD]`.
     const proc = Bun.spawn([binaryPath], {
       stdio: ["pipe", "pipe", "inherit", "pipe"],
       env,
@@ -191,7 +103,7 @@ export function createSubprocessSpawner(binaryPath: string): SubprocessSpawner {
         throw err;
       }
     }
-    const eventFd = proc.stdio[CHILD_EVENT_CHANNEL_FD];
+    const eventFd = proc.stdio[EVENT_CHANNEL_FD];
     if (typeof eventFd !== "number") {
       // The throw drops the only handle to a child that leads its own group,
       // so stop the group here or nothing will.
@@ -201,14 +113,14 @@ export function createSubprocessSpawner(binaryPath: string): SubprocessSpawner {
         logger.error`Cannot stop workflow child ${String(proc.pid)} that has no event channel: ${err instanceof Error ? err.message : String(err)}`;
       }
       throw new Error(
-        `workflow-host-wiring: Bun.spawn did not return a numeric fd at stdio[${String(CHILD_EVENT_CHANNEL_FD)}] for the event channel; got ${typeof eventFd}`,
+        `workflow-host-wiring: Bun.spawn did not return a numeric fd at stdio[${String(EVENT_CHANNEL_FD)}] for the event channel; got ${typeof eventFd}`,
       );
     }
     return {
       pid: proc.pid,
       controlWriter: ndjsonWriterFromFileSink(proc.stdin),
-      controlReader: ndjsonReaderFromReadableStream(proc.stdout),
-      eventReader: frameReaderFromFd(eventFd),
+      controlReader: ndjsonReaderFromStream(proc.stdout),
+      eventReader: frameReaderFromStream(Bun.file(eventFd).stream()),
       kill(signal?: number | string): void {
         // The supervisor's `SubprocessHandle.kill` widens the signal
         // to `number | string`; `process.kill` accepts
