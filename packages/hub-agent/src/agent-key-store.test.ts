@@ -274,6 +274,28 @@ describe("AgentKeyStore — load-or-generate", () => {
     );
   });
 
+  test("a public key that does not match the seed is a corrupt pair", async () => {
+    const dataDir = await tempDir();
+    const store = createAgentKeyStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      generateKeyPair,
+      derivePublicKey: derivePublicKeyBytes,
+    });
+    await store.loadOrGenerateKey("agent@local");
+    const pubPath = path.join(
+      dataDir,
+      "agent_at_local",
+      "keys",
+      "id_ed25519.pub",
+    );
+    await fs.writeFile(pubPath, (await generateKeyPair()).publicKey);
+
+    await expect(store.loadOrGenerateKey("agent@local")).rejects.toThrow(
+      /Corrupt key pair for "agent@local": public key at .* does not match the key derived from/,
+    );
+  });
+
   test("a private key that is not a seed names the agent and the file", async () => {
     const dataDir = await tempDir();
     const keysDir = path.join(dataDir, "agent_at_local", "keys");

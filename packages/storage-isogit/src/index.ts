@@ -53,6 +53,7 @@ export type {
 export {
   flushRuntime,
   normalizeRuntime,
+  pathExists,
   readOnlyFsClient,
   syncPath,
 } from "./runtime";

@@ -4,6 +4,7 @@ export {
   type AgentKeyStore,
   type AgentKeyStoreDeps,
 } from "./agent-key-store";
+export { loadOrMintKeyPair, type KeyPairFiles } from "./key-pair-files";
 export {
   createSenderKeyCache,
   type SenderKeyCache,
