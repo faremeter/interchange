@@ -1,6 +1,6 @@
 // Workflow-run pack push client.
 //
-// Sits between the boot-edge substrate facade and the hub-link's
+// Sits between the pack-pushing substrate facade and the hub-link's
 // `pushWorkflowRunPack` wire surface. The facade fires this client
 // after a successful supervisor-authored `writeTreePreservingPrefix`
 // against a `workflow-run` repo; the client builds the new pack via
@@ -204,7 +204,7 @@ export type DeploymentIncarnation = {
 };
 
 /**
- * Mapping registry the boot-edge substrate facade consults to resolve
+ * Mapping registry the pack-pushing substrate facade consults to resolve
  * `repoId.id` (the workflow-run runId, which the deploy router
  * derives by slugging the agent's mail address) back into the
  * incarnation every outbound pack frame names. Populated by the

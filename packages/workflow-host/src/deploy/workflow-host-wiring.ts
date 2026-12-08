@@ -556,10 +556,11 @@ type ResolvedInboundMailPolicy = Record<InboundMailOutcome, "reject" | "admit">;
 
 /**
  * The link routes `agent.deploy`, `agent.undeploy`, and `workflow.control`
- * through `deploy`, `undeploy`, and `control`. The boot edge also calls
- * `restoreWorkflowRuns` once before connecting to the hub, reads
- * `incarnations` on each reconnect, and asks `reEmitParkedCorrelations`
- * to recover correlations dropped during an outage.
+ * through `deploy`, `undeploy`, and `control`. The sidecar workflow
+ * runtime also calls `restoreWorkflowRuns` once before the link connects,
+ * reads `incarnations` on each reconnect, and asks
+ * `reEmitParkedCorrelations` to recover correlations dropped during an
+ * outage.
  */
 export interface SidecarDeployRouter {
   deploy(frame: AgentDeployFrame): Promise<DeployRouterResult>;
@@ -601,9 +602,10 @@ export interface SidecarDeployRouter {
   /**
    * Trigger B: re-register every correlation the deployment at `address` is
    * currently parked on, by asking its live supervisor to re-emit them to the
-   * hub. The boot edge calls this per address the Hub routes in its `welcome`
-   * (`onWorkflowAddressesRoutable`), so a register frame the link dropped from
-   * its bounded report queue during an outage is recovered.
+   * hub. The sidecar workflow runtime calls this per address the Hub routes
+   * in its `welcome` (`onWorkflowAddressesRoutable`), so a register frame the
+   * link dropped from its bounded report queue during an outage is
+   * recovered.
    * The address-dispatch wrapper around the supervisor's own no-arg
    * `reEmitParkedCorrelations`; fire-and-forget (the driver is best-effort and
    * watchdog-bounded inside the supervisor).
@@ -666,8 +668,8 @@ export type SidecarDeployRouterDeps = {
    */
   assertSourceBuildable: (source: InferenceSource) => void;
   /**
-   * Record a `(runId -> incarnation)` mapping the boot edge's
-   * workflow-run pack push facade consults when it must address and stamp
+   * Record a `(runId -> incarnation)` mapping the workflow-run pack-pushing
+   * store consults when it must address and stamp
    * an outbound pack frame. Fires once per inbound `agent.deploy` frame
    * before the deployment's supervisor spawns, so the first pack push
    * the child triggers sees the mapping. Tests that do not exercise
@@ -680,7 +682,7 @@ export type SidecarDeployRouterDeps = {
   }) => void;
   /**
    * Symmetric removal hook for `registerDeployment`. Fires from the
-   * link's `agent.undeploy` path so the boot edge's
+   * link's `agent.undeploy` path so the sidecar workflow runtime's
    * `DeploymentAddressRegistry` drops the mapping when the deployment
    * is torn down. A subsequent stale write against the dead
    * deployment's workflow-run ref surfaces
@@ -1763,7 +1765,7 @@ export function createSidecarDeployRouter(
 
       // Record the deployment-address mapping BEFORE `spawn`, because
       // `spawn` kicks off `replayProcessingToInbox`, whose workflow-run
-      // substrate write routes through the boot-edge pack-pushing facade and
+      // substrate write routes through the pack-pushing store and
       // resolves this mapping to address the outbound pack frame. Recording
       // it after `spawn` (as the other registrations below are) loses the
       // race: the replay's write throws "no run address registered" (a
@@ -1972,7 +1974,7 @@ export function createSidecarDeployRouter(
         }
         if (deploymentRegistered) {
           // Reverse the pre-spawn `registerDeployment`: drop the address
-          // mapping so a failed spawn leaves the boot-edge registry as it
+          // mapping so a failed spawn leaves the address registry as it
           // found it. Registered first (before spawn), unwound last. A
           // subsequent stale workflow-run write for the dead deployment then
           // surfaces structurally (`registry.resolve` returns null) rather

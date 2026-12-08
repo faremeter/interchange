@@ -91,7 +91,7 @@ export interface SubstrateFactoryEnv {
    * `substrate.write.request` (and `submitDelta` a
    * `substrate.write-delta.request`) upstream control frame; the
    * supervisor runs the same write on its own substrate (which fires
-   * the boot-edge pack-push wrap on success) and replies with a
+   * the pack-push wrap on success) and replies with a
    * matching `substrate.write.response` the bridge resolves the
    * awaiter against. The supervisor's merge or delta callback runs as a
    * request / response pair so the child's per-write closure stays in

@@ -18,7 +18,7 @@
 // etc.) and exposes a proxy `RepoStore` whose
 // `writeTreePreservingPrefix` and `writeTreeDelta` forward every write
 // over the control IPC into the supervisor's substrate. The supervisor's
-// substrate is wrapped with the boot-edge pack-push facade, so the hub
+// substrate is wrapped with the pack-pushing store, so the hub
 // push fires as part of the supervisor's normal write path -- the child
 // does not open its own pack-push pipeline.
 
@@ -198,9 +198,9 @@ const logger = getLogger(["workflow-host", "child"]);
 
 // The child does not construct a workflow-run pack-push pipeline of
 // its own. The supervisor owns the workflow-run repo's write
-// contract; the supervisor's substrate is wrapped at the sidecar's
-// boot edge with the pack-pushing facade so any successful workflow-
-// run write fires the hub push automatically. The child's proxy
+// contract; the supervisor's substrate is wrapped with the pack-pushing
+// store so any successful workflow-run write fires the hub push
+// automatically. The child's proxy
 // `RepoStore` forwards `writeTreePreservingPrefix` and `writeTreeDelta`
 // over IPC into the supervisor's wrapped substrate.
 
@@ -2431,8 +2431,8 @@ export function createDeploymentHostScheduler(args: {
  *   3. Construct a proxy `RepoStore` whose `writeTreePreservingPrefix`
  *      and `writeTreeDelta` forward over the upstream control channel
  *      via the substrate-write bridge. The supervisor's handler runs
- *      the same write on its own substrate (wrapped at the boot edge
- *      with the pack-push facade) under the per-repo lock and replies
+ *      the same write on its own substrate (wrapped with the pack-pushing
+ *      store) under the per-repo lock and replies
  *      with the resulting `commitSha`.
  *   4. Create the host-process scheduler singleton against the proxy
  *      substrate, then adapt it to the runtime's `Scheduler` shape.

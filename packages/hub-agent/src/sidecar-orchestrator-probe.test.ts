@@ -29,8 +29,8 @@ import { waitUntil } from "@intx/types/testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createSenderKeyCache } from "./sender-key-cache";
 import { createSidecarOrchestrator } from "./sidecar-orchestrator";
-import { resolveInboundMailPolicy } from "./ws/inbound-signature";
 import type { WorkflowProbeExecutor, WorkflowProbeResult } from "./ws/hub-link";
 
 function bindingFor(sidecarId: string): SidecarAuthIdentity {
@@ -167,21 +167,34 @@ describe("createSidecarOrchestrator workflow-probe threading", () => {
         generateKeyPair,
         derivePublicKey: derivePublicKeyBytes,
       },
-      resolveSenderCrypto: () => undefined,
-      lookupInboundMailPolicy: () => resolveInboundMailPolicy(undefined),
-      cacheSenderKey: async () => undefined,
-      evictSenderKey: async () => undefined,
-      createDeployRouter: () => ({
-        deploy: () => Promise.resolve({ publicKey: "aa".repeat(32) }),
+      senderKeyCache: await createSenderKeyCache({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
       }),
-      applyWorkflowRunPack: async () => {
-        /* no-op: this probe test never drives a workflow-run pack restore */
-      },
+      // This test drives only the probe seam, so the workflow side of the
+      // link routes nothing.
+      createWorkflowRuntime: () => ({
+        deployRouter: {
+          deploy: () => Promise.resolve({ publicKey: "aa".repeat(32) }),
+        },
+        applyWorkflowRunPack: async () => {
+          /* no-op: this probe test never drives a workflow-run pack restore */
+        },
+        mailInboundRouter: { tryRoute: () => Promise.resolve() },
+        signalInboundRouter: { tryRoute: () => Promise.resolve(false) },
+        drainInboundRouter: { tryRoute: () => Promise.resolve(false) },
+        grantsInboundRouter: { tryRoute: () => Promise.resolve(false) },
+        credentialsInboundRouter: { tryRoute: () => Promise.resolve(false) },
+        getIncarnations: () => [],
+        onWorkflowAddressesRoutable: () => undefined,
+        onWorkflowAddressesUnroutable: () => undefined,
+        restore: () => Promise.resolve(),
+      }),
       workflowProbeExecutor,
     });
 
     env.router.fenceAllocation(`allocation-${sidecarId}`, 1);
-    orchestrator.start();
+    await orchestrator.start();
     try {
       await waitUntil(() =>
         env.router.getConnectedSidecars().includes(sidecarId),

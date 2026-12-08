@@ -32,11 +32,17 @@ specifying how to reach the hub (`hubURL`, `sidecarId`, `token`,
 `transport`), the storage runtime and the directory in it that hold agent
 state (`runtime`, `dataDir`), the sidecar's crypto operations
 (`cryptoOps`), the deployment limits every `hello`
-advertises (`capacity`), and the host-injected deploy-router
-factory (`createDeployRouter`) that routes every `agent.deploy` frame
-on the link. Optional fields supply the multi-step inbound routers
-(`mailInboundRouter`, `signalInboundRouter`, `drainInboundRouter`,
-`credentialsInboundRouter`), the incarnation report the `hello` carries
-(`getIncarnations`) and the routability hooks, and the reconnect
-cadence. See `SidecarOrchestratorConfig` in
-`src/sidecar-orchestrator.ts` for the full surface.
+advertises (`capacity`), the sender-key cache the link verifies inbound
+mail against (`senderKeyCache`), and the host-injected workflow runtime
+factory (`createWorkflowRuntime`). The orchestrator calls the factory
+once with the sessions, the key store, its outbound sinks and the inbound
+mail policy registry it owns. The runtime returns the deploy router that
+routes every `agent.deploy` frame, the inbound routers and pack applier
+for deployment frames, the incarnation report the `hello` carries, the
+routability hooks, and a restore pass. `start` awaits that restore before
+it connects, so each restored deployment is registered before the Hub can
+route to it. `@intx/workflow-host/deploy`'s `createSidecarWorkflowRuntime`
+builds such a runtime; this package does not import it. Optional fields
+supply the probe executor and the reconnect cadence. See
+`SidecarOrchestratorConfig` in `src/sidecar-orchestrator.ts` for the full
+surface.

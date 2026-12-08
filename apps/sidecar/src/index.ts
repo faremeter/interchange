@@ -10,20 +10,16 @@ import {
 } from "@intx/crypto";
 import {
   createSenderKeyCache,
-  createSenderCryptoResolver,
-  createInboundMailPolicyRegistry,
-  createInboundMailPolicyLookup,
   createSidecarOrchestrator,
   isConnectionLost,
   MAX_INLINE_ASSET_PAYLOAD_BYTES,
   resolveInboundMailPolicy,
-  type HubLink,
 } from "@intx/hub-agent";
 import {
   materializeWorkflowAssets,
   sourceAssetGitDir,
 } from "@intx/hub-agent/node";
-import { hexDecode, hexEncode } from "@intx/types/hex";
+import { hexEncode } from "@intx/types/hex";
 import { createWorkflowRunLocalRepoStore } from "@intx/hub-sessions/substrate";
 import {
   applyFrozenWorkflowClosure,
@@ -46,28 +42,11 @@ import {
   readCredentialEncryptionKey,
   readRegistryMaxTarballBytes,
 } from "./config";
-// `createSidecarDeployRouter` is the production routing the
-// orchestrator hands to the link's `agent.deploy` handler; every
-// inbound frame stages through the workflow-run substrate, spawning a
-// supervised workflow-process child for a workflow deploy.
 import type {
   DispatchLegMark,
   DispatchRoundtripMark,
 } from "@intx/workflow-host";
-import {
-  createDeploymentAddressRegistry,
-  createMultistepCredentialsRouter,
-  createMultistepDrainRouter,
-  createMultistepGrantsRouter,
-  createMultistepMailRouter,
-  createMultistepSignalRouter,
-  createSidecarDeployRouter,
-  createWorkflowRunPackClient,
-  createWorkflowRunPackPushingRepoStore,
-  createWorkflowRunPackRestorer,
-  WORKFLOW_RUN_RECORD_FILENAME,
-  type SidecarDeployRouter,
-} from "@intx/workflow-host/deploy";
+import { createSidecarWorkflowRuntime } from "@intx/workflow-host/deploy";
 import {
   createNodeDeploymentClosureStore,
   nodeDispatchDiagnostics,
@@ -81,7 +60,6 @@ import {
   resolveHostPlatform,
 } from "./sidecar-materialization-config";
 import { loadOrMintSidecarKeypair } from "./signing-keypair";
-import { createWorkflowRunLinkRouting } from "./workflow-run-link-routing";
 import { defaultSubprocessSpawner } from "./workflow-child-spawner";
 import { defaultProbeChildSpawner } from "./workflow-probe-spawner";
 import { childOsEnv } from "./child-os-env";
@@ -307,9 +285,9 @@ const sidecarSigningKey = await loadOrMintSidecarKeypair(
 // Construct the substrate-backed RepoStore at the boot edge. The
 // supervisor consumes this through the deploy router; the supervisor's
 // conversation-state writes reach `writeTreePreservingPrefix` on this
-// store. The boot-edge facade below wraps the store so a successful
-// workflow-run write fires the pack push hook before its Promise
-// resolves.
+// store. The workflow runtime the orchestrator builds wraps the store so
+// a successful workflow-run write fires the pack push hook before its
+// Promise resolves.
 const workflowRunRepoStore = createWorkflowRunLocalRepoStore({
   runtime: storageRuntime,
   dataDir,
@@ -326,119 +304,12 @@ const senderKeyCache = await createSenderKeyCache({
   dataDir,
 });
 
-// The read side of the same cache: the inbound signature verify resolves a
-// sender address to the crypto that verifies its mail. Built here at the edge
-// so the hub link stays source-opaque -- it resolves address -> crypto without
-// holding the cache or knowing where the key came from.
-const resolveSenderCrypto = createSenderCryptoResolver(senderKeyCache);
-
-// Per-recipient-address registry of resolved inbound-mail admission policies.
-// The workflow-host wiring resolves each hydrated deployment's authored
-// `inboundMailPolicy` into this registry beside its mail-router registration
-// and removes it on teardown; the read side below hands the hub-link's
-// `mail.inbound` seam a total policy for every address. Built here at the edge
-// so the hub link stays policy-source-opaque, mirroring `resolveSenderCrypto`.
-const inboundMailPolicyRegistry = createInboundMailPolicyRegistry();
-const lookupInboundMailPolicy = createInboundMailPolicyLookup(
-  inboundMailPolicyRegistry,
-);
-
-// The deploy router records `(runId -> agentAddress)` here on
-// every inbound `agent.deploy`; the facade resolves the mapping when
-// firing the pack push so the outbound frames carry the right
-// agentAddress for hub-side routing.
-const deploymentAddressRegistry = createDeploymentAddressRegistry();
-
-// Per-deployment-address mail handler registry the hub-link consults on
-// every inbound `mail.inbound` frame. The deploy router's multi-step
-// branch registers `wired.routeInbound` against the deployment's mail
-// address once its supervisor spawns; the hub-link's `mail.inbound`
-// handler calls `tryRoute` so an inbound deployment-address message
-// lands on the supervisor's mail-bus subscription. Mail for an address
-// with no registered handler has no receiver and is logged-and-dropped.
-const multistepMailRouter = createMultistepMailRouter();
-
-// Per-deployment-address signal handler registry the hub-link consults
-// on every inbound `signal.deliver` frame. The multi-step deploy
-// router registers a handler against the deployment's mail address
-// once its supervisor spawns; the handler forwards the signal into the
-// supervisor's `deliverSignal`, which sends a `signal.deliver` control
-// IPC frame to the workflow-process child. The child commits the
-// resulting `SignalReceived` event through its own substrate -- the
-// single writer of the workflow-run repo on the sidecar side.
-const multistepSignalRouter = createMultistepSignalRouter();
-
-// Per-deployment-address drain handler registry the hub-link consults
-// on every inbound `drain.deliver` frame. The multi-step deploy router
-// registers a handler against the deployment's mail address once its
-// supervisor spawns; the handler forwards the drain into the
-// supervisor's `drain`, which sends a `drain` control IPC frame to the
-// workflow-process child and arms one drainTimeout accumulator per
-// in-flight run. Cancel-mode in-flight steps abort on the child side;
-// wait-mode steps continue. Accumulators commit a signed
-// `CancelRequested{origin: "supervisor-drain"}` against the
-// workflow-run repo when the deadline expires.
-const multistepDrainRouter = createMultistepDrainRouter();
-
-// Per-deployment-address grants handler registry the hub-link consults
-// on every inbound `run.grants` frame. The deploy router registers a
-// handler against the deployment's mail address once its supervisor
-// spawns; the handler writes the run's grants to `runs/<runId>/grants.json`
-// inside the deployment's workflow-run repo, sibling to that run's
-// `runs/<runId>/events/` subtree. The write is awaited so the frame's
-// FIFO completion means the grants are durable on disk.
-const multistepGrantsRouter = createMultistepGrantsRouter();
-
-// Per-deployment credential-delivery handler registry. Every deployment with a
-// supervisor registers its handler after `spawn`; a `credentials.update` for
-// an unregistered address is unrouted.
-const multistepCredentialsRouter = createMultistepCredentialsRouter();
-
 // Deployments register here only to sign their mail; inbound mail reaches
 // them from the Hub through their supervisors. Relaying every recipient
 // sends mail between two deployments on this sidecar, or to the sender
 // itself, through the Hub like any other mail instead of into a local
 // inbox nothing reads.
 const transport = createInMemoryTransport({ relayOnly: true });
-
-// The pack-push client closes over the substrate (for `createPack`)
-// and a lazy hub-link binding (for `pushWorkflowRunPack`). The link
-// reference is set once the orchestrator is constructed below; the
-// closure here is consulted lazily because the
-// `createSidecarOrchestrator` factory calls `createDeployRouter`
-// during its constructor, before the orchestrator handle is bound.
-let resolvedHubLink: HubLink | null = null;
-const workflowRunPackClient = createWorkflowRunPackClient({
-  substrate: workflowRunRepoStore,
-  hubLink: {
-    pushWorkflowRunPack(opts) {
-      if (resolvedHubLink === null) {
-        throw new Error(
-          "sidecar boot: workflow-run pack push attempted before hub link was constructed",
-        );
-      }
-      return resolvedHubLink.pushWorkflowRunPack(opts);
-    },
-  },
-});
-const restoreWorkflowRunPack = createWorkflowRunPackRestorer({
-  // Restore into the unwrapped substrate. Running Hub-authored history
-  // through the push facade would echo the same pack straight back to the
-  // Hub and incorrectly present it as a new supervisor write.
-  substrate: workflowRunRepoStore,
-  markRestored: workflowRunPackClient.markRestored,
-});
-
-// Wrap the substrate's RepoStore with the boot-edge facade so a
-// successful supervisor write against a workflow-run repo fires the
-// pack push hook before its Promise resolves. Other writes flow through
-// unchanged.
-const wrappedRepoStore = createWorkflowRunPackPushingRepoStore({
-  isConnectionLost,
-  underlying: workflowRunRepoStore,
-  packClient: workflowRunPackClient,
-  registry: deploymentAddressRegistry,
-});
 
 const hubWsUrl = requireEnv("HUB_WS_URL");
 const sidecarId = requireEnv("SIDECAR_ID");
@@ -504,26 +375,6 @@ const workflowProbeExecutor = createWorkflowProbeExecutor({
   }),
 });
 
-// Set by the `createDeployRouter` callback below (invoked synchronously
-// during construction) so the boot edge can drive the router's restore pass
-// before `orchestrator.start()` connects to the hub.
-let sidecarDeployRouter: SidecarDeployRouter | undefined;
-const linkRouting = createWorkflowRunLinkRouting({
-  pushes: wrappedRepoStore,
-  // The deploy router is captured synchronously during orchestrator
-  // construction, before the link ever connects, so a `welcome` can only
-  // arrive once it exists; assert (like `getIncarnations`) rather than
-  // optional-chain so a wiring regression fails loud.
-  deployRouter: () => {
-    if (sidecarDeployRouter === undefined) {
-      throw new Error(
-        "sidecar boot: deploy router was not constructed before a welcome made workflow addresses routable",
-      );
-    }
-    return sidecarDeployRouter;
-  },
-});
-
 const orchestrator = createSidecarOrchestrator({
   runtime: storageRuntime,
   hubURL: hubWsUrl,
@@ -536,157 +387,57 @@ const orchestrator = createSidecarOrchestrator({
     generateKeyPair,
     derivePublicKey: derivePublicKeyBytes,
   },
-  resolveSenderCrypto,
-  lookupInboundMailPolicy,
-  // Write peer of `resolveSenderCrypto`: an inbound `sender.key.refresh` frame
-  // re-pushes a rotated sender key here, and the keys a `run.grants` frame
-  // carries land here too. Decode the hex and persist through the
-  // same cache the read side serves from; `put` owns the 32-byte length check
-  // and `hexDecode` owns hex validity, so both faults surface to the link's
-  // handler rather than being masked here.
-  cacheSenderKey: (address, publicKey) =>
-    senderKeyCache.put(address, hexDecode(publicKey)),
-  // Evicting peer of `cacheSenderKey`: an inbound `sender.key.evict` frame
-  // durably removes a revoked sender's cached key through the same cache.
-  evictSenderKey: (address) => senderKeyCache.evict(address),
-  mailInboundRouter: multistepMailRouter,
-  signalInboundRouter: multistepSignalRouter,
-  drainInboundRouter: multistepDrainRouter,
-  grantsInboundRouter: multistepGrantsRouter,
-  credentialsInboundRouter: multistepCredentialsRouter,
-  applyWorkflowRunPack: restoreWorkflowRunPack,
+  senderKeyCache,
   workflowProbeExecutor,
   // Test-only override of the hub-link reconnect backoff; unset in
   // production, where the link applies its 3s default.
   ...(reconnectDelayMs !== undefined ? { reconnectDelayMs } : {}),
-  // The hub link reports these in every `hello` so the Hub reconciles against
-  // what this sidecar holds, and delivers a Hub frame only to an incarnation
-  // held live. `createDeployRouter` runs synchronously during construction
-  // (below), so the router is captured before the link ever connects; assert
-  // rather than optional-chain so a wiring regression fails loud instead of
-  // silently reporting no deployments.
-  getIncarnations: () => {
-    if (sidecarDeployRouter === undefined) {
-      throw new Error(
-        "sidecar boot: deploy router was not constructed before the hub link requested its incarnations",
-      );
-    }
-    return sidecarDeployRouter.incarnations();
-  },
-  // Report the sidecar's cached rotatable senders on every (re)connect so the
-  // hub re-resolves each current key and re-pushes it, catching a rotation that
-  // landed while the sidecar was disconnected. The cache owns the "only user
-  // senders rotate" filter (a run sender's key reaches the cache with that
-  // run's mail, on its grants barrier); the link stays source-opaque and
-  // reports whatever this returns.
-  getCachedSenderAddresses: () => senderKeyCache.rotatableAddresses(),
-  onWorkflowAddressesRoutable: linkRouting.addressesRoutable,
-  onWorkflowAddressesUnroutable: linkRouting.addressesUnroutable,
-  createDeployRouter: ({
-    sessions,
-    keyStore,
-    publishWorkflowInferenceEvent,
-    publishWorkflowSuspension,
-    publishWorkflowSuspensionRelease,
-    publishDeploymentStopped,
-    publishDeploymentWoken,
-  }) => {
-    const router = createSidecarDeployRouter({
-      ...capacity,
-      sessions,
-      keyStore,
-      transport,
-      repoStore: wrappedRepoStore,
-      signingKeySeed: sidecarSigningKey.privateKey,
-      credentialCipher,
-      createAgentCrypto: createEd25519Crypto,
-      // The child builds its registry from the same manifest, so a source
-      // this admits is one the child can build.
-      assertSourceBuildable: (source) => {
-        if (!adapters.has(source.provider)) {
-          throw new Error(
-            `Source provider "${source.provider}" is not registered`,
-          );
-        }
-      },
-      registerDeployment: ({ runId, agentAddress, generation }) => {
-        deploymentAddressRegistry.record(runId, { agentAddress, generation });
-        linkRouting.deploymentRegistered(agentAddress);
-      },
-      unregisterDeployment: ({ runId, agentAddress }) => {
-        deploymentAddressRegistry.unregister(runId);
-        wrappedRepoStore.forgetDeployment(runId, agentAddress);
-      },
-      reportDeploymentRefTips: (incarnation) =>
-        wrappedRepoStore.reportWorkflowRunRefTips(incarnation),
-      publishDeploymentStopped,
-      publishDeploymentWoken,
-      // The run record lives in the repository and goes last, so a crash
-      // partway through leaves it for the next boot to report.
-      removeRunRepository: (runId) =>
-        workflowRunRepoStore.removeRepo(
-          { kind: "workflow-run", id: runId },
-          { last: WORKFLOW_RUN_RECORD_FILENAME },
-        ),
-      multistepMailRouter,
-      inboundMailPolicyRegistry,
-      multistepSignalRouter,
-      multistepDrainRouter,
-      multistepGrantsRouter,
-      multistepCredentialsRouter,
-      multistepSubstrateEnv,
-      multistepSubprocessSpawner: defaultSubprocessSpawner,
-      closureStore: createNodeDeploymentClosureStore({
-        dataDir,
-        createWorkflowCache: createTarballCache,
-        applyFrozenWorkflowClosure,
-        closureCacheMaxBytes: cacheMaxBytes,
-        registryMaxTarballBytes,
-        readRegistries,
-        resolveHostPlatform,
-        materializeWorkflowAssets,
-        maxInlineAssetPayloadBytes: MAX_INLINE_ASSET_PAYLOAD_BYTES,
-        sourceAssetGitDir,
-      }),
-      resolveInboundMailPolicy,
-      inertFlatNamespaceStepIds,
-      publishWorkflowInferenceEvent,
-      publishWorkflowSuspension,
-      publishWorkflowSuspensionRelease,
-      removeChildState: removeTree,
-      ...(onDispatchTiming !== undefined ? { onDispatchTiming } : {}),
-      ...(onDispatchLegTiming !== undefined ? { onDispatchLegTiming } : {}),
-      dispatchDiagnostics:
-        repackEveryMessages === undefined
-          ? nodeDispatchDiagnostics
-          : { ...nodeDispatchDiagnostics, repackEveryMessages },
-      ...(consumedRetentionMs !== undefined ? { consumedRetentionMs } : {}),
-      ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
-    });
-    // Capture the router so the boot edge can drive its restore pass before
-    // connecting. `createDeployRouter` runs synchronously during
-    // `createSidecarOrchestrator` construction (exactly once, before the
-    // handle returns), so `sidecarDeployRouter` is populated by the time the
-    // restore call below runs.
-    sidecarDeployRouter = router;
-    return router;
-  },
+  createWorkflowRuntime: createSidecarWorkflowRuntime({
+    ...capacity,
+    transport,
+    repoStore: workflowRunRepoStore,
+    isConnectionLost,
+    signingKeySeed: sidecarSigningKey.privateKey,
+    credentialCipher,
+    createAgentCrypto: createEd25519Crypto,
+    // The child builds its registry from the same manifest, so a source
+    // this admits is one the child can build.
+    assertSourceBuildable: (source) => {
+      if (!adapters.has(source.provider)) {
+        throw new Error(
+          `Source provider "${source.provider}" is not registered`,
+        );
+      }
+    },
+    multistepSubstrateEnv,
+    multistepSubprocessSpawner: defaultSubprocessSpawner,
+    closureStore: createNodeDeploymentClosureStore({
+      dataDir,
+      createWorkflowCache: createTarballCache,
+      applyFrozenWorkflowClosure,
+      closureCacheMaxBytes: cacheMaxBytes,
+      registryMaxTarballBytes,
+      readRegistries,
+      resolveHostPlatform,
+      materializeWorkflowAssets,
+      maxInlineAssetPayloadBytes: MAX_INLINE_ASSET_PAYLOAD_BYTES,
+      sourceAssetGitDir,
+    }),
+    resolveInboundMailPolicy,
+    inertFlatNamespaceStepIds,
+    removeChildState: removeTree,
+    ...(onDispatchTiming !== undefined ? { onDispatchTiming } : {}),
+    ...(onDispatchLegTiming !== undefined ? { onDispatchLegTiming } : {}),
+    dispatchDiagnostics:
+      repackEveryMessages === undefined
+        ? nodeDispatchDiagnostics
+        : { ...nodeDispatchDiagnostics, repackEveryMessages },
+    ...(consumedRetentionMs !== undefined ? { consumedRetentionMs } : {}),
+    ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
+  }),
 });
 
-resolvedHubLink = orchestrator.hubLink;
-
-// Re-establish the workflow deployments a prior sidecar process persisted,
-// BEFORE opening the hub connection: each single-step head must have its
-// mailbox/transport registration live before the hub can route to it.
-// Assert the router was captured rather than optional-chaining it, so a
-// future refactor that made `createDeployRouter` fire lazily would fail loud
-// here instead of silently skipping restore.
-if (sidecarDeployRouter === undefined) {
-  throw new Error(
-    "sidecar boot: deploy router was not constructed before workflow-deployment restore",
-  );
-}
-await sidecarDeployRouter.restoreWorkflowRuns();
-
-linkRouting.linkStarting();
-orchestrator.start();
+// Restores the workflow deployments a prior sidecar process persisted
+// before it opens the hub connection, so each one is registered before the
+// Hub can route to it.
+await orchestrator.start();
