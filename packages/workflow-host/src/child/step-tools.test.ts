@@ -3,8 +3,7 @@
 //
 // What this asserts, precisely:
 //   - The agent factory built by `createToolBearingAgentFactory` runs
-//     each materialized plugin factory when it builds the step's agent
-//     (the plugin chain mirrors `default-harness.ts`).
+//     each materialized plugin factory when it builds the step's agent.
 //   - The plugin's `dispose` runs when `agent.close()` is called, and
 //     `agent.close()` is what the step-invoker adapter calls in its
 //     `finally` on every exit path.
@@ -220,10 +219,10 @@ describe("createToolBearingAgentFactory plugin/LSP lifecycle", () => {
   });
 
   test("a plugin factory that throws mid-chain disposes the already-built plugins", async () => {
-    // Mirrors `default-harness.ts`'s plugin-construction rollback: if a
-    // later plugin factory throws, every earlier plugin instance must be
-    // disposed so a partial-success chain does not leak (the LSP server
-    // subprocess being the resource that would leak in production).
+    // Plugin-construction rollback: if a later plugin factory throws, every
+    // earlier plugin instance must be disposed so a partial-success chain
+    // does not leak (the LSP server subprocess being the resource that would
+    // leak in production).
     let spawnedPid: number | undefined;
     let spawnedExit: Promise<number> | undefined;
     let disposed = false;

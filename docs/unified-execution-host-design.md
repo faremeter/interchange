@@ -1107,9 +1107,8 @@ definition is probed again.
   the `createHarness` call that owns transport subscription, the connector
   reactor, INBOX draining, `MailEnv.transport` wiring. The `HarnessBuilder`
   seam's harness-wiring role is retired and its composition logic moves (see
-  Reused), but the `HarnessBuilder` type in
-  `packages/hub-agent/src/harness-builder.ts` survives, reduced to a
-  one-method `canBuildSource` admission check.
+  Reused). The seam was later removed; the sidecar passes the provider
+  membership check directly to the deploy router as `assertSourceBuildable`.
 - The in-process trivial deploy branch (`frame.workflow === undefined`) and
   the hand-rolled run-event projector — `driveTrivialRunChain`,
   `TrivialRunCell`, `TRIVIAL_STEP_ID`, `TRIVIAL_DEFINITION_HASH`. The deploy
@@ -1820,14 +1819,13 @@ are explicitly **not** a go-live gate for INTR-209.
   `HarnessBundle`).
 - Survived, repurposed: `createSessionManager`
   (`packages/hub-agent/src/session-manager.ts`, now a thin repo-ops layer over
-  the agent repo store); `HarnessBuilder`
-  (`packages/hub-agent/src/harness-builder.ts`, now a one-method
-  `canBuildSource` admission seam).
+  the agent repo store).
 - Plugin-chain composition: `packages/workflow-host/src/child/step-tools.ts`
   (`createToolBearingAgentFactory`, `attachStepTools`).
-- Source-admission seam: `apps/sidecar/src/default-harness.ts`
-  (`canBuildSource`; it admits a step's pinned inference source and does
-  nothing else).
+- Source-admission gate: the `assertSourceBuildable` dependency of
+  `createSidecarDeployRouter` in
+  `packages/workflow-host/src/deploy/workflow-host-wiring.ts`; the sidecar
+  supplies a membership check against its adapter registry.
 - Harness runtime: `packages/harness/src/harness.ts` (`createHarness`,
   `Harness`, `MailEnv`, `MailToolWrapper`, `createWrappedStorageOverrides`,
   connector router).

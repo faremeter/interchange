@@ -53,9 +53,8 @@ apps/sidecar/
 │   ├── workflow-child        # Workflow-process child binary; the only reader of process.env on that path
 │   └── workflow-probe-child  # Airlocked one-shot probe child binary
 ├── src/
-│   ├── index.ts                           # Entry point: wires the stores, the harness builder, and the hub link
+│   ├── index.ts                           # Entry point: wires the stores and the hub link
 │   ├── config.ts                          # Boundary readers for the sidecar's env-config inputs
-│   ├── default-harness.ts                 # HarnessBuilder source-admission seam (canBuildSource) the deploy router consults before spawning
 │   ├── sidecar-materialization-config.ts  # Shared registry-map and host-platform resolution for closure materialization
 │   ├── signing-keypair.ts                 # Loads or mints the sidecar's on-disk Ed25519 signing keypair
 │   ├── workflow-child-spawner.ts          # Bun spawner and resolved path for bin/workflow-child

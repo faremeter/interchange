@@ -40,11 +40,3 @@ on the link. Optional fields supply the multi-step inbound routers
 (`getIncarnations`) and the routability hooks, and the reconnect
 cadence. See `SidecarOrchestratorConfig` in
 `src/sidecar-orchestrator.ts` for the full surface.
-
-`HarnessBuilder` is a one-method source-admission seam
-(`canBuildSource`) the host supplies: the deploy router calls it to
-admit a step's pinned inference source before spawning, so an
-unbuildable source is rejected on the control plane rather than during
-the next inference call. It is not a harness-wiring seam — the package
-declares the shape and stays free of the concrete inference packages
-the check consults.

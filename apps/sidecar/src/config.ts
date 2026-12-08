@@ -4,9 +4,7 @@
 // place — `SIDECAR_CACHE_MAX_BYTES` must be a positive finite
 // number, with a 10 GiB default — even though the sidecar only
 // invokes the reader at one site today (the orchestrator boot in
-// `apps/sidecar/src/index.ts`). The harness builder receives the
-// resolved value through `DefaultHarnessBuilderConfig` rather than
-// re-reading env, so the boundary stays at the boot edge.
+// `apps/sidecar/src/index.ts`).
 
 import {
   type AdapterManifest,

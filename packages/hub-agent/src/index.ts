@@ -23,7 +23,6 @@ export {
   FULLY_CLOSED_INBOUND_MAIL_POLICY,
   type InboundMailPolicyRegistry,
 } from "./ws/inbound-mail-policy-registry";
-export type { HarnessBuilder } from "./harness-builder";
 export {
   createSessionManager,
   type SessionManager,
