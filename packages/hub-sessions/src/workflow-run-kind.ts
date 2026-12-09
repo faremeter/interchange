@@ -1110,28 +1110,23 @@ type RunBlobEntry = {
 };
 
 /**
- * Walk every `runs/<runId>/blobs/` directory and validate each blob
- * filename matches the sha256-hex shape the production `BlobSubstrate`
- * adapter writes. The `blobs/` subdirectory itself is optional: a run
- * that has not yet spilled an output to a blob never produces a
- * `blobs/` directory, and a run with only inline-encoded outputs never
- * will. Returns the flat list of blob entries so the caller can apply
- * immutability checks against the prior tree.
+ * Walk the `runs/<runId>/blobs/` directory of each run in `runIds` and
+ * validate each blob filename matches the sha256-hex shape the production
+ * `BlobSubstrate` adapter writes. The caller passes only the runs whose
+ * `blobs/` subtree changed; the others were validated when written. The
+ * `blobs/` subdirectory itself is optional: a run that has not yet spilled
+ * an output to a blob never produces a `blobs/` directory, and a run with
+ * only inline-encoded outputs never will. Returns the flat list of blob
+ * entries so the caller can apply immutability checks against the prior
+ * tree.
  */
 async function enumerateRunBlobs(
   listDir: (path: string) => Promise<string[]>,
-  scopeRunIds?: ReadonlySet<string>,
+  runIds: ReadonlySet<string>,
 ): Promise<
   { ok: true; blobs: RunBlobEntry[] } | { ok: false; reason: string }
 > {
   const out: RunBlobEntry[] = [];
-  // See enumerateEventBlobs: a defined `scopeRunIds` walks only the
-  // commit's touched runs; an untouched run's blobs are carried forward
-  // byte-identical and were validated when written.
-  const runIds =
-    scopeRunIds === undefined
-      ? await listDir(WORKFLOW_RUN_RUNS_PREFIX)
-      : Array.from(scopeRunIds);
   for (const runId of runIds) {
     const runDirPath = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
     const runChildren = await listDir(runDirPath);
@@ -1163,8 +1158,10 @@ type RunPartEntry = {
 };
 
 /**
- * Walk every `runs/<runId>/parts/<messageSegment>/` directory and
- * validate each entry: the `<messageSegment>` is a URL-encoded claim-check
+ * Walk the `runs/<runId>/parts/<messageSegment>/` directories of each run
+ * in `runIds`, skipping a message directory that is the same tree in
+ * `otherListing` (it was validated when written), and validate each
+ * entry: the `<messageSegment>` is a URL-encoded claim-check
  * identity (see `claimCheckIdentity`) that must round-trip cleanly (the
  * same canonical-encoding discipline the claim-check `addresses/` subtree
  * enforces) and stay within the path-component byte cap, must be a
@@ -1177,23 +1174,21 @@ type RunPartEntry = {
  */
 async function enumerateRunParts(
   listing: TreeListing,
-  scopeRunIds?: ReadonlySet<string>,
+  runIds: ReadonlySet<string>,
+  otherListing: TreeListing,
 ): Promise<
   { ok: true; parts: RunPartEntry[] } | { ok: false; reason: string }
 > {
   const out: RunPartEntry[] = [];
-  // See enumerateRunBlobs: a defined `scopeRunIds` walks only the commit's
-  // touched runs; an untouched run's mail parts are carried forward
-  // byte-identical and were validated when written.
-  const runIds =
-    scopeRunIds === undefined
-      ? Array.from((await listing(WORKFLOW_RUN_RUNS_PREFIX)).keys())
-      : Array.from(scopeRunIds);
   for (const runId of runIds) {
     const runDirPath = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
     if (!(await listing(runDirPath)).has(WORKFLOW_RUN_PARTS_DIR)) continue;
     const partsDirPath = `${runDirPath}/${WORKFLOW_RUN_PARTS_DIR}`;
     for (const messageSegment of (await listing(partsDirPath)).keys()) {
+      const messageDirPath = `${partsDirPath}/${messageSegment}`;
+      if (await isTreeSubtreeUnchanged(listing, otherListing, messageDirPath)) {
+        continue;
+      }
       const roundTrip = checkUrlSegmentRoundTrip(messageSegment);
       if (!roundTrip.ok) {
         return {
@@ -1210,7 +1205,6 @@ async function enumerateRunParts(
           reason: `mail part message segment ${JSON.stringify(messageSegment)} under ${partsDirPath} exceeds the ${String(MAX_MAIL_PART_PATH_COMPONENT_BYTES)}-byte path-component limit`,
         };
       }
-      const messageDirPath = `${partsDirPath}/${messageSegment}`;
       const files = await listing(messageDirPath);
       // A message segment must be a directory carrying at least one
       // mail part file. An empty listing means either a dangling blob
@@ -1282,12 +1276,25 @@ async function validateRunPartsSubtree(args: {
   priorListing: TreeListing;
   scopeRunIds: ReadonlySet<string> | undefined;
 }): Promise<ValidatePushResult> {
+  const changedPartRunIds = await filterChangedRunSubtrees(
+    args.prospectiveListing,
+    args.priorListing,
+    args.scopeRunIds,
+    WORKFLOW_RUN_PARTS_DIR,
+  );
+  if (changedPartRunIds.size === 0) return { ok: true };
+
   const prospective = await enumerateRunParts(
     args.prospectiveListing,
-    args.scopeRunIds,
+    changedPartRunIds,
+    args.priorListing,
   );
   if (!prospective.ok) return prospective;
-  const prior = await enumerateRunParts(args.priorListing, args.scopeRunIds);
+  const prior = await enumerateRunParts(
+    args.priorListing,
+    changedPartRunIds,
+    args.prospectiveListing,
+  );
   if (!prior.ok) {
     return {
       ok: false,
@@ -1376,7 +1383,13 @@ async function validateRunStepsSubtree(
   for (const runId of runIds) {
     const runDirPath = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}`;
     const stepsDirPath = `${runDirPath}/${WORKFLOW_RUN_STEPS_DIR}`;
-    if (await isStepsSubtreeUnchanged(args, stepsDirPath)) {
+    if (
+      await isTreeSubtreeUnchanged(
+        args.prospectiveListing,
+        args.priorListing,
+        stepsDirPath,
+      )
+    ) {
       continue;
     }
     const scoped = args.scope?.get(runId);
@@ -1406,30 +1419,6 @@ async function validateRunStepsSubtree(
     }
   }
   return { ok: true };
-}
-
-/**
- * Whether a run's `steps/` subtree is the same tree object as in the prior
- * tree. Git is content-addressed, so every step directory and seed under it
- * is then exactly what the prior tree held, validated when it was written,
- * and a commit that only appends events need not walk it again. Both sides
- * must also list it as a directory, since an entry whose mode changed keeps
- * its object id.
- */
-async function isStepsSubtreeUnchanged(
-  args: StepsWalkArgs,
-  stepsDirPath: string,
-): Promise<boolean> {
-  const [next, prior] = await Promise.all([
-    entryAt(args.prospectiveListing, stepsDirPath),
-    entryAt(args.priorListing, stepsDirPath),
-  ]);
-  if (next === undefined || next.oid !== prior?.oid) return false;
-  const [nextSteps, priorSteps] = await Promise.all([
-    args.listDir(stepsDirPath),
-    args.priorListDir(stepsDirPath),
-  ]);
-  return nextSteps.length > 0 && priorSteps.length > 0;
 }
 
 /**
@@ -2056,13 +2045,16 @@ type ClaimCheckAddressBucket = {
 
 async function enumerateClaimCheckBlobs(
   listDir: (path: string) => Promise<string[]>,
+  scopeSegments: ReadonlySet<string>,
   resolveConsumedOid?: (blobPath: string) => Promise<string>,
 ): Promise<
   | { ok: true; perAddress: Map<string, ClaimCheckAddressBucket> }
   | { ok: false; reason: string }
 > {
   const perAddress = new Map<string, ClaimCheckAddressBucket>();
-  const segments = await listDir(WORKFLOW_RUN_ADDRESSES_PREFIX);
+  const segments = (await listDir(WORKFLOW_RUN_ADDRESSES_PREFIX)).filter((s) =>
+    scopeSegments.has(s),
+  );
   for (const segment of segments) {
     const roundTrip = checkUrlSegmentRoundTrip(segment);
     if (!roundTrip.ok) {
@@ -2398,6 +2390,53 @@ function describeEntry(entry: CommittedTreeEntry | undefined): string {
 }
 
 /**
+ * True when `dirPath` is absent on both sides or holds the same Git tree
+ * object on both sides. A non-tree entry on either side counts as changed so
+ * a subtree turned into a file keeping the tree OID still reaches validation.
+ */
+async function isTreeSubtreeUnchanged(
+  prospectiveListing: TreeListing,
+  priorListing: TreeListing,
+  dirPath: string,
+): Promise<boolean> {
+  const [next, before] = await Promise.all([
+    entryAt(prospectiveListing, dirPath),
+    entryAt(priorListing, dirPath),
+  ]);
+  if (next === undefined || before === undefined) {
+    return next === before;
+  }
+  return (
+    next.type === "tree" && before.type === "tree" && next.oid === before.oid
+  );
+}
+
+async function filterChangedRunSubtrees(
+  prospectiveListing: TreeListing,
+  priorListing: TreeListing,
+  scopeRunIds: ReadonlySet<string> | undefined,
+  subdirName: string,
+): Promise<Set<string>> {
+  const candidateRunIds =
+    scopeRunIds === undefined
+      ? new Set([
+          ...(await prospectiveListing(WORKFLOW_RUN_RUNS_PREFIX)).keys(),
+          ...(await priorListing(WORKFLOW_RUN_RUNS_PREFIX)).keys(),
+        ])
+      : scopeRunIds;
+  const changed = new Set<string>();
+  for (const runId of candidateRunIds) {
+    const dirPath = `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${subdirName}`;
+    if (
+      !(await isTreeSubtreeUnchanged(prospectiveListing, priorListing, dirPath))
+    ) {
+      changed.add(runId);
+    }
+  }
+  return changed;
+}
+
+/**
  * The blob OID at `blobPath`, or null when the listing has no entry
  * there or the entry is not a blob. A tree counts as absent because a
  * tree can carry the same OID on both sides.
@@ -2437,9 +2476,9 @@ function makeListingOidResolver(
  * Parsed results that one validation scope shares across its
  * validatePush calls (see `validationScope` on the KindHandler). A pack
  * receive validates its commits in order, so the event one commit adds
- * is the parent's last event that the next commit parses, and an entry a
- * queue or mailbox carries is checked by every commit. Keys come from
- * `parseCacheKey`.
+ * is the parent's last event that the next commit parses, and a queue
+ * entry that changes path keeps its blob, which a later commit would parse
+ * again. Keys come from `parseCacheKey`.
  *
  * `events` holds the summary of each valid event blob. `queueEntries`
  * holds the inbox and processing entries whose envelope is valid; the
@@ -2476,7 +2515,8 @@ function parseCacheKey(oid: string, blobPath: string): string {
 
 /**
  * Validate the `addresses/<urlEncoded>/{inbox,processing,consumed}`
- * subtree as a whole. The walk enforces filename shape, JSON envelope
+ * subtree. Only the address segments whose subtree changed against the
+ * prior tree are walked. The walk enforces filename shape, JSON envelope
  * structure, address round-trip, per-identity atomicity across the
  * three queue states, consumed-blob immutability, and the
  * inbox→processing / processing→consumed transition invariants against
@@ -2515,13 +2555,38 @@ async function validateClaimCheckSubtree(
   const consumedAdded: ConsumedWorkflowDispatch[] = [];
   const consumedPruned: PrunedWorkflowDispatch[] = [];
 
+  const [prospectiveAddrs, priorAddrs] = await Promise.all([
+    prospectiveListing(WORKFLOW_RUN_ADDRESSES_PREFIX),
+    priorListing(WORKFLOW_RUN_ADDRESSES_PREFIX),
+  ]);
+  const changedAddressSegments = new Set<string>();
+  for (const segment of new Set([
+    ...prospectiveAddrs.keys(),
+    ...priorAddrs.keys(),
+  ])) {
+    if (
+      !(await isTreeSubtreeUnchanged(
+        prospectiveListing,
+        priorListing,
+        `${WORKFLOW_RUN_ADDRESSES_PREFIX}/${segment}`,
+      ))
+    ) {
+      changedAddressSegments.add(segment);
+    }
+  }
+  if (changedAddressSegments.size === 0) {
+    return { ok: true, consumed: consumedAdded, pruned: consumedPruned };
+  }
+
   const enumerated = await enumerateClaimCheckBlobs(
     listDir,
+    changedAddressSegments,
     prospectiveConsumedOid,
   );
   if (!enumerated.ok) return enumerated;
   const priorEnumerated = await enumerateClaimCheckBlobs(
     priorListDir,
+    changedAddressSegments,
     priorConsumedOid,
   );
   if (!priorEnumerated.ok) {
@@ -2574,16 +2639,18 @@ async function validateClaimCheckSubtree(
       { kind: "inbox" | "processing" | "consumed"; filename: string }[]
     >();
     for (const entry of [...bucket.inbox, ...bucket.processing]) {
-      // Every entry is parsed on every commit, so a valid envelope is
-      // cached by (OID, path); the parse reads the filename and the
-      // address segment from the path. An entry that is not a blob has
-      // no OID, and its read fails the parse.
+      // Retained entries at the same path with the same blob OID were already
+      // validated when written. Otherwise validate and cache by (OID, path).
       const oid = await blobOidAt(prospectiveListing, entry.blobPath);
-      const key = oid === null ? null : parseCacheKey(oid, entry.blobPath);
-      if (key === null || !cache.queueEntries.has(key)) {
-        const parsed = await parseQueueBlob(entry, readBlob);
-        if (!parsed.ok) return parsed;
-        if (key !== null) cache.queueEntries.add(key);
+      const priorOid =
+        oid === null ? null : await blobOidAt(priorListing, entry.blobPath);
+      if (oid === null || oid !== priorOid) {
+        const key = oid === null ? null : parseCacheKey(oid, entry.blobPath);
+        if (key === null || !cache.queueEntries.has(key)) {
+          const parsed = await parseQueueBlob(entry, readBlob);
+          if (!parsed.ok) return parsed;
+          if (key !== null) cache.queueEntries.add(key);
+        }
       }
       const list = identityToLocations.get(entry.identityFromFilename) ?? [];
       list.push({ kind: entry.kind, filename: entry.filename });
@@ -2688,26 +2755,54 @@ async function validateClaimCheckSubtree(
     // Retention-watermark contract for the consumed dedup index. The
     // watermark is a monotonic `receivedAt` horizon; a `markConsumed`
     // commit may drop the oldest consumed tail (entries strictly below
-    // the watermark) and the watermark may only advance. Resolve both
-    // the prospective and prior watermark up front so the consumed
-    // deletion check below can bind every drop to the watermark.
-    let prospectiveWatermark = 0;
-    if (bucket.watermarkPath !== null) {
+    // the watermark) and the watermark may only advance. Both sides are
+    // read only when the watermark blob changed, to check it advanced; the
+    // consumed deletion check below reads the prospective one on demand to
+    // bind every drop to it.
+    let cachedProspectiveWatermark: number | null = null;
+    const resolveProspectiveWatermark = async (): Promise<
+      { ok: true; watermark: number } | { ok: false; reason: string }
+    > => {
+      if (cachedProspectiveWatermark !== null) {
+        return { ok: true, watermark: cachedProspectiveWatermark };
+      }
+      if (bucket.watermarkPath === null) {
+        cachedProspectiveWatermark = 0;
+        return { ok: true, watermark: 0 };
+      }
       const wm = await readWatermark(bucket.watermarkPath, (p) => readBlob(p));
       if (!wm.ok) return wm;
-      prospectiveWatermark = wm.watermark;
+      cachedProspectiveWatermark = wm.watermark;
+      return wm;
+    };
+    let watermarkUnchanged = false;
+    if (bucket.watermarkPath === null) {
+      watermarkUnchanged = priorBucket?.watermarkPath == null;
+    } else if (priorBucket?.watermarkPath === bucket.watermarkPath) {
+      const [nextWmOid, priorWmOid] = await Promise.all([
+        blobOidAt(prospectiveListing, bucket.watermarkPath),
+        blobOidAt(priorListing, priorBucket.watermarkPath),
+      ]);
+      watermarkUnchanged = nextWmOid !== null && nextWmOid === priorWmOid;
     }
-    let priorWatermark = 0;
-    if (priorBucket?.watermarkPath != null) {
-      const wm = await readWatermark(priorBucket.watermarkPath, priorReadBlob);
-      if (!wm.ok) return wm;
-      priorWatermark = wm.watermark;
-    }
-    if (prospectiveWatermark < priorWatermark) {
-      return {
-        ok: false,
-        reason: `address ${JSON.stringify(decodedAddress)} retention watermark regressed from ${String(priorWatermark)} to ${String(prospectiveWatermark)}; the watermark is monotonically non-decreasing`,
-      };
+    if (!watermarkUnchanged) {
+      const nextWm = await resolveProspectiveWatermark();
+      if (!nextWm.ok) return nextWm;
+      let priorWatermark = 0;
+      if (priorBucket?.watermarkPath != null) {
+        const wm = await readWatermark(
+          priorBucket.watermarkPath,
+          priorReadBlob,
+        );
+        if (!wm.ok) return wm;
+        priorWatermark = wm.watermark;
+      }
+      if (nextWm.watermark < priorWatermark) {
+        return {
+          ok: false,
+          reason: `address ${JSON.stringify(decodedAddress)} retention watermark regressed from ${String(priorWatermark)} to ${String(nextWm.watermark)}; the watermark is monotonically non-decreasing`,
+        };
+      }
     }
 
     if (priorBucket !== undefined) {
@@ -2736,13 +2831,15 @@ async function validateClaimCheckSubtree(
       // (retained bytes are immutable, so prior and prospective agree).
       for (const e of priorBucket.consumed) {
         if (prospectiveConsumedPaths.has(e.blobPath)) continue;
+        const wm = await resolveProspectiveWatermark();
+        if (!wm.ok) return wm;
         const priorParsed = await parseConsumedBlobFrom(e, priorReadBlob);
         if (!priorParsed.ok) return priorParsed;
         const receivedAt = priorParsed.body.receivedAt;
-        if (receivedAt >= prospectiveWatermark) {
+        if (receivedAt >= wm.watermark) {
           return {
             ok: false,
-            reason: `consumed ${e.blobPath} present in the prior tree is missing from the prospective tree but its receivedAt ${String(receivedAt)} is not below the retention watermark ${String(prospectiveWatermark)}; consumed entries may be pruned only once the watermark has passed them`,
+            reason: `consumed ${e.blobPath} present in the prior tree is missing from the prospective tree but its receivedAt ${String(receivedAt)} is not below the retention watermark ${String(wm.watermark)}; consumed entries may be pruned only once the watermark has passed them`,
           };
         }
         consumedPruned.push({
@@ -2818,16 +2915,26 @@ async function validateClaimCheckSubtree(
       }
       // The filenames match, so the identities match; the envelopes must
       // also name the same message, since a legacy identity and a delivery
-      // key can be one string.
-      const processingParsed = await parseQueueBlob(entry, readBlob);
-      if (!processingParsed.ok) return processingParsed;
-      const priorInboxParsed = await parseQueueBlob(priorInbox, priorReadBlob);
-      if (!priorInboxParsed.ok) return priorInboxParsed;
-      if (!sameMessage(processingParsed.body, priorInboxParsed.body)) {
-        return {
-          ok: false,
-          reason: `processing ${entry.blobPath} does not name the same message as the prior inbox entry it moved from; messageId, authenticatedSender and deliveryKey must all carry over`,
-        };
+      // key can be one string. When the blob moved byte-for-byte from inbox,
+      // both sides share one OID and `entry` was already validated above.
+      const [processingOid, priorInboxOid] = await Promise.all([
+        blobOidAt(prospectiveListing, entry.blobPath),
+        blobOidAt(priorListing, priorInbox.blobPath),
+      ]);
+      if (processingOid === null || processingOid !== priorInboxOid) {
+        const processingParsed = await parseQueueBlob(entry, readBlob);
+        if (!processingParsed.ok) return processingParsed;
+        const priorInboxParsed = await parseQueueBlob(
+          priorInbox,
+          priorReadBlob,
+        );
+        if (!priorInboxParsed.ok) return priorInboxParsed;
+        if (!sameMessage(processingParsed.body, priorInboxParsed.body)) {
+          return {
+            ok: false,
+            reason: `processing ${entry.blobPath} does not name the same message as the prior inbox entry it moved from; messageId, authenticatedSender and deliveryKey must all carry over`,
+          };
+        }
       }
     }
 
@@ -3238,12 +3345,16 @@ export const workflowRunKindHandler: KindHandler = {
     // (seq-contiguity, terminal-lock, append-only, blob-immutability)
     // cannot change and were already validated when the run was last
     // written. `scopeRunIds` is the set of run ids under a
-    // `runs/<runId>/` change prefix. It stays `undefined` -- validate
-    // every run -- whenever the substrate could not bound the change set
+    // `runs/<runId>/` change prefix. It stays `undefined` -- every run is
+    // in scope -- whenever the substrate could not bound the change set
     // (`changedPathPrefixes` is undefined) OR a change prefix touches the
     // `runs/` subtree at a coarser-than-per-run granularity (a bare
     // `runs/` prefix, which cannot identify which run changed), so the
-    // scoping never narrows below what the substrate can prove.
+    // scoping never narrows below what the substrate can prove. Whatever
+    // the scope, the whole `runs/` tree, a run's `blobs/`, `parts/` and
+    // `steps/`, and an address's queue are skipped when their tree OID
+    // equals the prior tree's: the prior tree was validated when it was
+    // written. Run events are scoped only by `scopeRunIds`.
     const scopeRunIds = runScopeFromChangedPrefixes(changedPathPrefixes);
     for (const entry of topLevelTreePaths) {
       if (
@@ -3342,6 +3453,18 @@ export const workflowRunKindHandler: KindHandler = {
       // run has produced an event.
       return {
         ok: true,
+        dispatchEvidence: {
+          consumed: consumedEvidence,
+          accepted: [],
+          pruned: prunedEvidence,
+        },
+      };
+    }
+    if (!subtreeChanged(WORKFLOW_RUN_RUNS_PREFIX)) {
+      return {
+        ok: true,
+        newlyTerminalRuns: [],
+        approvalWaitChanges: [],
         dispatchEvidence: {
           consumed: consumedEvidence,
           accepted: [],
@@ -3524,22 +3647,38 @@ export const workflowRunKindHandler: KindHandler = {
       return { ok: false, reason: combinedRuns.reason };
     }
 
-    const blobsEnumerated = await enumerateRunBlobs(listDir, scopeRunIds);
-    if (!blobsEnumerated.ok) {
-      logger.debug`workflow-run validatePush rejected ${repoId.kind}/${repoId.id} on ${ref}: ${blobsEnumerated.reason}`;
-      return { ok: false, reason: blobsEnumerated.reason };
-    }
-    for (const blob of blobsEnumerated.blobs) {
-      const immutability = await checkRetainedBlobUnchanged(
-        blob.blobPath,
-        prospectiveListing,
-        priorListing,
-        "blob",
-        "blob entries are immutable once written",
+    const changedBlobRunIds = await filterChangedRunSubtrees(
+      prospectiveListing,
+      priorListing,
+      scopeRunIds,
+      WORKFLOW_RUN_BLOBS_DIR,
+    );
+    let blobsEnumerated: { ok: true; blobs: RunBlobEntry[] } = {
+      ok: true,
+      blobs: [],
+    };
+    if (changedBlobRunIds.size > 0) {
+      const enumeratedBlobs = await enumerateRunBlobs(
+        listDir,
+        changedBlobRunIds,
       );
-      if (!immutability.ok) {
-        logger.debug`workflow-run validatePush rejected ${repoId.kind}/${repoId.id} on ${ref}: ${immutability.reason}`;
-        return immutability;
+      if (!enumeratedBlobs.ok) {
+        logger.debug`workflow-run validatePush rejected ${repoId.kind}/${repoId.id} on ${ref}: ${enumeratedBlobs.reason}`;
+        return { ok: false, reason: enumeratedBlobs.reason };
+      }
+      blobsEnumerated = enumeratedBlobs;
+      for (const blob of blobsEnumerated.blobs) {
+        const immutability = await checkRetainedBlobUnchanged(
+          blob.blobPath,
+          prospectiveListing,
+          priorListing,
+          "blob",
+          "blob entries are immutable once written",
+        );
+        if (!immutability.ok) {
+          logger.debug`workflow-run validatePush rejected ${repoId.kind}/${repoId.id} on ${ref}: ${immutability.reason}`;
+          return immutability;
+        }
       }
     }
 
@@ -3577,25 +3716,27 @@ export const workflowRunKindHandler: KindHandler = {
         };
       }
     }
-    const priorBlobsEnumerated = await enumerateRunBlobs(
-      priorListDir,
-      scopeRunIds,
-    );
-    if (!priorBlobsEnumerated.ok) {
-      return {
-        ok: false,
-        reason: `prior tree's blobs subtree is structurally invalid: ${priorBlobsEnumerated.reason}`,
-      };
-    }
-    const prospectiveBlobPaths = new Set<string>(
-      blobsEnumerated.blobs.map((b) => b.blobPath),
-    );
-    for (const b of priorBlobsEnumerated.blobs) {
-      if (prospectiveBlobPaths.has(b.blobPath)) continue;
-      return {
-        ok: false,
-        reason: `blob ${b.blobPath} present in the prior tree is missing from the prospective tree; blob entries are immutable once written`,
-      };
+    if (changedBlobRunIds.size > 0) {
+      const priorBlobsEnumerated = await enumerateRunBlobs(
+        priorListDir,
+        changedBlobRunIds,
+      );
+      if (!priorBlobsEnumerated.ok) {
+        return {
+          ok: false,
+          reason: `prior tree's blobs subtree is structurally invalid: ${priorBlobsEnumerated.reason}`,
+        };
+      }
+      const prospectiveBlobPaths = new Set<string>(
+        blobsEnumerated.blobs.map((b) => b.blobPath),
+      );
+      for (const b of priorBlobsEnumerated.blobs) {
+        if (prospectiveBlobPaths.has(b.blobPath)) continue;
+        return {
+          ok: false,
+          reason: `blob ${b.blobPath} present in the prior tree is missing from the prospective tree; blob entries are immutable once written`,
+        };
+      }
     }
 
     const partsCheck = await validateRunPartsSubtree({

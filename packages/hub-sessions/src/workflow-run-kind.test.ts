@@ -94,6 +94,8 @@ type ValidateOpts = {
   listDirOids?: ValidatePushArgs["listDirOids"];
   /** Collects every path either side lists. */
   listed?: string[];
+  /** Collects every path either side reads. */
+  read?: string[];
 };
 
 async function validate(
@@ -118,10 +120,22 @@ async function validate(
           listed.push(path);
           return list(path);
         };
+  const read = opts.read;
+  function recordedRead<T>(
+    readBlob: (path: string) => Promise<T>,
+  ): (path: string) => Promise<T> {
+    if (read === undefined) return readBlob;
+    return async (path) => {
+      read.push(path);
+      return readBlob(path);
+    };
+  }
   return workflowRunKindHandler.validatePush({
     ...args,
     listDir: recorded(args.listDir),
     priorListDir: recorded(args.priorListDir),
+    readBlob: recordedRead(args.readBlob),
+    priorReadBlob: recordedRead(args.priorReadBlob),
     listDirOids: opts.listDirOids ?? args.listDirOids,
   });
 }
@@ -3215,6 +3229,196 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
         pruned: [],
       },
     });
+  });
+});
+
+describe("workflowRunKindHandler.validatePush — unchanged subtrees", () => {
+  const OTHER_ADDRESS = "carol@example.com";
+  const OTHER_SEG = encodeURIComponent(OTHER_ADDRESS);
+  const RUN_FILES = {
+    [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/1.json`]: eventBody(
+      1,
+      "RunStarted",
+    ),
+    [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_PARTS_DIR}/${encodeURIComponent("<msg-1@host>")}/0-body`]:
+      "part",
+    [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_BLOBS_DIR}/${"a".repeat(64)}`]:
+      "blob",
+  };
+
+  test("a dequeue reads only the entry it moved", async () => {
+    const prior = {
+      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
+      [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
+      [inboxPathFor(ADDRESS_SEG, 200, "msg-2")]: inboxBody("msg-2", 200),
+      [inboxPathFor(OTHER_SEG, 100, "msg-9")]: inboxBody(
+        "msg-9",
+        100,
+        OTHER_ADDRESS,
+      ),
+      ...RUN_FILES,
+    };
+    const { [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: moved, ...rest } = prior;
+    if (moved === undefined) throw new Error("seed is missing msg-1");
+    const read: string[] = [];
+    const r = await validate(
+      { ...rest, [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: moved },
+      { priorFiles: prior, read },
+    );
+    expect(r.ok).toBe(true);
+    expect(read).toEqual([processingPathFor(ADDRESS_SEG, 100, "msg-1")]);
+  });
+
+  test("an event append walks nothing outside the run's events", async () => {
+    const prior = {
+      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
+      [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
+      ...RUN_FILES,
+    };
+    const read: string[] = [];
+    const listed: string[] = [];
+    const r = await validate(
+      {
+        ...prior,
+        [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/2.json`]: eventBody(
+          2,
+          "RunCompleted",
+        ),
+      },
+      { priorFiles: prior, read, listed },
+    );
+    expect(r.ok).toBe(true);
+    const outsideEvents = (p: string) =>
+      !p.startsWith(`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events`);
+    expect(read.filter(outsideEvents)).toEqual([]);
+    expect(
+      listed
+        .filter((p) => p.startsWith(`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/`))
+        .filter(outsideEvents),
+    ).toEqual([]);
+  });
+
+  // Each change sits next to a sibling the push leaves unchanged, which is
+  // where a skip could hide it.
+  const RUN_A = `${WORKFLOW_RUN_RUNS_PREFIX}/run-a`;
+  const PARTS_A = `${RUN_A}/${WORKFLOW_RUN_PARTS_DIR}`;
+  const MESSAGE_1 = encodeURIComponent("<msg-1@host>");
+  const MESSAGE_2 = encodeURIComponent("<msg-2@host>");
+  const BLOB_KEY = "b".repeat(64);
+  const SIBLINGS: Record<string, string> = {
+    [WORKFLOW_RUN_GITIGNORE_PATH]: "",
+    [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
+    [processingPathFor(ADDRESS_SEG, 50, "msg-0")]: inboxBody("msg-0", 50),
+    [inboxPathFor(OTHER_SEG, 100, "msg-9")]: inboxBody(
+      "msg-9",
+      100,
+      OTHER_ADDRESS,
+    ),
+    [`${RUN_A}/events/1.json`]: eventBody(1, "RunStarted"),
+    [`${PARTS_A}/${MESSAGE_1}/0-body`]: "part one",
+    [`${PARTS_A}/${MESSAGE_2}/0-body`]: "part two",
+    [`${RUN_A}/${WORKFLOW_RUN_BLOBS_DIR}/${BLOB_KEY}`]: "blob",
+    [`${WORKFLOW_RUN_RUNS_PREFIX}/run-b/events/1.json`]: eventBody(
+      1,
+      "RunStarted",
+    ),
+  };
+
+  function without(
+    files: Record<string, string>,
+    ...paths: string[]
+  ): Record<string, string> {
+    for (const path of paths) {
+      if (!(path in files)) throw new Error(`fixture is missing ${path}`);
+    }
+    return Object.fromEntries(
+      Object.entries(files).filter(([path]) => !paths.includes(path)),
+    );
+  }
+
+  async function rejection(
+    files: Record<string, string>,
+    prior: Record<string, string> = SIBLINGS,
+  ): Promise<string> {
+    const r = await validate(files, { priorFiles: prior });
+    if (r.ok) throw new Error("expected the push to be rejected");
+    return r.reason;
+  }
+
+  test("the sibling fixture is a valid tree on its own", async () => {
+    const r = await validate(SIBLINGS, { priorFiles: SIBLINGS });
+    expect(r.ok).toBe(true);
+  });
+
+  test("rejects deleting one mail-part message directory next to an unchanged one", async () => {
+    const reason = await rejection(
+      without(SIBLINGS, `${PARTS_A}/${MESSAGE_2}/0-body`),
+    );
+    expect(reason).toMatch(/mail part .* present in the prior tree is missing/);
+  });
+
+  test("rejects changing a mail part next to an unchanged message directory", async () => {
+    const reason = await rejection({
+      ...SIBLINGS,
+      [`${PARTS_A}/${MESSAGE_2}/0-body`]: "part two, changed",
+    });
+    expect(reason).toMatch(/mail part .* bytes diverge from the prior tree/);
+  });
+
+  test("rejects an invalid inbox entry in one address next to an unchanged address", async () => {
+    const reason = await rejection({
+      ...SIBLINGS,
+      [`${WORKFLOW_RUN_ADDRESSES_PREFIX}/${ADDRESS_SEG}/${WORKFLOW_RUN_INBOX_DIR}/no-receivedat.json`]:
+        inboxBody("msg-2", 200),
+    });
+    expect(reason).toMatch(
+      /inbox filename .* does not match <receivedAt>-<identity>\.json/,
+    );
+  });
+
+  test("rejects deleting a processing entry from an address whose sibling address is unchanged", async () => {
+    const reason = await rejection(
+      without(SIBLINGS, processingPathFor(ADDRESS_SEG, 50, "msg-0")),
+    );
+    expect(reason).toMatch(
+      /processing .* present in the prior tree is missing .* cannot be silently dropped/,
+    );
+  });
+
+  test("rejects a move from inbox to processing that names another message", async () => {
+    // A legacy Message-ID can be the very string of a delivery key, so the
+    // filenames agree while the two entries name different messages.
+    const { key, body } = await scopedBody(SENDER_A, "<m@x>", 100);
+    const prior = {
+      ...SIBLINGS,
+      [inboxPathFor(ADDRESS_SEG, 100, key)]: inboxBody(key, 100),
+    };
+    const reason = await rejection(
+      {
+        ...without(prior, inboxPathFor(ADDRESS_SEG, 100, key)),
+        [processingPathFor(ADDRESS_SEG, 100, key)]: body,
+      },
+      prior,
+    );
+    expect(reason).toMatch(
+      /does not name the same message as the prior inbox entry/,
+    );
+  });
+
+  test("rejects deleting a run blob while the run's mail parts stay unchanged", async () => {
+    const reason = await rejection(
+      without(SIBLINGS, `${RUN_A}/${WORKFLOW_RUN_BLOBS_DIR}/${BLOB_KEY}`),
+    );
+    expect(reason).toMatch(/blob .* present in the prior tree is missing/);
+  });
+
+  test("rejects removing a whole run next to an unchanged run", async () => {
+    const reason = await rejection(
+      without(SIBLINGS, `${WORKFLOW_RUN_RUNS_PREFIX}/run-b/events/1.json`),
+    );
+    expect(reason).toMatch(
+      /event runs\/run-b\/events\/1\.json present in the prior tree is missing/,
+    );
   });
 });
 
