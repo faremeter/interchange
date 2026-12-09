@@ -51,7 +51,7 @@ import {
 } from "./step-state";
 import { MAILBOX_INDEX_VERSION } from "./mailbox-index";
 import { createRepoStore } from "./repo-store";
-import type { KindHandler, Principal, RepoId } from "./repo-store";
+import type { KindHandler, Principal, RepoId, RepoStore } from "./repo-store";
 import {
   type ValidatePushArgs,
   validatePushArgs,
@@ -3776,6 +3776,48 @@ describe("claim-check API — markConsumed", () => {
     await expect(markConsumed(store, principal, repoId, args)).rejects.toThrow(
       NotInProcessingError,
     );
+  });
+
+  test("a consume does not re-read the consumed entries it retains", async () => {
+    const { store, repoId, principal } =
+      await makeClaimCheckStore("cc-mark-reads-");
+    let reads = 0;
+    const counted: RepoStore = {
+      ...store,
+      writeTreeDelta: (p, id, ref, args) =>
+        store.writeTreeDelta(p, id, ref, {
+          ...args,
+          computeDelta: (parentCommitSha, prior) =>
+            args.computeDelta(parentCommitSha, {
+              listDirOids: prior.listDirOids,
+              readBlobByOid: (oid) => {
+                reads++;
+                return prior.readBlobByOid(oid);
+              },
+            }),
+        }),
+    };
+    const counts: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const messageId = `msg-${String(i)}`;
+      await enqueueInbox(store, principal, repoId, {
+        address: ADDRESS,
+        messageId,
+        authenticatedSender: SENDER,
+        receivedAt: 100 + i,
+      });
+      await dequeueToProcessing(store, principal, repoId, ADDRESS);
+      reads = 0;
+      await markConsumed(counted, principal, repoId, {
+        address: ADDRESS,
+        identity: await keyOf(messageId),
+        runId: "run-X",
+        consumedAt: 500 + i,
+      });
+      counts.push(reads);
+    }
+    // Every entry is retained, so re-reading them would grow the count.
+    expect(new Set(counts.slice(2)).size).toBe(1);
   });
 });
 

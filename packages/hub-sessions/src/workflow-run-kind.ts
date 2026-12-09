@@ -274,6 +274,36 @@ import {
 
 const logger = getLogger(["hub-sessions", "workflow-run-kind"]);
 
+// The receivedAt of each consumed entry an address retains, by blob OID.
+// markConsumed prunes by receivedAt, which only an entry's bytes carry, so
+// without this every consume reads every entry retained within the
+// retention horizon. Each consume replaces its address's map with the
+// entries it keeps, so a map holds no more than its address retains, and
+// the least recently consumed addresses go once the total passes the
+// budget.
+const CONSUMED_RECEIVED_AT_BUDGET = 262_144;
+const consumedReceivedAtByAddress = new Map<string, Map<string, number>>();
+let consumedReceivedAtTotal = 0;
+
+function rememberConsumedReceivedAt(
+  key: string,
+  retained: Map<string, number>,
+): void {
+  const prior = consumedReceivedAtByAddress.get(key);
+  if (prior !== undefined) {
+    consumedReceivedAtByAddress.delete(key);
+    consumedReceivedAtTotal -= prior.size;
+  }
+  consumedReceivedAtByAddress.set(key, retained);
+  consumedReceivedAtTotal += retained.size;
+  for (const [oldest, entries] of consumedReceivedAtByAddress) {
+    if (consumedReceivedAtTotal <= CONSUMED_RECEIVED_AT_BUDGET) break;
+    if (oldest === key) break;
+    consumedReceivedAtByAddress.delete(oldest);
+    consumedReceivedAtTotal -= entries.size;
+  }
+}
+
 export type WorkflowRunHubPrincipal = { readonly kind: "hub" };
 
 export type WorkflowRunSidecarPrincipal = {
@@ -4690,27 +4720,37 @@ export async function markConsumed(
       );
       advancedWatermark = newWatermark;
 
-      // Prune the oldest consumed tail: read each retained consumed
+      // Prune the oldest consumed tail: take each retained consumed
       // entry's receivedAt and drop any that has fallen strictly below
-      // the new watermark. This is the one leg that must scan the
-      // consumed index — its filenames carry only the identity, so the
-      // receivedAt lives in the bytes — and is the residual the
-      // consumed-shard lever removes. The new entry (added via puts) is
-      // never below the watermark by construction.
+      // the new watermark. Its filename carries only the identity, so the
+      // receivedAt lives in the bytes, which are read only for an OID the
+      // address's cache does not hold. This is the one leg that must scan
+      // the consumed index, and is the residual the consumed-shard lever
+      // removes. The new entry (added via puts) is never below the
+      // watermark by construction.
       const consumedDir = `${addressPrefix(addressSegment)}${WORKFLOW_RUN_CONSUMED_DIR}/`;
       const deletes: string[] = [processingFull];
+      const cacheKey = `${repoId.kind}/${repoId.id}/${addressSegment}`;
+      const known = consumedReceivedAtByAddress.get(cacheKey);
+      const retained = new Map<string, number>();
       for (const entry of listing.consumed) {
         const blobPath = `${consumedDir}${entry.name}`;
-        const bytes = await prior.readBlobByOid(entry.oid);
-        const consumedReceivedAt = decodeConsumedEnvelopeOrThrow(
-          bytes,
-          blobPath,
-        ).receivedAt;
+        let consumedReceivedAt = known?.get(entry.oid);
+        if (consumedReceivedAt === undefined) {
+          const bytes = await prior.readBlobByOid(entry.oid);
+          consumedReceivedAt = decodeConsumedEnvelopeOrThrow(
+            bytes,
+            blobPath,
+          ).receivedAt;
+        }
         if (consumedReceivedAt < newWatermark) {
           prunedIdentities.push(entry.name.slice(0, -".json".length));
           deletes.push(blobPath);
+        } else {
+          retained.set(entry.oid, consumedReceivedAt);
         }
       }
+      rememberConsumedReceivedAt(cacheKey, retained);
       return {
         puts: {
           [consumedFull]: utf8(JSON.stringify(envelope)),
