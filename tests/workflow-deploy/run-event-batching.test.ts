@@ -12,9 +12,11 @@
 // leaves a durable marker the recovery path settles rather than
 // re-invoking the agent, and its `StepCompleted` is flushed as soon as
 // it lands, so a crash after the agent finished is not settled as one
-// mid-invocation. A synchronous single-step agent run is therefore
-// THREE commits -- [RunStarted, StepStarted], [StepCompleted], and the
-// terminal [RunCompleted] -- not four.
+// mid-invocation, except that when the step is the sole remaining work
+// and completes the run, its `StepCompleted` and the terminal
+// `RunCompleted` land together in one atomic commit. A synchronous
+// single-step agent run is therefore TWO commits -- [RunStarted,
+// StepStarted] and [StepCompleted, RunCompleted] -- not four.
 // This is a persistence-TIMING change only.
 //
 // These tests are the gate: they prove exactly-once, crash-recovery,
@@ -231,7 +233,7 @@ function signalWorkflow(): WorkflowDefinition {
 }
 
 describe("B2 run-event batching — correctness gate", () => {
-  test("gate 1: a synchronous single-step agent run commits its 4 events in THREE durable writes split by the agent's barriers, terminal last", async () => {
+  test("gate 1: a synchronous single-step agent run commits its 4 events in TWO durable writes split by the agent's invoke barrier, terminal last", async () => {
     const repoId: RepoId = { kind: "workflow-run", id: "gate1-deployment" };
     const { substrate } = await makeSubstrate(repoId);
     const adapter = createWorkflowRunRepoStore({
@@ -252,17 +254,14 @@ describe("B2 run-event batching — correctness gate", () => {
 
     expect(result.terminalStatus).toBe("completed");
 
-    // The agent's barriers split the synchronous segment into three
-    // durable commits: [RunStarted, StepStarted] before the
-    // non-idempotent invoke, [StepCompleted] once it returns, then the
-    // terminal [RunCompleted]. Before B2 this run cost four separate
-    // commits.
-    expect(store.durableWrites()).toBe(3);
+    // The invoke barrier splits the synchronous single-step run into two
+    // durable commits: [RunStarted, StepStarted] before the non-idempotent
+    // invoke, and [StepCompleted, RunCompleted] once it returns.
+    expect(store.durableWrites()).toBe(2);
 
     expect(store.batches().map((b) => b.map((e) => e.kind))).toEqual([
       ["RunStarted", "StepStarted"],
-      ["StepCompleted"],
-      ["RunCompleted"],
+      ["StepCompleted", "RunCompleted"],
     ]);
 
     // The terminal RunCompleted is the LAST blob in the merge, which is
@@ -291,7 +290,7 @@ describe("B2 run-event batching — correctness gate", () => {
     expect(runStarted.consumedDeliveryKey).toBe("mail-gate1");
   });
 
-  test("gate 2: a crash on the terminal flush leaves the step's completion durable, and a re-fire finishes the run without re-invoking the agent", async () => {
+  test("gate 2: a crash after a non-final step's completion leaves that step durable, and a re-fire finishes without re-invoking it", async () => {
     const repoId: RepoId = { kind: "workflow-run", id: "gate2-deployment" };
     const { substrate } = await makeSubstrate(repoId);
     const adapter = createWorkflowRunRepoStore({
@@ -300,11 +299,19 @@ describe("B2 run-event batching — correctness gate", () => {
       principal: principalFor(repoId),
       ref: REF,
     });
-    const def = singleStepWorkflow();
+    const def = defineWorkflow({
+      id: "batching-two-step",
+      trigger: { type: "manual" },
+      steps: {
+        first: step({ agent: STUB_AGENT }),
+        second: step({ agent: STUB_AGENT, after: ["first"] }),
+      },
+    });
     const runId = "run-gate2";
 
     const crashingStore = countingStore(adapter, {
-      crashOn: (events) => events.some((e) => e.kind === "RunCompleted"),
+      crashOn: (events) =>
+        events.some((e) => e.kind === "StepStarted" && e.stepId === "second"),
     });
     const crashEnv = buildEnv(crashingStore, def);
     await expect(
@@ -314,9 +321,9 @@ describe("B2 run-event batching — correctness gate", () => {
       }).complete,
     ).rejects.toBeInstanceOf(InjectedCrash);
 
-    // The completion barrier landed StepCompleted on its own, so the
-    // crash on the terminal write cannot leave the finished step looking
-    // crashed mid-invocation.
+    // The completion barrier landed first's StepCompleted on its own, so the
+    // crash before second starts cannot leave first looking crashed
+    // mid-invocation.
     expect(crashingStore.batches().map((b) => b.map((e) => e.kind))).toEqual([
       ["RunStarted", "StepStarted"],
       ["StepCompleted"],
@@ -329,11 +336,11 @@ describe("B2 run-event batching — correctness gate", () => {
     ]);
     expect(durable.map((e) => e.seq)).toEqual([1, 2, 3]);
 
-    let invocations = 0;
+    const invoked: string[] = [];
     const refireEnv: WorkflowRuntimeEnv = {
       ...buildEnv(adapter, def),
-      invokeStep: async () => {
-        invocations += 1;
+      invokeStep: async (req) => {
+        invoked.push(String(req.authzContext.stepId));
         return { output: { ok: true } };
       },
     };
@@ -342,12 +349,131 @@ describe("B2 run-event batching — correctness gate", () => {
       consumedMail: { deliveryKey: "mail-gate2" },
     }).complete;
     expect(result.terminalStatus).toBe("completed");
-    expect(invocations).toBe(0);
+    expect(invoked).toEqual(["second"]);
     const settled = await adapter.read(runId);
     expect(settled.map((e) => e.kind)).toEqual([
       "RunStarted",
       "StepStarted",
       "StepCompleted",
+      "StepStarted",
+      "StepCompleted",
+      "RunCompleted",
+    ]);
+  });
+
+  test("gate 2b: a crash on the final step's coalesced completion write loses both events, and a re-fire fails the step without re-invoking it", async () => {
+    const repoId: RepoId = { kind: "workflow-run", id: "gate2b-deployment" };
+    const { substrate } = await makeSubstrate(repoId);
+    const adapter = createWorkflowRunRepoStore({
+      substrate,
+      repoId,
+      principal: principalFor(repoId),
+      ref: REF,
+    });
+    const def = singleStepWorkflow();
+    const runId = "run-gate2b";
+
+    const crashingStore = countingStore(adapter, {
+      crashOn: (events) => events.some((e) => e.kind === "RunCompleted"),
+    });
+    await expect(
+      runtimeRun(def, buildEnv(crashingStore, def), { runId }).complete,
+    ).rejects.toBeInstanceOf(InjectedCrash);
+
+    expect(crashingStore.batches().map((b) => b.map((e) => e.kind))).toEqual([
+      ["RunStarted", "StepStarted"],
+    ]);
+    const durable = await adapter.read(runId);
+    expect(durable.map((e) => e.kind)).toEqual(["RunStarted", "StepStarted"]);
+
+    const invoked: string[] = [];
+    const refireEnv: WorkflowRuntimeEnv = {
+      ...buildEnv(adapter, def),
+      invokeStep: async (req) => {
+        invoked.push(String(req.authzContext.stepId));
+        return { output: { ok: true } };
+      },
+    };
+    const result = await runtimeRun(def, refireEnv, { runId }).complete;
+    expect(result.terminalStatus).toBe("failed");
+    expect(invoked).toEqual([]);
+    const settled = await adapter.read(runId);
+    expect(settled.map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+      "StepFailed",
+      "RunFailed",
+    ]);
+    const stepFailed = settled[2];
+    if (stepFailed?.kind !== "StepFailed") {
+      throw new Error("expected StepFailed third");
+    }
+    expect(stepFailed.error.code).toBe("crash-mid-invocation");
+  });
+
+  test("gate 2c: a crash on a separate post-loop RunCompleted write leaves the log unchanged, and a re-fire completes the run without re-invoking the step", async () => {
+    const def = singleStepWorkflow();
+    const runId = "run-gate2c";
+
+    // The final completion writes alone when another runner is still in
+    // flight, so RunCompleted follows after the loop. That race is not
+    // deterministic, so seed the log it leaves: a finished step and no
+    // RunCompleted.
+    const sourceRepoId: RepoId = {
+      kind: "workflow-run",
+      id: "gate2c-source-deployment",
+    };
+    const source = await makeSubstrate(sourceRepoId);
+    const sourceAdapter = createWorkflowRunRepoStore({
+      substrate: source.substrate,
+      repoId: sourceRepoId,
+      principal: principalFor(sourceRepoId),
+      ref: REF,
+    });
+    const full = await runtimeRun(def, buildEnv(sourceAdapter, def), { runId })
+      .complete;
+    expect(full.terminalStatus).toBe("completed");
+    const seed = full.events.filter((e) => e.kind !== "RunCompleted");
+
+    const repoId: RepoId = { kind: "workflow-run", id: "gate2c-deployment" };
+    const { substrate } = await makeSubstrate(repoId);
+    const adapter = createWorkflowRunRepoStore({
+      substrate,
+      repoId,
+      principal: principalFor(repoId),
+      ref: REF,
+    });
+    await adapter.appendBatch(runId, seed);
+    const seeded = (await adapter.read(runId)).map((e) => e.kind);
+    expect(seeded).toEqual(["RunStarted", "StepStarted", "StepCompleted"]);
+
+    const invoked: string[] = [];
+    const countingInvoker: StepInvoker = async (req) => {
+      invoked.push(String(req.authzContext.stepId));
+      return { output: { ok: true } };
+    };
+    const crashingStore = countingStore(adapter, {
+      crashOn: (events) => events.some((e) => e.kind === "RunCompleted"),
+    });
+    await expect(
+      runtimeRun(
+        def,
+        { ...buildEnv(crashingStore, def), invokeStep: countingInvoker },
+        { runId },
+      ).complete,
+    ).rejects.toBeInstanceOf(InjectedCrash);
+    expect(crashingStore.batches()).toEqual([]);
+    expect((await adapter.read(runId)).map((e) => e.kind)).toEqual(seeded);
+
+    const result = await runtimeRun(
+      def,
+      { ...buildEnv(adapter, def), invokeStep: countingInvoker },
+      { runId },
+    ).complete;
+    expect(result.terminalStatus).toBe("completed");
+    expect(invoked).toEqual([]);
+    expect((await adapter.read(runId)).map((e) => e.kind)).toEqual([
+      ...seeded,
       "RunCompleted",
     ]);
   });
@@ -454,11 +580,10 @@ describe("B2 run-event batching — correctness gate", () => {
     // the suspension boundary.
     expect(durable.map((e) => e.seq)).toEqual(durable.map((_, i) => i + 1));
 
-    // The post-signal segment is likewise split by the second (agent)
-    // step's barriers. Across both segments the durable write count is
-    // one per flush boundary -- each agent's invoke and completion
-    // barriers, the suspension, and the terminal -- not one per event.
-    expect(store.durableWrites()).toBe(6);
+    // The post-signal segment is split by the second (agent) step's invoke
+    // barrier, with its final StepCompleted coalesced into the RunCompleted
+    // commit.
+    expect(store.durableWrites()).toBe(5);
   });
 
   test("gate 4: per-event in-memory validation is preserved -- the batched durable log replays through the state machine identically", async () => {
