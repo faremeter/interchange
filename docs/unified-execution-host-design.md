@@ -538,15 +538,16 @@ namespace tomorrow without re-architecting the supervisor.
 **The seam — where it plugs in.** The supervisor takes its child-launch
 strategy as an injected binding. The types `SubprocessSpawner` and
 `SubprocessHandle` live on `packages/workflow-host/src/supervisor/types.ts`.
-The in-tree Bun spawner resolves the binary and closes over it in
-`apps/sidecar/src/workflow-child-spawner.ts`, and the deploy router
+The in-tree Bun spawner is `createBunSubprocessSpawner` on
+`@intx/workflow-host/bun`; `apps/sidecar/src/workflow-child-spawner.ts`
+resolves the child binary and closes the spawner over it, and the deploy router
 (`packages/workflow-host/src/deploy/workflow-host-wiring.ts`) threads the
 spawner through to the per-deployment supervisor:
 
 - `subprocessSpawner: SubprocessSpawner` — the function that launches the child
   from the spawn env and returns a `SubprocessHandle` (`pid`, `controlWriter`,
   `controlReader`, `eventReader`, `kill`, `exited`). The in-tree default is
-  `defaultSubprocessSpawner` (`createSubprocessSpawner(SIDECAR_WORKFLOW_CHILD_BINARY)`),
+  `defaultSubprocessSpawner` (`createBunSubprocessSpawner(SIDECAR_WORKFLOW_CHILD_BINARY)`),
   which calls `Bun.spawn([binaryPath], { stdio: [...], env })`. The deploy
   router threads `multistepSubprocessSpawner` through
   `createSidecarDeployRouter`.
@@ -1291,8 +1292,8 @@ the field is needed.
   `SandboxBoundary` strategy + THE CONTRACT around the existing
   `SubprocessSpawner` seam (`SubprocessSpawner` /
   `SubprocessHandle` on `packages/workflow-host/src/supervisor/types.ts`,
-  `createSubprocessSpawner` / `defaultSubprocessSpawner` and
-  `SIDECAR_WORKFLOW_CHILD_BINARY` in
+  `createBunSubprocessSpawner` on `@intx/workflow-host/bun`,
+  `defaultSubprocessSpawner` and `SIDECAR_WORKFLOW_CHILD_BINARY` in
   `apps/sidecar/src/workflow-child-spawner.ts`, threaded by
   `packages/workflow-host/src/deploy/workflow-host-wiring.ts`),
   with only the `host-subprocess` implementation (the existing
@@ -1865,8 +1866,8 @@ are explicitly **not** a go-live gate for INTR-209.
   (`packages/types/src/workflow-run-id.ts`).
 - Child-launch / sandbox-boundary seam (Decision 1): `SubprocessSpawner` and
   `SubprocessHandle` on `packages/workflow-host/src/supervisor/types.ts`;
-  `createSubprocessSpawner`, `defaultSubprocessSpawner`, and
-  `SIDECAR_WORKFLOW_CHILD_BINARY` in
+  `createBunSubprocessSpawner` on `@intx/workflow-host/bun`;
+  `defaultSubprocessSpawner` and `SIDECAR_WORKFLOW_CHILD_BINARY` in
   `apps/sidecar/src/workflow-child-spawner.ts`; `multistepSubprocessSpawner`
   threaded through `createSidecarDeployRouter`
   (`packages/workflow-host/src/deploy/workflow-host-wiring.ts`).

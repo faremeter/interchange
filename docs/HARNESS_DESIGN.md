@@ -57,8 +57,8 @@ apps/sidecar/
 │   ├── config.ts                          # Boundary readers for the sidecar's env-config inputs
 │   ├── sidecar-materialization-config.ts  # Shared registry-map and host-platform resolution for closure materialization
 │   ├── signing-keypair.ts                 # Loads or mints the sidecar's on-disk Ed25519 signing keypair
-│   ├── workflow-child-spawner.ts          # Bun spawner and resolved path for bin/workflow-child
-│   └── workflow-probe-spawner.ts          # Bun spawner and resolved path for bin/workflow-probe-child
+│   ├── workflow-child-spawner.ts          # Resolves bin/workflow-child for the workflow-host Bun spawner
+│   └── workflow-probe-spawner.ts          # Resolves bin/workflow-probe-child for the workflow-host Bun spawner
 ├── package.json
 ├── README.md
 └── tsconfig.json

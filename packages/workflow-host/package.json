@@ -64,6 +64,11 @@
       "intx-src": "./src/spawn.ts",
       "types": "./dist/spawn.d.ts",
       "default": "./dist/spawn.js"
+    },
+    "./bun": {
+      "intx-src": "./src/bun.ts",
+      "types": "./dist/bun.d.ts",
+      "default": "./dist/bun.js"
     }
   },
   "dependencies": {

@@ -1,4 +1,4 @@
-// End-to-end exercise of the Bun.spawn-backed `createSubprocessSpawner`.
+// End-to-end exercise of the Bun.spawn-backed `createBunSubprocessSpawner`.
 // The supervisor relies on four behaviours of the spawner:
 //
 //   1. The control channel surfaces NDJSON lines the child writes
@@ -27,7 +27,7 @@ import path from "node:path";
 
 import { createLogCapture } from "@intx/log/testing";
 
-import { createSubprocessSpawner } from "./workflow-child-spawner";
+import { createBunSubprocessSpawner } from "./subprocess-spawner";
 
 let tmpRoot: string;
 const logs = createLogCapture();
@@ -76,7 +76,7 @@ async function writeChildScript(body: string): Promise<string> {
   return file;
 }
 
-describe("createSubprocessSpawner (Bun.spawn-backed)", () => {
+describe("createBunSubprocessSpawner (Bun.spawn-backed)", () => {
   test("surfaces the child's NDJSON output on controlReader and resolves exited with the exit code", async () => {
     // Inline child:
     //   - reads CHILD_TOKEN out of the env and echoes it
@@ -101,15 +101,13 @@ eventStream.write(event, () => {
 `;
     const scriptPath = await writeChildScript(childScript);
 
-    // The wiring module's spawner is a bare Bun.spawn binding; the
-    // production callsite invokes the binary directly. The script
-    // path here points to a TypeScript file which requires Bun's
-    // shebang to execute; the production binary at
-    // `apps/sidecar/bin/workflow-child` is
-    // `#!/usr/bin/env -S bun --conditions=intx-src`, so the wiring
-    // module spawns it as a bare argv entry. The
-    // test mirrors that by routing the spawn through a tiny
-    // wrapper script that points at Bun's runtime.
+    // The spawner is a bare Bun.spawn binding that runs the host's
+    // binary as a bare argv entry; a host binary such as the sidecar's
+    // `bin/workflow-child` carries a
+    // `#!/usr/bin/env -S bun --conditions=intx-src` shebang. The script
+    // path here points to a TypeScript file, so the test mirrors that by
+    // routing the spawn through a tiny wrapper script that points at
+    // Bun's runtime.
     const wrapperPath = path.join(tmpRoot, `wrapper-${String(Date.now())}.sh`);
     await fs.writeFile(
       wrapperPath,
@@ -123,7 +121,7 @@ eventStream.write(event, () => {
     // it. The child observes the unset variable as "UNSET".
     process.env.SHOULD_NOT_LEAK = "leaked";
     try {
-      const handle = createSubprocessSpawner(wrapperPath)({
+      const handle = createBunSubprocessSpawner(wrapperPath)({
         env: { CHILD_TOKEN: "spawner-test-value" },
       });
 
@@ -186,7 +184,7 @@ eventStream.write(event, () => {
     );
     await fs.chmod(wrapperPath, 0o755);
 
-    const handle = createSubprocessSpawner(wrapperPath)({
+    const handle = createBunSubprocessSpawner(wrapperPath)({
       env: {},
     });
     const code = await handle.exited;
@@ -201,7 +199,7 @@ eventStream.write(event, () => {
     // future Bun release that swaps to an async failure mode does
     // not silently change the supervisor's spawn-error surface.
     expect(() => {
-      createSubprocessSpawner("/nonexistent-binary-for-spawner-test")({
+      createBunSubprocessSpawner("/nonexistent-binary-for-spawner-test")({
         env: {},
       });
     }).toThrow();
@@ -232,7 +230,7 @@ process.exit(0);
     );
     await fs.chmod(wrapperPath, 0o755);
 
-    const handle = createSubprocessSpawner(wrapperPath)({
+    const handle = createBunSubprocessSpawner(wrapperPath)({
       env: {},
     });
 
@@ -269,7 +267,7 @@ process.exit(0);
       "shell-kill",
       `/bin/sleep 60 &\necho '{"probe":"ready"}'\nwait`,
     );
-    const handle = createSubprocessSpawner(binaryPath)({ env: {} });
+    const handle = createBunSubprocessSpawner(binaryPath)({ env: {} });
     const lines = handle.controlReader.read();
 
     const ready = await lines.next();
@@ -285,7 +283,7 @@ process.exit(0);
       "shell-orphan",
       "/bin/sleep 60 &\nexit 0",
     );
-    const handle = createSubprocessSpawner(binaryPath)({ env: {} });
+    const handle = createBunSubprocessSpawner(binaryPath)({ env: {} });
 
     expect(await handle.exited).toBe(0);
     expect(await drainControl(handle.controlReader.read())).toEqual([]);
@@ -293,7 +291,7 @@ process.exit(0);
 
   test("kill() after exited settles signals nothing", async () => {
     const binaryPath = await writeShellChild("shell-exit", "exit 0");
-    const handle = createSubprocessSpawner(binaryPath)({ env: {} });
+    const handle = createBunSubprocessSpawner(binaryPath)({ env: {} });
     await handle.exited;
 
     const kill = spyOn(process, "kill");
@@ -309,7 +307,7 @@ process.exit(0);
 
   test("kill() on a child that exited but is not yet reaped does not throw", async () => {
     const binaryPath = await writeShellChild("shell-exit-unreaped", "exit 0");
-    const handle = createSubprocessSpawner(binaryPath)({ env: {} });
+    const handle = createBunSubprocessSpawner(binaryPath)({ env: {} });
     // Bun reaps the child on the event loop, so spinning here without
     // yielding holds the exited child unreaped, the state in which macOS
     // refuses a signal to its process group.
@@ -337,9 +335,9 @@ process.exit(0);
       });
     });
     try {
-      expect(() => createSubprocessSpawner("/bin/true")({ env: {} })).toThrow(
-        /numeric fd/,
-      );
+      expect(() =>
+        createBunSubprocessSpawner("/bin/true")({ env: {} }),
+      ).toThrow(/numeric fd/);
       expect(kill).toHaveBeenCalledWith(-pid, "SIGKILL");
     } finally {
       kill.mockRestore();
@@ -386,9 +384,9 @@ process.exit(0);
     }) as unknown as typeof Bun.spawn);
     try {
       try {
-        expect(() => createSubprocessSpawner(binaryPath)({ env: {} })).toThrow(
-          /numeric fd/,
-        );
+        expect(() =>
+          createBunSubprocessSpawner(binaryPath)({ env: {} }),
+        ).toThrow(/numeric fd/);
       } finally {
         spawn.mockRestore();
       }
