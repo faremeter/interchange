@@ -3373,8 +3373,11 @@ async function driveContainerSignalRelay(
         }
       : {}),
   };
-  const awaitSeq = awaited.seq;
-  await commit(env, runId, awaited);
+  // The chain gives the event its seq from the state it holds when the
+  // commit's turn comes. A sibling step can commit after the read above,
+  // so `awaited.seq` is only a guess. The returned state ends at the
+  // `SignalAwaited`, which is the one event this commit appends.
+  const awaitSeq = (await commit(env, runId, awaited)).lastSeq;
   await flush(env, runId);
   const afterEmit = await reloadState(env, runId);
 
