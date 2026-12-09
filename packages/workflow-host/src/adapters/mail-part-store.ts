@@ -12,7 +12,7 @@
 // `MailPartReader` interface.
 //
 // Modeled on the sibling `blob-substrate` adapter: same per-run handles, same
-// substrate primitives (`writeTreePreservingPrefix` to write raw bytes;
+// substrate primitives (`writeTreeDelta` to write raw bytes;
 // `openCommittedReads` to read them back from a coherent object-store snapshot
 // rather than the lagging working tree). The write happens in one commit per
 // message (write-once, atomic). The kind handler validates the subtree shape;
@@ -263,18 +263,16 @@ export async function commitMail(
 
   if (Object.keys(fresh).length > 0) {
     try {
-      await opts.substrate.writeTreePreservingPrefix(
+      await opts.substrate.writeTreeDelta(
         opts.principal,
         opts.repoId,
         opts.ref,
         {
-          preservePrefix: messagePrefix,
-          merge: async (existing) => {
-            const files: Record<string, string | Uint8Array> = {};
-            for (const [k, v] of existing) files[k] = v;
-            for (const [k, v] of Object.entries(fresh)) files[k] = v;
-            return files;
-          },
+          changedPathPrefixes: new Set([messagePrefix]),
+          computeDelta: async () => ({
+            puts: fresh,
+            deletes: [],
+          }),
           message: `commit ${String(decoded.parts.length)} mail part(s) for message ${identity} of run ${opts.runId}`,
         },
       );

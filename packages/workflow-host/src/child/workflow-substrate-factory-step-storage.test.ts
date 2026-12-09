@@ -1725,6 +1725,10 @@ describe("a step's reply over its attempt's durable store", () => {
           if (commitsFail) throw new Error("substrate write refused");
           return real.writeTreePreservingPrefix(...args);
         },
+        writeTreeDelta: async (...args) => {
+          if (commitsFail) throw new Error("substrate write refused");
+          return real.writeTreeDelta(...args);
+        },
       };
       const { invoke, accepted } = await scriptedInvoker(
         substrate,

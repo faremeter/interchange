@@ -73,34 +73,34 @@
 // note"). `writeTreePreservingPrefix`'s `merge` callback receives only
 // the DIRECT CHILDREN of `preservePrefix`, and the substrate recursively
 // removes the whole `preservePrefix` subtree before writing the merge's
-// returned set (paths outside the prefix pass through untouched). A WAL blob is two levels below the
-// state directory, so:
+// returned set (paths outside the prefix pass through untouched). A WAL
+// blob is two levels below the state directory, so a merge there never
+// sees one:
 //
-//   - WAL append uses `preservePrefix = <state dir>/wal/<bucket>/`.
-//     The bucket's existing blobs ARE direct children, so the merge
-//     pre-image is exactly that bucket and the append adds one entry --
-//     no isogit side-read, and the checkpoint / other buckets are
-//     untouched (outside the prefix).
-//   - Checkpoint write + WAL truncate uses `preservePrefix = <state dir>/`.
-//     The top-level checkpoint files are direct children; the merge
-//     returns ONLY those files and NO `wal/...` paths, so the recursive
-//     clear at the state directory drops the entire WAL subtree in
-//     the same atomic commit. The truncate needs no nested read: omitting
-//     the WAL paths from the returned set IS the truncate.
+//   - WAL append does not merge: it uses `writeTreeDelta` scoped to
+//     `<state dir>/wal/<bucket>/` with a single put for `<seq>.json`,
+//     carrying every existing WAL entry and other bucket forward by object
+//     id without reading or rewriting them.
+//   - Checkpoint write + WAL truncate uses `writeTreePreservingPrefix` with
+//     `preservePrefix = <state dir>/`. The top-level checkpoint files are
+//     direct children; the merge returns ONLY those files and NO `wal/...`
+//     paths, so the recursive clear at the state directory drops the entire
+//     WAL subtree in the same atomic commit. The truncate needs no nested
+//     read: omitting the WAL paths from the returned set IS the truncate.
 //
 // Persistence sink (the riskiest part, design §6). The store keeps its own
 // connector router and persists the router's `snapshot()` with the
 // conversation; a restore hands the committed connector state to the
 // router's `restore()`. The harness's `createWrappedStorageOverrides` is not
 // used: the sink is the workflow-run substrate, not the agent's local
-// isogit store. Both the WAL append and the checkpoint write route through
-// the proxy `writeTreePreservingPrefix`; because the supervisor is the
-// single writer and serializes every write to the workflow-run ref under
-// a per-repo lock, and the state directory is disjoint from the run-event
-// prefix (`runs/<runId>/events/`), the conversation write never races nor
-// clobbers the run-event log -- both pass through the same single writer,
-// and the preserve-prefix merge leaves every other subtree byte-for-byte
-// intact.
+// isogit store. Both the WAL append (`writeTreeDelta`) and the checkpoint
+// write (`writeTreePreservingPrefix`) route through the proxy substrate;
+// because the supervisor is the single writer and serializes every write to
+// the workflow-run ref under a per-repo lock, and the state directory is
+// disjoint from the run-event prefix (`runs/<runId>/events/`), the
+// conversation write never races nor clobbers the run-event log -- both pass
+// through the same single writer, and untouched subtrees carry forward
+// byte-for-byte intact.
 //
 // Timing. The step invoker awaits the step conversation's `settle` ->
 // `mirrorToSubstrate` at the end of each settled turn, so the turn is
@@ -644,12 +644,11 @@ export async function createDurableConversationStore(
 
   /**
    * Append one WAL entry for a mirror boundary (its 0-or-more new turns +
-   * the current metadata) to its bucket. The merge pre-image is exactly
-   * that bucket's existing blobs (direct children of `wal/<bucket>/`), so
-   * the append is the bucket's blobs plus the one new entry -- O(bucket
-   * size), independent of N. The append is the SINGLE synchronous write per
-   * boundary; the entry is keyed by boundary `seq` so a turnless boundary
-   * still commits its metadata as a zero-turn entry.
+   * the current metadata) to its bucket through a delta write, so existing
+   * WAL blobs in the bucket carry forward by object id without being read or
+   * rewritten. The append is the SINGLE synchronous write per boundary; the
+   * entry is keyed by boundary `seq` so a turnless boundary still commits
+   * its metadata as a zero-turn entry.
    */
   async function appendWalEntry(
     boundarySeq: number,
@@ -658,23 +657,20 @@ export async function createDurableConversationStore(
   ): Promise<void> {
     const serialized = serializeStepStateWalEntry(boundarySeq, turns, metadata);
     const newPath = stepStateWalEntryPath(statePrefix, boundarySeq);
-    await opts.substrate.writeTreePreservingPrefix(
+    const bucketPrefix = stepStateWalBucketPrefix(
+      statePrefix,
+      stepStateWalBucket(boundarySeq),
+    );
+    await opts.substrate.writeTreeDelta(
       opts.principal,
       opts.workflowRunRepoId,
       opts.workflowRunRef,
       {
-        preservePrefix: stepStateWalBucketPrefix(
-          statePrefix,
-          stepStateWalBucket(boundarySeq),
-        ),
-        merge: async (existing) => {
-          const files: Record<string, string | Uint8Array> = {};
-          for (const [blobPath, bytes] of existing) {
-            files[blobPath] = bytes;
-          }
-          files[newPath] = serialized;
-          return files;
-        },
+        changedPathPrefixes: new Set([bucketPrefix]),
+        computeDelta: async () => ({
+          puts: { [newPath]: serialized },
+          deletes: [],
+        }),
         message: `append conversation WAL boundary ${String(boundarySeq)} (${String(turns.length)} turn(s)) for ${opts.stepId}`,
       },
     );

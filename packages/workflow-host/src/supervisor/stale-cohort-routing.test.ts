@@ -75,6 +75,9 @@ function createStubRepoStore(baseDir: string): RepoStore {
     async writeTreePreservingPrefix() {
       return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
     },
+    async writeTreeDelta() {
+      return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
+    },
     // Its writes land nowhere, so it holds no history.
     openCommittedReads: async () => null,
   };

@@ -4293,15 +4293,18 @@ describe("supervisor standby and wake", () => {
     return (baseDir: string): RepoStore =>
       new Proxy(createStubRepoStore(baseDir, { writeTree: true }), {
         get(target, prop, receiver) {
-          if (prop !== "writeTreePreservingPrefix")
+          if (prop !== "writeTreeDelta")
             return Reflect.get(target, prop, receiver);
-          return async (
-            ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-          ) => {
-            if (args[3].preservePrefix.includes("/parts/") && fails()) {
+          return async (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+            const prefixes = args[3].changedPathPrefixes;
+            if (
+              prefixes !== undefined &&
+              [...prefixes].some((p) => p.includes("/parts/")) &&
+              fails()
+            ) {
               throw new Error("the mail's parts could not be written");
             }
-            return target.writeTreePreservingPrefix(...args);
+            return target.writeTreeDelta(...args);
           };
         },
       });
