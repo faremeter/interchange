@@ -645,7 +645,8 @@ async function settleThrownBody(
 // flushes it together with the terminal RunCompleted in ONE commit; an
 // agent step's or action's StepStarted and StepCompleted each close a
 // commit of their own, except a map item's completion, which waits for
-// the next one.
+// the next one, and the completion that finishes the run, which shares
+// its commit with RunCompleted.
 function commit(
   env: WorkflowRuntimeEnv,
   runId: string,
@@ -689,7 +690,8 @@ function commitDurable(
 // Segment-boundary twin of `commitFrom`: the events `build` returns land in
 // the same durable `appendBatch` as the pending buffer, all or none. An
 // agent step's or action's success `StepCompleted` lands here outside a map,
-// so a crash after the work finished is not settled as one mid-invocation.
+// with the terminal `RunCompleted` when it finishes the run, so a crash after
+// the work finished is not settled as one mid-invocation.
 function commitDurableFrom(
   env: WorkflowRuntimeEnv,
   runId: string,
@@ -1282,6 +1284,7 @@ async function executeRunBody(
           ctx,
           stepLocalAbort.signal,
           lineage,
+          () => inFlight.size === 1,
         )
           .then((output) => {
             stepOutputs[primitive.id] = output;
@@ -1396,6 +1399,15 @@ async function executeRunBody(
     await Promise.allSettled(stepPromises.values());
     rethrowIfHostStopped(env, cause);
     throw cause;
+  }
+
+  // A runner whose completion also completed the run ends the loop as soon
+  // as a reload sees RunCompleted, which can be before its write returns or
+  // its output is published. It does so only once every other step is
+  // terminal, so each runner left settles.
+  if (state.phase === "completed") {
+    await Promise.allSettled(stepPromises.values());
+    throwRememberedWriteFailure();
   }
 
   // If we exited the loop without a terminal phase, settle it. The
@@ -1655,6 +1667,7 @@ async function runPrimitive(
   selectorCtx: SelectorContext,
   abort: AbortSignal,
   lineage: RunLineage,
+  canCoalesceRunCompleted: () => boolean,
 ): Promise<unknown> {
   switch (primitive.kind) {
     case "step":
@@ -1666,10 +1679,18 @@ async function runPrimitive(
         { stepPath: [...lineage.stepPathPrefix, primitive.id] },
         selectorCtx,
         abort,
-        "durable",
+        { mode: "durable", canCoalesceRunCompleted },
       );
     case "action":
-      return runAction(definition, env, runId, primitive, selectorCtx, abort);
+      return runAction(
+        definition,
+        env,
+        runId,
+        primitive,
+        selectorCtx,
+        abort,
+        canCoalesceRunCompleted,
+      );
     case "loop":
       return runLoop(
         definition,
@@ -1728,6 +1749,7 @@ async function runPrimitiveSafe(
   selectorCtx: SelectorContext,
   abort: AbortSignal,
   lineage: RunLineage,
+  canCoalesceRunCompleted: () => boolean,
 ): Promise<unknown> {
   try {
     return await runPrimitive(
@@ -1738,6 +1760,7 @@ async function runPrimitiveSafe(
       selectorCtx,
       abort,
       lineage,
+      canCoalesceRunCompleted,
     );
   } catch (cause) {
     rethrowIfHostStopped(env, cause);
@@ -1907,7 +1930,7 @@ async function runStep(
   place: StepPlace,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  completion: "durable" | "buffered",
+  completion: InvocationCompletion,
 ): Promise<unknown> {
   let attempt = 1;
   const maxAttempts = step.retry?.maxAttempts ?? 1;
@@ -2189,7 +2212,7 @@ async function runStep(
       const exhausted = attempt >= maxAttempts;
       // A map item is never resumed in flight: its whole map fails instead.
       const routedOnResume =
-        completion === "durable" && step.onFailure !== undefined;
+        completion.mode === "durable" && step.onFailure !== undefined;
       let after = await reloadState(env, runId);
       // Cancellation wins over step-level failure: if the run is
       // cancelling, the catch landed because the step's abort fired,
@@ -2388,6 +2411,7 @@ async function runAction(
   primitive: ActionPrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
+  canCoalesceRunCompleted: () => boolean,
 ): Promise<unknown> {
   const invokeAction = env.invokeAction;
   if (invokeAction === undefined) {
@@ -2472,7 +2496,7 @@ async function runAction(
         primitive.onFailure,
         1,
         outputRef,
-        "durable",
+        { mode: "durable", canCoalesceRunCompleted },
       );
     } catch (termCause) {
       throw new SuccessTerminalizationError(termCause);
@@ -5149,7 +5173,7 @@ async function runMap(
         { stepPath: [...lineage.stepPathPrefix, primitive.id], mapIndex: i },
         itemCtx,
         abort,
-        "buffered",
+        { mode: "buffered" },
       );
       outputs.push(output);
     }
@@ -5539,9 +5563,11 @@ async function buildFailureTerminal(
  * commits them as one batch. Written apart, another writer's flush could land
  * the skips without the completion, and resume would settle the unit as a
  * crash mid-invocation and route it to a handler already skipped, so neither
- * branch would run. A run that is no longer `running` gets the completion
- * alone, with its output: its cancel sweep settles the branch, and the
- * reducer refuses a skip's StepStarted.
+ * branch would run. When `canCoalesceRunCompleted` holds and these events
+ * finish the run with no failed step, RunCompleted follows in the same batch.
+ * A run that is no longer `running` gets the completion alone, with its
+ * output: its cancel sweep settles the branch, and the reducer refuses a
+ * skip's StepStarted.
  */
 async function buildSuccessTerminal(
   definition: WorkflowDefinition,
@@ -5551,6 +5577,7 @@ async function buildSuccessTerminal(
   onFailure: string | undefined,
   attempt: number,
   outputRef: string,
+  canCoalesceRunCompleted: () => boolean,
 ): Promise<(fresh: RunState) => WorkflowEvent[]> {
   const skips =
     onFailure === undefined
@@ -5573,10 +5600,24 @@ async function buildSuccessTerminal(
       output: { ref: outputRef },
     };
     if (fresh.phase !== "running") return [completed];
-    return [
+    const events: WorkflowEvent[] = [
       ...skips.flatMap((skip) => skipEvents(env, definition, fresh, skip)),
       completed,
     ];
+    if (canCoalesceRunCompleted()) {
+      let after = fresh;
+      for (const event of events) {
+        after = applyEvent(after, { ...event, seq: after.lastSeq + 1 });
+      }
+      if (isRunDone(definition, after) && !hasFailedStep(after)) {
+        events.push({
+          kind: "RunCompleted",
+          seq: after.lastSeq + 1,
+          at: env.clock().toISOString(),
+        });
+      }
+    }
+    return events;
   };
 }
 
@@ -5635,6 +5676,12 @@ async function emitStepCompleted(
   void state;
 }
 
+// How an agent step's or action's success terminal is written. Only a
+// durable completion can share its commit with RunCompleted.
+type InvocationCompletion =
+  | { mode: "durable"; canCoalesceRunCompleted: () => boolean }
+  | { mode: "buffered" };
+
 // The success terminal of an agent step or action. Durable unless the caller
 // buffers it: a buffered completion lost to a crash leaves the step in-flight,
 // and resume settles work that already ran as a crash mid-invocation, routing
@@ -5647,7 +5694,7 @@ async function commitInvocationCompleted(
   onFailure: string | undefined,
   attempt: number,
   ref: string,
-  completion: "durable" | "buffered",
+  completion: InvocationCompletion,
 ): Promise<void> {
   const build = await buildSuccessTerminal(
     definition,
@@ -5657,8 +5704,11 @@ async function commitInvocationCompleted(
     onFailure,
     attempt,
     ref,
+    completion.mode === "durable"
+      ? completion.canCoalesceRunCompleted
+      : () => false,
   );
-  await (completion === "durable"
+  await (completion.mode === "durable"
     ? commitDurableFrom(env, runId, build)
     : commitFrom(env, runId, build));
 }
@@ -7991,6 +8041,7 @@ async function runChildWorkflow(
         primitive.onFailure,
         1,
         ref,
+        () => false,
       ),
     );
   } catch (termCause) {

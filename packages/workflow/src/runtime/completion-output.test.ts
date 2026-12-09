@@ -138,3 +138,124 @@ test.each([
   });
   expect(inputs).toEqual(scenario === "dependent" ? [{ value: "ready" }] : []);
 });
+
+test.each([
+  {
+    acknowledgement: "succeeds",
+    name: "a run settles only after the completion that completed it is acknowledged",
+  },
+  {
+    acknowledgement: "fails",
+    name: "a run fails when the completion that completed it fails after it is visible",
+  },
+])("$name", async ({ acknowledgement }) => {
+  const writeFailure = new Error("completion write not durable");
+  const definition = defineWorkflow({
+    id: `completion-output-completes-run-${acknowledgement}`,
+    trigger: { type: "manual" },
+    steps: {
+      sibling: action({ handler: "sibling" }),
+      producer: action({ handler: "producer" }),
+    },
+  });
+  const inner = createInMemoryRepoStore();
+  const producerMayFinish = Promise.withResolvers<undefined>();
+  const loopReadMayRun = Promise.withResolvers<undefined>();
+  const releaseAcknowledgement = Promise.withResolvers<undefined>();
+  let holdNextRead = false;
+  let acknowledgementHeld = false;
+  let producerCompletedRun = false;
+  const repoStore: RepoStore = {
+    ...inner,
+    async appendBatch(runId, events) {
+      await inner.appendBatch(runId, events);
+      if (
+        events.some(
+          (event) =>
+            event.kind === "StepCompleted" && event.stepId === "sibling",
+        )
+      ) {
+        // The sibling's runner settles and wakes the loop, whose reload is
+        // the next read.
+        holdNextRead = true;
+      }
+      if (
+        events.some(
+          (event) =>
+            event.kind === "StepCompleted" && event.stepId === "producer",
+        )
+      ) {
+        producerCompletedRun = events.some(
+          (event) => event.kind === "RunCompleted",
+        );
+        // The supervisor's commit is visible on disk before the child's
+        // write acknowledgement arrives, and the loop's reload reads it.
+        acknowledgementHeld = true;
+        loopReadMayRun.resolve(undefined);
+        // The run settles without I/O, so a run that does not wait for this
+        // write settles before the next turn of the event loop.
+        setImmediate(() => releaseAcknowledgement.resolve(undefined));
+        await releaseAcknowledgement.promise;
+        acknowledgementHeld = false;
+        if (acknowledgement === "fails") throw writeFailure;
+      }
+    },
+    async read(...args) {
+      if (holdNextRead) {
+        holdNextRead = false;
+        producerMayFinish.resolve(undefined);
+        await loopReadMayRun.promise;
+      }
+      return inner.read(...args);
+    },
+  };
+  const clock = () => new Date();
+  const run = runtimeRun(
+    definition,
+    {
+      repoStore,
+      scheduler: createInMemoryScheduler({ repoStore, clock }),
+      signalChannel: createInMemorySignalChannel(),
+      blobs: createInMemoryBlobSubstrate(),
+      directors: createDefaultDirectorRegistry(),
+      authorize: async () => ({
+        effect: "allow",
+        matchingGrants: [],
+        resolvedBy: null,
+      }),
+      invokeStep: async () => ({ output: null }),
+      invokeAction: async (request) => {
+        if (request.handler !== "producer") return { output: null };
+        await producerMayFinish.promise;
+        return { output: { value: "ready" } };
+      },
+      spawnChild: async () => {
+        throw new Error("unexpected child workflow");
+      },
+      clock,
+      newId: (prefix) => `${prefix}-${crypto.randomUUID()}`,
+      drain: createNoopDrainController(definition),
+      hasUpstreamSignalResolver: true,
+    },
+    { runId: `completion-output-completes-run-${acknowledgement}` },
+  );
+  const settled = await run.complete.then(
+    (result) => ({ ok: true as const, result }),
+    (cause: unknown) => ({ ok: false as const, cause }),
+  );
+  const settledWhileAcknowledgementHeld = acknowledgementHeld;
+
+  expect(producerCompletedRun).toBe(true);
+  expect(settledWhileAcknowledgementHeld).toBe(false);
+  if (acknowledgement === "fails") {
+    expect(settled).toEqual({ ok: false, cause: writeFailure });
+    return;
+  }
+  if (!settled.ok) throw settled.cause;
+  const { result } = settled;
+  expect(result.terminalStatus).toBe("completed");
+  expect(result.outputs).toEqual({
+    sibling: null,
+    producer: { value: "ready" },
+  });
+});
