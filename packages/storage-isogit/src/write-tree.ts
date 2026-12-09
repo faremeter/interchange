@@ -35,10 +35,17 @@ export async function writeTreeToDisk(
   treeOid: string,
   limits: PackMaterializationLimits,
 ): Promise<void> {
-  await writeTreeInto(runtime, dir, targetDir, treeOid, limits, {
-    bytes: 0,
-    entries: 0,
-  });
+  // One isomorphic-git cache for the whole checkout: without it every
+  // object read from a pack reloads the pack and re-hashes all of it.
+  await writeTreeInto(
+    runtime,
+    dir,
+    targetDir,
+    treeOid,
+    limits,
+    { bytes: 0, entries: 0 },
+    {},
+  );
 }
 
 // A mutable tally threaded through the recursion so the ceilings are cumulative
@@ -55,11 +62,13 @@ async function writeTreeInto(
   treeOid: string,
   limits: PackMaterializationLimits,
   tally: CheckoutTally,
+  cache: object,
 ): Promise<void> {
   const { tree } = await git.readTree({
     fs: runtime.fs.git,
     dir,
     oid: treeOid,
+    cache,
   });
   for (const entry of tree) {
     const entryPath = runtime.path.join(targetDir, entry.path);
@@ -72,7 +81,15 @@ async function writeTreeInto(
     switch (entry.type) {
       case "tree": {
         await runtime.fs.mkdir(entryPath, { recursive: true });
-        await writeTreeInto(runtime, dir, entryPath, entry.oid, limits, tally);
+        await writeTreeInto(
+          runtime,
+          dir,
+          entryPath,
+          entry.oid,
+          limits,
+          tally,
+          cache,
+        );
         break;
       }
       case "blob": {
@@ -85,6 +102,7 @@ async function writeTreeInto(
           fs: runtime.fs.git,
           dir,
           oid: entry.oid,
+          cache,
         });
         tally.bytes += blob.length;
         if (tally.bytes > limits.maxTreeBytes) {

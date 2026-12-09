@@ -1,5 +1,5 @@
 import git from "isomorphic-git";
-import { collectReachableObjects } from "./object-walk";
+import { addReachableObjects } from "./object-walk";
 import type { NormalizedStorageRuntime } from "./runtime";
 
 /**
@@ -13,13 +13,17 @@ export async function createDeployPack(
   ref: string,
 ): Promise<{ pack: Uint8Array; commitSha: string }> {
   const commitSha = await git.resolveRef({ fs: runtime.fs.git, dir, ref });
-  const oids = await collectReachableObjects(runtime, dir, commitSha);
+  const cache = {};
+  const seen = new Set<string>();
+  await addReachableObjects(runtime, dir, commitSha, seen, cache);
+  const oids = [...seen];
 
   const result = await git.packObjects({
     fs: runtime.fs.git,
     dir,
     oids,
     write: false,
+    cache,
   });
   if (result.packfile === undefined) {
     throw new Error(
@@ -47,36 +51,40 @@ async function collectCommitChain(
   runtime: NormalizedStorageRuntime,
   dir: string,
   start: string,
+  cache: object,
 ): Promise<string[]> {
-  const seen = new Set<string>();
+  const seen = new Set<string>([start]);
   const queue: string[] = [start];
-  while (queue.length > 0) {
-    const oid = queue.shift();
-    if (oid === undefined) break;
-    if (seen.has(oid)) continue;
-    seen.add(oid);
-    const { commit } = await git.readCommit({ fs: runtime.fs.git, dir, oid });
+  // An array iterator also visits the parents pushed while it runs.
+  for (const oid of queue) {
+    const { commit } = await git.readCommit({
+      fs: runtime.fs.git,
+      dir,
+      oid,
+      cache,
+    });
     for (const parent of commit.parent) {
-      if (!seen.has(parent)) queue.push(parent);
+      if (seen.has(parent)) continue;
+      seen.add(parent);
+      queue.push(parent);
     }
   }
-  return [...seen];
+  return queue;
 }
 
+// One set for every commit, so a tree two commits share is walked once.
 async function reachableFromCommits(
   runtime: NormalizedStorageRuntime,
   dir: string,
   commits: readonly string[],
+  cache: object,
 ): Promise<Set<string>> {
   const reachable = new Set<string>();
   for (const commitOid of commits) {
-    const chain = await collectCommitChain(runtime, dir, commitOid);
+    const chain = await collectCommitChain(runtime, dir, commitOid, cache);
     for (const ancestor of chain) {
       if (reachable.has(ancestor)) continue;
-      const objects = await collectReachableObjects(runtime, dir, ancestor);
-      for (const oid of objects) {
-        reachable.add(oid);
-      }
+      await addReachableObjects(runtime, dir, ancestor, reachable, cache);
     }
   }
   return reachable;
@@ -132,13 +140,15 @@ export async function createNegotiatedPack(
     throw new Error("createNegotiatedPack: wants must be non-empty");
   }
 
+  const cache = {};
   const wantedObjects =
-    options?.wantedObjects ?? (await reachableFromCommits(runtime, dir, wants));
+    options?.wantedObjects ??
+    (await reachableFromCommits(runtime, dir, wants, cache));
 
   const knownHaves: string[] = [];
   for (const have of haves) {
     try {
-      await git.readCommit({ fs: runtime.fs.git, dir, oid: have });
+      await git.readCommit({ fs: runtime.fs.git, dir, oid: have, cache });
       knownHaves.push(have);
     } catch {
       // Unknown have — the client's advertised state is not present
@@ -146,7 +156,12 @@ export async function createNegotiatedPack(
     }
   }
 
-  const haveObjects = await reachableFromCommits(runtime, dir, knownHaves);
+  const haveObjects = await reachableFromCommits(
+    runtime,
+    dir,
+    knownHaves,
+    cache,
+  );
 
   const candidates: string[] = [];
   for (const oid of wantedObjects) {
@@ -171,6 +186,7 @@ export async function createNegotiatedPack(
     dir,
     oids,
     write: false,
+    cache,
   });
   if (result.packfile === undefined) {
     throw new Error(
