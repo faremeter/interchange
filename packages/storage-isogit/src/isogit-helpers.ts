@@ -3,7 +3,7 @@ import { type } from "arktype";
 import type { NormalizedStorageRuntime } from "./runtime";
 
 const CommitObject = type({ tree: "string" });
-const TreeEntry = type({ oid: "string", type: "string" });
+const TreeEntries = type({ oid: "string", type: "string" }).array();
 
 export async function readCommitObject(
   runtime: NormalizedStorageRuntime,
@@ -30,5 +30,5 @@ export async function readTreeEntries(
     oid,
     format: "parsed",
   });
-  return TreeEntry.array().assert(object);
+  return TreeEntries.assert(object);
 }
