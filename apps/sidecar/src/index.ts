@@ -35,8 +35,8 @@ import {
 } from "@intx/storage-isogit/node";
 
 import {
-  parseReconnectDelayMs,
   parseDeploymentCapacity,
+  parseOptionalPositiveInteger,
   readAdapterManifest,
   readCacheMaxBytes,
   readCredentialEncryptionKey,
@@ -197,17 +197,10 @@ const onDispatchLegTiming: ((mark: DispatchLegMark) => void) | undefined =
 // `git gc` and the dispatch path is untouched. Measurement-only: this
 // exists to discriminate pack-growth from tree-fan-out, never to run in
 // production.
-const repackEveryRaw = process.env["SIDECAR_REPACK_EVERY_MESSAGES"];
-let repackEveryMessages: number | undefined;
-if (repackEveryRaw !== undefined && repackEveryRaw.trim() !== "") {
-  const parsed = Number.parseInt(repackEveryRaw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(
-      `SIDECAR_REPACK_EVERY_MESSAGES must be a positive integer, got ${repackEveryRaw}`,
-    );
-  }
-  repackEveryMessages = parsed;
-}
+const repackEveryMessages = parseOptionalPositiveInteger(
+  "SIDECAR_REPACK_EVERY_MESSAGES",
+  process.env["SIDECAR_REPACK_EVERY_MESSAGES"],
+);
 
 // Consumed-dedup retention horizon (ms). Resolved here at the boot edge
 // -- the single layer that owns operator config -- and threaded into
@@ -218,17 +211,11 @@ if (repackEveryRaw !== undefined && repackEveryRaw.trim() !== "") {
 // (the consumed/ dedup index retains at least this long before the
 // retention watermark prunes it). It must be >= the maximum redelivery
 // window of any at-least-once mail source if one is ever added.
-const consumedRetentionRaw = process.env["CONSUMED_RETENTION_MS"];
-let consumedRetentionMs: number | undefined;
-if (consumedRetentionRaw !== undefined && consumedRetentionRaw.trim() !== "") {
-  const parsed = Number.parseInt(consumedRetentionRaw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(
-      `CONSUMED_RETENTION_MS must be a positive integer (milliseconds), got ${consumedRetentionRaw}`,
-    );
-  }
-  consumedRetentionMs = parsed;
-}
+const consumedRetentionMs = parseOptionalPositiveInteger(
+  "CONSUMED_RETENTION_MS",
+  process.env["CONSUMED_RETENTION_MS"],
+  "milliseconds",
+);
 
 // Bound on the child's spawn-time `ready` handshake. Threaded to every
 // per-deployment supervisor; on expiry the supervisor kills the child and
@@ -236,24 +223,23 @@ if (consumedRetentionRaw !== undefined && consumedRetentionRaw.trim() !== "") {
 // the deploy, or a boot-time restore holds it as stopped, instead of hanging
 // it.
 // Absent, the supervisor applies its 30s default.
-const readyTimeoutRaw = process.env["CHILD_READY_TIMEOUT_MS"];
-let readyTimeoutMs: number | undefined;
-if (readyTimeoutRaw !== undefined && readyTimeoutRaw.trim() !== "") {
-  const parsed = Number.parseInt(readyTimeoutRaw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(
-      `CHILD_READY_TIMEOUT_MS must be a positive integer (milliseconds), got ${readyTimeoutRaw}`,
-    );
-  }
-  readyTimeoutMs = parsed;
-}
+const readyTimeoutMs = parseOptionalPositiveInteger(
+  "CHILD_READY_TIMEOUT_MS",
+  process.env["CHILD_READY_TIMEOUT_MS"],
+  "milliseconds",
+);
 
 // Hub-link reconnect backoff. Resolved here at the boot edge -- the single
 // layer that owns operator config -- and forwarded to the orchestrator's hub
-// link below. `parseReconnectDelayMs` owns the validation rule and the
-// absent-means-link-default semantics.
-const reconnectDelayMs = parseReconnectDelayMs(
+// link below; absent, the link applies its `DEFAULT_RECONNECT_DELAY_MS`.
+// Production never sets this. The deploy-flow test harness sets a short
+// value so reconnect-survival tests that do not assert the delay itself
+// (they assert the reconnect's recovery semantics, not the backoff
+// duration) do not burn 3s of wall clock per dropped link.
+const reconnectDelayMs = parseOptionalPositiveInteger(
+  "SIDECAR_RECONNECT_DELAY_MS",
   process.env["SIDECAR_RECONNECT_DELAY_MS"],
+  "milliseconds",
 );
 
 // Probes run concurrently, and the cache's in-use count protects an extraction

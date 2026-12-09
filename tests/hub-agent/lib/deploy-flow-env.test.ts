@@ -547,7 +547,7 @@ describe("stopping in-flight waits at teardown", () => {
 // would pass needs no subprocess and no hub.
 //
 // The value the sidecar does with it is pinned on the far side of the seam:
-// `parseReconnectDelayMs` in `apps/sidecar/src/config.test.ts` turns the
+// `parseOptionalPositiveInteger` in `apps/sidecar/src/config.test.ts` turns the
 // string into the option, and `hub-link.test.ts` asserts the option is the
 // delay the reconnect scheduler receives.
 describe("spawned sidecar reconnect delay", () => {

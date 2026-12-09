@@ -87,33 +87,32 @@ export function readRegistryMaxTarballBytes(): number {
   return n;
 }
 
-// Hub-link reconnect backoff, in milliseconds. Absent or whitespace-only
-// yields `undefined`, which leaves the delay to the hub link's
-// `DEFAULT_RECONNECT_DELAY_MS`; the constant therefore lives at one site
-// instead of being restated here. A present value must be a positive
-// integer, and anything else throws, so a typo fails the boot rather than
-// silently reverting to the link's default: `Number` rejects the whole
-// string rather than reading a leading numeric prefix, so a unit suffix
-// like "3000ms" throws instead of arriving as 3000, and `Number.isInteger`
-// rejects a fractional value rather than truncating it.
-//
-// Production never sets this. The deploy-flow test harness sets a short
-// value so reconnect-survival tests that do not assert the delay itself
-// (they assert the reconnect's recovery semantics, not the backoff
-// duration) do not burn 3s of wall clock per dropped link.
+// An optional positive-integer setting named `name`. Absent or
+// whitespace-only yields `undefined`, which leaves the value to its
+// consumer's default; each default therefore lives at one site instead of
+// being restated here. A present value must be a positive integer, and
+// anything else throws, so a typo fails the boot rather than silently
+// reverting to the default: `Number` rejects the whole string rather than
+// reading a leading numeric prefix, so a unit suffix like "3000ms" throws
+// instead of arriving as 3000, and `Number.isInteger` rejects a fractional
+// value rather than truncating it. `unit`, when given, names the value's
+// unit in the error.
 //
 // Takes the raw string rather than reading `process.env` itself: the
 // sidecar's only caller is its module-top-level boot, which cannot be
 // imported without booting a sidecar, so the validation rule is reachable
 // from a test only as a pure function of its input.
-export function parseReconnectDelayMs(
+export function parseOptionalPositiveInteger(
+  name: string,
   raw: string | undefined,
+  unit?: string,
 ): number | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0) {
+    const unitText = unit === undefined ? "" : ` (${unit})`;
     throw new Error(
-      `SIDECAR_RECONNECT_DELAY_MS must be a positive integer (milliseconds), got ${raw}`,
+      `${name} must be a positive integer${unitText}, got ${raw}`,
     );
   }
   return n;

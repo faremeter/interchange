@@ -7,7 +7,7 @@ import {
 import { DEFAULT_MAX_REGISTRY_TARBALL_BYTES } from "@intx/tool-packaging";
 import {
   parseDeploymentCapacity,
-  parseReconnectDelayMs,
+  parseOptionalPositiveInteger,
   readRegistryMaxTarballBytes,
 } from "./config";
 
@@ -61,69 +61,76 @@ describe("parseDeploymentCapacity", () => {
   });
 });
 
-// The first link of the reconnect-delay chain: operator env string to the
-// `reconnectDelayMs` option the boot edge forwards to the hub link. The
+// The reader behind the boot edge's optional positive-integer settings. For
+// the reconnect delay it is the first link of a chain: operator env string to
+// the `reconnectDelayMs` option the boot edge forwards to the hub link. The
 // remaining links are pinned elsewhere -- that the fixture puts "3000" in the
 // spawned sidecar's env (`tests/hub-agent/lib/deploy-flow-env.test.ts`), and
 // that the option reaches the reconnect scheduler as the delay
 // (`packages/hub-agent/src/ws/hub-link.test.ts`).
-describe("parseReconnectDelayMs", () => {
+describe("parseOptionalPositiveInteger", () => {
+  const parse = (raw: string | undefined) =>
+    parseOptionalPositiveInteger("SETTING", raw, "milliseconds");
+
   test("yields undefined when the variable is unset", () => {
-    expect(parseReconnectDelayMs(undefined)).toBeUndefined();
+    expect(parse(undefined)).toBeUndefined();
   });
 
   test("yields undefined for an empty or whitespace-only value", () => {
-    expect(parseReconnectDelayMs("")).toBeUndefined();
-    expect(parseReconnectDelayMs("   ")).toBeUndefined();
+    expect(parse("")).toBeUndefined();
+    expect(parse("   ")).toBeUndefined();
   });
 
-  test("parses the production delay the reconnect tests pin", () => {
-    expect(parseReconnectDelayMs("3000")).toBe(3000);
+  test("parses a positive integer", () => {
+    expect(parse("3000")).toBe(3000);
   });
 
-  test("parses the short delay the deploy-flow fixture defaults to", () => {
-    expect(parseReconnectDelayMs("250")).toBe(250);
-  });
-
-  test("ignores whitespace around the delay", () => {
-    expect(parseReconnectDelayMs("  250  ")).toBe(250);
+  test("ignores whitespace around the value", () => {
+    expect(parse("  250  ")).toBe(250);
   });
 
   test("reads exponent notation as its full value", () => {
-    expect(parseReconnectDelayMs("1e5")).toBe(100000);
+    expect(parse("1e5")).toBe(100000);
   });
 
-  test("throws on a non-positive delay", () => {
-    expect(() => parseReconnectDelayMs("0")).toThrow(
-      /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got 0/,
+  test("throws on a non-positive value", () => {
+    expect(() => parse("0")).toThrow(
+      /SETTING must be a positive integer \(milliseconds\), got 0/,
     );
-    expect(() => parseReconnectDelayMs("-1")).toThrow(
-      /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got -1/,
+    expect(() => parse("-1")).toThrow(
+      /SETTING must be a positive integer \(milliseconds\), got -1/,
     );
   });
 
   test("throws on a value that is not a number", () => {
-    expect(() => parseReconnectDelayMs("abc")).toThrow(
-      /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got abc/,
+    expect(() => parse("abc")).toThrow(
+      /SETTING must be a positive integer \(milliseconds\), got abc/,
     );
   });
 
   // A digit-at-a-time reading accepts these as their leading numeric prefix,
-  // which is how a mistyped delay reaches the hub link as a real value: "5abc"
-  // would arrive as a 5ms backoff, a hot reconnect loop against the hub. The
-  // rule rejects the whole string instead, so the typo fails the boot.
+  // which is how a mistyped value reaches its consumer as a real one: "5abc"
+  // as a reconnect delay would arrive as a 5ms backoff, a hot reconnect loop
+  // against the hub. The rule rejects the whole string instead, so the typo
+  // fails the boot.
   test("throws on a number with a trailing unit or garbage", () => {
-    expect(() => parseReconnectDelayMs("5abc")).toThrow(
-      /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got 5abc/,
+    expect(() => parse("5abc")).toThrow(
+      /SETTING must be a positive integer \(milliseconds\), got 5abc/,
     );
-    expect(() => parseReconnectDelayMs("3000ms")).toThrow(
-      /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got 3000ms/,
+    expect(() => parse("3000ms")).toThrow(
+      /SETTING must be a positive integer \(milliseconds\), got 3000ms/,
     );
   });
 
-  test("throws on a fractional delay rather than truncating it", () => {
-    expect(() => parseReconnectDelayMs("2500.9")).toThrow(
-      /SIDECAR_RECONNECT_DELAY_MS must be a positive integer \(milliseconds\), got 2500\.9/,
+  test("throws on a fractional value rather than truncating it", () => {
+    expect(() => parse("2500.9")).toThrow(
+      /SETTING must be a positive integer \(milliseconds\), got 2500\.9/,
+    );
+  });
+
+  test("leaves the unit out of the error when none is given", () => {
+    expect(() => parseOptionalPositiveInteger("SETTING", "0")).toThrow(
+      /^SETTING must be a positive integer, got 0$/,
     );
   });
 });
