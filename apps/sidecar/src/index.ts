@@ -46,7 +46,11 @@ import type {
   DispatchLegMark,
   DispatchRoundtripMark,
 } from "@intx/workflow-host";
-import { createSidecarWorkflowRuntime } from "@intx/workflow-host/deploy";
+import {
+  createSidecarWorkflowRuntime,
+  formatDispatchLegLine,
+  formatDispatchRoundtripLine,
+} from "@intx/workflow-host/deploy";
 import {
   createNodeDeploymentClosureStore,
   nodeDispatchDiagnostics,
@@ -141,15 +145,9 @@ const adapters = await loadAdapterRegistry(adapterManifest);
 // `SIDECAR_LATENCY_BENCH_LEGS=1` also wires the D2 per-leg observer
 // into the same file. It is a separate switch because each leg's end
 // mark samples the structural counters, a `.git` walk whose cost grows
-// with the repo and lands inside the round-trip window. Two line shapes
-// share the channel. Both lead with the per-message id (the mail's
-// Message-ID), the key the per-message fits group on:
-//   roundtrip:  `<messageId> <marker> <atMs>`       (4.7 latency gate)
-//   leg:        `<messageId> leg <leg> <phase> <atMs> [runsFanOut consumedFanOut looseObjects gitBytes]`
-//               (D2 per-leg attribution; the trailing four counters are
-//               present only on the `end` phase). The leg shape is a
-//               strict superset prefixed with the literal `leg` token, so
-//               a reader can split on whitespace and branch on field 2.
+// with the repo and lands inside the round-trip window. The roundtrip lines
+// feed the 4.7 latency gate and the leg lines the D2 per-leg attribution;
+// `@intx/workflow-host/deploy` defines both shapes and their parser.
 const latencyBenchFile = process.env["SIDECAR_LATENCY_BENCH_FILE"];
 const latencyBenchEnabled =
   latencyBenchFile !== undefined && latencyBenchFile.trim() !== "";
@@ -171,21 +169,14 @@ const onDispatchTiming: ((mark: DispatchRoundtripMark) => void) | undefined =
     ? (mark) => {
         appendFileSync(
           latencyBenchFile,
-          `${mark.messageId} ${mark.marker} ${mark.atMs.toFixed(3)}\n`,
+          `${formatDispatchRoundtripLine(mark)}\n`,
         );
       }
     : undefined;
 const onDispatchLegTiming: ((mark: DispatchLegMark) => void) | undefined =
   latencyBenchEnabled && latencyBenchLegs
     ? (mark) => {
-        const counters =
-          mark.counters !== undefined
-            ? ` ${String(mark.counters.runsFanOut)} ${String(mark.counters.consumedFanOut)} ${String(mark.counters.looseObjects)} ${String(mark.counters.gitBytes)}`
-            : "";
-        appendFileSync(
-          latencyBenchFile,
-          `${mark.messageId} leg ${mark.leg} ${mark.phase} ${mark.atMs.toFixed(3)}${counters}\n`,
-        );
+        appendFileSync(latencyBenchFile, `${formatDispatchLegLine(mark)}\n`);
       }
     : undefined;
 

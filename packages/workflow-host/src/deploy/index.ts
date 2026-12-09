@@ -22,6 +22,12 @@ export {
 export type { DeploymentClosureStore } from "./deployment-closure-store";
 export type { DispatchDiagnostics } from "../supervisor/types";
 export {
+  formatDispatchLegLine,
+  formatDispatchRoundtripLine,
+  parseDispatchTimingLine,
+  type DispatchTimingLine,
+} from "../supervisor/dispatch-timing-lines";
+export {
   createDeploymentAddressRegistry,
   createMultistepCredentialsRouter,
   createMultistepDrainRouter,

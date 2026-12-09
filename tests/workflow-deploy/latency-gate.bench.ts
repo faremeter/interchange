@@ -34,10 +34,10 @@
 //     the sidecar subprocess, so both ends of the IPC round-trip are
 //     visible in one process) via the `onDispatchTiming` observability
 //     hook, gated by `SIDECAR_LATENCY_BENCH_FILE`. The supervisor appends
-//     `<messageId> dispatch-start|reply-produced <perf.now ms>` lines that
-//     this harness reads after the run. The bench leaves the D2 per-leg
-//     observer off: its counter sample walks `.git` inside the measured
-//     window, and that cost grows with the repo.
+//     roundtrip timing lines that this harness reads after the run. The
+//     bench leaves the D2 per-leg observer off: its counter sample walks
+//     `.git` inside the measured window, and that cost grows with the
+//     repo.
 //
 // Boundary equivalence (documented; kept equivalent across paths):
 //   - BASELINE measured interval: from just before `createAgent` to the
@@ -104,6 +104,7 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import { formatRunAddress } from "@intx/types/agent-address";
+import { parseDispatchTimingLine } from "@intx/workflow-host/deploy";
 
 import {
   deployWorkflowSourceForTest,
@@ -533,33 +534,20 @@ async function runUnified(opts: {
 
 type TimingPair = { dispatchStart: number; replyProduced: number };
 
-/** Parse `<messageId> <marker> <atMs>` lines into per-message start/stop pairs. */
+/** Parse the roundtrip timing lines into per-message start/stop pairs. */
 function parseTimingFile(file: string): Map<string, TimingPair> {
   const text = fs.readFileSync(file, "utf8");
   const starts = new Map<string, number>();
   const stops = new Map<string, number>();
   for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed === "") continue;
-    const parts = trimmed.split(" ");
-    if (parts.length !== 3) {
-      throw new Error(`malformed timing line: ${JSON.stringify(line)}`);
+    const parsed = parseDispatchTimingLine(line);
+    if (parsed === null) continue;
+    if (parsed.kind !== "roundtrip") {
+      throw new Error(`unexpected leg timing line: ${JSON.stringify(line)}`);
     }
-    const [messageId, marker, atRaw] = parts;
-    if (
-      messageId === undefined ||
-      marker === undefined ||
-      atRaw === undefined
-    ) {
-      throw new Error(`malformed timing line: ${JSON.stringify(line)}`);
-    }
-    const at = Number.parseFloat(atRaw);
-    if (!Number.isFinite(at)) {
-      throw new Error(`non-numeric timestamp in line: ${JSON.stringify(line)}`);
-    }
-    if (marker === "dispatch-start") starts.set(messageId, at);
-    else if (marker === "reply-produced") stops.set(messageId, at);
-    else throw new Error(`unknown marker in line: ${JSON.stringify(line)}`);
+    const { messageId, marker, atMs } = parsed.mark;
+    if (marker === "dispatch-start") starts.set(messageId, atMs);
+    else stops.set(messageId, atMs);
   }
   const out = new Map<string, TimingPair>();
   for (const [messageId, dispatchStart] of starts) {

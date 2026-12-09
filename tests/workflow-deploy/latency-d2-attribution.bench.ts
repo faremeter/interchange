@@ -66,6 +66,7 @@ import {
 } from "@intx/test-harness/db-harness";
 import { seedAsset, seedPrincipal } from "@intx/test-harness/seed";
 import { formatRunAddress } from "@intx/types/agent-address";
+import { parseDispatchTimingLine } from "@intx/workflow-host/deploy";
 
 import {
   deployWorkflowSourceForTest,
@@ -194,13 +195,12 @@ type LegSample = {
 type PerRun = Map<Leg, LegSample>;
 
 /**
- * Parse the supervisor's mixed timing channel. Round-trip lines
- * (`<runId> <marker> <atMs>`) are ignored here; leg lines
- * (`<runId> leg <leg> <phase> <atMs> [runsFanOut consumedFanOut looseObjects gitBytes]`)
- * are accumulated per (runId, leg). Multiple commits for the same
- * (runId, leg) -- the run-event bracket fires several -- are summed into
- * one duration and counted; the LAST commit's counters are retained
- * (the freshest fan-out snapshot for that message).
+ * Parse the supervisor's mixed timing channel. Round-trip lines are
+ * ignored here; leg lines are accumulated per (runId, leg). Multiple
+ * commits for the same (runId, leg) -- the run-event bracket fires
+ * several -- are summed into one duration and counted; the LAST
+ * commit's counters are retained (the freshest fan-out snapshot for that
+ * message).
  */
 function parseLegFile(file: string): Map<string, PerRun> {
   const text = fs.readFileSync(file, "utf8");
@@ -228,42 +228,16 @@ function parseLegFile(file: string): Map<string, PerRun> {
     return sample;
   }
 
-  for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim();
-    if (line === "") continue;
-    const parts = line.split(" ");
-    if (parts[1] !== "leg") continue;
-    const runId = parts[0];
-    const legRaw = parts[2];
-    const phase = parts[3];
-    const atRaw = parts[4];
-    if (
-      runId === undefined ||
-      legRaw === undefined ||
-      phase === undefined ||
-      atRaw === undefined
-    ) {
-      throw new Error(`malformed leg line: ${JSON.stringify(rawLine)}`);
-    }
-    const leg = LEGS.find((l) => l === legRaw);
-    if (leg === undefined) {
-      throw new Error(`unknown leg in line: ${JSON.stringify(rawLine)}`);
-    }
-    const at = Number.parseFloat(atRaw);
-    if (!Number.isFinite(at)) {
-      throw new Error(
-        `non-numeric atMs in leg line: ${JSON.stringify(rawLine)}`,
-      );
-    }
+  for (const line of text.split("\n")) {
+    const parsed = parseDispatchTimingLine(line);
+    if (parsed === null || parsed.kind !== "leg") continue;
+    const { messageId: runId, leg, phase, atMs: at, counters } = parsed.mark;
     const key = `${runId} ${leg}`;
     if (phase === "start") {
       const stack = pendingStarts.get(key) ?? [];
       stack.push(at);
       pendingStarts.set(key, stack);
       continue;
-    }
-    if (phase !== "end") {
-      throw new Error(`unknown phase in leg line: ${JSON.stringify(rawLine)}`);
     }
     const stack = pendingStarts.get(key);
     const start = stack !== undefined ? stack.pop() : undefined;
@@ -275,27 +249,8 @@ function parseLegFile(file: string): Map<string, PerRun> {
     sample.end = (sample.end ?? 0) + dur;
     sample.start = 0; // marker that the leg produced at least one pair
     sample.count += 1;
-    // Retain the freshest counters present on this end line (6 trailing
-    // fields => counters were attached).
-    if (parts.length >= 9) {
-      const runsFanOut = Number.parseInt(parts[5] ?? "", 10);
-      const consumedFanOut = Number.parseInt(parts[6] ?? "", 10);
-      const looseObjects = Number.parseInt(parts[7] ?? "", 10);
-      const gitBytes = Number.parseInt(parts[8] ?? "", 10);
-      if (
-        Number.isFinite(runsFanOut) &&
-        Number.isFinite(consumedFanOut) &&
-        Number.isFinite(looseObjects) &&
-        Number.isFinite(gitBytes)
-      ) {
-        sample.endCounters = {
-          runsFanOut,
-          consumedFanOut,
-          looseObjects,
-          gitBytes,
-        };
-      }
-    }
+    // Retain the freshest counters present on this end line.
+    if (counters !== undefined) sample.endCounters = counters;
   }
   return byRun;
 }
