@@ -354,7 +354,9 @@ export interface KindHandler {
    * outside them is carried forward byte-identical by the substrate. It
    * is `undefined` when the substrate cannot bound the change set (a
    * plain `writeTree`, a delta declaring no scope, or a pack with no
-   * parent to diff against), in which case the handler must validate the whole prospective tree. A
+   * parent to diff against), in which case every path is in scope.
+   * Whatever the scope, a handler may skip a subtree whose tree OID
+   * equals the parent's: the parent was validated when it was written. A
    * handler with per-subtree invariants that cannot be affected by a
    * commit outside that subtree (workflow-run's per-run append-only
    * log) uses this to skip re-validating subtrees the commit provably
