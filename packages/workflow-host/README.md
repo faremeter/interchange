@@ -108,7 +108,8 @@ a `Buffer` polyfill (such as `@intx/storage-isogit/browser` or workerd's
 `nodejs_compat`).
 Node-only adapters live on dedicated subpaths: `/node` (on-disk closure
 opening and process-env child booting), `/child` (Node child process wrapper),
-`/probe/child`, `/deploy/node`, and `/testing`.
+`/probe/child`, `/deploy/node`, and `/testing`. The Bun-only child spawners
+live on `/bun`.
 
 ## Supervisor
 
@@ -423,10 +424,9 @@ bindings against its own infrastructure. The in-tree sidecar's
 supervisor and deploy router live in this package
 (`src/deploy/workflow-host-wiring.ts`), and a host can build them
 through `createSidecarWorkflowRuntime`. The host entry passes the Bun
-spawners from `apps/sidecar/src/workflow-child-spawner.ts` and
-`apps/sidecar/src/workflow-probe-spawner.ts`, and from
-`@intx/workflow-host/deploy/node` the deployment closure store over its data
-dir, the child-state remover and the dispatch diagnostics.
+spawners that `@intx/workflow-host/bun` builds over its child binaries, and
+from `@intx/workflow-host/deploy/node` the deployment closure store over its
+data dir, the child-state remover and the dispatch diagnostics.
 `@intx/workflow-host/deploy` itself loads no Node module, so another host
 passes its own. Such a host creates its data dir in the runtime it passes,
 and makes it durable, before the router restores: the boot inventory reads
@@ -604,7 +604,10 @@ and close its `SubprocessSpawner` over that script.
 `ndjsonReaderFromStream` and `frameReaderFromStream`, which turn the child's
 stdout and event-channel pipe, as web streams, into the handle's readers. The
 host keeps only its process-specific code: how it launches and signals the
-child and how it writes to the child's stdin.
+child and how it writes to the child's stdin. A host on Bun needs none of
+that: `createBunSubprocessSpawner(binaryPath)` and
+`createBunProbeChildSpawner(binaryPath)` from `@intx/workflow-host/bun`
+launch its binaries, and the child gets exactly the env it is given.
 
 A host that does not run the child as a Node process boots it from
 `@intx/workflow-host/child/core` instead. It parses the spawn env with

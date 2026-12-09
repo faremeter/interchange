@@ -1233,9 +1233,9 @@ The in-tree sidecar's wiring lives at
 composes the sidecar's `HubTransport`, signing keypair, and substrate
 `RepoStore` handle into the bindings shape the supervisor expects, and
 exposes `createSidecarWorkflowSupervisor(opts)` for the deploy handler to
-invoke per workflow deployment. The app passes the Bun spawner from
-`apps/sidecar/src/workflow-child-spawner.ts`, which closes over the child
-binary path.
+invoke per workflow deployment. The app passes the Bun spawner that
+`createBunSubprocessSpawner` from `@intx/workflow-host/bun` builds over the
+child binary path in `apps/sidecar/src/workflow-child-spawner.ts`.
 
 ### How This Differs From The Hub-Sidecar WebSocket Boundary
 
