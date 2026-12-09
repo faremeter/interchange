@@ -165,15 +165,15 @@ describe("workflow-run event append cost", () => {
       expect(await adapter.read(RUN_ID)).toHaveLength(SHORT + 2);
 
       // Once the run has ended, a delivery reads only the last event to
-      // see that, then commits nothing new, so validation reads that
-      // event again and writes no blob.
+      // see that. Its delta is empty, so it makes no commit, and nothing
+      // is validated or written.
       await adapter.append(RUN_ID, {
         kind: "RunCompleted",
         seq: SHORT + 3,
         at: AT,
       });
       const ended = await countGitObjects(() => channel.deliver("approve", {}));
-      expect(ended).toEqual({ readBlob: 2, writeBlob: 0 });
+      expect(ended).toEqual({ readBlob: 1, writeBlob: 0 });
       expect(await adapter.read(RUN_ID)).toHaveLength(SHORT + 3);
     } finally {
       await channel.stop();

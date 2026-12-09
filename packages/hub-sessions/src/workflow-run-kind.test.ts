@@ -26,6 +26,7 @@ import {
   replayProcessingToInbox,
 } from "./workflow-run-kind";
 import {
+  WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RUNS_PREFIX,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
@@ -3647,6 +3648,11 @@ describe("claim-check substrate FIFO invariant", () => {
       consumedAt: 300,
     });
 
+    const tipBeforeEmptyDequeue = await store.resolveRef(
+      principal,
+      repoId,
+      WORKFLOW_RUN_CLAIM_CHECK_REF,
+    );
     const finalDequeue = await dequeueToProcessing(
       store,
       principal,
@@ -3654,6 +3660,9 @@ describe("claim-check substrate FIFO invariant", () => {
       ADDRESS,
     );
     expect(finalDequeue).toBeNull();
+    expect(
+      await store.resolveRef(principal, repoId, WORKFLOW_RUN_CLAIM_CHECK_REF),
+    ).toBe(tipBeforeEmptyDequeue);
   });
 
   test("replayProcessingToInbox is a no-op when processing is empty", async () => {
@@ -3665,6 +3674,11 @@ describe("claim-check substrate FIFO invariant", () => {
       authenticatedSender: SENDER,
       receivedAt: 100,
     });
+    const tipBeforeReplay = await store.resolveRef(
+      principal,
+      repoId,
+      WORKFLOW_RUN_CLAIM_CHECK_REF,
+    );
     const replay = await replayProcessingToInbox(
       store,
       principal,
@@ -3672,6 +3686,9 @@ describe("claim-check substrate FIFO invariant", () => {
       ADDRESS,
     );
     expect(replay.replayedKeys).toEqual([]);
+    expect(
+      await store.resolveRef(principal, repoId, WORKFLOW_RUN_CLAIM_CHECK_REF),
+    ).toBe(tipBeforeReplay);
     // The inbox entry is untouched.
     const next = await dequeueToProcessing(store, principal, repoId, ADDRESS);
     expect(next).not.toBeNull();

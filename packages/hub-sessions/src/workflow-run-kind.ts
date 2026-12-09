@@ -4292,8 +4292,8 @@ export async function dequeueToProcessing(
       });
       const first = candidates[0];
       if (first === undefined) {
-        // Empty inbox: nothing to move. The commit is a no-op rewrite of
-        // the same tree; the caller reads `dequeued === null`.
+        // Empty inbox: nothing to move, so the empty delta commits nothing
+        // once the ref exists; the caller reads `dequeued === null`.
         dequeued = null;
         return { puts: {}, deletes: [] };
       }
@@ -4875,8 +4875,8 @@ export type ReplayProcessingToInboxOpts = {
  * `<receivedAt>-<identity>` filename key so FIFO ordering survives a
  * workflow-process crash. Returns the set of keys that were moved and
  * the identities of the owned entries left in place; when nothing was moved
- * the returned `replayedKeys` is empty (and the commit is a no-op
- * rewrite of the same tree).
+ * the returned `replayedKeys` is empty, and no commit is made once the ref
+ * exists.
  *
  * The replay is atomic across all processing entries — a partial
  * replay that left some entries in processing would corrupt the

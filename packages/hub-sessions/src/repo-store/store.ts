@@ -2232,6 +2232,15 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       for (const d of delta.deletes) validateDeltaPath(d, true);
       assertDeltaUnambiguous(delta.puts, delta.deletes);
       assertDeltaScoped(delta.puts, delta.deletes, args.changedPathPrefixes);
+      // An empty delta changes nothing, so an existing ref keeps its tip.
+      // A missing ref still gets a commit, which creates it.
+      if (
+        parentCommitSha !== null &&
+        delta.deletes.length === 0 &&
+        Object.keys(delta.puts).length === 0
+      ) {
+        return { commitSha: parentCommitSha, newlyTerminalRuns: [] };
+      }
       return writeTreeUnderLock(
         principal,
         repoId,
