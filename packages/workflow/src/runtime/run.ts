@@ -3618,12 +3618,18 @@ async function raceChildSignalRelease(
   // second `SignalReceived`. A gate that has left the park is not given it.
   let logged: { payload: unknown; signalId: string } | undefined;
   try {
-    const log = await env.repoStore.read(runId);
-    throwIfHostStopped(env);
-    logged =
-      correlationId === undefined
-        ? signalBoundToAwait(runId, log, containerStepId, name)
-        : boundSignalForContainerAwait(log, name, containerStepId, awaitSeq);
+    if (correlationId === undefined) {
+      logged = await findBoundSignalForAwait(env, runId, containerStepId, name);
+    } else {
+      const log = await env.repoStore.read(runId);
+      throwIfHostStopped(env);
+      logged = boundSignalForContainerAwait(
+        log,
+        name,
+        containerStepId,
+        awaitSeq,
+      );
+    }
   } catch (cause) {
     raceAbort.abort();
     detachRaceAbort();
@@ -5999,6 +6005,22 @@ function signalBoundToAwait(
   return bound;
 }
 
+async function findBoundSignalForAwait(
+  env: WorkflowRuntimeEnv,
+  runId: string,
+  stepId: string,
+  signalName: string,
+): Promise<{ payload: unknown; signalId: string } | undefined> {
+  const state = await reloadState(env, runId);
+  throwIfHostStopped(env);
+  if (findAwaitedSignalNameForStep(state, stepId) === signalName) {
+    return undefined;
+  }
+  const log = await env.repoStore.read(runId);
+  throwIfHostStopped(env);
+  return signalBoundToAwait(runId, log, stepId, signalName);
+}
+
 /**
  * Wait on the signal channel for the signal answering `stepId`'s await. The
  * channel only sees signals delivered after `awaitNext` is called, but the
@@ -6050,9 +6072,7 @@ async function awaitSignalFor(
     () => undefined,
   );
   try {
-    const log = await env.repoStore.read(runId);
-    throwIfHostStopped(env);
-    const bound = signalBoundToAwait(runId, log, stepId, signalName);
+    const bound = await findBoundSignalForAwait(env, runId, stepId, signalName);
     if (bound !== undefined) {
       return correlationId === undefined ? bound : { ...bound, correlationId };
     }
