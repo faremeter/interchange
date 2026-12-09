@@ -664,6 +664,12 @@ describe("readParkedPendingOperations", () => {
                 return target.writeTreePreservingPrefix(...args);
               };
             }
+            if (prop === "writeTreeDelta") {
+              return (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+                writes += 1;
+                return target.writeTreeDelta(...args);
+              };
+            }
             return Reflect.get(target, prop, receiver);
           },
         }),

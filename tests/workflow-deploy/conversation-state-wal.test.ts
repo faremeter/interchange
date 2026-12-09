@@ -485,7 +485,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       let remaining = failures;
       const writeTreePreservingPrefix: RepoStore["writeTreePreservingPrefix"] =
         (principal, repoId, ref, args) => {
-          if (!args.preservePrefix.includes("/wal/") && remaining > 0) {
+          if (remaining > 0) {
             remaining -= 1;
             return Promise.reject(new Error("checkpoint write refused"));
           }
@@ -759,27 +759,26 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     // Wrap the substrate so the first WAL append (boundary 0) appends a turn
     // to the reactor's live array mid-write, reproducing the concurrent
     // append in the between-slice-and-count window.
-    const writeTreePreservingPrefix: RepoStore["writeTreePreservingPrefix"] = (
+    const writeTreeDelta: RepoStore["writeTreeDelta"] = (
       principal,
       repoId,
       ref,
       args,
     ) => {
-      if (!injected && args.preservePrefix.includes("/wal/")) {
+      if (
+        !injected &&
+        args.changedPathPrefixes !== undefined &&
+        [...args.changedPathPrefixes].some((prefix) => prefix.includes("/wal/"))
+      ) {
         injected = true;
         liveTurns.push(userTurn("b"));
       }
-      return h.substrate.writeTreePreservingPrefix(
-        principal,
-        repoId,
-        ref,
-        args,
-      );
+      return h.substrate.writeTreeDelta(principal, repoId, ref, args);
     };
     const wrappedSubstrate = new Proxy(h.substrate, {
       get(target, prop, receiver): unknown {
-        if (prop === "writeTreePreservingPrefix") {
-          return writeTreePreservingPrefix;
+        if (prop === "writeTreeDelta") {
+          return writeTreeDelta;
         }
         return Reflect.get(target, prop, receiver);
       },
@@ -853,23 +852,26 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       releaseFirstAppend = resolve;
     });
     let heldOnce = false;
-    const writeTreePreservingPrefix: RepoStore["writeTreePreservingPrefix"] =
-      async (principal, repoId, ref, args) => {
-        if (!heldOnce && args.preservePrefix.includes("/wal/")) {
-          heldOnce = true;
-          await firstAppendHeld;
-        }
-        return h.substrate.writeTreePreservingPrefix(
-          principal,
-          repoId,
-          ref,
-          args,
-        );
-      };
+    const writeTreeDelta: RepoStore["writeTreeDelta"] = async (
+      principal,
+      repoId,
+      ref,
+      args,
+    ) => {
+      if (
+        !heldOnce &&
+        args.changedPathPrefixes !== undefined &&
+        [...args.changedPathPrefixes].some((prefix) => prefix.includes("/wal/"))
+      ) {
+        heldOnce = true;
+        await firstAppendHeld;
+      }
+      return h.substrate.writeTreeDelta(principal, repoId, ref, args);
+    };
     const wrappedSubstrate = new Proxy(h.substrate, {
       get(target, prop, receiver): unknown {
-        if (prop === "writeTreePreservingPrefix") {
-          return writeTreePreservingPrefix;
+        if (prop === "writeTreeDelta") {
+          return writeTreeDelta;
         }
         return Reflect.get(target, prop, receiver);
       },
@@ -914,6 +916,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
     releaseFirstAppend();
     await both;
+    expect(heldOnce).toBe(true);
 
     // A following mirror carries a genuinely new turn. If the overlapping
     // pair over-counted the mirrored turn count, this mirror slices past `c`
@@ -1194,7 +1197,7 @@ describe("durable conversation store with a seed", () => {
             ref,
             args,
           ) => {
-            if (!refused && !args.preservePrefix.includes("/wal/")) {
+            if (!refused) {
               refused = true;
               return Promise.reject(new Error("fold refused"));
             }

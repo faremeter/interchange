@@ -10,7 +10,7 @@
 //     instead of a substrate write avoids a commit per small output.
 //   - `blob:<sha256-prefix>` for values above the threshold. The
 //     encoded bytes land at `runs/<runId>/blobs/<sha256-prefix>` on
-//     the workflow-run repo via `writeTreePreservingPrefix`;
+//     the workflow-run repo via `writeTreeDelta`;
 //     `resolveRef` reads them back from the repo directory.
 //
 // Constructed per-run -- the `runId` is part of the on-disk path and
@@ -46,7 +46,7 @@ export type WorkflowRunBlobSubstrateOpts = {
    * Substrate handle the adapter reads from and writes to. Wired
    * against the substrate's registered workflow-run kind handler --
    * the adapter's writes land under `runs/<runId>/blobs/` and any
-   * structural rejection surfaces through `writeTreePreservingPrefix`.
+   * structural rejection surfaces through `writeTreeDelta`.
    */
   substrate: SubstrateRepoStore;
   /**
@@ -156,26 +156,18 @@ async function writeBlob(
 ): Promise<void> {
   const prefix = blobsPrefixFor(opts.runId);
   try {
-    await opts.substrate.writeTreePreservingPrefix(
-      opts.principal,
-      opts.repoId,
-      opts.ref,
-      {
-        preservePrefix: prefix,
-        merge: async (existing) => {
-          const files: Record<string, string | Uint8Array> = {};
-          for (const [k, v] of existing) files[k] = v;
-          // Content-addressed by sha256: a re-recorded value with the
-          // same bytes lands at the same path. Overwriting the entry
-          // with identical bytes is harmless because the workflow-run
-          // kind handler's append-only checks compare prior-vs-
-          // prospective bytes and accept matches.
-          files[`${prefix}${key}`] = bytes;
-          return files;
-        },
-        message: `record blob ${key} for run ${opts.runId}`,
-      },
-    );
+    // Content-addressed by sha256: a re-recorded value with the same bytes
+    // lands at the same path. Overwriting the entry with identical bytes is
+    // harmless because the workflow-run kind handler's append-only checks
+    // compare prior-vs-prospective blob OIDs and accept matches.
+    await opts.substrate.writeTreeDelta(opts.principal, opts.repoId, opts.ref, {
+      changedPathPrefixes: new Set([prefix]),
+      computeDelta: async () => ({
+        puts: { [`${prefix}${key}`]: bytes },
+        deletes: [],
+      }),
+      message: `record blob ${key} for run ${opts.runId}`,
+    });
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (message.startsWith("path_violation: ")) {
