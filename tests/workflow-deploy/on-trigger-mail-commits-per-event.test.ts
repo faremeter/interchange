@@ -131,10 +131,9 @@ async function commitSubjects(): Promise<Subjects> {
 // True when `mails` mails are consumed and no write of those mails is still
 // to come. The supervisor consumes a mail when the child reports the
 // section's park, and the child reports it only once the park is durable,
-// so the section's last commits are in. After the consume, the dispatch
-// loop polls the inbox, and each run that completed has its events
-// compacted by a detached write. A change to when compaction runs must
-// change this condition too.
+// so the section's last commits are in. After the consume, each run that
+// completed has its events compacted by a detached write. A change to when
+// compaction runs must change this condition too.
 function settled(subjects: Subjects, mails: number): boolean {
   const events = subjects["refs/heads/events"];
   const consumes = events.flatMap((subject, index) =>
@@ -142,9 +141,6 @@ function settled(subjects: Subjects, mails: number): boolean {
   );
   const lastConsume = consumes[mails - 1];
   if (lastConsume === undefined) return false;
-  if (!events.slice(lastConsume + 1).some((s) => s.startsWith("dequeue "))) {
-    return false;
-  }
   const main = subjects["refs/heads/main"];
   return main.every((subject) => {
     const completed = /RunCompleted for run (\S+)$/.exec(subject);
@@ -278,15 +274,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
           `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,
         ),
       );
-      // The second dequeue is the dispatch loop's poll of the then empty
-      // inbox.
       const address = deploymentMailAddress;
       expect(steady["refs/heads/events"].map(normalize).sort()).toEqual(
         [
           `enqueue inbox ${address} <message>`,
           `dequeue ${address}`,
           `consume ${address} <message>`,
-          `dequeue ${address}`,
         ].sort(),
       );
     }, 180_000);

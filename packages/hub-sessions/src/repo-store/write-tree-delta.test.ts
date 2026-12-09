@@ -294,3 +294,23 @@ test("writeTreeDelta rejects a scope that is not a directory prefix", async () =
     expect(computed).toBe(false);
   }
 });
+
+test("writeTreeDelta commits an empty delta only to create the ref", async () => {
+  const store = await freshStore("wtd-empty-");
+  await store.initRepo(repoId);
+  const empty = {
+    changedPathPrefixes: new Set([SCOPE]),
+    message: "empty",
+    computeDelta: async () => ({ puts: {}, deletes: [] }),
+  };
+  const created = await store.writeTreeDelta(principal, repoId, REF, empty);
+  const dir = store.getRepoDir(repoId);
+  expect(await git.resolveRef({ fs, dir, ref: REF })).toBe(created.commitSha);
+
+  const again = await store.writeTreeDelta(principal, repoId, REF, empty);
+  expect(again).toEqual({
+    commitSha: created.commitSha,
+    newlyTerminalRuns: [],
+  });
+  expect(await git.resolveRef({ fs, dir, ref: REF })).toBe(created.commitSha);
+});
