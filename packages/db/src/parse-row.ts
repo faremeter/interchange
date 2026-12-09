@@ -51,6 +51,10 @@ import type {
 const JSONObject = type("Record<string, unknown>");
 const StringArray = type("string[]");
 const WireGrantRuleArray = WireGrantRule.array();
+const GrantRequirementArray = GrantRequirement.array();
+const CredentialBindingArray = CredentialBinding.array();
+const CapabilityArray = Capability.array();
+const RepoActionArray = RepoAction.array();
 
 const GrantEffectValidator = type.enumerated(...grantEffects);
 const GrantOriginValidator = type.enumerated(...grantOrigins);
@@ -153,7 +157,7 @@ export function parseWorkflowDefinitionRow(
     ),
     grantRequirements:
       row.grantRequirements !== null
-        ? GrantRequirement.array().assert(row.grantRequirements)
+        ? GrantRequirementArray.assert(row.grantRequirements)
         : null,
     modelRequirements:
       row.modelRequirements !== null
@@ -166,7 +170,7 @@ export function parseWorkflowDefinitionRow(
     credentialBindings:
       row.credentialBindings === null || row.credentialBindings === undefined
         ? null
-        : CredentialBinding.array().assert(row.credentialBindings),
+        : CredentialBindingArray.assert(row.credentialBindings),
   };
 }
 
@@ -329,7 +333,7 @@ export function parseModelProviderRow(row: typeof modelProvider.$inferSelect) {
 export function parseModelOfferingRow(row: typeof modelOffering.$inferSelect) {
   return {
     ...row,
-    capabilities: Capability.array().assert(row.capabilities),
+    capabilities: CapabilityArray.assert(row.capabilities),
     quirks: row.quirks !== null ? JSONObject.assert(row.quirks) : null,
   };
 }
@@ -386,7 +390,7 @@ export function parseGitTokenRow(row: typeof gitToken.$inferSelect) {
   return {
     ...row,
     kind: GitTokenKindValidator.assert(row.kind),
-    actions: RepoAction.array().assert(row.actions),
+    actions: RepoActionArray.assert(row.actions),
   };
 }
 
