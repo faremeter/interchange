@@ -105,7 +105,6 @@ export async function applyWorkflowDispatchEvidence(
   evidence: WorkflowDispatchEvidence,
   now: Date,
 ): Promise<void> {
-  if (evidence.consumed.length === 0 && evidence.accepted.length === 0) return;
   const unsettled = await dispatches.listUnsettledKeysNamed(
     anchor.id,
     rowsNamedByEvidence(anchor, evidence),

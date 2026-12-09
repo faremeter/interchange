@@ -669,25 +669,30 @@ export function createHubSessionLookups(
           // of evidence counts only on the ref recovery reads it from.
           let dispatchesSettled = true;
           if (committed.kind === "applied") {
-            const { consumed, accepted } = prepared.dispatchEvidence;
-            try {
-              await tx.transaction((savepoint) =>
-                applyWorkflowDispatchEvidence(
-                  dispatchStore,
-                  savepoint,
-                  { id: anchor.id, address: anchorAddress },
-                  {
-                    consumed:
-                      ref === WORKFLOW_RUN_CLAIM_CHECK_REF ? consumed : [],
-                    accepted: ref === WORKFLOW_RUN_REF ? accepted : [],
-                  },
-                  new Date(),
-                ),
-              );
-            } catch (err) {
-              dispatchesSettled = false;
-              const msg = err instanceof Error ? err.message : String(err);
-              logger.error`Dispatch settlement failed for deployment ${anchor.id}; its projection stays pending: ${msg}`;
+            const refConsumed =
+              ref === WORKFLOW_RUN_CLAIM_CHECK_REF
+                ? prepared.dispatchEvidence.consumed
+                : [];
+            const refAccepted =
+              ref === WORKFLOW_RUN_REF
+                ? prepared.dispatchEvidence.accepted
+                : [];
+            if (refConsumed.length > 0 || refAccepted.length > 0) {
+              try {
+                await tx.transaction((savepoint) =>
+                  applyWorkflowDispatchEvidence(
+                    dispatchStore,
+                    savepoint,
+                    { id: anchor.id, address: anchorAddress },
+                    { consumed: refConsumed, accepted: refAccepted },
+                    new Date(),
+                  ),
+                );
+              } catch (err) {
+                dispatchesSettled = false;
+                const msg = err instanceof Error ? err.message : String(err);
+                logger.error`Dispatch settlement failed for deployment ${anchor.id}; its projection stays pending: ${msg}`;
+              }
             }
           }
           return { committed, approvalsSettled, dispatchesSettled } as const;
