@@ -20,7 +20,7 @@ import { PackRejectedError } from "@intx/pack-transport";
 import { RefNotDurableError } from "@intx/storage-isogit";
 import type { InboundDelivery } from "@intx/types/message-id";
 import { CredentialDelivery } from "@intx/types/credential-delivery";
-import type { WorkflowRunRefTips } from "@intx/types/sidecar";
+import { PackRejectReason, type WorkflowRunRefTips } from "@intx/types/sidecar";
 import {
   WORKFLOW_RUN_RESTORE_REFS,
   type LocalRepoStore,
@@ -557,6 +557,14 @@ export function createMultistepCredentialsRouter(): MultistepCredentialsRouter {
 }
 
 /**
+ * Run `callback` after `delayMs`, and return a function that cancels it.
+ */
+export type PushRetryScheduler = (
+  callback: () => void,
+  delayMs: number,
+) => () => void;
+
+/**
  * Boot-edge facade around the substrate-shaped `RepoStore`. Forwards
  * every method to the underlying store; intercepts the
  * `writeTreePreservingPrefix` return path so a successful write
@@ -602,14 +610,22 @@ export function createMultistepCredentialsRouter(): MultistepCredentialsRouter {
  * the hub holds, which can be older than the last ack after a restore
  * from a backup, so the next pack starts from there.
  *
- * Failure surfacing: a failed push latches its error on the
- * per-(repoId, ref) slot's `lastError` field and stays due. The next call
- * to `writeTreePreservingPrefix` on that (repoId, ref) re-throws the
- * latched error before doing its own work, keeping failures loud
- * rather than swallowed by the fire-and-forget pipeline; a re-routed
- * address or a later write ships the push. The
- * defensive-coding rule says errors must surface; this is how they
- * surface from a coalescing writer.
+ * Failure handling: a failed push never fails a local write. The run's
+ * history is durable on the sidecar, and the Hub copy catches up later.
+ * The push stays due and waits:
+ *
+ * - When the Hub refused the pack, sending the same pack again soon is not
+ *   expected to help, so the slot holds until a `welcome` routes the
+ *   address again or the sidecar reports the address's tips, as it does
+ *   for a stop and in each answer to a stop or standby request.
+ * - Any other failure retries on a backoff timer: `unavailable` (the Hub
+ *   failed on its own database or filesystem), `conflict` (another
+ *   transfer of the address was in flight), and failures before the Hub
+ *   saw the pack, such as a local `createPack` error. A `welcome` or a
+ *   tips report also ends the wait at once.
+ *
+ * While a slot waits, a write marks it dirty and starts no push, so a
+ * burst of writes cannot turn one rejection into one push per write.
  *
  * Flush: callers that need a hub-visible barrier (shutdown,
  * integration tests that read hub-side state) call
@@ -622,7 +638,27 @@ export type WorkflowRunPackPushingRepoStoreOpts = {
   packClient: Pick<WorkflowRunPackClient, "push" | "forget">;
   registry: DeploymentAddressRegistry;
   isConnectionLost: (error: unknown) => boolean;
+  /** Times the backoff of a push that failed and may succeed if retried. */
+  scheduleRetry: PushRetryScheduler;
 };
+
+/** The wait before the first retry of a failed push. */
+export const PUSH_RETRY_INITIAL_DELAY_MS = 1_000;
+/** The longest wait between retries of a failed push. */
+export const PUSH_RETRY_MAX_DELAY_MS = 30_000;
+
+// Whether a push failure is worth sending again on a timer. A refusal is
+// not: `path_violation`, `corrupt`, `sha_mismatch`, a `missing_objects`
+// after the full-history resend, and a reason this build does not know.
+// Each waits for the next `welcome` or tips report instead.
+// `conflict` is in the retry class on purpose: the Hub takes one transfer
+// per address at a time, so the two branches a `welcome` pushes together
+// often collide.
+function isRetryablePushFailure(cause: unknown): boolean {
+  if (!(cause instanceof PackRejectedError)) return true;
+  const reason = PackRejectReason(cause.reason);
+  return reason === "unavailable" || reason === "conflict";
+}
 
 /**
  * The wrapped store plus a side-channel API for waiting on the
@@ -639,11 +675,9 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
   /**
    * Await the pack-push pipeline for `(repoId.id, ref)` to drain.
    * Resolves once no push is in flight and no follow-up push is
-   * pending; rejects if the most recent push failed (the same
-   * latched error the next `writeTreePreservingPrefix` call would
-   * surface), or if the pipeline stopped with a push still due: the last
-   * push failed and another caller took its error, no connection could
-   * carry it, or the deployment was undeployed first.
+   * pending; rejects if the pipeline stopped with a push still due: with
+   * the error of the last failed push when one failed, otherwise because
+   * no connection could carry it or the deployment was undeployed first.
    */
   flushWorkflowRunPushes: (repoId: RepoId, ref: string) => Promise<void>;
   /**
@@ -657,18 +691,17 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
   adoptHubRefTips: (agentAddress: string, tips: WorkflowRunRefTips) => void;
   /**
    * Re-drive any workflow-run push for `agentAddress` that a disconnect
-   * cancelled or a block held. Called when a `welcome` routes the deployment
-   * address again. For each slot bound to `agentAddress` with a push still
-   * due or whose last push attempt failed (its `lastError` is latched), it
-   * re-arms the coalescing loop so a fresh `createPack` re-ships the un-acked
-   * commits -- the liveness path a synchronous single-step run lacks, because
-   * it has no later local write to re-set `dirty`. After `adoptHubRefTips`,
-   * it also pushes each branch, so a Hub whose history is older than this
-   * sidecar's gets the rest without waiting for the run to write.
+   * cancelled, a block held, or a failure left waiting. Called when a
+   * `welcome` routes the deployment address again. For each slot bound to
+   * `agentAddress` with a push still due, it ends any wait and re-arms the
+   * coalescing loop so a fresh `createPack` re-ships the un-acked commits --
+   * the liveness path a synchronous single-step run lacks, because it has no
+   * later local write to re-set `dirty`. After `adoptHubRefTips`, it also
+   * pushes each branch, so a Hub whose history is older than this sidecar's
+   * gets the rest without waiting for the run to write.
    *
-   * A re-ship that fails again re-latches without self-retrying, so a
-   * genuinely unrecoverable failure still surfaces loudly on the next local
-   * write rather than spinning. It is gated on the address being routable
+   * A re-ship that fails again waits again, so a refusal the Hub repeats
+   * costs one push per `welcome`. It is gated on the address being routable
    * again (the caller only fires post-reconnect) so the re-ship cannot race
    * ahead of the hub re-routing the address.
    */
@@ -691,10 +724,11 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
   /**
    * Read the local tip of each authoritative ref of the deployment's
    * workflow-run repo, `null` for an absent ref, and schedule a push of every
-   * existing ref without waiting for it. The push ships commits the hub has not
-   * acknowledged, including ones written outside this facade's write hooks,
-   * such as run grants. No `welcome` routes a stopped deployment, so this
-   * lifts a disconnect's block once a `welcome` gave the address's tips. A
+   * existing ref without waiting for it, ending any wait a failed push left.
+   * The push ships commits the hub has not acknowledged, including ones
+   * written outside this facade's write hooks, such as run grants. No
+   * `welcome` routes a stopped deployment, so this lifts a disconnect's
+   * block once a `welcome` gave the address's tips. A
    * blocked address without them pushes nothing: before that `welcome` no
    * connection carries the push, and one that gives none refuses the copy's
    * packs, as for a copy the Hub cleans up or undeploys as stale. The sidecar
@@ -714,7 +748,7 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
 export function createWorkflowRunPackPushingRepoStore(
   opts: WorkflowRunPackPushingRepoStoreOpts,
 ): WorkflowRunPackPushingRepoStore {
-  const { underlying, packClient, registry } = opts;
+  const { underlying, packClient, registry, scheduleRetry } = opts;
 
   type Slot = {
     agentAddress: string;
@@ -723,7 +757,17 @@ export function createWorkflowRunPackPushingRepoStore(
     ref: string;
     inFlight: Promise<void> | null;
     dirty: boolean;
+    // The error of the last failed push, kept until a push is acked, so a
+    // flush can say why the slot did not drain.
     lastError: Error | null;
+    // Why a due push does not start: it waits for its retry timer, or holds
+    // until a `welcome` or a tips report.
+    waiting: "none" | "backoff" | "hold";
+    // A `welcome` or tips report arrived while a push was in flight, so if
+    // that push fails, the next one starts at once.
+    rearmedInFlight: boolean;
+    retryDelayMs: number;
+    cancelRetry: (() => void) | null;
     settled: (() => void)[];
   };
   const slots = new Map<string, Slot>();
@@ -777,6 +821,7 @@ export function createWorkflowRunPackPushingRepoStore(
         // it.
         if (slots.get(slotKey(repoId, ref)) !== slot) break;
         slot.dirty = false;
+        slot.rearmedInFlight = false;
         const epoch = cursorEpoch(slot.agentAddress);
         try {
           await packClient.push({
@@ -789,6 +834,7 @@ export function createWorkflowRunPackPushingRepoStore(
               cursorEpoch(slot.agentAddress) === epoch,
           });
           slot.lastError = null;
+          slot.retryDelayMs = PUSH_RETRY_INITIAL_DELAY_MS;
         } catch (cause) {
           // Built from cursors that moved: build again from where they are
           // now, once the address is routable. A forgotten deployment's
@@ -799,30 +845,67 @@ export function createWorkflowRunPackPushingRepoStore(
           }
           // Nothing carried the push, so nothing about it failed: it stays due
           // until a `welcome` routes the address again or gives its tips to a
-          // stop report. Failing the deployment's next write with it would
-          // blame the deployment for the link.
+          // stop report, and no timer is armed for it.
           if (opts.isConnectionLost(cause)) {
             slot.dirty = true;
             break;
           }
+          // A forgotten deployment ships nothing more, so its failed push
+          // neither waits nor retries.
+          if (slots.get(slotKey(repoId, ref)) !== slot) break;
           const msg = cause instanceof Error ? cause.message : String(cause);
-          logger.warn`workflow-run pack push failed for deployment ${repoId.id} (${slot.agentAddress}): ${msg}`;
           slot.lastError =
             cause instanceof Error ? cause : new Error(String(cause));
-          // A write that landed during the failed push gets its own attempt.
-          // With none, the push stays due whether or not a caller takes the
-          // error, for a re-routed address or a later write to ship, since
-          // the next write throws the error instead of writing. The loop
-          // stops rather than retry at once.
-          if (!slot.dirty) {
-            slot.dirty = true;
-            break;
+          // The push stays due and waits, even when a write landed during
+          // it: that write's commits ride the next pack anyway.
+          slot.dirty = true;
+          if (slot.rearmedInFlight) {
+            logger.warn`workflow-run pack push failed for deployment ${repoId.id} (${slot.agentAddress}), pushing again for news from the Hub that arrived during it: ${msg}`;
+            continue;
           }
+          if (isRetryablePushFailure(cause)) {
+            logger.warn`workflow-run pack push failed for deployment ${repoId.id} (${slot.agentAddress}), retrying in ${String(slot.retryDelayMs)} ms: ${msg}`;
+            slot.waiting = "backoff";
+          } else {
+            logger.error`workflow-run pack push refused for deployment ${repoId.id} (${slot.agentAddress}), holding it until the Hub routes the address again or the sidecar reports its tips: ${msg}`;
+            slot.waiting = "hold";
+          }
+          break;
         }
       }
       slot.inFlight = null;
-      notifySettled(slot);
+      // Armed once the loop is done, so a timer that fires at once finds no
+      // push in flight.
+      if (slot.waiting === "backoff") armRetry(slot);
+      // A timer that fired at once started the retry, so a flush waits for
+      // that loop instead.
+      if (slot.inFlight === null) notifySettled(slot);
     })();
+  }
+
+  function armRetry(slot: Slot): void {
+    const delayMs = slot.retryDelayMs;
+    slot.retryDelayMs = Math.min(delayMs * 2, PUSH_RETRY_MAX_DELAY_MS);
+    let fired = false;
+    const cancel = scheduleRetry(() => {
+      fired = true;
+      slot.cancelRetry = null;
+      if (slots.get(slotKey(slot.repoId, slot.ref)) !== slot) return;
+      slot.waiting = "none";
+      startLoop(slot, slot.repoId, slot.ref);
+    }, delayMs);
+    // A timer that fired at once has nothing left to cancel.
+    if (!fired) slot.cancelRetry = cancel;
+  }
+
+  // A `welcome` or a tips report is news from the Hub, so a push that
+  // waits after a failure starts at once. The delay is not reset: only an
+  // ack shows the Hub recovered.
+  function endWait(slot: Slot): void {
+    if (slot.inFlight !== null) slot.rearmedInFlight = true;
+    slot.cancelRetry?.();
+    slot.cancelRetry = null;
+    slot.waiting = "none";
   }
 
   function schedulePush(
@@ -841,20 +924,19 @@ export function createWorkflowRunPackPushingRepoStore(
         inFlight: null,
         dirty: false,
         lastError: null,
+        waiting: "none",
+        rearmedInFlight: false,
+        retryDelayMs: PUSH_RETRY_INITIAL_DELAY_MS,
+        cancelRetry: null,
         settled: [],
       };
       slots.set(key, slot);
     }
     slot.dirty = true;
+    // After a failure, only the retry timer, a `welcome` or a tips report
+    // starts the next push.
+    if (slot.waiting !== "none") return;
     startLoop(slot, repoId, ref);
-  }
-
-  function takeLatchedError(repoId: RepoId, ref: string): Error | null {
-    const slot = slots.get(slotKey(repoId, ref));
-    if (slot === undefined) return null;
-    const err = slot.lastError;
-    if (err !== null) slot.lastError = null;
-    return err;
   }
 
   function markAddressUnroutable(agentAddress: string): void {
@@ -906,24 +988,26 @@ export function createWorkflowRunPackPushingRepoStore(
     }
     for (const slot of slots.values()) {
       if (slot.agentAddress !== agentAddress) continue;
-      // Re-drive a slot that has pending work (`dirty`, e.g. a push held at
-      // the block or cancelled with its connection) OR whose last attempt
-      // failed (`lastError` latched). A slot that is clean and already acked
-      // (`!dirty && lastError === null`) has nothing un-shipped -- the
-      // `packClient.push` empty-delta guard would skip it anyway, but not
-      // re-arming it avoids a pointless loop spin. Re-arming `dirty` and
-      // restarting is safe against double-ship: `startLoop` no-ops when a
-      // push is already in flight, and the per-(repoId, ref) serialization in
-      // the hub-link's `pushWorkflowRunPack` prevents overlapping transfers.
-      if (!slot.dirty && slot.lastError === null) continue;
-      slot.dirty = true;
+      // Re-drive a slot that has pending work (`dirty`: a push held at the
+      // block, cancelled with its connection, or waiting after a failure), or
+      // a push in flight, which then pushes again at once if it fails. A
+      // clean, idle slot has nothing un-shipped -- the `packClient.push`
+      // empty-delta guard would skip it anyway, but not re-arming it avoids
+      // a pointless loop spin. Restarting is safe against double-ship:
+      // `startLoop` no-ops when a push is already in flight, and the
+      // per-(repoId, ref) serialization in the hub-link's
+      // `pushWorkflowRunPack` prevents overlapping transfers.
+      if (!slot.dirty && slot.inFlight === null) continue;
+      endWait(slot);
       startLoop(slot, slot.repoId, slot.ref);
     }
   }
 
   function forgetDeployment(deploymentId: string, agentAddress: string): void {
     for (const [key, slot] of slots) {
-      if (slot.repoId.id === deploymentId) slots.delete(key);
+      if (slot.repoId.id !== deploymentId) continue;
+      slots.delete(key);
+      endWait(slot);
     }
     blockedAddresses.delete(agentAddress);
     adoptedAddresses.delete(agentAddress);
@@ -943,25 +1027,20 @@ export function createWorkflowRunPackPushingRepoStore(
         slot.settled.push(resolve);
       });
     }
-    if (slot.lastError !== null) {
-      const err = slot.lastError;
-      slot.lastError = null;
-      throw err;
-    }
     if (!slot.dirty) return;
+    if (slot.lastError !== null) throw slot.lastError;
     if (slots.get(key) !== slot) {
       throw new Error(
         `workflow-run pushes for ${repoId.id} ${ref} did not drain: ${slot.agentAddress} generation ${String(slot.generation)} was undeployed first`,
       );
     }
-    // The loop stopped, or never started, with a push still due: the last
-    // push failed and another caller took its error, the Hub does not route
-    // the address on the current connection, or the connection carrying the
-    // push closed. A `welcome` that routes the address, a stop report after
-    // a `welcome` gave its tips, or the next write ships it; until then
-    // nothing drains.
+    // The loop stopped, or never started, with a push still due: the Hub
+    // does not route the address on the current connection, or the
+    // connection carrying the push closed. A `welcome` that routes the
+    // address, a stop report after a `welcome` gave its tips, or the next
+    // write ships it; until then nothing drains.
     throw new Error(
-      `workflow-run pushes for ${repoId.id} ${ref} did not drain: a push of ${slot.agentAddress} is still due, after a failed push or while the Hub does not route it on a connection`,
+      `workflow-run pushes for ${repoId.id} ${ref} did not drain: a push of ${slot.agentAddress} is still due while the Hub does not route it on a connection`,
     );
   }
 
@@ -986,7 +1065,11 @@ export function createWorkflowRunPackPushingRepoStore(
         durable: true,
       });
       tips[ref] = tip;
-      if (pushes && tip !== null) schedulePush(incarnation, repoId, ref);
+      if (pushes && tip !== null) {
+        const slot = slots.get(slotKey(repoId, ref));
+        if (slot !== undefined) endWait(slot);
+        schedulePush(incarnation, repoId, ref);
+      }
     }
     return tips;
   }
@@ -999,8 +1082,6 @@ export function createWorkflowRunPackPushingRepoStore(
     write: () => Promise<WriteResult>,
   ): Promise<WriteResult> {
     if (repoId.kind !== "workflow-run") return write();
-    const latched = takeLatchedError(repoId, ref);
-    if (latched !== null) throw latched;
     let result: WriteResult;
     try {
       result = await write();

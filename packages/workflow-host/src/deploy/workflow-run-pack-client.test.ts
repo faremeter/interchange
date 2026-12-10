@@ -24,7 +24,10 @@ import {
   createMultistepCredentialsRouter,
   createWorkflowRunPackClient,
   createWorkflowRunPackPushingRepoStore,
+  PUSH_RETRY_INITIAL_DELAY_MS,
+  PUSH_RETRY_MAX_DELAY_MS,
   StalePackError,
+  type PushRetryScheduler,
   type WorkflowRunPackClient,
   type WorkflowRunPackPushingRepoStore,
   type WorkflowRunPackPushingRepoStoreOpts,
@@ -32,6 +35,39 @@ import {
 
 function isConnectionLost(error: unknown): boolean {
   return error instanceof Error && error.message === "Connection lost";
+}
+
+// A retry scheduler whose timers never fire, for the tests that do not
+// exercise backoff.
+const neverRetry: PushRetryScheduler = () => () => undefined;
+
+// A retry scheduler the test drives: it records the delay of each armed
+// retry, and `fire` runs the oldest one not cancelled.
+function createManualRetries() {
+  const pending: { callback: () => void; cancelled: boolean }[] = [];
+  const delays: number[] = [];
+  const schedule: PushRetryScheduler = (callback, delayMs) => {
+    const entry = { callback, cancelled: false };
+    pending.push(entry);
+    delays.push(delayMs);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+  return {
+    schedule,
+    delays,
+    armed: () => pending.filter((entry) => !entry.cancelled).length,
+    fire(): void {
+      for (;;) {
+        const entry = pending.shift();
+        if (entry === undefined) throw new Error("no retry is armed");
+        if (entry.cancelled) continue;
+        entry.callback();
+        return;
+      }
+    },
+  };
 }
 
 type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
@@ -130,20 +166,20 @@ function createRecordingUnderlyingRepoStore(
 // Yield to the macrotask queue so the facade's coalescing loop settles a push
 // that already rejected.
 //
-// The loop latches a failed push in a `catch` chained on the rejection the
-// `packClient.push` double threw. Neither that double nor
+// The loop decides how a failed push waits in a `catch` chained on the
+// rejection the `packClient.push` double threw. Neither that double nor
 // `createRecordingUnderlyingRepoStore` performs IO, so every hop from the
-// throw to `slot.lastError` being set is a microtask, and one macrotask turn
-// drains the queue to exhaustion however deep that chain runs. There is
-// nothing to await instead: the latch has no reporter, and the one consumer
-// that does signal (`flushWorkflowRunPushes`) takes the latched error, which
-// is the value the tests using this need left in place.
+// throw to the slot's wait being set, and a retry armed, is a microtask, and
+// one macrotask turn drains the queue to exhaustion however deep that chain
+// runs. There is nothing to await instead: the wait has no reporter, and
+// `flushWorkflowRunPushes` rejects on a slot that waits rather than resolve
+// when the decision lands.
 //
 // The chain is currently shallow enough that the catch lands before the
-// awaiting test resumes, so the callers below pass without this. The barrier
-// stays because that is a fact about the facade's present await depth, not
-// about its contract: one added `await` on the write path would silently move
-// the latch after the assertion.
+// awaiting test resumes, so some callers below pass without this. The
+// barrier stays because that is a fact about the facade's present await
+// depth, not about its contract: one added `await` on the write path would
+// silently move the decision after the assertion.
 function drainPushSettle(): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
@@ -470,6 +506,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushed: { agentAddress: string; repoId: RepoId; ref: string }[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -516,6 +553,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushed: { repoId: RepoId; ref: string }[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: new Proxy(store, {
         get: (target, prop, receiver) =>
           prop === "writeTreeDelta"
@@ -546,7 +584,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     expect(pushed.map(({ ref }) => ref)).toEqual(["refs/heads/main"]);
   });
 
-  test("a write that lands while a push fails gets a push of its own", async () => {
+  test("a write that lands while a push fails waits for the retry", async () => {
     const { store } = createRecordingUnderlyingRepoStore();
     const registry = createDeploymentAddressRegistry();
     registry.record("dep-queued", {
@@ -559,8 +597,10 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       markFirstPush = resolve;
     });
     let pushCount = 0;
+    const retries = createManualRetries();
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: retries.schedule,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -592,10 +632,16 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     await write("second");
 
     failFirst(new Error("first push failed"));
-    // The second push carries every commit since the last acknowledged one,
-    // the failed push's included, so it settles the slot.
-    await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+    await drainPushSettle();
+    // The second write's commits ride the retry rather than a push of their
+    // own, so a burst of writes cannot repeat a failure once per write.
+    expect(pushCount).toBe(1);
+    expect(retries.armed()).toBe(1);
 
+    retries.fire();
+    // The retry carries every commit since the last acknowledged one, the
+    // failed push's included, so it settles the slot.
+    await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
     expect(pushCount).toBe(2);
   });
 
@@ -610,6 +656,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -664,6 +711,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushOrder: string[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -722,6 +770,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -762,12 +811,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     expect(pushCount).toBe(2);
   });
 
-  test("a failed pipelined push surfaces on the next writeTreePreservingPrefix call", async () => {
-    // The facade swallows the failed push at fire time but latches
-    // the error on the per-(repoId, ref) chain; the next
-    // writeTreePreservingPrefix on the same (repoId, ref) re-throws
-    // it. The defensive-coding rule says errors must surface; this
-    // is how they surface from a pipelined writer.
+  test("a push the Hub refuses does not fail the next write and is held", async () => {
     const { store } = createRecordingUnderlyingRepoStore();
     const registry = createDeploymentAddressRegistry();
     registry.record("dep-fail", {
@@ -777,14 +821,13 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
         async push() {
           pushCount += 1;
-          if (pushCount === 1) {
-            throw new Error("hub_rejected: non_fast_forward");
-          }
+          throw new PackRejectedError("t", "corrupt");
         },
       },
       registry,
@@ -800,24 +843,21 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
         message: "first",
       },
     );
-    // Wait for the failed push to settle on the chain without
-    // consuming the latched error; flush would also surface the
-    // error, but the contract being pinned here is that the NEXT
-    // writeTreePreservingPrefix surfaces it -- ordinary supervisor
-    // code does not call flush between writes.
     await drainPushSettle();
-    await expect(
-      facade.writeTreePreservingPrefix(
-        { kind: "supervisor" },
-        repoId,
-        "refs/heads/main",
-        {
-          preservePrefix: "runs/r/events/",
-          merge: async () => ({ "runs/r/events/1.json": "{}" }),
-          message: "second",
-        },
-      ),
-    ).rejects.toThrow(/non_fast_forward/);
+    await facade.writeTreePreservingPrefix(
+      { kind: "supervisor" },
+      repoId,
+      "refs/heads/main",
+      {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/1.json": "{}" }),
+        message: "second",
+      },
+    );
+    await drainPushSettle();
+    // A refused push holds, so the later write sends nothing until a
+    // `welcome` re-drives the slot.
+    expect(pushCount).toBe(1);
   });
 
   function forgettableFacade(
@@ -831,6 +871,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     });
     return createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -891,6 +932,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     });
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -911,6 +953,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const registry = createDeploymentAddressRegistry();
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -930,6 +973,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const pushed: { agentAddress: string; repoId: RepoId; ref: string }[] = [];
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -959,6 +1003,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const registry = createDeploymentAddressRegistry();
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -996,6 +1041,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1043,6 +1089,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1078,10 +1125,10 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     expect(pushCount).toBe(2);
   });
 
-  test("a first push the Hub rejects is not resent until notifyAddressRoutable re-drives it", async () => {
-    // The sender does not resend a rejected push on its own. The rejection
-    // latches on the slot, and the next `welcome` that routes the address
-    // ships the un-acked commits again.
+  test("a first push the Hub refuses is not resent until notifyAddressRoutable re-drives it", async () => {
+    // The sender does not resend a refused push on its own. The slot holds,
+    // and the next `welcome` that routes the address ships the un-acked
+    // commits again.
     const { store } = createRecordingUnderlyingRepoStore();
     const registry = createDeploymentAddressRegistry();
     registry.record("dep-rejected", {
@@ -1091,13 +1138,14 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
         async push() {
           pushCount += 1;
           if (pushCount === 1) {
-            throw new Error("Pack rejected: reason=corrupt");
+            throw new PackRejectedError("t", "corrupt");
           }
         },
       },
@@ -1133,6 +1181,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const connectionDrops = Promise.withResolvers<boolean>();
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1177,6 +1226,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     });
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1202,7 +1252,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     await expect(
       facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
     ).rejects.toThrow(
-      "did not drain: a push of agent-held@example.com is still due, after a failed push or while the Hub does not route it on a connection",
+      "did not drain: a push of agent-held@example.com is still due while the Hub does not route it on a connection",
     );
   });
 
@@ -1217,6 +1267,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1269,6 +1320,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1320,6 +1372,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     // the history it finds on disk.
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1346,11 +1399,10 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
   });
 
   test("notifyAddressRoutable is a no-op for a slot with nothing un-shipped", async () => {
-    // A clean, already-acked slot (no dirty work, no latched error) has
-    // nothing to re-ship. This pins the facade's re-drive gating: a
-    // routable-again notification for such a slot does not re-drive, so it
-    // does not call push again. Only slots with pending work or a latched
-    // failure re-drive.
+    // A clean, already-acked slot (no dirty work) has nothing to re-ship.
+    // This pins the facade's re-drive gating: a routable-again notification
+    // for such a slot does not re-drive, so it does not call push again. Only
+    // slots with pending work, a failed push's included, re-drive.
     const { store } = createRecordingUnderlyingRepoStore();
     const registry = createDeploymentAddressRegistry();
     registry.record("dep-clean", {
@@ -1360,6 +1412,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     let pushCount = 0;
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1409,6 +1462,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
       registry.record(repoId.id, { agentAddress, generation: 1 });
       const facade = createWorkflowRunPackPushingRepoStore({
         isConnectionLost,
+        scheduleRetry: neverRetry,
         underlying: store,
         packClient: packClientOver(store),
         registry,
@@ -1681,7 +1735,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     });
   });
 
-  test("a failed push still reports undrained after its error is taken", async () => {
+  test("a failed push reports its error on every flush until a push is acked", async () => {
     const { store } = createRecordingUnderlyingRepoStore();
     const registry = createDeploymentAddressRegistry();
     registry.record("dep-undrained", {
@@ -1691,6 +1745,7 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     const failure = new Error("pack rejected");
     const facade = createWorkflowRunPackPushingRepoStore({
       isConnectionLost,
+      scheduleRetry: neverRetry,
       underlying: store,
       packClient: {
         forget: () => undefined,
@@ -1713,10 +1768,524 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     await expect(
       facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
     ).rejects.toBe(failure);
-    // Taking the error does not ship the commits, so the slot is not drained.
+    // A flush does not ship the commits, so the slot is still not drained.
     await expect(
       facade.flushWorkflowRunPushes(repoId, "refs/heads/main"),
-    ).rejects.toThrow("is still due");
+    ).rejects.toBe(failure);
+  });
+});
+
+describe("createWorkflowRunPackPushingRepoStore push failures", () => {
+  const agentAddress = "agent-wait@example.com";
+  const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
+  const MAIN = "refs/heads/main";
+  const EVENTS = "refs/heads/events";
+
+  // A pushing store whose pushes `outcome` decides, one call at a time.
+  function createWaitingFacade(
+    outcome: (ref: string, attempt: number) => Error | null,
+    scheduleRetry: PushRetryScheduler,
+  ) {
+    const { store } = createRecordingUnderlyingRepoStore({
+      [MAIN]: "main-tip",
+      [EVENTS]: "events-tip",
+    });
+    const registry = createDeploymentAddressRegistry();
+    registry.record(repoId.id, { agentAddress, generation: 1 });
+    const attempts: string[] = [];
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      scheduleRetry,
+      underlying: store,
+      packClient: {
+        forget: () => undefined,
+        async push(opts) {
+          attempts.push(opts.ref);
+          const failure = outcome(
+            opts.ref,
+            attempts.filter((ref) => ref === opts.ref).length,
+          );
+          if (failure !== null) throw failure;
+        },
+      },
+      registry,
+    });
+    const write = (ref = MAIN) =>
+      facade.writeTreePreservingPrefix({ kind: "supervisor" }, repoId, ref, {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append",
+      });
+    return { facade, attempts, write };
+  }
+
+  test.each(["unavailable", "conflict"])(
+    "a %s reject is retried on a timer",
+    async (reason) => {
+      const retries = createManualRetries();
+      const { facade, attempts, write } = createWaitingFacade(
+        (_ref, attempt) =>
+          attempt === 1 ? new PackRejectedError("t", reason) : null,
+        retries.schedule,
+      );
+      await write();
+      await drainPushSettle();
+      expect(attempts).toEqual([MAIN]);
+      expect(retries.delays).toEqual([PUSH_RETRY_INITIAL_DELAY_MS]);
+
+      retries.fire();
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(attempts).toEqual([MAIN, MAIN]);
+    },
+  );
+
+  test("a failure before the Hub saw the pack is retried on a timer", async () => {
+    const retries = createManualRetries();
+    const { facade, attempts, write } = createWaitingFacade(
+      (_ref, attempt) =>
+        attempt === 1 ? new Error("createPack: disk full") : null,
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    expect(retries.armed()).toBe(1);
+
+    retries.fire();
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(attempts).toEqual([MAIN, MAIN]);
+  });
+
+  test("the retry delay doubles to its cap, and an ack resets it", async () => {
+    const retries = createManualRetries();
+    let failing = true;
+    const { facade, write } = createWaitingFacade(
+      () => (failing ? new PackRejectedError("t", "unavailable") : null),
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    for (let i = 0; i < 6; i++) {
+      retries.fire();
+      await drainPushSettle();
+    }
+    expect(retries.delays).toEqual([
+      1_000,
+      2_000,
+      4_000,
+      8_000,
+      16_000,
+      PUSH_RETRY_MAX_DELAY_MS,
+      PUSH_RETRY_MAX_DELAY_MS,
+    ]);
+
+    failing = false;
+    retries.fire();
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    failing = true;
+    await write();
+    await drainPushSettle();
+    expect(retries.delays.at(-1)).toBe(PUSH_RETRY_INITIAL_DELAY_MS);
+  });
+
+  test("an ack clears the failure a later flush reports", async () => {
+    const retries = createManualRetries();
+    const { facade, write } = createWaitingFacade((ref, attempt) => {
+      if (ref !== MAIN) return null;
+      if (attempt === 1) return new PackRejectedError("t", "unavailable");
+      if (attempt === 3) return new Error("Connection lost");
+      return null;
+    }, retries.schedule);
+    await write();
+    await drainPushSettle();
+    retries.fire();
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+
+    // The connection drops on the next push, so the slot stays due, but the
+    // refusal the ack answered is not what a flush reports.
+    await write();
+    await drainPushSettle();
+    await expect(facade.flushWorkflowRunPushes(repoId, MAIN)).rejects.toThrow(
+      "still due while the Hub does not route it",
+    );
+  });
+
+  test("a write during the backoff starts no push of its own", async () => {
+    const retries = createManualRetries();
+    const { attempts, write } = createWaitingFacade(
+      () => new PackRejectedError("t", "unavailable"),
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    await write();
+    await write();
+    await drainPushSettle();
+    expect(attempts).toEqual([MAIN]);
+    expect(retries.delays).toEqual([PUSH_RETRY_INITIAL_DELAY_MS]);
+  });
+
+  test.each([
+    "path_violation",
+    "corrupt",
+    "sha_mismatch",
+    "missing_objects",
+    "a_reason_from_a_newer_hub",
+  ])("a %s reject is held with no timer", async (reason) => {
+    const retries = createManualRetries();
+    const { attempts, write } = createWaitingFacade(
+      () => new PackRejectedError("t", reason),
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    await write();
+    await drainPushSettle();
+    expect(attempts).toEqual([MAIN]);
+    expect(retries.delays).toEqual([]);
+  });
+
+  test("a welcome re-drives a held push", async () => {
+    const retries = createManualRetries();
+    const { facade, attempts, write } = createWaitingFacade(
+      (_ref, attempt) =>
+        attempt === 1 ? new PackRejectedError("t", "corrupt") : null,
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+
+    facade.notifyAddressRoutable(agentAddress);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(attempts).toEqual([MAIN, MAIN]);
+  });
+
+  test("a welcome ends the backoff at once", async () => {
+    const retries = createManualRetries();
+    const { facade, attempts, write } = createWaitingFacade(
+      (_ref, attempt) =>
+        attempt === 1 ? new PackRejectedError("t", "unavailable") : null,
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    expect(retries.armed()).toBe(1);
+
+    facade.notifyAddressRoutable(agentAddress);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(attempts).toEqual([MAIN, MAIN]);
+    expect(retries.armed()).toBe(0);
+  });
+
+  test.each([
+    ["held", "corrupt"],
+    ["backing off", "unavailable"],
+  ])("a stop report pushes a %s branch at once", async (_label, reason) => {
+    const retries = createManualRetries();
+    const { facade, attempts, write } = createWaitingFacade(
+      (ref, attempt) =>
+        ref === MAIN && attempt === 1
+          ? new PackRejectedError("t", reason)
+          : null,
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+
+    await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(attempts.filter((ref) => ref === MAIN)).toEqual([MAIN, MAIN]);
+    expect(retries.armed()).toBe(0);
+  });
+
+  test.each([
+    ["refused", "corrupt", 0],
+    ["not received", "unavailable", 0],
+  ])(
+    "a tips report during a push that is then %s pushes again at once",
+    async (_label, reason, armed) => {
+      const retries = createManualRetries();
+      const { store } = createRecordingUnderlyingRepoStore({
+        [MAIN]: "main-tip",
+        [EVENTS]: "events-tip",
+      });
+      const registry = createDeploymentAddressRegistry();
+      registry.record(repoId.id, { agentAddress, generation: 1 });
+      const attempts: string[] = [];
+      const firstPushStarted = Promise.withResolvers<boolean>();
+      const failFirstPush = Promise.withResolvers<boolean>();
+      const facade = createWorkflowRunPackPushingRepoStore({
+        isConnectionLost,
+        scheduleRetry: retries.schedule,
+        underlying: store,
+        packClient: {
+          forget: () => undefined,
+          async push(opts) {
+            attempts.push(opts.ref);
+            if (
+              opts.ref === MAIN &&
+              attempts.filter((ref) => ref === MAIN).length === 1
+            ) {
+              firstPushStarted.resolve(true);
+              await failFirstPush.promise;
+              throw new PackRejectedError("t", reason);
+            }
+          },
+        },
+        registry,
+      });
+      await facade.writeTreePreservingPrefix(
+        { kind: "supervisor" },
+        repoId,
+        MAIN,
+        {
+          preservePrefix: "runs/r/events/",
+          merge: async () => ({ "runs/r/events/0.json": "{}" }),
+          message: "append",
+        },
+      );
+      await firstPushStarted.promise;
+
+      // The report lands while the push is in flight, so only the push's
+      // failure can act on it.
+      await facade.reportWorkflowRunRefTips({ agentAddress, generation: 1 });
+      failFirstPush.resolve(true);
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(attempts.filter((ref) => ref === MAIN)).toEqual([MAIN, MAIN]);
+      expect(retries.armed()).toBe(armed);
+    },
+  );
+
+  test("a welcome during a push that is then refused pushes again at once", async () => {
+    const retries = createManualRetries();
+    const { store } = createRecordingUnderlyingRepoStore({
+      [MAIN]: "main-tip",
+    });
+    const registry = createDeploymentAddressRegistry();
+    registry.record(repoId.id, { agentAddress, generation: 1 });
+    const attempts: string[] = [];
+    const firstPushStarted = Promise.withResolvers<boolean>();
+    const failFirstPush = Promise.withResolvers<boolean>();
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      scheduleRetry: retries.schedule,
+      underlying: store,
+      packClient: {
+        forget: () => undefined,
+        async push(opts) {
+          attempts.push(opts.ref);
+          if (attempts.length === 1) {
+            firstPushStarted.resolve(true);
+            await failFirstPush.promise;
+            throw new PackRejectedError("t", "corrupt");
+          }
+        },
+      },
+      registry,
+    });
+    await facade.writeTreePreservingPrefix(
+      { kind: "supervisor" },
+      repoId,
+      MAIN,
+      {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append",
+      },
+    );
+    await firstPushStarted.promise;
+
+    // The `welcome` lands while the push is in flight and finds the slot
+    // clean, so only the push's failure can act on it.
+    facade.notifyAddressRoutable(agentAddress);
+    failFirstPush.resolve(true);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(attempts).toEqual([MAIN, MAIN]);
+    expect(retries.armed()).toBe(0);
+  });
+
+  test("a full-history resend that the Hub could not receive is retried with the full history", async () => {
+    const retries = createManualRetries();
+    const { store, forgottenTips, packedTipCommits } =
+      createRecordingUnderlyingRepoStore({ [MAIN]: "main-tip" });
+    const registry = createDeploymentAddressRegistry();
+    registry.record(repoId.id, { agentAddress, generation: 1 });
+    let sends = 0;
+    const packClient = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        pushWorkflowRunPack: () => {
+          sends += 1;
+          if (sends === 1)
+            return Promise.reject(
+              new PackRejectedError("t1", "missing_objects"),
+            );
+          if (sends === 2)
+            return Promise.reject(new PackRejectedError("t2", "unavailable"));
+          return Promise.resolve();
+        },
+      },
+    });
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      scheduleRetry: retries.schedule,
+      underlying: store,
+      packClient,
+      registry,
+    });
+    await facade.writeTreePreservingPrefix(
+      { kind: "supervisor" },
+      repoId,
+      MAIN,
+      {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append",
+      },
+    );
+    await drainPushSettle();
+    // The resend is a retry-class failure, and the cursor it dropped stays
+    // dropped, so the retry ships the full history again.
+    expect(sends).toBe(2);
+    expect(retries.armed()).toBe(1);
+    expect(forgottenTips).toHaveLength(1);
+    expect(packedTipCommits).toEqual([]);
+
+    retries.fire();
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(sends).toBe(3);
+    expect(forgottenTips).toHaveLength(1);
+    expect(packedTipCommits).toHaveLength(1);
+  });
+
+  test("forgetting the deployment cancels its retry", async () => {
+    const retries = createManualRetries();
+    const { facade, write } = createWaitingFacade(
+      () => new PackRejectedError("t", "unavailable"),
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    expect(retries.armed()).toBe(1);
+
+    facade.forgetDeployment(repoId.id, agentAddress);
+    expect(retries.armed()).toBe(0);
+  });
+
+  test("a flush waits for a retry that a timer firing at once started", async () => {
+    const { store } = createRecordingUnderlyingRepoStore({
+      [MAIN]: "main-tip",
+    });
+    const registry = createDeploymentAddressRegistry();
+    registry.record(repoId.id, { agentAddress, generation: 1 });
+    const order: string[] = [];
+    const retryPushed = Promise.withResolvers<boolean>();
+    const releaseRetry = Promise.withResolvers<boolean>();
+    let attempts = 0;
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      scheduleRetry: (callback) => {
+        callback();
+        return () => undefined;
+      },
+      underlying: store,
+      packClient: {
+        forget: () => undefined,
+        async push() {
+          attempts += 1;
+          if (attempts === 1) {
+            // Fails once the flush below waits on this push.
+            await drainPushSettle();
+            throw new PackRejectedError("t", "unavailable");
+          }
+          retryPushed.resolve(true);
+          await releaseRetry.promise;
+          order.push("acked");
+        },
+      },
+      registry,
+    });
+    await facade.writeTreePreservingPrefix(
+      { kind: "supervisor" },
+      repoId,
+      MAIN,
+      {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append",
+      },
+    );
+    const flushed = facade.flushWorkflowRunPushes(repoId, MAIN).then(() => {
+      order.push("flushed");
+    });
+    await retryPushed.promise;
+    // A flush that did not wait for the retry settles here, before its ack.
+    await drainPushSettle();
+    releaseRetry.resolve(true);
+    await flushed;
+    expect(order).toEqual(["acked", "flushed"]);
+  });
+
+  test("a retry timer that fires while the Hub does not route the address waits for the welcome", async () => {
+    const retries = createManualRetries();
+    const { facade, attempts, write } = createWaitingFacade(
+      (ref, attempt) =>
+        ref === MAIN && attempt === 1
+          ? new PackRejectedError("t", "unavailable")
+          : null,
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    facade.markAddressUnroutable(agentAddress);
+    retries.fire();
+    await drainPushSettle();
+    expect(attempts).toEqual([MAIN]);
+
+    facade.adoptHubRefTips(agentAddress, {});
+    facade.notifyAddressRoutable(agentAddress);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(attempts.filter((ref) => ref === MAIN)).toEqual([MAIN, MAIN]);
+  });
+
+  test("a welcome that adopts the Hub's tips pushes a held branch once", async () => {
+    const retries = createManualRetries();
+    const { facade, attempts, write } = createWaitingFacade(
+      (ref, attempt) =>
+        ref === MAIN && attempt === 1
+          ? new PackRejectedError("t", "corrupt")
+          : null,
+      retries.schedule,
+    );
+    await write();
+    await drainPushSettle();
+    facade.markAddressUnroutable(agentAddress);
+    facade.adoptHubRefTips(agentAddress, {});
+    facade.notifyAddressRoutable(agentAddress);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    await facade.flushWorkflowRunPushes(repoId, EVENTS);
+    expect(attempts.filter((ref) => ref === MAIN)).toEqual([MAIN, MAIN]);
+    expect(attempts.filter((ref) => ref === EVENTS)).toEqual([EVENTS]);
+  });
+
+  test("a branch that meets conflict behind the other branch ships on its retry", async () => {
+    const retries = createManualRetries();
+    // The Hub takes one transfer per address, so the second branch of a
+    // pair pushed together is refused while the first is in flight.
+    const { facade, attempts, write } = createWaitingFacade(
+      (ref, attempt) =>
+        ref === EVENTS && attempt === 1
+          ? new PackRejectedError("t", "conflict")
+          : null,
+      retries.schedule,
+    );
+    await Promise.all([write(MAIN), write(EVENTS)]);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    await drainPushSettle();
+    expect(retries.armed()).toBe(1);
+
+    retries.fire();
+    await facade.flushWorkflowRunPushes(repoId, EVENTS);
+    expect(attempts.filter((ref) => ref === EVENTS)).toEqual([EVENTS, EVENTS]);
   });
 });
 
