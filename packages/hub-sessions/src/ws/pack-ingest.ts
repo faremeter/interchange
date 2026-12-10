@@ -19,12 +19,10 @@ import type { WsHandle } from "./pending-tracker";
 const logger = getLogger(["hub", "ws", "sidecar"]);
 
 /**
- * Bind pack writes to the repository implied by the authenticated
- * incarnation: an allocation may only write its own deployment's workflow-run
- * repository, and only as the generation this connection hosts. It authorizes
- * the write even when the address is not routed: a stopped worker is not
- * routed, but its stop is confirmed only once its remaining history reaches
- * the Hub.
+ * An allocation may only write its own deployment's workflow-run repository,
+ * and only as the generation this connection hosts. Routing is not required:
+ * a stopped worker is unrouted, but its stop is confirmed only once its
+ * remaining history reaches the Hub.
  */
 function connCanPushRepo(
   conn: Connection,
@@ -117,8 +115,8 @@ export function createPackIngest({
     }
     const identity = deploymentBinding(conn, frame.agentAddress);
     if (identity === undefined || !connCanPushRepo(conn, frame)) {
-      // Answer rather than drop: the sender holds the transfer open until it
-      // is answered, and later pushes to the same repository wait behind it.
+      // Answer rather than drop: later pushes to the repository wait behind
+      // the open transfer.
       logger.warn`Rejected repo.pack.done for ${frame.agentAddress} generation ${String(frame.generation)} outside sidecar ${conn.sidecarId}'s routed repositories`;
       reject(conn, frame, "path_violation");
       return;
@@ -157,9 +155,8 @@ export function createPackIngest({
         },
       );
     } catch (err) {
-      // A lookup that throws still owes the sender its answer: the socket
-      // stays open for the sidecar's other deployments, so nothing else
-      // settles the transfer, and later pushes to the repository wait on it.
+      // Still answer: the socket stays open for the sidecar's other
+      // deployments, so nothing else settles the transfer.
       logger.error`Receiving the pack for ${frame.agentAddress} generation ${String(frame.generation)} failed: ${err instanceof Error ? err.message : String(err)}`;
       verdict = { accepted: false, reason: "corrupt" };
     }

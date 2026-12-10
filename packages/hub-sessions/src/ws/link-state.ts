@@ -30,15 +30,13 @@ export type Connection = {
   capacity: SidecarCapacity;
   /** The probe and allocation generations this socket hosts, by allocation. */
   readonly attachments: Map<string, Attachment>;
-  // Deploy frames the worker has not answered, by request id to their
-  // address, kept past the Hub's own deploy timeout. The worker handles an
-  // address's frames in order, so a control frame sent behind one of these
-  // for its address cannot start until the worker answers it.
+  // Unanswered deploys, request id → address, kept past the Hub's deploy
+  // timeout. The worker handles an address's frames in order, so a control
+  // frame sent behind one cannot start until the worker answers it.
   readonly unansweredDeploys: Map<string, string>;
   /**
-   * Undeploys sent on this connection that the sidecar has not answered yet,
-   * by address. The copy one removes can still be sending under the address
-   * until then, so a deploy of the address waits for the answer.
+   * Unanswered undeploys by address. The removed copy can still send under the
+   * address until then, so a deploy of the address waits for the answer.
    */
   readonly undeploying: Map<string, UndeployInFlight>;
   /** Retention the sidecar reported or confirmed, by deployment address. */
@@ -109,8 +107,8 @@ export function allocationBindings(conn: Connection): AllocatedIdentity[] {
 /**
  * The Hub's routing tables for sidecar links: which socket each sidecar is on,
  * which attachment is current for each allocation, and which attachment each
- * address routes to. Every mutation is synchronous, so a caller that awaited
- * checks its attachment once and then applies its change without yielding.
+ * address routes to. Mutations are synchronous, so a caller that awaited
+ * checks its attachment once and applies its change without yielding.
  *
  * Invariants: a current attachment is attached to an open connection, and an
  * address routes to an attachment exactly when that attachment's `routes`
@@ -195,7 +193,6 @@ export function createLinkState() {
     return true;
   }
 
-  /** The attachment on `conn` that routes `address`. */
   function routingAttachment(
     conn: Connection,
     address: string,
@@ -213,10 +210,8 @@ export function createLinkState() {
   }
 
   /**
-   * Whether a sidecar frame names the incarnation this connection routes for
-   * its address. A sidecar can still be draining a generation the Hub has
-   * fenced, so a frame naming any other generation is never credited to the
-   * routed one.
+   * A sidecar can still be draining a generation the Hub has fenced, so a
+   * frame naming any generation but the routed one is never credited to it.
    */
   function namesRoutedIncarnation(
     conn: Connection,
