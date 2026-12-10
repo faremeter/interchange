@@ -102,6 +102,13 @@ import {
 import { createOutboundMail } from "./outbound-mail";
 import { createPendingTable, type PendingTable } from "./pending-table";
 import { raceAbort } from "./race-abort";
+import {
+  type Backstop,
+  DispatchWaitTimeoutError,
+  openRunWatch,
+  withRunWatch,
+  type RunWatchOutcome,
+} from "./run-watch";
 import { resolveSupervisorConfig } from "./supervisor-config";
 
 const logger = getLogger(["workflow-host", "supervisor"]);
@@ -331,11 +338,6 @@ export class StandbyNotIdleError extends StandbyRefusedError {
   }
 }
 
-/** A dispatch gave up waiting for its run to park or end. */
-class DispatchWaitTimeoutError extends Error {
-  override name = "DispatchWaitTimeoutError";
-}
-
 /** The child declined mail a dispatch handed it for a run that is still live. */
 class MailDeclinedError extends Error {
   override name = "MailDeclinedError";
@@ -451,6 +453,11 @@ export function createWorkflowSupervisor(
     recyclePolicySetTimer,
     recyclePolicyClearTimer,
   } = resolveSupervisorConfig(bindings);
+  const dispatchBackstop: Backstop = {
+    ms: dispatchWaitBackstopMs,
+    setTimer: readySetTimer,
+    clearTimer: readyClearTimer,
+  };
   let state: SupervisorState = { phase: "idle" };
   let shutdownPromise: Promise<void> | null = null;
   // Replacement processes belong to shutdown before their ready handshake
@@ -2550,21 +2557,20 @@ export function createWorkflowSupervisor(
 
     if (rejection === undefined) {
       // Subscribe to the terminal broadcaster BEFORE the grants barrier so
-      // a synthetic `RunFailed` from a barrier failure can be captured.
-      const preIter = broadcaster.source(runId)[Symbol.asyncIterator]();
+      // a synthetic `RunFailed` from a barrier failure can be captured. The
+      // barrier never throws, so the watch needs no scope.
+      const barrierWatch = openRunWatch(child, runId);
       // Same channel as the trigger, so the child has the grants first.
       const barrierFailed = await pushRunGrants(sender, runId, broadcaster);
       if (barrierFailed) {
         // Wait for the synthetic RunFailed before consuming the message.
-        await waitForRunTerminal(preIter, cohortAbort.signal);
+        await barrierWatch.untilEnded(cohortAbort.signal);
         // Clean up for synthetic barrier failure (real terminal events are
         // cleaned up by pumpUpstreamControl, but synthetic ones are not).
         child.runs.delete(runId);
         takenInputs.delete(runId);
       } else {
-        if (typeof preIter.return === "function") {
-          await preIter.return();
-        }
+        await barrierWatch.release();
         // A parked run gets the mail as a signal, a missing run is started with
         // it, and a run still working is waited on until it parks or ends.
         while (!cohortAbort.signal.aborted) {
@@ -2579,8 +2585,6 @@ export function createWorkflowSupervisor(
           const inputCorrelationId =
             child.runs.get(runId)?.inputCorrelationId ?? null;
           if (inputCorrelationId !== null) {
-            // Before minting the terminal watcher, so a failure cannot leak an
-            // un-finalized iterator.
             const prepared = await prepareMail(envelope, runId);
             if (!prepared.ok) {
               // Consume rather than throw, or replay would redeliver the poison
@@ -2600,9 +2604,7 @@ export function createWorkflowSupervisor(
             }
             // Minted before the send, so a terminal right after the signal is
             // not missed.
-            const iter = broadcaster.source(runId)[Symbol.asyncIterator]();
-            let waitEntered = false;
-            try {
+            await withRunWatch(child, runId, async (watch) => {
               const input = {
                 runId,
                 correlationId: inputCorrelationId,
@@ -2641,19 +2643,16 @@ export function createWorkflowSupervisor(
               // rejected if the run ended. A crash before the commit leaves the
               // entry in processing/ for replay; after it the run owns the
               // mail, which is also why a standby attempt does not wait this out.
-              waitEntered = true;
               const declined = new AbortController();
               void answer.promise.then((committed) => {
                 if (!committed) declined.abort();
               });
               const outcome = await whileDispatchWaits(
                 child,
-                waitForRunTerminalOrPark(
-                  child,
-                  iter,
+                watch.untilParkedOrEnded(
                   AbortSignal.any([cohortAbort.signal, declined.signal]),
-                  runId,
                   sinceGen,
+                  dispatchBackstop,
                 ),
               );
               const committed = await waitForSignalAnswer(
@@ -2675,15 +2674,7 @@ export function createWorkflowSupervisor(
                 }
                 rejectTerminalRun();
               }
-            } finally {
-              // The wait finalizes the iterator; only a send that throws first
-              // leaves it to us.
-              if (!waitEntered && typeof iter.return === "function") {
-                await iter.return(undefined).catch(() => {
-                  /* best-effort finalisation of the watcher iterator. */
-                });
-              }
-            }
+            });
             break;
           }
           if (!child.runs.has(runId)) {
@@ -2700,9 +2691,7 @@ export function createWorkflowSupervisor(
             // notify with no listener, so a terminal during the forward would
             // be lost and the wait would hang to the backstop.
             if (!(await deliveryAllowed(child))) break;
-            const iter = broadcaster.source(runId)[Symbol.asyncIterator]();
-            let waitEntered = false;
-            try {
+            await withRunWatch(child, runId, async (watch) => {
               await forwardDispatchedEntry(
                 child,
                 envelope.deliveryKey !== undefined
@@ -2718,57 +2707,45 @@ export function createWorkflowSupervisor(
               // and the run parks or ends, so a crash before RunStarted leaves
               // the entry in processing/ for replay. As on the signal path, a
               // standby attempt does not wait this out.
-              waitEntered = true;
               await whileDispatchWaits(
                 child,
-                waitForRunTerminalOrPark(
-                  child,
-                  iter,
+                watch.untilParkedOrEnded(
                   cohortAbort.signal,
-                  runId,
                   sinceGen,
+                  dispatchBackstop,
                 ),
               );
-            } finally {
-              // The wait finalizes the iterator; only a forward that throws
-              // first leaves it to us.
-              if (!waitEntered && typeof iter.return === "function") {
-                await iter.return(undefined).catch(() => {
-                  /* best-effort finalisation of the watcher iterator. */
-                });
-              }
-            }
+            });
             break;
           }
           // The mail waits here undelivered, and a standby attempt is refused
           // until the child takes it. A re-registration can show the input
           // channel instead of a park notice.
-          const iter = broadcaster.source(runId)[Symbol.asyncIterator]();
           const channelShown = new AbortController();
-          inputChannelWaiters.set(runId, () => channelShown.abort());
-          bindings.onDispatchWait?.(runId);
-          let outcome: Awaited<ReturnType<typeof waitForRunTerminalOrPark>>;
-          try {
-            outcome = await whileDispatchWaits(
-              child,
-              waitForRunTerminalOrPark(
+          const next = await withRunWatch(child, runId, async (watch) => {
+            inputChannelWaiters.set(runId, () => channelShown.abort());
+            bindings.onDispatchWait?.(runId);
+            let outcome: RunWatchOutcome;
+            try {
+              outcome = await whileDispatchWaits(
                 child,
-                iter,
-                AbortSignal.any([cohortAbort.signal, channelShown.signal]),
-                runId,
-                sinceGen,
-              ),
-            );
-          } finally {
-            inputChannelWaiters.delete(runId);
-          }
-          if (outcome === "aborted") {
+                watch.untilParkedOrEnded(
+                  AbortSignal.any([cohortAbort.signal, channelShown.signal]),
+                  sinceGen,
+                  dispatchBackstop,
+                ),
+              );
+            } finally {
+              inputChannelWaiters.delete(runId);
+            }
+            if (outcome !== "aborted") return outcome;
             // A channel shown first re-evaluates the run, now with its input.
-            if (channelShown.signal.aborted && !cohortAbort.signal.aborted)
-              continue;
-            break;
-          }
-          if (outcome === "terminal") {
+            return channelShown.signal.aborted && !cohortAbort.signal.aborted
+              ? "channel-shown"
+              : "aborted";
+          });
+          if (next === "aborted") break;
+          if (next === "terminal") {
             // The run ended before showing its next input, so the mail was
             // never delivered and must not fall through to trigger.fire.
             rejectTerminalRun();
@@ -2817,123 +2794,6 @@ export function createWorkflowSupervisor(
     maybeRepack(runId);
     setDispatchMessage(null);
     return true;
-  }
-
-  /**
-   * Wait for the run's terminal event or cohort abort. The caller mints the
-   * iterator before the trigger so the listener is armed when it lands.
-   */
-  async function waitForRunTerminal(
-    iter: AsyncIterator<TerminalRunEvent>,
-    abortSignal: AbortSignal,
-  ): Promise<void> {
-    let onAbort: (() => void) | null = null;
-    const abortPromise = new Promise<{ done: true }>((resolve) => {
-      if (abortSignal.aborted) {
-        resolve({ done: true });
-        return;
-      }
-      onAbort = () => resolve({ done: true });
-      abortSignal.addEventListener("abort", onAbort, { once: true });
-    });
-    try {
-      while (true) {
-        if (abortSignal.aborted) return;
-        const result = await Promise.race([iter.next(), abortPromise]);
-        if (result.done === true) return;
-        return;
-      }
-    } finally {
-      if (onAbort !== null) {
-        abortSignal.removeEventListener("abort", onAbort);
-      }
-      if (typeof iter.return === "function") {
-        await iter.return(undefined).catch(() => {
-          /* swallowed: best-effort finalisation of the watcher iterator. */
-        });
-      }
-    }
-  }
-
-  /**
-   * Wait for the run's terminal event, a park newer than `sinceGen`, or cohort
-   * abort. Throws when the backstop fires.
-   *
-   * The caller captures `sinceGen` before its own awaits. Keying on that edge
-   * rather than the input channel catches a park that landed during them, and
-   * a stale channel entry cannot false-positive.
-   */
-  async function waitForRunTerminalOrPark(
-    child: Child,
-    iter: AsyncIterator<TerminalRunEvent>,
-    abortSignal: AbortSignal,
-    runId: string,
-    sinceGen: number,
-  ): Promise<"terminal" | "parked" | "aborted"> {
-    let onAbort: (() => void) | null = null;
-    const abortPromise = new Promise<{ source: "abort" }>((resolve) => {
-      if (abortSignal.aborted) {
-        resolve({ source: "abort" });
-        return;
-      }
-      onAbort = () => resolve({ source: "abort" });
-      abortSignal.addEventListener("abort", onAbort, { once: true });
-    });
-
-    let parkResolve: (() => void) | null = null;
-    const parkPromise = new Promise<{ source: "park" }>((resolve) => {
-      parkResolve = () => resolve({ source: "park" });
-      child.parkNotifyWaiters.set(runId, parkResolve);
-    });
-
-    let timeoutHandle: unknown;
-    const timeoutPromise = new Promise<{ source: "timeout" }>((resolve) => {
-      timeoutHandle = readySetTimer(
-        () => resolve({ source: "timeout" }),
-        dispatchWaitBackstopMs,
-      );
-    });
-
-    try {
-      if (abortSignal.aborted) return "aborted";
-      // Check-after-register, with no await since arming: a park during the
-      // caller's awaits found no waiter, so it would otherwise hang to the
-      // backstop.
-      if ((child.parkGenerations.get(runId) ?? 0) > sinceGen) return "parked";
-      const result = await Promise.race([
-        iter.next().then((r) => ({ source: "iter" as const, r })),
-        abortPromise,
-        parkPromise,
-        timeoutPromise,
-      ]);
-      if (result.source === "abort") return "aborted";
-      if (result.source === "park") return "parked";
-      if (result.source === "timeout") {
-        // A lost wake or a wedged child. Throw so the mail is never consumed
-        // on the assumption the run progressed.
-        logger.error`waitForRunTerminalOrPark backstop fired for run ${runId} after ${String(dispatchWaitBackstopMs)}ms; failing the dispatch so the mail stays reclaimable`;
-        throw new DispatchWaitTimeoutError(
-          `waitForRunTerminalOrPark backstop: run ${runId} did not park or terminate within ${String(dispatchWaitBackstopMs)}ms`,
-        );
-      }
-      if (result.r.done === true) return "aborted";
-      return "terminal";
-    } finally {
-      if (timeoutHandle !== undefined) {
-        readyClearTimer(timeoutHandle);
-      }
-      if (parkResolve !== null) {
-        child.parkNotifyWaiters.delete(runId);
-      }
-      if (onAbort !== null) {
-        abortSignal.removeEventListener("abort", onAbort);
-      }
-      if (typeof iter.return === "function") {
-        await iter.return(undefined).catch(() => {
-          /* swallowed: best-effort finalisation of the watcher iterator. */
-        });
-      }
-    }
   }
 
   async function readRunLifecycle(runId: string) {
