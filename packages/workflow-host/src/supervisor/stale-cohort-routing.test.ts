@@ -43,7 +43,10 @@ import {
   createMemoryNdjsonStream,
   createMockMailBus,
   createChangeNotifier,
+  readPayloadsOfType,
   waitForTriggerFireRunIds,
+  waitForUpstreamPayload,
+  waitForUpstreamPayloads,
   sendDefinition,
   TEST_DEFINITION_HASH,
   inboundDelivery,
@@ -67,13 +70,19 @@ async function makeTempDir(prefix: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
-function createStubRepoStore(baseDir: string): RepoStore {
+function createStubRepoStore(
+  baseDir: string,
+  onWrite?: (
+    opts: Parameters<RepoStore["writeTreePreservingPrefix"]>[3],
+  ) => void | Promise<void>,
+): RepoStore {
   const stub: Partial<RepoStore> = {
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
     },
-    async writeTreePreservingPrefix() {
+    async writeTreePreservingPrefix(_principal, _repoId, _ref, opts) {
+      await onWrite?.(opts);
       return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
     },
     async writeTreeDelta() {
@@ -490,6 +499,8 @@ type ChildToReplace = {
 async function spawnChildToReplace(opts: {
   prefix: string;
   bindings?: (baseDir: string) => Partial<WorkflowSupervisorBindings>;
+  // Holds the replacement's spawn, which the recycle starts after its replay.
+  respawnGate?: { reached: () => void; release: Promise<unknown> };
 }): Promise<ChildToReplace> {
   const baseDir = await makeTempDir(opts.prefix);
   const ipcKp = await generateKeyPair();
@@ -497,6 +508,7 @@ async function spawnChildToReplace(opts: {
   await seedStepGrants(baseDir, "step-1", [
     { resource: "thing", action: "read" },
   ]);
+  let keyPairs = 0;
   const supervisor = createWorkflowSupervisor({
     repoStore: createStubRepoStore(baseDir),
     signAsPrincipal: async (): Promise<SignedPayload> => ({
@@ -512,7 +524,14 @@ async function spawnChildToReplace(opts: {
     deploymentMailAddress: "run_deployment-x@example.com",
     onRunStart: seededOnRunStart(baseDir),
     layoutSteps: () => Promise.resolve(["step-1"]),
-    ipcKeyPairFactory: () => Promise.resolve(ipcKp),
+    ipcKeyPairFactory: async () => {
+      keyPairs += 1;
+      if (keyPairs > 1 && opts.respawnGate !== undefined) {
+        opts.respawnGate.reached();
+        await opts.respawnGate.release;
+      }
+      return ipcKp;
+    },
     inboxPrimitives: createMemoryInbox(),
     ...opts.bindings?.(baseDir),
   });
@@ -557,6 +576,105 @@ async function stopHarness(harness: ChildToReplace): Promise<void> {
   await harness.supervisor.shutdown();
 }
 
+function lateWriteRequest(requestId: string) {
+  return {
+    type: "substrate.write.request" as const,
+    data: {
+      requestId,
+      repoId: { kind: "workflow-run" as const, id: "run_deployment-x" },
+      ref: "refs/heads/main",
+      preservePrefix: "runs/run_deployment-x/events/",
+      message: "late write",
+    },
+  };
+}
+
+function outboundRequest(requestId: string) {
+  return {
+    type: "outbound.message" as const,
+    data: {
+      requestId,
+      senderAddress: "run_deployment-x@example.com",
+      message: {
+        to: "someone@example.com",
+        type: "conversation.message" as const,
+        content: "late reply",
+      },
+    },
+  };
+}
+
+function searchRequest(requestId: string) {
+  return {
+    type: "mailbox.call.request" as const,
+    data: {
+      requestId,
+      runId: "run-x",
+      op: "search" as const,
+      mailbox: "INBOX",
+      query: {},
+    },
+  };
+}
+
+function appendRequest(requestId: string) {
+  return {
+    type: "mailbox.call.request" as const,
+    data: {
+      requestId,
+      runId: "run-x",
+      op: "append" as const,
+      mailbox: "INBOX",
+      headers: {
+        from: "sender@example.com",
+        to: ["run_deployment-x@example.com"],
+        messageId: `<${requestId}@example.com>`,
+        date: "Tue, 01 Jan 2030 00:00:00 +0000",
+        subject: requestId,
+      },
+      content: requestId,
+    },
+  };
+}
+
+function mailboxStatusRequest(requestId: string) {
+  return {
+    type: "mailbox.call.request" as const,
+    data: {
+      requestId,
+      runId: "run-x",
+      op: "getMailboxStatus" as const,
+      mailbox: "INBOX",
+    },
+  };
+}
+
+function markSeenRequest(requestId: string) {
+  return {
+    type: "mailbox.mutate.request" as const,
+    data: {
+      requestId,
+      runId: "run-x",
+      mailbox: "INBOX",
+      op: "addFlags" as const,
+      uid: 1,
+      flags: ["\\Seen"],
+    },
+  };
+}
+
+// Appends one message from the still-active first child, so a late change
+// has a message it could mark seen.
+async function appendFromActiveChild(harness: ChildToReplace): Promise<void> {
+  await harness.senderA.send(appendRequest("append-before"));
+  const appended = await waitForUpstreamPayload(
+    harness.childA.s2c,
+    "mailbox.call.response",
+    (m) => m.data.requestId === "append-before",
+  );
+  expect(appended.data.ok).toBe(true);
+}
+
 describe("a replaced child's late frames", () => {
   test("runs a replaced child reports late do not join the new child's runs", async () => {
     const armedRunIds: string[] = [];
@@ -590,4 +708,515 @@ describe("a replaced child's late frames", () => {
     expect(armedRunIds).toEqual([]);
     await stopHarness(harness);
   });
+
+  test("a recycle a replaced child asks for late does not recycle the new child", async () => {
+    const harness = await spawnChildToReplace({ prefix: "replaced-recycle-" });
+    await replaceChild(harness);
+
+    // A pump that starts a recycle reads no further, so the wait ends on the
+    // read or on the recycle's spawn.
+    const readsBefore = harness.childA.c2s.readCount();
+    await harness.senderA.send({
+      type: "recycle.request",
+      data: { reason: "late" },
+    });
+    await Promise.race([
+      harness.childA.c2s.awaitReadCount(readsBefore + 1),
+      harness.tracker.awaitChildren(3),
+    ]);
+    expect(harness.tracker.children.length).toBe(2);
+    await stopHarness(harness);
+  });
+
+  test("a write a replaced child asks for late does not land", async () => {
+    let writes = 0;
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-write-",
+      bindings: (baseDir) => ({
+        repoStore: createStubRepoStore(baseDir, () => {
+          writes += 1;
+        }),
+      }),
+    });
+    await replaceChild(harness);
+    const writesBefore = writes;
+
+    await sendFromOldChild(harness, lateWriteRequest("sw-late"));
+    await stopHarness(harness);
+
+    expect(writes).toBe(writesBefore);
+  });
+
+  test("a merge answer from a replaced child does not answer the new child's merge", async () => {
+    const merged: string[][] = [];
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-merge-answer-",
+      bindings: (baseDir) => ({
+        repoStore: createStubRepoStore(baseDir, async (opts) => {
+          merged.push(Object.keys(await opts.merge(new Map())));
+        }),
+      }),
+    });
+    const { childB, senderB } = await replaceChild(harness);
+
+    await senderB.send(lateWriteRequest("sw-1"));
+    const sentToB = (type: string) =>
+      childB.s2c.flushed().some((f) => f.includes(type));
+    while (!sentToB("substrate.merge.request")) await childB.s2c.nextWrite();
+
+    const answer = (path: string, contentBase64: string) => ({
+      type: "substrate.merge.response" as const,
+      data: {
+        requestId: "sw-1",
+        result: { ok: true as const, files: [{ path, contentBase64 }] },
+      },
+    });
+    await sendFromOldChild(
+      harness,
+      answer("runs/run_deployment-x/events/from-a", "QQ=="),
+    );
+    await senderB.send(answer("runs/run_deployment-x/events/from-b", "Qg=="));
+    while (!sentToB("substrate.write.response")) await childB.s2c.nextWrite();
+    await stopHarness(harness);
+
+    expect(merged).toEqual([["runs/run_deployment-x/events/from-b"]]);
+  });
+
+  test("mail a replaced child asks to send late does not go out", async () => {
+    const bus = createMockMailBus();
+    let sent = 0;
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-outbound-",
+      bindings: () => ({
+        mailBus: {
+          ...bus,
+          sendOutbound: (...args) => {
+            sent += 1;
+            return bus.sendOutbound(...args);
+          },
+        },
+      }),
+    });
+    await replaceChild(harness);
+
+    // The send starts before the handler's first await, so it would have
+    // happened by the time the pump is done with the frame.
+    await sendFromOldChild(harness, outboundRequest("out-late"));
+    await stopHarness(harness);
+
+    expect(sent).toBe(0);
+  });
+
+  test("mail a child asks to send after its recycle began does not go out", async () => {
+    const bus = createMockMailBus();
+    let sent = 0;
+    const reached = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const harness = await spawnChildToReplace({
+      prefix: "recycling-outbound-",
+      bindings: () => ({
+        mailBus: {
+          ...bus,
+          sendOutbound: (...args) => {
+            sent += 1;
+            return bus.sendOutbound(...args);
+          },
+        },
+      }),
+      respawnGate: {
+        reached: () => reached.resolve(undefined),
+        release: release.promise,
+      },
+    });
+    const recycled = harness.supervisor.recycle({ reason: "recycle-probe" });
+    // The recycle has stopped the child, and no other child has taken over.
+    await reached.promise;
+
+    await sendFromOldChild(harness, outboundRequest("out-recycling"));
+    release.resolve(undefined);
+    await replaceChild(harness, recycled);
+    await stopHarness(harness);
+
+    expect(sent).toBe(0);
+  });
+
+  test("a mailbox call a replaced child makes late gets no answer", async () => {
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-mailbox-call-",
+    });
+    const { childB, senderB } = await replaceChild(harness);
+
+    await sendFromOldChild(harness, {
+      type: "mailbox.call.request",
+      data: { requestId: "mc-late", runId: "run-x", op: "listMailboxes" },
+    });
+    // The same call to the active child takes the same steps, so once it is
+    // answered a late answer to child A would have been written too.
+    await senderB.send({
+      type: "mailbox.call.request",
+      data: { requestId: "mc-active", runId: "run-x", op: "listMailboxes" },
+    });
+    await waitForUpstreamPayload(
+      childB.s2c,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "mc-active",
+    );
+    await stopHarness(harness);
+
+    expect(
+      readPayloadsOfType(harness.childA.s2c.flushed(), "mailbox.call.response"),
+    ).toEqual([]);
+    expect(childB.s2c.flushed().some((f) => f.includes('"mc-late"'))).toBe(
+      false,
+    );
+  });
+
+  test("mail a replaced child asks to compose late gets no answer", async () => {
+    const harness = await spawnChildToReplace({ prefix: "replaced-compose-" });
+    const { childB, senderB } = await replaceChild(harness);
+    const compose = (requestId: string) => ({
+      type: "mail.compose.request" as const,
+      data: {
+        requestId,
+        message: { to: "someone@example.com", content: "late" },
+      },
+    });
+
+    await sendFromOldChild(harness, compose("compose-late"));
+    // The same request from the active child takes the same steps.
+    await senderB.send(compose("compose-active"));
+    await waitForUpstreamPayload(
+      childB.s2c,
+      "mail.compose.response",
+      (m) => m.data.requestId === "compose-active",
+    );
+    await stopHarness(harness);
+
+    const answeredLate = (child: FakeChild) =>
+      readPayloadsOfType(child.s2c.flushed(), "mail.compose.response").some(
+        (m) => m.data.requestId === "compose-late",
+      );
+    expect(answeredLate(harness.childA)).toBe(false);
+    expect(answeredLate(childB)).toBe(false);
+  });
+
+  test("a mailbox change a replaced child asks for late does not land", async () => {
+    const harness = await spawnChildToReplace({ prefix: "replaced-mutate-" });
+    await appendFromActiveChild(harness);
+    const { childB, senderB } = await replaceChild(harness);
+
+    await sendFromOldChild(harness, markSeenRequest("mutate-late"));
+    // A call from the active child takes the mailbox after the change would
+    // have, so it sees the change if it landed.
+    await senderB.send(mailboxStatusRequest("status-active"));
+    const status = await waitForUpstreamPayload(
+      childB.s2c,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "status-active",
+    );
+    await stopHarness(harness);
+
+    expect(status.data).toMatchObject({
+      ok: true,
+      value: { total: 1, unseen: 1 },
+    });
+    const answeredLate = (child: FakeChild) =>
+      readPayloadsOfType(child.s2c.flushed(), "mailbox.mutate.response").some(
+        (m) => m.data.requestId === "mutate-late",
+      );
+    expect(answeredLate(harness.childA)).toBe(false);
+    expect(answeredLate(childB)).toBe(false);
+  });
+
+  test("a mailbox change that gets the mailbox after its child's recycle began does not land", async () => {
+    let holdRead: { reached: () => void; release: Promise<unknown> } | null =
+      null;
+    const releaseRead = Promise.withResolvers<undefined>();
+    // The boot replay reads the repository too, so the hold is armed after it.
+    const booted = Promise.withResolvers<undefined>();
+    const harness = await spawnChildToReplace({
+      prefix: "recycling-mutate-",
+      bindings: (baseDir) => {
+        const base = createStubRepoStore(baseDir);
+        const inbox = createMemoryInbox();
+        return {
+          // The recycle waits for the change before its replay, once it has
+          // stopped the child.
+          onRespawnWait: (waiting) => {
+            if (waiting === "writes") releaseRead.resolve(undefined);
+          },
+          inboxPrimitives: {
+            ...inbox,
+            replayProcessingToInbox: async (...args) => {
+              const replayed = await inbox.replayProcessingToInbox(...args);
+              booted.resolve(undefined);
+              return replayed;
+            },
+          },
+          repoStore: new Proxy(base, {
+            get(target, prop, receiver) {
+              if (prop !== "openCommittedReads")
+                return Reflect.get(target, prop, receiver);
+              return async (
+                ...args: Parameters<RepoStore["openCommittedReads"]>
+              ) => {
+                const hold = holdRead;
+                holdRead = null;
+                if (hold !== null) {
+                  hold.reached();
+                  await hold.release;
+                }
+                return target.openCommittedReads(...args);
+              };
+            },
+          }),
+        };
+      },
+    });
+    await booted.promise;
+    await appendFromActiveChild(harness);
+    const readHeld = Promise.withResolvers<undefined>();
+    holdRead = {
+      reached: () => readHeld.resolve(undefined),
+      release: releaseRead.promise,
+    };
+    // A search holds the mailbox while its read is held, so the change waits.
+    await harness.senderA.send(searchRequest("search-holds"));
+    await readHeld.promise;
+    await sendFromOldChild(harness, markSeenRequest("mutate-waiting"));
+
+    // The recycle waits for the change before its replay, so by the time the
+    // new child is in, the change has had its turn.
+    const { childB, senderB } = await replaceChild(harness);
+    await senderB.send(mailboxStatusRequest("status-after"));
+    const status = await waitForUpstreamPayload(
+      childB.s2c,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "status-after",
+    );
+    await stopHarness(harness);
+
+    expect(status.data).toMatchObject({
+      ok: true,
+      value: { total: 1, unseen: 1 },
+    });
+    expect(
+      readPayloadsOfType(
+        harness.childA.s2c.flushed(),
+        "mailbox.mutate.response",
+      ),
+    ).toEqual([]);
+  });
+
+  test("an append that gets the mailbox after its child's recycle began does not land", async () => {
+    let holdRead: { reached: () => void; release: Promise<unknown> } | null =
+      null;
+    const releaseRead = Promise.withResolvers<undefined>();
+    const booted = Promise.withResolvers<undefined>();
+    const harness = await spawnChildToReplace({
+      prefix: "recycling-append-",
+      bindings: (baseDir) => {
+        const base = createStubRepoStore(baseDir);
+        const inbox = createMemoryInbox();
+        return {
+          // The recycle waits for the append before its replay, once it has
+          // stopped the child.
+          onRespawnWait: (waiting) => {
+            if (waiting === "writes") releaseRead.resolve(undefined);
+          },
+          inboxPrimitives: {
+            ...inbox,
+            replayProcessingToInbox: async (...args) => {
+              const replayed = await inbox.replayProcessingToInbox(...args);
+              booted.resolve(undefined);
+              return replayed;
+            },
+          },
+          repoStore: new Proxy(base, {
+            get(target, prop, receiver) {
+              if (prop !== "openCommittedReads")
+                return Reflect.get(target, prop, receiver);
+              return async (
+                ...args: Parameters<RepoStore["openCommittedReads"]>
+              ) => {
+                const hold = holdRead;
+                holdRead = null;
+                if (hold !== null) {
+                  hold.reached();
+                  await hold.release;
+                }
+                return target.openCommittedReads(...args);
+              };
+            },
+          }),
+        };
+      },
+    });
+    await booted.promise;
+    const readHeld = Promise.withResolvers<undefined>();
+    holdRead = {
+      reached: () => readHeld.resolve(undefined),
+      release: releaseRead.promise,
+    };
+    await harness.senderA.send(searchRequest("search-holds"));
+    await readHeld.promise;
+    await sendFromOldChild(harness, appendRequest("append-waiting"));
+
+    const { childB, senderB } = await replaceChild(harness);
+    await senderB.send(mailboxStatusRequest("status-after"));
+    const status = await waitForUpstreamPayload(
+      childB.s2c,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "status-after",
+    );
+    await stopHarness(harness);
+
+    expect(status.data).toMatchObject({ ok: true, value: { total: 0 } });
+    expect(
+      readPayloadsOfType(
+        harness.childA.s2c.flushed(),
+        "mailbox.call.response",
+      ).filter((m) => m.data.requestId === "append-waiting"),
+    ).toEqual([]);
+  });
+
+  test("a parked answer from a replaced child does not answer the new child's query", async () => {
+    const registered: string[] = [];
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-parked-answer-",
+      bindings: () => ({
+        onSuspensionRegister: (registration) => {
+          registered.push(registration.correlationId);
+        },
+      }),
+    });
+    const { childB, senderB } = await replaceChild(harness);
+    // The recycle asks the new child what it is parked on.
+    const query = await waitForUpstreamPayload(
+      childB.s2c,
+      "parked-correlations.request",
+    );
+
+    await sendFromOldChild(harness, {
+      type: "parked-correlations.response",
+      data: {
+        requestId: query.data.requestId,
+        parked: [
+          {
+            runId: "run_deployment-x",
+            correlationId: "corr-from-a",
+            parkKind: "approval",
+          },
+        ],
+      },
+    });
+    const readsBefore = childB.c2s.readCount();
+    await senderB.send({
+      type: "parked-correlations.response",
+      data: { requestId: query.data.requestId, parked: [] },
+    });
+    await childB.c2s.awaitReadCount(readsBefore + 1);
+    await stopHarness(harness);
+
+    expect(registered).toEqual([]);
+  });
+
+  test("a quiet answer from a replaced child does not answer the new child's query", async () => {
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-quiet-answer-",
+    });
+    const { childB, senderB } = await replaceChild(harness);
+    await answerParkedQuery(childB, senderB, 1);
+
+    const inStandby = harness.supervisor.enterStandby({ pause: true });
+    const [query] = await waitForUpstreamPayloads(childB.s2c, "quiet.request");
+    if (query === undefined) throw new Error("quiet query missing");
+    await sendFromOldChild(harness, {
+      type: "quiet.response",
+      data: { requestId: query.data.requestId, quiet: false },
+    });
+    // The new child's own answers carry the attempt through.
+    expect((await answerQuiet(childB, senderB, 1)).wait).toBe(true);
+    expect((await answerQuiet(childB, senderB, 2)).wait).toBe(false);
+    await answerParkedQuery(childB, senderB, 2);
+    await waitForUpstreamPayload(childB.s2c, "shutdown");
+    childB.events.close();
+    childB.c2s.close();
+    childB.resolveExit?.(0);
+    await inStandby;
+
+    expect(harness.supervisor.isPaused()).toBe(true);
+    await stopHarness(harness);
+  });
+
+  test("a write a replaced child asks for while the new child stops for standby does not wake it", async () => {
+    let writes = 0;
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-standby-write-",
+      bindings: (baseDir) => ({
+        repoStore: createStubRepoStore(baseDir, () => {
+          writes += 1;
+        }),
+      }),
+    });
+    const { childB, senderB } = await replaceChild(harness);
+    await answerParkedQuery(childB, senderB, 1);
+
+    const inStandby = harness.supervisor.enterStandby({ pause: true });
+    expect((await answerQuiet(childB, senderB, 1)).wait).toBe(true);
+    expect((await answerQuiet(childB, senderB, 2)).wait).toBe(false);
+    await answerParkedQuery(childB, senderB, 2);
+    // From here the stop holds back the new child's writes, and any it
+    // holds would wake the child for that work.
+    await waitForUpstreamPayload(childB.s2c, "shutdown");
+    const writesBefore = writes;
+    await sendFromOldChild(harness, lateWriteRequest("sw-during-stop"));
+    childB.events.close();
+    childB.c2s.close();
+    childB.resolveExit?.(0);
+    await inStandby;
+
+    expect(harness.supervisor.isPaused()).toBe(true);
+    expect(harness.tracker.children.length).toBe(2);
+    expect(writes).toBe(writesBefore);
+    await stopHarness(harness);
+  });
 });
+
+async function answerParkedQuery(
+  child: FakeChild,
+  sender: ReturnType<typeof createControlChannelSender>,
+  count: number,
+): Promise<void> {
+  const queries = await waitForUpstreamPayloads(
+    child.s2c,
+    "parked-correlations.request",
+    count,
+  );
+  const query = queries[count - 1];
+  if (query === undefined) throw new Error("correlation query missing");
+  await sender.send({
+    type: "parked-correlations.response",
+    data: { requestId: query.data.requestId, parked: [] },
+  });
+}
+
+// Answers the `count`th quiet query as quiet, and returns the query.
+async function answerQuiet(
+  child: FakeChild,
+  sender: ReturnType<typeof createControlChannelSender>,
+  count: number,
+): Promise<{ wait: boolean }> {
+  const queries = await waitForUpstreamPayloads(
+    child.s2c,
+    "quiet.request",
+    count,
+  );
+  const query = queries[count - 1];
+  if (query === undefined) throw new Error("quiet query missing");
+  await sender.send({
+    type: "quiet.response",
+    data: { requestId: query.data.requestId, quiet: true, quietForMs: 0 },
+  });
+  return query.data;
+}

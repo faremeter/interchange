@@ -911,8 +911,8 @@ describe("substrate-write cohort abort cleanup", () => {
 
     // Wait for the supervisor's substrate.merge.request to land in the
     // supervisor-to-child stream, then trigger shutdown without
-    // sending the matching response. The merge resolver is what the
-    // HIGH cleanup must reject through `rejectCohortAwaiters`.
+    // sending the matching response. The merge waiter is what the
+    // HIGH cleanup must settle through `settleChildAwaiters`.
     // Reaching the next line is the merge request having arrived, so
     // the flag and its assertion have nothing left to add.
     await waitForUpstreamPayload(
@@ -922,8 +922,8 @@ describe("substrate-write cohort abort cleanup", () => {
     );
 
     // Issue shutdown. The HIGH cleanup runs inside `shutdownInternal`
-    // after the cohort abort; it iterates `pendingMerges` and resolves
-    // each entry with `{ ok: false, reason: "cohort aborted: ..." }`.
+    // after the cohort abort; it settles the child's `pendingMerges`,
+    // resolving each entry with `{ ok: false, reason: "cohort aborted: ..." }`.
     // The handler's `await result` returns the failure, the
     // try/catch's `cause` path runs, and the substrate.write.response
     // lands on the supervisor-to-child stream with the abort reason.
