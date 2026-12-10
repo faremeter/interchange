@@ -6,7 +6,6 @@ export {
   StandbyRefusedError,
   type CancelCommitInfo,
   type CancelRequestOpts,
-  type DeliverCredentialsOpts,
   type DeliverSignalOpts,
   type DrainOpts,
   type StandbyOutcome,
@@ -16,6 +15,7 @@ export {
   type SpawnResult,
   type WorkflowSupervisor,
 } from "./supervisor";
+export { type DeliverCredentialsOpts } from "./authority";
 
 export {
   isErrnoNotFound,

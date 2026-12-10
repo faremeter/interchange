@@ -51,12 +51,9 @@ import {
 import { generateChannelId, generateHmacKey } from "../ipc/crypto";
 import { receiveControlChannel } from "../ipc/control-receiver";
 import { receiveEventChannel, type EventPayload } from "../ipc/event-channel";
-import type { AuthoritySetData, ControlPayload } from "../ipc/control-payloads";
+import type { ControlPayload } from "../ipc/control-payloads";
 
-import {
-  type CredentialsSnapshot,
-  toCredentialsSnapshotPayload,
-} from "./credentials";
+import { toCredentialsSnapshotPayload } from "./credentials";
 import {
   type ChildDefinitionReport,
   waitForDefinition,
@@ -69,7 +66,6 @@ import { compactRunEvents } from "./run-event-compaction";
 import { recoverInterruptedCompactions } from "./run-event-recovery";
 import { decodeMail } from "@intx/mime";
 import { commitMail, InvalidMailError } from "../adapters/mail-part-store";
-import { mergeCredentialDelivery } from "../child/credential-cell";
 import type { DrainTimeoutAccumulator } from "./drain-timeout";
 import {
   createRecyclePolicy,
@@ -90,6 +86,11 @@ import {
   createTerminalBroadcaster,
   type TerminalBroadcaster,
 } from "./terminal-broadcaster";
+import {
+  createAuthority,
+  type DeliverCredentialsOpts,
+  type ReadAuthority,
+} from "./authority";
 import { createCrashPolicy } from "./crash-policy";
 import { createDispatchTelemetry } from "./dispatch-telemetry";
 import { createMailLedger, type LedgerMail } from "./mail-ledger";
@@ -403,21 +404,6 @@ export type DeliverSignalOpts = {
   correlationId?: string;
 };
 
-export type DeliverCredentialsOpts = {
-  /**
-   * The refreshed credential material and per-handle descriptors. The child
-   * MERGES this into its cell (materials upsert by credentialId, bindings by
-   * consumer-and-handle); it does not evict by omission.
-   */
-  delivery: CredentialDelivery;
-  /**
-   * CredentialIds to drop from the child's cell (a deletion or a deliberate
-   * revocation). The child removes each id's material and any binding that
-   * references it. A pure revocation pairs an empty `delivery` with these ids.
-   */
-  revoke?: string[];
-};
-
 export type RecycleOpts = {
   reason: string;
   /**
@@ -425,17 +411,6 @@ export type RecycleOpts = {
    * child's `recycle.request` frame passes `"self"`.
    */
   origin?: RecycleOrigin;
-};
-
-/**
- * A grants snapshot for a child, and the authority revision it was read at.
- * `failed` marks a read that threw: a new child then gets no snapshot, and a
- * resend keeps the child's current one.
- */
-type ReadAuthority = {
-  snapshot: CredentialsSnapshot | null;
-  revision: number;
-  failed: boolean;
 };
 
 /**
@@ -484,20 +459,16 @@ export function createWorkflowSupervisor(
   // Replacement processes belong to shutdown before their ready handshake
   // transfers ownership to the active state.
   const uninstalledChildren = new Set<SubprocessHandle>();
-  // Seeds every spawn and pre-trigger barrier. `deliverCredentials` mutates it,
-  // so re-assertion must read this and not the frozen
-  // `bindings.credentialDelivery`, which would re-add evicted credentials and
-  // drop runtime updates. Normalized with the child's merge so it matches the
-  // child's cell. Outside `state` so it survives phase transitions.
-  let currentCredentialDelivery: CredentialDelivery | null =
-    bindings.credentialDelivery !== undefined
-      ? mergeCredentialDelivery(null, bindings.credentialDelivery, undefined)
-      : null;
-  // Bumped by every grants refresh and every mirror change, also one that
-  // reaches no child. A new child whose `authority.set` was built at an older
-  // revision gets the frame again once it is the live target, so an update
-  // that arrived while it was starting or recycling is not lost.
-  let authorityRevision = 0;
+  const {
+    credentialDelivery,
+    authorityRevision,
+    bumpAuthorityRevision,
+    deliverCredentials,
+    readAuthority,
+    authorityData,
+    sendAuthority,
+    resendAuthority,
+  } = createAuthority({ bindings, requireStepIds, liveControlSender });
   let pendingSpawn: PendingSpawn | null = null;
   /**
    * Runs observed terminal in this process. Holding the observation covers the
@@ -1772,6 +1743,14 @@ export function createWorkflowSupervisor(
     return activeCohort()?.child.controlSender ?? null;
   }
 
+  // The child that takes authority updates now: a recycling child's pipe is
+  // closing, and the next one is seeded from the mirror.
+  function liveControlSender(): ControlChannelSender | null {
+    return state.phase === "running" || state.phase === "starting"
+      ? state.child.controlSender
+      : null;
+  }
+
   // A child stops speaking for its runs once another takes over or its cohort
   // is aborted for a stop: the runs resume on the next child, which redoes
   // whatever a late request would have done.
@@ -2009,7 +1988,7 @@ export function createWorkflowSupervisor(
     void authoritySent.catch(() => {
       /* handled by the ready-handshake fold when the handshake runs */
     });
-    if (authorityRevision !== authority.revision) {
+    if (authorityRevision() !== authority.revision) {
       void resendAuthority().catch((cause: unknown) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`authority.set resend to the starting child failed: ${message}`;
@@ -2591,10 +2570,11 @@ export function createWorkflowSupervisor(
         type: "grants-updated",
         data: { snapshot: toCredentialsSnapshotPayload(snapshot) },
       });
-      if (currentCredentialDelivery !== null) {
+      const delivery = credentialDelivery();
+      if (delivery !== null) {
         await sender.send({
           type: "credentials-updated",
-          data: { delivery: currentCredentialDelivery },
+          data: { delivery },
         });
       }
       return false;
@@ -4896,7 +4876,7 @@ export function createWorkflowSupervisor(
             // A grants refresh or a credentials update that arrived while the
             // child was recycling reached only the mirror; send the child its
             // whole authority again.
-            if (authorityRevision !== sentRevision) {
+            if (authorityRevision() !== sentRevision) {
               void resendAuthority().catch((cause: unknown) => {
                 const message =
                   cause instanceof Error ? cause.message : String(cause);
@@ -5112,101 +5092,12 @@ export function createWorkflowSupervisor(
     );
   }
 
-  async function deliverCredentials(
-    opts: DeliverCredentialsOpts,
-  ): Promise<void> {
-    // Advanced in every phase, so a credential revoked while no child is live
-    // stays gone when the next one starts.
-    const next = mergeCredentialDelivery(
-      currentCredentialDelivery,
-      opts.delivery,
-      opts.revoke,
-    );
-    // Before the send: an `authority.set` resend builds its frame from the
-    // mirror and re-reads if the revision moved, so it never replaces the
-    // child's cell with an older mirror after this frame.
-    currentCredentialDelivery = next;
-    authorityRevision += 1;
-    // Any other phase has a dying or absent child; the next one is seeded from
-    // the mirror.
-    if (state.phase === "running" || state.phase === "starting") {
-      await state.child.controlSender.send({
-        type: "credentials-updated",
-        data: {
-          delivery: opts.delivery,
-          ...(opts.revoke !== undefined ? { revoke: opts.revoke } : {}),
-        },
-      });
-    }
-  }
-
-  // The grants snapshot for a child's `authority.set`: the run's own grants
-  // file, which is none before the run's first trigger, and none when the read
-  // fails, so a new child's step that needs grants fails closed. The revision
-  // is read before the grants, so an update during the read counts as newer.
-  async function readAuthority(): Promise<ReadAuthority> {
-    const revision = authorityRevision;
-    try {
-      const snapshot = await bindings.onRunStart({
-        runId: deriveWorkflowRunId(bindings.deploymentMailAddress),
-        anchorRunId: bindings.anchorRunId,
-        stepIds: requireStepIds(),
-      });
-      return { snapshot, revision, failed: false };
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      logger.error`grants read for ${bindings.deploymentMailAddress} failed: ${message}`;
-      return { snapshot: null, revision, failed: true };
-    }
-  }
-
-  // The `authority.set` data. `keep` omits the snapshot, so the child keeps
-  // the one it holds and replaces only its material.
-  function authorityData(
-    snapshot: CredentialsSnapshot | null | "keep",
-  ): AuthoritySetData {
-    if (snapshot === "keep") return { delivery: currentCredentialDelivery };
-    return {
-      snapshot:
-        snapshot === null ? null : toCredentialsSnapshotPayload(snapshot),
-      delivery: currentCredentialDelivery,
-    };
-  }
-
-  function sendAuthority(
-    sender: ControlChannelSender,
-    snapshot: CredentialsSnapshot | null | "keep",
-  ): Promise<void> {
-    return sender.send({
-      type: "authority.set",
-      data: authorityData(snapshot),
-    });
-  }
-
-  // Send the live child its whole authority again, for an update that reached
-  // the supervisor while that child was starting or recycling. A refresh during
-  // the read may already have sent newer grants, so the read repeats until no
-  // update lands during it.
-  async function resendAuthority(): Promise<void> {
-    for (;;) {
-      if (state.phase !== "starting" && state.phase !== "running") return;
-      const { snapshot, revision, failed } = await readAuthority();
-      if (revision !== authorityRevision) continue;
-      if (state.phase !== "starting" && state.phase !== "running") return;
-      await sendAuthority(
-        state.child.controlSender,
-        failed ? "keep" : snapshot,
-      );
-      return;
-    }
-  }
-
   /**
    * Unlike `pushRunGrants` this never fails the run: the durable file already
    * holds the change and governs the next barrier or respawn.
    */
   async function deliverGrants(runId: string): Promise<"pushed" | "skipped"> {
-    authorityRevision += 1;
+    bumpAuthorityRevision();
     if (state.phase !== "running" && state.phase !== "starting") {
       return "skipped";
     }
@@ -5243,7 +5134,7 @@ export function createWorkflowSupervisor(
     deliverCredentials,
     deliverGrants,
     reEmitParkedCorrelations,
-    credentialDelivery: () => currentCredentialDelivery,
+    credentialDelivery,
     enterStandby,
     checkIdle,
     holdStandby,
