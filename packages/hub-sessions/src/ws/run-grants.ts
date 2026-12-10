@@ -31,6 +31,8 @@ export function runGrantsFrame(
   };
 }
 
+export type RunGrantsLoader = ReturnType<typeof createRunGrantsLoader>;
+
 /** A run's committed grants and hub credentials, loaded for a send. */
 export function createRunGrantsLoader(lookups: SidecarLookups) {
   // The run's hub credentials for a `run.grants` barrier, or null when the
