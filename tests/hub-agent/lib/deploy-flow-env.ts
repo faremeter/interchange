@@ -40,7 +40,10 @@ import { upgradeWebSocket, websocket } from "hono/bun";
 import type { Subprocess } from "bun";
 
 import { permitAllMailSend } from "@intx/hub-sessions/testing";
-import { AgentDeployAckFrame } from "@intx/types/sidecar";
+import {
+  AgentDeployAckFrame,
+  type PackRejectReason,
+} from "@intx/types/sidecar";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import {
   assembleSignedContent,
@@ -910,6 +913,17 @@ export type HubEnv = {
     interruptedRef: string | null;
     interruptedCommitSha: string | null;
   };
+  /**
+   * Opt-in rejection of every workflow-run pack. Off by default
+   * (`reason: null`). While a test sets `reason`, the hub rejects each pack
+   * with it before applying anything, so no receipt is counted, and records
+   * the rejected push in `rejected`. Setting `reason` back to `null` makes
+   * later packs flow again.
+   */
+  rejectPushes: {
+    reason: PackRejectReason | null;
+    rejected: { ref: string; commitSha: string; reason: PackRejectReason }[];
+  };
 };
 
 // Hub WebSocket server (in-process) wired against a real AgentRepoStore
@@ -959,6 +973,9 @@ export async function startHub(
     interruptedRef: null,
     interruptedCommitSha: null,
   };
+  // Off by default; shared by reference with the returned env so a test can
+  // arm it and read what the hub rejected.
+  const rejectPushes: HubEnv["rejectPushes"] = { reason: null, rejected: [] };
 
   function dropAllHandles(): void {
     for (const handle of [...liveHandles]) {
@@ -1026,6 +1043,15 @@ export async function startHub(
           throw new Error(
             `deploy-flow test mock received unsupported workflow-run repo kind ${JSON.stringify(repoId.kind)}`,
           );
+        }
+        const rejectReason = rejectPushes.reason;
+        if (rejectReason !== null) {
+          rejectPushes.rejected.push({
+            ref,
+            commitSha,
+            reason: rejectReason,
+          });
+          return { accepted: false, reason: rejectReason };
         }
         // Arm-once mid-pack interrupt: apply the pack durably (so the hub
         // has the commit), then drop every live link BEFORE returning the
@@ -1296,6 +1322,7 @@ export async function startHub(
     liveHandles,
     workflowRunPackReceipts,
     interrupt,
+    rejectPushes,
   };
 }
 
