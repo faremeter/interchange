@@ -1424,7 +1424,7 @@ export function createWorkflowSupervisor(
     }
     if (state.phase === "running") {
       logger.error`workflow-process channel crash on live cohort; forcing child down to respawn: ${reason}`;
-      state.handle.kill();
+      state.child.handle.kill();
       return;
     }
     logger.error`workflow-process channel crash: ${reason}`;
@@ -2016,7 +2016,7 @@ export function createWorkflowSupervisor(
    */
   async function pumpUpstreamControl(
     iter: AsyncGenerator<ControlPayload, void, void>,
-    cohortBroadcaster: TerminalBroadcaster,
+    child: Child,
   ): Promise<void> {
     for await (const payload of iter) {
       if (payload.type === "input.taken") {
@@ -2039,8 +2039,7 @@ export function createWorkflowSupervisor(
       }
       if (payload.type === "cancel.prepared") {
         const pending = pendingCancellations.get(payload.data.requestId);
-        if (pending?.broadcaster === cohortBroadcaster)
-          pending.resolve(payload.data.error);
+        if (pending?.child === child) pending.resolve(payload.data.error);
         continue;
       }
       if (payload.type === "recycle.request") {
@@ -2183,7 +2182,7 @@ export function createWorkflowSupervisor(
         // so a stale frame dequeued after the cohort was torn down
         // drops cleanly without leaking into any successor cohort.
         const event = terminalEventFromPayload(payload.data);
-        cohortBroadcaster.notify(payload.data.runId, event);
+        child.broadcaster.notify(payload.data.runId, event);
         terminalRunIds.add(payload.data.runId);
         consumeOwnedMessages(payload.data.runId);
         // Clean up cohort tracking for the terminated run. Self-discovered
@@ -2195,7 +2194,7 @@ export function createWorkflowSupervisor(
       }
       if (
         (payload.type === "park.release" || payload.type === "park.notify") &&
-        cohortReplaced(cohortBroadcaster)
+        cohortReplaced(child)
       ) {
         // The replacement speaks for these runs' waits now: it registers what
         // is still parked and releases what it retires. A late release would
@@ -2344,7 +2343,7 @@ export function createWorkflowSupervisor(
   const pendingCancellations = new Map<
     string,
     {
-      broadcaster: TerminalBroadcaster;
+      child: Child;
       resolve: (error: string | undefined) => void;
     }
   >();
@@ -2669,7 +2668,7 @@ export function createWorkflowSupervisor(
     // then finds these registers to cancel. A failed query is re-driven by
     // the next re-establishment.
     await queryParkedCorrelations(
-      state.controlSender,
+      state.child.controlSender,
       registerParkedCorrelations,
     );
   }
@@ -3304,9 +3303,9 @@ export function createWorkflowSupervisor(
     frame: ControlPayload,
   ): Promise<ChildWriteContent> {
     const childGone = `supervisor ${frame.type}: the workflow child that asked for this write is gone`;
-    const sender = cohort.controlSender;
+    const sender = cohort.child.controlSender;
     if (
-      cohort.terminalCohortAbort.signal.aborted ||
+      cohort.child.cohortAbort.signal.aborted ||
       activeControlSender() !== sender
     ) {
       throw new Error(childGone);
@@ -3324,7 +3323,10 @@ export function createWorkflowSupervisor(
         });
       });
     });
-    const result = await raceAbort(childExitSignal(cohort.handle), answered);
+    const result = await raceAbort(
+      childExitSignal(cohort.child.handle),
+      answered,
+    );
     pendingMerges.delete(requestId);
     if (result === undefined) throw new Error(childGone);
     if (!result.ok) {
@@ -3356,7 +3358,7 @@ export function createWorkflowSupervisor(
       logger.warn`${frameType} received outside running phase; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
       return;
     }
-    const controlSender = cohort.controlSender;
+    const controlSender = cohort.child.controlSender;
     const validatedRepoId = RepoId(data.repoId);
     if (validatedRepoId instanceof type.errors) {
       onChildCrash(
@@ -3558,14 +3560,14 @@ export function createWorkflowSupervisor(
   }
 
   function activeControlSender(): ControlChannelSender | null {
-    return activeCohort()?.controlSender ?? null;
+    return activeCohort()?.child.controlSender ?? null;
   }
 
-  // Whether another child has taken over from the cohort `broadcaster`
-  // belongs to. A cohort that was only shut down has no successor.
-  function cohortReplaced(broadcaster: TerminalBroadcaster): boolean {
+  // Whether another child has taken over from `child`. A cohort that was only
+  // shut down has no successor.
+  function cohortReplaced(child: Child): boolean {
     const live = activeCohort();
-    return live !== null && live.terminalBroadcaster !== broadcaster;
+    return live !== null && live.child !== child;
   }
 
   async function wireChild(args: {
@@ -3791,16 +3793,12 @@ export function createWorkflowSupervisor(
     // fans `terminal.event` upstream frames into it, and consumers
     // (dispatch loop, drain accumulators) subscribe through its
     // `source` accessor.
+    const child = createChild(wired.wiring);
     state = {
       phase: "starting",
-      handle,
-      controlSender: wired.wiring.controlSender,
-      channelId,
-      eventPump: wired.wiring.eventPump,
+      child,
       onInferenceEvent: opts.onInferenceEvent,
       mailUnsubscribe: null,
-      terminalCohortAbort: new AbortController(),
-      terminalBroadcaster: createTerminalBroadcaster(),
       dispatchLoop: null,
       replayDone: null,
       sweepDone: null,
@@ -3899,19 +3897,7 @@ export function createWorkflowSupervisor(
       // queue rather than through an in-memory buffer; arrival order
       // is preserved by the envelope's `receivedAt` prefix on the
       // inbox filename.
-      const startingPhaseCohortAbort = state.terminalCohortAbort;
-      if (startingPhaseCohortAbort === null) {
-        throw new Error(
-          "supervisor: terminalCohortAbort missing after spawn handshake",
-        );
-      }
-      const startingPhaseBroadcaster = state.terminalBroadcaster;
-      const dispatchLoop = runDispatchLoop(
-        wired.wiring.controlSender,
-        startingPhaseCohortAbort,
-        startingPhaseBroadcaster,
-        replayDone,
-      );
+      const dispatchLoop = runDispatchLoop(child, replayDone);
       ownDispatchLoop(dispatchLoop);
       // Surface dispatch-loop failures via the logger; the loop's own
       // catch already swallows per-iteration faults, but a structural
@@ -3923,14 +3909,9 @@ export function createWorkflowSupervisor(
       });
       state = {
         phase: "running",
-        handle,
-        controlSender: wired.wiring.controlSender,
-        channelId,
-        eventPump: wired.wiring.eventPump,
+        child,
         onInferenceEvent: opts.onInferenceEvent,
         mailUnsubscribe,
-        terminalCohortAbort: startingPhaseCohortAbort,
-        terminalBroadcaster: startingPhaseBroadcaster,
         dispatchLoop,
         replayDone,
         sweepDone,
@@ -3966,10 +3947,7 @@ export function createWorkflowSupervisor(
       // time so a `terminal.event` frame the iterator dequeues after a
       // recycle has minted a new cohort routes to THIS cohort's (now
       // disposed) broadcaster, not the successor's.
-      void pumpUpstreamControl(
-        wired.controlIncoming,
-        startingPhaseBroadcaster,
-      ).catch((cause) => {
+      void pumpUpstreamControl(wired.controlIncoming, child).catch((cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`upstream control pump failed: ${message}`;
       });
@@ -5161,11 +5139,10 @@ export function createWorkflowSupervisor(
    * calling `installNewChild`.
    */
   async function runDispatchLoop(
-    sender: ControlChannelSender,
-    cohortAbort: AbortController,
-    broadcaster: TerminalBroadcaster,
+    child: Child,
     replayGate: Promise<void> | null,
   ): Promise<void> {
+    const { controlSender: sender, cohortAbort, broadcaster } = child;
     if (replayGate !== null) {
       await replayGate;
       if (cohortAbort.signal.aborted) return;
@@ -5509,12 +5486,12 @@ export function createWorkflowSupervisor(
       cohort.phase !== "recycling"
     )
       return commitCancellation(opts);
-    const sender = cohort.controlSender;
+    const sender = cohort.child.controlSender;
 
     const requestId = `cancel-${String((cancellationSeq += 1))}`;
     const prepared = Promise.withResolvers<string | undefined>();
     pendingCancellations.set(requestId, {
-      broadcaster: cohort.terminalBroadcaster,
+      child: cohort.child,
       resolve: prepared.resolve,
     });
     try {
@@ -5524,7 +5501,7 @@ export function createWorkflowSupervisor(
       });
       const error = await prepared.promise;
       if (error !== undefined) throw new Error(error);
-      cohort.terminalCohortAbort.signal.throwIfAborted();
+      cohort.child.cohortAbort.signal.throwIfAborted();
       if (activeControlSender() !== sender)
         throw new Error("Cancellation's workflow child was replaced");
       const result = await commitCancellation(opts);
@@ -5639,13 +5616,13 @@ export function createWorkflowSupervisor(
     // fail-loud rule: leaking the child or wedging the supervisor in
     // `stopping` is strictly worse than logging and continuing, so the
     // steps that can throw surface at `logger.warn` and execution proceeds.
-    // (`terminalCohortAbort.abort`, `rejectCohortAwaiters`, and
+    // (`cohortAbort.abort`, `rejectCohortAwaiters`, and
     // `wakeDispatch` cannot throw, and the broadcaster's `dispose` is total
     // by construction; they sit inside the `try` regardless so the
     // invariant survives if that ever changes.)
     const accumulatorsToDispose = [...drainAccumulators.values()];
     const childrenToStop = new Set(uninstalledChildren);
-    if (cohort !== null) childrenToStop.add(cohort.handle);
+    if (cohort !== null) childrenToStop.add(cohort.child.handle);
     const childTerminations: Promise<void>[] = [];
     let killRequested = false;
     function killChildren(): void {
@@ -5678,7 +5655,7 @@ export function createWorkflowSupervisor(
       parkNotifyWaiters.clear();
       parkGenerations.clear();
       if (cohort !== null) {
-        cohort.terminalCohortAbort.abort();
+        cohort.child.cohortAbort.abort();
         // Reject every pending merge round-trip and park-notify waiter
         // so handler closures awaiting them (including fire-and-forget
         // `handleSubstrateWriteRequest` instances) cannot outlive the
@@ -5690,7 +5667,7 @@ export function createWorkflowSupervisor(
         // with `done: true` -- the dispatch loop's `waitForRunTerminal`
         // and any drainTimeout watcher unblock through the same shutdown
         // path the cohort abort drives.
-        cohort.terminalBroadcaster.dispose();
+        cohort.child.broadcaster.dispose();
         // Wake the dispatch loop so its `dispatchWake` await settles
         // and the loop notices the cohort abort. Without the wake, the
         // loop's `Promise.race` would sit on the wake promise until
@@ -5830,7 +5807,7 @@ export function createWorkflowSupervisor(
         ),
       );
       if (cohort !== null) {
-        await cohort.eventPump.catch(() => {
+        await cohort.child.eventPump.catch(() => {
           /* swallowed for the same reason as above. */
         });
       }
@@ -5907,7 +5884,7 @@ export function createWorkflowSupervisor(
     // tick. The supervisor never blocks on the child's acknowledgement
     // -- the accumulator below is the deadline-keeper, not the round
     // trip.
-    const sender = state.controlSender;
+    const sender = state.child.controlSender;
     await sender.send({
       type: "drain",
       data: { deadlineMs: opts.deadlineMs },
@@ -5915,7 +5892,7 @@ export function createWorkflowSupervisor(
     // A standby stop or a respawn during the send already dropped the drain
     // deadlines, and the child they were for is gone.
     const cohort = activeCohort();
-    if (cohort === null || cohort.controlSender !== sender) return;
+    if (cohort === null || cohort.child.controlSender !== sender) return;
     // Arm one accumulator per in-flight run. Each accumulator's
     // `escalate` path commits a signed `CancelRequested{origin:
     // "supervisor-drain"}` against the workflow-run repo via the
@@ -5929,8 +5906,8 @@ export function createWorkflowSupervisor(
     // new mail. The cohort abort on shutdown/recycle will eventually
     // tear the run down.
     const cohortSource = perCohortTerminalSource(
-      cohort.terminalCohortAbort,
-      cohort.terminalBroadcaster,
+      cohort.child.cohortAbort,
+      cohort.child.broadcaster,
     );
     for (const runId of cohortRunIds) {
       if (drainAccumulators.has(runId)) continue;
@@ -6490,7 +6467,7 @@ export function createWorkflowSupervisor(
     try {
       // A send fails only once the child is going away. A wedged child can
       // block it instead, which the abandon and the deadline must still end.
-      const sent = cohort.controlSender
+      const sent = cohort.child.controlSender
         .send({
           type: "quiet.request",
           data: {
@@ -6647,7 +6624,9 @@ export function createWorkflowSupervisor(
       }
       currentStandbyCohort(attempt);
     }
-    const correlations = await queryParkedCorrelations(cohort.controlSender);
+    const correlations = await queryParkedCorrelations(
+      cohort.child.controlSender,
+    );
     currentStandbyCohort(attempt);
     if (correlations === "unreachable") {
       throw new StandbyDeferredError(
@@ -6685,13 +6664,13 @@ export function createWorkflowSupervisor(
     // A drain deadline does not carry across standby, as it does not across
     // a recycle. One that already passed wakes the child for its cancel.
     stopDrainAccumulators("standby");
-    const exited = live.handle.exited.then(
+    const exited = live.child.handle.exited.then(
       () => true,
       () => true,
     );
     // Not awaited: a wedged child can block the send, and the kill must not
     // wait for it.
-    void live.controlSender
+    void live.child.controlSender
       .send({ type: "shutdown", data: { reason: "standby" } })
       .catch((cause: unknown) => {
         logger.warn`sending shutdown to the child in standby failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -6703,7 +6682,7 @@ export function createWorkflowSupervisor(
     ]);
     readyClearTimer(deadline.handle);
     if (!stopped) {
-      await killChildHandle(live.handle, DEFAULT_KILL_TIMEOUT_MS, {
+      await killChildHandle(live.child.handle, DEFAULT_KILL_TIMEOUT_MS, {
         setTimer: readySetTimer,
         clearTimer: readyClearTimer,
         logger,
@@ -6711,10 +6690,10 @@ export function createWorkflowSupervisor(
         logger.warn`killing the child in standby failed: ${cause instanceof Error ? cause.message : String(cause)}`;
       });
     }
-    await live.eventPump.catch(() => {
+    await live.child.eventPump.catch(() => {
       /* the child is gone; its event channel ending is expected */
     });
-    live.terminalCohortAbort.abort();
+    live.child.cohortAbort.abort();
     rejectCohortAwaiters("standby");
     if (pendingChildExit?.generation === attempt.generation) {
       pendingChildExit = null;
@@ -6958,14 +6937,9 @@ export function createWorkflowSupervisor(
     if (cohort !== null) {
       state = {
         phase: "recycling",
-        handle: cohort.handle,
-        controlSender: cohort.controlSender,
-        channelId: cohort.channelId,
-        eventPump: cohort.eventPump,
+        child: cohort.child,
         onInferenceEvent: cohort.onInferenceEvent,
         mailUnsubscribe: cohort.mailUnsubscribe,
-        terminalCohortAbort: cohort.terminalCohortAbort,
-        terminalBroadcaster: cohort.terminalBroadcaster,
         dispatchLoop: null,
         replayDone: null,
         sweepDone: cohort.sweepDone,
@@ -6993,15 +6967,7 @@ export function createWorkflowSupervisor(
           },
           definitionHash: priorContext.definitionHash,
           onInferenceEvent: priorContext.onInferenceEvent,
-          current:
-            cohort === null
-              ? null
-              : {
-                  handle: cohort.handle,
-                  controlSender: cohort.controlSender,
-                  channelId: cohort.channelId,
-                  eventPump: cohort.eventPump,
-                },
+          current: cohort === null ? null : cohort.child,
           drain,
           replayProcessingToInbox: async () => {
             // A boot replay still running would put back mail the replacement
@@ -7061,7 +7027,7 @@ export function createWorkflowSupervisor(
             // Fired by triggerRecycle between the drain and the kill.
             // The prior dispatch loop notices the abort on its next
             // wake and exits before the kill drops the child.
-            cohort?.terminalCohortAbort.abort();
+            cohort?.child.cohortAbort.abort();
             wakeDispatch();
           },
           // Kept inline rather than extracted: this cohort-swap closes over
@@ -7128,17 +7094,11 @@ export function createWorkflowSupervisor(
             // iterator still held by the aborted dispatch loop or a
             // stopped accumulator settles with `done: true`. The next
             // cohort gets a fresh broadcaster wired below.
-            cohort?.terminalBroadcaster.dispose();
-            // Mint a fresh cohort abort and start a new dispatch
-            // loop against the new child's controlSender.
-            const newCohortAbort = new AbortController();
-            const newBroadcaster = createTerminalBroadcaster();
-            const newDispatchLoop = runDispatchLoop(
-              wiring.controlSender,
-              newCohortAbort,
-              newBroadcaster,
-              null,
-            );
+            cohort?.child.broadcaster.dispose();
+            // The new child brings a fresh cohort abort and broadcaster; start
+            // a new dispatch loop against it.
+            const newChild = createChild(wiring);
+            const newDispatchLoop = runDispatchLoop(newChild, null);
             ownDispatchLoop(newDispatchLoop);
             void newDispatchLoop.catch((cause) => {
               const message =
@@ -7149,14 +7109,9 @@ export function createWorkflowSupervisor(
             // mail subscription and registration are unchanged.
             state = {
               phase: "running",
-              handle: wiring.handle,
-              controlSender: wiring.controlSender,
-              channelId: wiring.channelId,
-              eventPump: wiring.eventPump,
+              child: newChild,
               onInferenceEvent: priorContext.onInferenceEvent,
               mailUnsubscribe: prior.mailUnsubscribe,
-              terminalCohortAbort: newCohortAbort,
-              terminalBroadcaster: newBroadcaster,
               dispatchLoop: newDispatchLoop,
               replayDone: null,
               sweepDone: prior.sweepDone,
@@ -7184,7 +7139,7 @@ export function createWorkflowSupervisor(
             // (still draining its own iterator) closed over the
             // prior cohort's broadcaster and is unaffected by this
             // wiring swap.
-            void pumpUpstreamControl(controlIncoming, newBroadcaster).catch(
+            void pumpUpstreamControl(controlIncoming, newChild).catch(
               (cause) => {
                 const message =
                   cause instanceof Error ? cause.message : String(cause);
@@ -7356,7 +7311,7 @@ export function createWorkflowSupervisor(
     }
     const requestId = nextInputRequest(null);
     try {
-      await state.controlSender.send({
+      await state.child.controlSender.send({
         type: "signal.deliver",
         data: {
           runId: opts.runId,
@@ -7515,7 +7470,7 @@ export function createWorkflowSupervisor(
     // effect, and the child that eventually spawns is seeded from it. The
     // supervisor is the single producer of `credentials-updated` frames.
     if (state.phase === "running" || state.phase === "starting") {
-      await state.controlSender.send({
+      await state.child.controlSender.send({
         type: "credentials-updated",
         data: {
           delivery: opts.delivery,
@@ -7578,7 +7533,10 @@ export function createWorkflowSupervisor(
       const { snapshot, revision, failed } = await readAuthority();
       if (revision !== authorityRevision) continue;
       if (state.phase !== "starting" && state.phase !== "running") return;
-      await sendAuthority(state.controlSender, failed ? "keep" : snapshot);
+      await sendAuthority(
+        state.child.controlSender,
+        failed ? "keep" : snapshot,
+      );
       return;
     }
   }
@@ -7617,7 +7575,7 @@ export function createWorkflowSupervisor(
         logger.warn`deliverGrants: run ${runId} has no grants file; nothing to refresh`;
         return "skipped";
       }
-      await state.controlSender.send({
+      await state.child.controlSender.send({
         type: "grants-updated",
         data: { snapshot: toCredentialsSnapshotPayload(snapshot) },
       });
@@ -7682,34 +7640,37 @@ type RestoredState = {
   sweepDone: Promise<void>;
 };
 
+/**
+ * One spawned workflow-process child and what lives exactly as long as it. A
+ * child is never reused: a respawn gets a new one, so code that awaited holds
+ * the child it started with and compares it with the current one.
+ */
+type Child = ChildWiring & {
+  /**
+   * Aborts the child's terminal-event watchers and its dispatch loop when the
+   * child is stopped: on shutdown, recycle, and standby.
+   */
+  readonly cohortAbort: AbortController;
+  /**
+   * Fans the child's `terminal.event` frames out to its dispatch loop and to
+   * any drainTimeout accumulator. Disposed on shutdown and when the child is
+   * replaced, so every minted iterator settles with `done: true`.
+   */
+  readonly broadcaster: TerminalBroadcaster;
+};
+
+function createChild(wiring: ChildWiring): Child {
+  return {
+    ...wiring,
+    cohortAbort: new AbortController(),
+    broadcaster: createTerminalBroadcaster(),
+  };
+}
+
 type ActiveState = {
-  handle: SubprocessHandle;
-  controlSender: ControlChannelSender;
-  channelId: string;
-  eventPump: Promise<void>;
+  child: Child;
   onInferenceEvent: (event: EventPayload) => void;
   mailUnsubscribe: (() => void) | null;
-  /**
-   * Per-spawn cohort abort controller for terminal-event watchers
-   * and the dispatch loop. Each watcher the supervisor mints inside
-   * `drain()` (via the accumulator) borrows this controller's
-   * signal; the dispatch loop borrows the same signal so its
-   * `dispatchOne` iteration tears down cleanly on shutdown / recycle.
-   * `shutdownInternal` aborts the controller alongside
-   * `mailUnsubscribe`; `installNewChild` mints a fresh controller
-   * for the recycled cohort so a watcher / loop iteration minted in
-   * the previous cohort cannot survive into the next.
-   */
-  terminalCohortAbort: AbortController;
-  /**
-   * Per-cohort terminal-run event broadcaster. The supervisor's
-   * upstream control pump fans `terminal.event` frames into this
-   * broadcaster; the dispatch loop and any armed drainTimeout
-   * accumulator subscribe through its `source` accessor. Lifetime
-   * matches `terminalCohortAbort`: shutdown / recycle dispose the
-   * broadcaster so every minted iterator settles with `done: true`.
-   */
-  terminalBroadcaster: TerminalBroadcaster;
   /**
    * Promise the dispatch loop's body resolves with on exit. The
    * `starting`-phase ActiveState carries `null` because the loop is
