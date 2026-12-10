@@ -51,7 +51,10 @@ import {
 import { generateChannelId, generateHmacKey } from "../ipc/crypto";
 import { receiveControlChannel } from "../ipc/control-receiver";
 import { receiveEventChannel, type EventPayload } from "../ipc/event-channel";
-import type { ControlPayload } from "../ipc/control-payloads";
+import type {
+  ControlPayload,
+  UpstreamControlPayload,
+} from "../ipc/control-payloads";
 
 import { toCredentialsSnapshotPayload } from "./credentials";
 import {
@@ -924,8 +927,21 @@ export function createWorkflowSupervisor(
     iter: AsyncGenerator<ControlPayload, void, void>,
     child: Child,
   ): Promise<void> {
+    const handlers = upstreamHandlers(child);
     for await (const payload of iter) {
-      if (payload.type === "input.taken") {
+      if (!isPumpedFrame(handlers, payload)) {
+        logger.warn`workflow-process upstream control payload ignored: type=${payload.type}`;
+        continue;
+      }
+      if (handlePumpedFrame(handlers, payload.type, payload) === "stop") return;
+    }
+  }
+
+  // Each handler runs before the pump reads the next frame and starts any
+  // async work detached.
+  function upstreamHandlers(child: Child): PumpedFrameHandlers {
+    return {
+      "input.taken": (payload): undefined => {
         const input = child.inputCommits.get(payload.data.requestId);
         child.inputCommits.delete(payload.data.requestId);
         // A declined delivery leaves the run waiting on that input.
@@ -943,20 +959,18 @@ export function createWorkflowSupervisor(
           wakeDispatch();
         }
         noteStandbyProgress();
-        continue;
-      }
-      if (payload.type === "cancel.prepared") {
+      },
+      "cancel.prepared": (payload): undefined => {
         child.pendingCancellations.answer(
           payload.data.requestId,
           payload.data.error,
         );
-        continue;
-      }
-      if (payload.type === "recycle.request") {
+      },
+      "recycle.request": (payload) => {
         if (!isCurrentChild(child)) {
           // It would recycle the child that took over, or one already going.
           logger.warn`recycle.request from a child that is no longer active dropped: ${payload.data.reason}`;
-          continue;
+          return;
         }
         logger.info`workflow-process self-initiated recycle.request: ${payload.data.reason}`;
         // The pump reads nothing more from this child. The recycle kills it,
@@ -970,13 +984,13 @@ export function createWorkflowSupervisor(
             cause instanceof Error ? cause.message : String(cause);
           logger.error`self-initiated recycle failed: ${message}`;
         });
-        return;
-      }
-      if (payload.type === "substrate.write.request") {
+        return "stop";
+      },
+      "substrate.write.request": (payload): undefined => {
         child.writes += 1;
         if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
           standbyAttempt.fence.push({ kind: "prefix", data: payload.data });
-          continue;
+          return;
         }
         // Not awaited: the write waits on a `substrate.merge.response` this
         // loop must still drain, or it deadlocks.
@@ -990,13 +1004,12 @@ export function createWorkflowSupervisor(
             logger.error`substrate.write.request handler crashed: ${message}`;
           }),
         );
-        continue;
-      }
-      if (payload.type === "substrate.write-delta.request") {
+      },
+      "substrate.write-delta.request": (payload): undefined => {
         child.writes += 1;
         if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
           standbyAttempt.fence.push({ kind: "delta", data: payload.data });
-          continue;
+          return;
         }
         // Not awaited: the delta response must still drain.
         ownDetachedWrite(
@@ -1009,16 +1022,14 @@ export function createWorkflowSupervisor(
             logger.error`substrate.write-delta.request handler crashed: ${message}`;
           }),
         );
-        continue;
-      }
-      if (
-        payload.type === "substrate.merge.response" ||
-        payload.type === "substrate.delta.response"
-      ) {
+      },
+      "substrate.merge.response": (payload): undefined => {
         resolveChildWriteResponse(child, payload);
-        continue;
-      }
-      if (payload.type === "outbound.message") {
+      },
+      "substrate.delta.response": (payload): undefined => {
+        resolveChildWriteResponse(child, payload);
+      },
+      "outbound.message": (payload): undefined => {
         // The supervisor owns mail and does the signed send. Not awaited, so
         // the pump keeps draining; the handler sends `outbound.result`.
         void handleOutboundMessage(child, payload.data).catch((cause) => {
@@ -1026,9 +1037,8 @@ export function createWorkflowSupervisor(
             cause instanceof Error ? cause.message : String(cause);
           logger.error`outbound.message handler crashed: ${message}`;
         });
-        continue;
-      }
-      if (payload.type === "mail.compose.request") {
+      },
+      "mail.compose.request": (payload): undefined => {
         // Run code asked for a signed message to post to the hub itself. Not
         // awaited; the handler sends `mail.compose.response`.
         void handleMailCompose(child, payload.data).catch((cause) => {
@@ -1036,9 +1046,8 @@ export function createWorkflowSupervisor(
             cause instanceof Error ? cause.message : String(cause);
           logger.error`mail.compose.request handler crashed: ${message}`;
         });
-        continue;
-      }
-      if (payload.type === "mailbox.mutate.request") {
+      },
+      "mailbox.mutate.request": (payload): undefined => {
         // The supervisor is the only mailbox writer. Not awaited, so the pump
         // keeps draining; the handler sends `mailbox.mutate.response`.
         ownDetachedWrite(
@@ -1048,9 +1057,8 @@ export function createWorkflowSupervisor(
             logger.error`mailbox.mutate.request handler crashed: ${message}`;
           }),
         );
-        continue;
-      }
-      if (payload.type === "mailbox.call.request") {
+      },
+      "mailbox.call.request": (payload): undefined => {
         // Not awaited; the handler sends `mailbox.call.response`.
         const handled = handleMailboxCall(child, payload.data).catch(
           (cause) => {
@@ -1061,9 +1069,8 @@ export function createWorkflowSupervisor(
         );
         // An append writes the mailbox, so it is owned like a mutation.
         if (payload.data.op === "append") ownDetachedWrite(handled);
-        continue;
-      }
-      if (payload.type === "terminal.event") {
+      },
+      "terminal.event": (payload): undefined => {
         // This pump's own cohort's broadcaster, never `state`'s: old and new
         // cohorts share the stable runId, so a stale frame from a killed
         // child would settle the new cohort's wait and consume mail for a
@@ -1074,20 +1081,13 @@ export function createWorkflowSupervisor(
         consumeOwnedMessages(payload.data.runId);
         child.runs.delete(payload.data.runId);
         takenInputs.delete(payload.data.runId);
-        continue;
-      }
-      if (
-        (payload.type === "park.release" || payload.type === "park.notify") &&
-        cohortReplaced(child)
-      ) {
-        // The replacement speaks for these runs' waits now: it registers what
-        // is still parked and releases what it retires. A late release would
-        // stop the resends for a wait that is still open, since its write
-        // cannot land without the child that sent it. A late park would
-        // register a wait the replacement has retired.
-        continue;
-      }
-      if (payload.type === "park.release") {
+      },
+      "park.release": (payload): undefined => {
+        // The replacement speaks for these runs' waits now: it releases what
+        // it retires. A late release would stop the resends for a wait that
+        // is still open, since its write cannot land without the child that
+        // sent it.
+        if (cohortReplaced(child)) return;
         // Handled before the pump takes the next payload, so the write the
         // child sent after this release cannot commit first.
         releaseSuspensions({
@@ -1096,9 +1096,12 @@ export function createWorkflowSupervisor(
             ? { correlationId: payload.data.correlationId }
             : {}),
         });
-        continue;
-      }
-      if (payload.type === "park.notify") {
+      },
+      "park.notify": (payload): undefined => {
+        // The replacement speaks for these runs' waits now: it registers what
+        // is still parked. A late park would register a wait the replacement
+        // has retired.
+        if (cohortReplaced(child)) return;
         if (payload.data.parkKind === "input") {
           // Input parks are the supervisor's, not the hub's. Cached so
           // dispatch can deliver later mail without a substrate round-trip.
@@ -1134,29 +1137,24 @@ export function createWorkflowSupervisor(
         );
         resolveParkNotifyWaiter(child, payload.data.runId);
         consumeOwnedMessages(payload.data.runId);
-        continue;
-      }
-      if (payload.type === "quiet.response") {
+      },
+      "quiet.response": (payload): undefined => {
         // A response for a query the standby attempt already gave up on is
         // dropped.
         child.pendingQuietQueries.answer(payload.data.requestId, {
           ...payload.data,
           writes: child.writes,
         });
-        continue;
-      }
-      if (payload.type === "parked-correlations.response") {
+      },
+      "parked-correlations.response": (payload): undefined => {
         resolveParkedResponse(child, payload.data);
-        continue;
-      }
-      if (payload.type === "resumed.runs") {
+      },
+      "resumed.runs": (payload): undefined => {
         // Runs the child found after a reconnect or recycle, which this
         // supervisor did not fire.
         for (const runId of payload.data.runIds) trackRun(child, runId);
-        continue;
-      }
-      logger.warn`workflow-process upstream control payload ignored: type=${payload.type}`;
-    }
+      },
+    };
   }
 
   let cancellationSeq = 0;
@@ -5254,6 +5252,37 @@ type Child = ChildWiring & {
    */
   readonly parkGenerations: Map<string, number>;
 };
+
+// The upstream frames the pump reads once the handshake has read
+// `definition` and `ready`.
+type PumpedFrameType = Exclude<
+  UpstreamControlPayload["type"],
+  "definition" | "ready"
+>;
+type PumpedFrame<K extends PumpedFrameType = PumpedFrameType> = Extract<
+  UpstreamControlPayload,
+  { type: K }
+>;
+// "stop" ends the pump: the child is about to be recycled.
+type PumpedFrameHandlers = {
+  [K in PumpedFrameType]: (payload: PumpedFrame<K>) => undefined | "stop";
+};
+
+function isPumpedFrame(
+  handlers: PumpedFrameHandlers,
+  payload: ControlPayload,
+): payload is PumpedFrame {
+  return Object.hasOwn(handlers, payload.type);
+}
+
+// Generic in the frame type, so each frame reaches its own handler typed.
+function handlePumpedFrame<K extends PumpedFrameType>(
+  handlers: PumpedFrameHandlers,
+  type: K,
+  payload: PumpedFrame<K>,
+): undefined | "stop" {
+  return handlers[type](payload);
+}
 
 type ChildRun = {
   /**
