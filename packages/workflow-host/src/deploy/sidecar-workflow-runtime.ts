@@ -156,6 +156,12 @@ export function createSidecarWorkflowRuntime(
       underlying: repoStore,
       packClient,
       registry,
+      scheduleRetry: (callback, delayMs) => {
+        const handle = setTimeout(callback, delayMs);
+        return () => {
+          clearTimeout(handle);
+        };
+      },
     });
 
     // The router registers deployments with the routing, and the routing

@@ -1149,7 +1149,8 @@ export const PackRejectFrame = type({
   // reject leaves the transfer neither acked nor rejected, stalling it until the
   // next disconnect. Producers still classify and construct through
   // `PackRejectReason`, so a known reason is what actually gets sent today; the
-  // reader treats any reason as a terminal reject (surfaces it, latches).
+  // reader ends the transfer on any reason, and treats one it does not know
+  // as a refusal of the pack.
   reason: "string",
   // Optional human-readable cause carried alongside the machine reason, so the
   // sender's operator sees WHY (e.g. "symlink at X is not supported") instead of

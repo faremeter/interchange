@@ -21,9 +21,13 @@ import {
   createDeploymentAddressRegistry,
   createWorkflowRunPackClient,
   createWorkflowRunPackPushingRepoStore,
+  type PushRetryScheduler,
 } from "./workflow-run-pack-client";
 import { createWorkflowRunPackRestorer } from "./workflow-run-pack-restore";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+
+// No push here fails, so no retry is ever armed.
+const neverRetry: PushRetryScheduler = () => () => undefined;
 
 const SENDER = "sender@workflow.test";
 const EVENTS = "refs/heads/events";
@@ -94,6 +98,7 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
       packClient,
       registry,
       isConnectionLost: () => false,
+      scheduleRetry: neverRetry,
     });
     let received = 0;
     const deliver = async () => {
