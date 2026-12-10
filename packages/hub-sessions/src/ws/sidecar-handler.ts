@@ -77,6 +77,17 @@ import {
   type PendingEntry,
   type WsHandle,
 } from "./pending-tracker";
+import {
+  allocatedIdentity,
+  createLinkState,
+  isAllocatedAttachment,
+  type AllocatedAttachment,
+  type AllocatedIdentity,
+  type Attachment,
+  type Connection,
+  type RetainedCopy,
+  type UndeployInFlight,
+} from "./link-state";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
 
@@ -229,77 +240,16 @@ export class WorkflowControlHistoryPendingError extends Error {
   }
 }
 
-export type SidecarConnection = {
-  sidecarId: string;
-  capacity: SidecarCapacity;
-  /**
-   * The probe and allocation generations this sidecar currently hosts, keyed
-   * by allocation id. A provisioner may place several on one sidecar; each
-   * keeps its own generation fence.
-   */
-  bindings: Map<string, SidecarAuthIdentity>;
-  // Allocated deployment routes (including first deploy and reconnect), each
-  // mapped to the allocation that owns it, so one allocation's routes can
-  // leave a connection that stays open for the others. `handleClose` cleans
-  // them out of `addressIndex`.
-  workflowAddresses: Map<string, string>;
-  // Deploy frames the worker has not answered, by request id to their
-  // address, kept past the Hub's own deploy timeout. The worker handles an
-  // address's frames in order, so a control frame sent behind one of these
-  // for its address cannot start until the worker answers it.
-  unansweredDeploys: Map<string, string>;
-  /**
-   * Undeploys sent on this connection that the sidecar has not answered yet,
-   * by address. The copy one removes can still be sending under the address
-   * until then, so a deploy of the address waits for the answer.
-   */
-  undeploying: Map<string, UndeployInFlight>;
-  send(frame: HubFrame): void;
-};
-
-type UndeployInFlight = {
-  /** The latest undeploy of the address sent on the connection. */
-  requestId: string;
-  answered: Promise<void>;
-  settle(): void;
-};
-
-/** The allocation that owns a workflow address routed on this connection. */
-function owningAllocation(
-  conn: SidecarConnection,
-  address: string,
-): Extract<SidecarAuthIdentity, { kind: "allocated" }> | undefined {
-  const allocationId = conn.workflowAddresses.get(address);
-  const binding =
-    allocationId === undefined ? undefined : conn.bindings.get(allocationId);
-  return binding?.kind === "allocated" ? binding : undefined;
-}
-
 /**
  * The allocation this connection hosts whose deployment address is
  * `address`, whether or not the address is routed.
  */
 function deploymentBinding(
-  conn: SidecarConnection,
+  conn: Connection,
   address: string,
-): Extract<SidecarAuthIdentity, { kind: "allocated" }> | undefined {
+): AllocatedIdentity | undefined {
   return allocationBindings(conn).find(
     (binding) => binding.workflowRunAddress === address,
-  );
-}
-
-/**
- * Whether a sidecar frame names the incarnation this connection routes for
- * its address. A sidecar can still be draining a generation the Hub has
- * fenced, so a frame naming any other generation is never credited to the
- * routed one.
- */
-function namesRoutedIncarnation(
-  conn: SidecarConnection,
-  frame: { agentAddress: string; generation: number },
-): boolean {
-  return (
-    owningAllocation(conn, frame.agentAddress)?.generation === frame.generation
   );
 }
 
@@ -311,7 +261,7 @@ function namesRoutedIncarnation(
  * confirmed only once its remaining history reaches the Hub.
  */
 function connCanPushRepo(
-  conn: SidecarConnection,
+  conn: Connection,
   frame: { agentAddress: string; generation: number; repoId: RepoId },
 ): boolean {
   const binding = deploymentBinding(conn, frame.agentAddress);
@@ -322,12 +272,11 @@ function connCanPushRepo(
   );
 }
 
-function allocationBindings(
-  conn: SidecarConnection,
-): Extract<SidecarAuthIdentity, { kind: "allocated" }>[] {
-  return [...conn.bindings.values()].flatMap((binding) =>
-    binding.kind === "allocated" ? [binding] : [],
-  );
+function allocationBindings(conn: Connection): AllocatedIdentity[] {
+  return [...conn.attachments.values()].flatMap((attachment) => {
+    const identity = allocatedIdentity(attachment);
+    return identity === undefined ? [] : [identity];
+  });
 }
 
 /**
@@ -921,22 +870,19 @@ export function createSidecarRouter(
   // host code subscribes via `router.events`.
   const events = createSidecarEmitter();
 
+  // Runs `send` under the run's admission lock only while `attachment` is
+  // still its allocation's current, fenced attachment.
   async function withAllocationWorkAdmission(
-    ws: WsHandle,
-    binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>,
+    attachment: AllocatedAttachment,
     send: () => boolean,
     signal?: AbortSignal,
   ): Promise<boolean> {
+    const binding = attachment.identity;
     return withExecutableWorkflowRun(
       binding,
       () => {
         signal?.throwIfAborted();
-        if (
-          allocationFences.get(binding.allocationId)?.generation !==
-            binding.generation ||
-          allocatedConnections.get(binding.allocationId)?.ws !== ws ||
-          !connections.has(ws)
-        )
+        if (!isFencedAsCurrent(binding) || !link.isCurrent(attachment))
           throw new Error(
             `Workflow connection changed for allocation ${binding.allocationId}`,
           );
@@ -946,38 +892,30 @@ export function createSidecarRouter(
     );
   }
 
+  // Also requires `agentAddress` to still route to `attachment`, so frames a
+  // caller stamped before an await go out only on the incarnation they name.
   async function withWorkflowWorkAdmission(
-    ws: WsHandle,
-    conn: SidecarConnection,
+    attachment: Attachment,
     agentAddress: string,
     send: () => boolean,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const binding = owningAllocation(conn, agentAddress);
     const changed = () =>
       new Error(
         `Workflow connection changed before delivery to ${agentAddress}`,
       );
-    if (binding === undefined) throw changed();
+    if (!isAllocatedAttachment(attachment)) throw changed();
     return withAllocationWorkAdmission(
-      ws,
-      binding,
+      attachment,
       () => {
-        if (
-          addressIndex.get(agentAddress) !== ws ||
-          conn.workflowAddresses.get(agentAddress) !== binding.allocationId
-        )
-          throw changed();
+        if (link.routeOf(agentAddress) !== attachment) throw changed();
         return send();
       },
       signal,
     );
   }
 
-  // ws handle → registered connection
-  const connections = new Map<WsHandle, SidecarConnection>();
-  // sidecar id → its current socket
-  const sidecarSockets = new Map<string, WsHandle>();
+  const link = createLinkState();
   // sidecar id → the socket whose handshake is registering it. The previous
   // socket keeps serving until that registration takes over, but syncs for
   // the sidecar queue behind the registration instead.
@@ -987,13 +925,6 @@ export function createSidecarRouter(
   const closedSockets = new WeakSet<WsHandle>();
   // Sockets whose sidecar was sent `welcome`, and so is registered.
   const welcomedSockets = new WeakSet<WsHandle>();
-  const allocatedConnections = new Map<
-    string,
-    {
-      ws: WsHandle;
-      identity: SidecarAuthIdentity;
-    }
-  >();
   const allocationFences = new Map<
     string,
     { generation: number; cleanup: { sidecarId: string } | undefined }
@@ -1007,13 +938,13 @@ export function createSidecarRouter(
   // allocationId -> generation whose worker acknowledged a workflow stop. Its
   // later workflow-run packs are refused, including after a reconnect.
   const stoppedAllocations = new Map<string, number>();
-  const connectionRetention = new WeakMap<
-    WsHandle,
-    Map<string, { generation: number; retention: DeploymentRetention }>
-  >();
   const retainingAllocations = new Map<
     string,
-    { ws: WsHandle; generation: number; result: Promise<DeploymentRetention> }
+    {
+      connection: Connection;
+      generation: number;
+      result: Promise<DeploymentRetention>;
+    }
   >();
   // allocationId -> the stop a sidecar reported for that generation's
   // deployment though the Hub did not stop it. It outlives the connection that
@@ -1039,8 +970,6 @@ export function createSidecarRouter(
   };
   const allocationWaiters = new Map<string, Set<AllocationWaiter>>();
   const inventoryWaiters = new Map<string, Set<() => void>>();
-  // agentAddress → ws handle (routing table)
-  const addressIndex = new Map<string, WsHandle>();
   // requestId → pending promise (resolved by session.ack, rejected by
   // session.error), carrying the target address so an allocation leaving a
   // shared connection rejects only its own requests. `PendingTracker` owns the
@@ -1336,7 +1265,7 @@ export function createSidecarRouter(
   function followRoutedGeneration(
     byId: Map<string, PendingMailEntry>,
     entry: PendingMailEntry,
-    routed: Extract<SidecarAuthIdentity, { kind: "allocated" }> | undefined,
+    routed: AllocatedIdentity | undefined,
   ): boolean {
     if (entry.dispatchBacked) {
       entry.cancelRetry();
@@ -1555,7 +1484,7 @@ export function createSidecarRouter(
   // loop, and sends nothing once a redelivery has replaced that loop; a
   // redelivery passes none and starts the entry's one retry loop afresh.
   async function replaySendPendingMail(
-    conn: SidecarConnection,
+    conn: Connection,
     entry: PendingMailEntry,
     retryLoop: symbol | undefined,
   ): Promise<boolean> {
@@ -1578,8 +1507,8 @@ export function createSidecarRouter(
     // off `conn`. Sending on the stale conn would write to a dead socket and
     // re-arm a retry that later drops a still-retained entry. Skip so the entry
     // survives for the reconnect redelivery.
-    const ws = addressIndex.get(entry.agentAddress);
-    if (ws === undefined || connections.get(ws) !== conn) return false;
+    const attachment = link.routeOf(entry.agentAddress);
+    if (attachment?.connection !== conn) return false;
     const stillOwned = (): boolean =>
       pendingMail.get(entry.agentAddress)?.get(entry.deliveryKey) === entry &&
       (retryLoop === undefined || entry.retryLoop === retryLoop);
@@ -1599,8 +1528,7 @@ export function createSidecarRouter(
     };
     try {
       return await withWorkflowWorkAdmission(
-        ws,
-        conn,
+        attachment,
         entry.agentAddress,
         () => {
           if (!stillOwned()) return false;
@@ -1623,7 +1551,7 @@ export function createSidecarRouter(
       } else {
         // A transient database or socket failure must leave replay retryable,
         // including during the registration handler's reconnect replay.
-        if (stillOwned() && addressIndex.has(entry.agentAddress)) {
+        if (stillOwned() && link.routeOf(entry.agentAddress) !== undefined) {
           rearm(entry.attempts + 1);
         }
         logger.warn`Mail replay failed for ${entry.agentAddress}: ${error instanceof Error ? error.message : String(error)}`;
@@ -1675,22 +1603,23 @@ export function createSidecarRouter(
 
     // Redeliver over the address's CURRENT owner: a verified reconnect may have
     // moved the address to a new connection since the original delivery.
-    const ws = addressIndex.get(agentAddress);
-    const conn = ws !== undefined ? connections.get(ws) : undefined;
+    const conn = link.routeOf(agentAddress)?.connection;
     if (conn === undefined) {
       followRoutedGeneration(byId, entry, undefined);
       return;
     }
-    const allocated = allocatedConnections.get(
-      entry.allocatedTarget.allocationId,
-    );
+    const allocated = link.current(entry.allocatedTarget.allocationId);
     const targetStillOwnsAddress =
       allocated !== undefined &&
       allocated.identity.generation === entry.allocatedTarget.generation &&
-      allocated.ws === ws;
+      allocated.connection === conn;
     if (
       !targetStillOwnsAddress &&
-      !followRoutedGeneration(byId, entry, owningAllocation(conn, agentAddress))
+      !followRoutedGeneration(
+        byId,
+        entry,
+        link.owningAllocation(conn, agentAddress),
+      )
     ) {
       return;
     }
@@ -1746,12 +1675,11 @@ export function createSidecarRouter(
   // that is itself dropped before its ack is retried.
   async function redeliverPendingMail(
     agentAddress: string,
-    conn: SidecarConnection,
+    conn: Connection,
   ): Promise<void> {
     // A handshake that took the sidecar over meanwhile redelivers what it
     // routes, and mail it does not route keeps its retention.
-    const routedOn = addressIndex.get(agentAddress);
-    if (routedOn === undefined || connections.get(routedOn) !== conn) return;
+    if (link.routeOf(agentAddress)?.connection !== conn) return;
     const retention = pendingMailRetention.get(agentAddress);
     if (retention !== undefined) {
       clearTimeout(retention);
@@ -1761,12 +1689,12 @@ export function createSidecarRouter(
     if (byId === undefined) return;
     let redelivered = 0;
     for (const entry of [...byId.values()]) {
-      const routed = owningAllocation(conn, agentAddress);
+      const routed = link.owningAllocation(conn, agentAddress);
       if (routed === undefined) {
         // The route went while an earlier entry awaited its replay. The rest
         // waits for the generation routed next, as a detach leaves it, unless
         // another connection already routes the address and delivers it there.
-        if (!addressIndex.has(agentAddress)) {
+        if (link.routeOf(agentAddress) === undefined) {
           retainPendingMailForAddress(agentAddress);
         }
         return;
@@ -2018,10 +1946,10 @@ export function createSidecarRouter(
         handlePing(ws);
         return;
       case "mail.outbound": {
-        const conn = connections.get(ws);
+        const conn = link.connection(ws);
         if (conn === undefined) return;
         if (
-          !namesRoutedIncarnation(conn, {
+          !link.namesRoutedIncarnation(conn, {
             agentAddress: frame.senderAddress,
             generation: frame.generation,
           })
@@ -2062,9 +1990,9 @@ export function createSidecarRouter(
         return;
       }
       case "agent.event": {
-        const conn = connections.get(ws);
+        const conn = link.connection(ws);
         if (conn === undefined) return;
-        if (!namesRoutedIncarnation(conn, frame)) {
+        if (!link.namesRoutedIncarnation(conn, frame)) {
           logger.debug`Dropping agent.event for ${frame.agentAddress} generation ${String(frame.generation)}: this sidecar does not route that incarnation`;
           return;
         }
@@ -2080,7 +2008,7 @@ export function createSidecarRouter(
         // Gate the cache write on the sending sidecar actually owning
         // the named agent. A misbehaving sidecar that knows another
         // agent's address could otherwise poison the cached state.
-        if (addressIndex.get(frame.agentAddress) !== ws) {
+        if (link.routeOf(frame.agentAddress)?.connection.ws !== ws) {
           logger.warn`Dropping connector.state.changed for ${frame.agentAddress}: not registered to this sidecar`;
           return;
         }
@@ -2179,7 +2107,7 @@ export function createSidecarRouter(
 
   async function notifyAllocationWaiters(allocationId: string): Promise<void> {
     const waiters = allocationWaiters.get(allocationId);
-    const current = allocatedConnections.get(allocationId);
+    const current = link.current(allocationId);
     if (waiters === undefined || current === undefined) return;
     const matchingWaiters = [...waiters].filter(
       (waiter) => waiter.generation === current.identity.generation,
@@ -2219,8 +2147,7 @@ export function createSidecarRouter(
     for (const waiter of matchingWaiters) {
       delete waiter.validationFailure;
     }
-    if (!identityCurrent || allocatedConnections.get(allocationId) !== current)
-      return;
+    if (!identityCurrent || !link.isCurrent(current)) return;
 
     for (const waiter of matchingWaiters) {
       if (!waiters.delete(waiter)) continue;
@@ -2276,21 +2203,22 @@ export function createSidecarRouter(
   // or superseded is detached; one still attached to another sidecar's socket
   // moves here. Returns the attached bindings and, of those, the ones this
   // socket did not already hold at the same generation and kind. A binding it
-  // already holds that way keeps its entry: readiness and routing checks read
-  // the entry, await its validation, and treat a replaced entry as a changed
-  // connection, so a sync that changes nothing must not replace it. A newer
-  // generation attaches at once even while the sidecar is still tearing an
-  // older one of the same deployment down: every frame names its generation,
-  // so nothing the older one still sends is credited to the newer one.
+  // already holds that way keeps its attachment: readiness and routing checks
+  // hold the attachment across their awaits and treat a replaced one as a
+  // changed connection, so a sync that changes nothing must not replace it. A
+  // newer generation attaches at once even while the sidecar is still tearing
+  // an older one of the same deployment down: every frame names its
+  // generation, so nothing the older one still sends is credited to the newer
+  // one.
   function attachBindings(
-    ws: WsHandle,
-    conn: SidecarConnection,
+    conn: Connection,
     bindings: readonly SidecarAuthIdentity[],
-    beforeRead?: ReadonlyMap<string, SidecarAuthIdentity>,
+    beforeRead?: ReadonlyMap<string, Attachment>,
   ): { attached: SidecarAuthIdentity[]; added: SidecarAuthIdentity[] } {
-    const beforeTransfer = new Map(conn.bindings);
+    const beforeTransfer = new Map(conn.attachments);
     const unchangedDuringRead = (id: string) =>
-      beforeRead === undefined || beforeRead.get(id) === conn.bindings.get(id);
+      beforeRead === undefined ||
+      beforeRead.get(id) === conn.attachments.get(id);
     const observed = bindings.filter((binding) =>
       unchangedDuringRead(binding.allocationId),
     );
@@ -2301,100 +2229,117 @@ export function createSidecarRouter(
         logger.warn`Sidecar ${conn.sidecarId} skipped ${binding.kind} ${binding.allocationId} generation ${String(binding.generation)}: it is not fenced as current`;
       }
     }
-    for (const [allocationId, held] of [...conn.bindings]) {
+    for (const [allocationId, held] of [...conn.attachments]) {
       if (!unchangedDuringRead(allocationId)) continue;
       const observed = bindings.find(
         (binding) => binding.allocationId === allocationId,
       );
-      if (observed !== undefined && observed.generation < held.generation)
+      if (
+        observed !== undefined &&
+        observed.generation < held.identity.generation
+      )
         continue;
       const next = current.find(
         (binding) => binding.allocationId === allocationId,
       );
-      if (next === undefined || next.generation !== held.generation) {
-        detachBinding(ws, allocationId, "Its binding is no longer current", {
+      // The store advances the generation whenever a copy turns into cleanup,
+      // so a same-generation switch is not expected. It still ends the
+      // attachment, so an allocated copy never stays routed behind cleanup.
+      if (
+        next === undefined ||
+        next.generation !== held.identity.generation ||
+        (held.identity.kind === "allocated" && next.kind === "cleanup")
+      ) {
+        endAttachment(held, "Its binding is no longer current", {
           undeploy: next?.kind !== "cleanup",
         });
       }
     }
     const added: SidecarAuthIdentity[] = [];
     for (const binding of current) {
-      const elsewhere = allocatedConnections.get(binding.allocationId);
-      if (elsewhere !== undefined && elsewhere.ws !== ws) {
-        detachBinding(
-          elsewhere.ws,
-          binding.allocationId,
-          `It moved to sidecar ${conn.sidecarId}`,
-          { undeploy: true },
-        );
+      const elsewhere = link.current(binding.allocationId);
+      if (elsewhere !== undefined && elsewhere.connection !== conn) {
+        endAttachment(elsewhere, `It moved to sidecar ${conn.sidecarId}`, {
+          undeploy: true,
+        });
       }
-      const held = conn.bindings.get(binding.allocationId);
-      const unchanged =
-        held?.generation === binding.generation && held.kind === binding.kind;
-      const previous = beforeTransfer.get(binding.allocationId);
+      const held = conn.attachments.get(binding.allocationId);
+      const previous = beforeTransfer.get(binding.allocationId)?.identity;
       if (
         previous?.generation !== binding.generation ||
         previous.kind !== binding.kind
       )
         added.push(binding);
       if (
-        unchanged &&
-        allocatedConnections.get(binding.allocationId)?.ws === ws
+        held !== undefined &&
+        held.identity.generation === binding.generation &&
+        held.identity.kind === binding.kind &&
+        link.isCurrent(held)
       )
         continue;
-      conn.bindings.set(binding.allocationId, binding);
-      allocatedConnections.set(binding.allocationId, { ws, identity: binding });
+      link.attach(conn, binding);
     }
-    return { attached: [...conn.bindings.values()], added };
+    return {
+      attached: [...conn.attachments.values()].map(({ identity }) => identity),
+      added,
+    };
   }
 
-  // Remove one binding from its connection: drop its routes and in-flight
+  // What detaching and closing both release on the Hub: the attachment's
+  // routes, the connector state and retry timers of mail routed through them,
+  // and its inbound pack transfers.
+  function releaseAttachment(attachment: Attachment): {
+    addresses: string[];
+    lost: { allocationId: string; generation: number } | undefined;
+  } {
+    const { addresses, wasCurrent } = link.detach(attachment);
+    for (const address of addresses) {
+      connectorStates.delete(address);
+      retainPendingMailForAddress(address);
+      workflowRunPackReceiver.cancelByAgent(address);
+    }
+    const binding = allocatedIdentity(attachment);
+    // An own-repository transfer needs no route, so the loop above can miss
+    // it. Only an allocated binding may push one. A successor socket closes
+    // this one while registering, before it handles a frame of its own, so
+    // this cannot cancel the successor's transfers.
+    if (binding !== undefined)
+      workflowRunPackReceiver.cancelByAgent(binding.workflowRunAddress);
+    return {
+      addresses,
+      lost:
+        wasCurrent && binding !== undefined
+          ? {
+              allocationId: binding.allocationId,
+              generation: binding.generation,
+            }
+          : undefined,
+    };
+  }
+
+  // Remove one attachment from its connection: drop its routes and in-flight
   // work and report the lost routes. Unless cleanup owns removal, also tell the
   // sidecar to undeploy it. The socket stays open when nothing is left: whether
   // an idle sidecar keeps running is its provisioner's decision.
-  function detachBinding(
-    ws: WsHandle,
-    allocationId: string,
+  function endAttachment(
+    attachment: Attachment,
     reason: string,
     { undeploy }: { undeploy: boolean },
   ): void {
-    const conn = connections.get(ws);
-    const binding = conn?.bindings.get(allocationId);
-    if (conn === undefined || binding === undefined) return;
-    conn.bindings.delete(allocationId);
-    const allocated: { allocationId: string; generation: number }[] = [];
-    if (allocatedConnections.get(allocationId)?.ws === ws) {
-      allocatedConnections.delete(allocationId);
-      if (binding.kind === "allocated") {
-        allocated.push({ allocationId, generation: binding.generation });
-      }
-    }
-    const addresses = [...conn.workflowAddresses].flatMap(([address, owner]) =>
-      owner === allocationId ? [address] : [],
-    );
-    for (const address of addresses) {
-      conn.workflowAddresses.delete(address);
-      if (addressIndex.get(address) === ws) {
-        addressIndex.delete(address);
-        connectorStates.delete(address);
-        retainPendingMailForAddress(address);
-      }
-      workflowRunPackReceiver.cancelByAgent(address);
-    }
+    if (attachment.ended) return;
+    const { connection: conn, identity: binding } = attachment;
+    const { ws } = conn;
+    const { addresses, lost } = releaseAttachment(attachment);
+    const allocationId = binding.allocationId;
     const deploymentAddress =
       binding.kind !== "probe" ? binding.workflowRunAddress : undefined;
     // A transfer to a cleanup binding keeps the physical generation's proof
     // until retirement; other detachments discard the obsolete entry.
     if (undeploy && deploymentAddress !== undefined) {
-      const retained = connectionRetention.get(ws);
-      const proof = retained?.get(deploymentAddress);
+      const proof = conn.retention.get(deploymentAddress);
       if (proof !== undefined && proof.generation <= binding.generation)
-        retained?.delete(deploymentAddress);
+        conn.retention.delete(deploymentAddress);
     }
-    // An own-repository transfer needs no route, so the loop above can miss
-    // it.
-    if (deploymentAddress !== undefined)
-      workflowRunPackReceiver.cancelByAgent(deploymentAddress);
     const error = `${binding.kind === "probe" ? "Probe" : "Allocation"} ${allocationId} left sidecar ${conn.sidecarId}: ${reason}`;
     const released = new Set(addresses);
     if (deploymentAddress !== undefined) released.add(deploymentAddress);
@@ -2433,6 +2378,7 @@ export function createSidecarRouter(
         { waitable: true },
       );
     }
+    const allocated = lost === undefined ? [] : [lost];
     recordLostAllocatedBindings(allocated);
     if (addresses.length > 0 || allocated.length > 0) {
       events.emit("sidecar.disconnect", {
@@ -2488,7 +2434,7 @@ export function createSidecarRouter(
   // deploys, is not kept, so a sidecar cannot make the Hub keep any number of
   // them.
   function sendUndeploy(
-    conn: Pick<SidecarConnection, "sidecarId" | "send" | "undeploying">,
+    conn: Pick<Connection, "sidecarId" | "send" | "undeploying">,
     incarnation: { address: string; generation: number },
     reason: string,
     { waitable }: { waitable: boolean },
@@ -2510,7 +2456,7 @@ export function createSidecarRouter(
   }
 
   function noteUndeploying(
-    conn: Pick<SidecarConnection, "undeploying">,
+    conn: Pick<Connection, "undeploying">,
     agentAddress: string,
     requestId: string,
   ): void {
@@ -2536,7 +2482,7 @@ export function createSidecarRouter(
     frame: { agentAddress: string; requestId: string },
   ): void {
     void enqueueOnConnection(ws, async () => {
-      const conn = connections.get(ws);
+      const conn = link.connection(ws);
       const inFlight = conn?.undeploying.get(frame.agentAddress);
       if (conn === undefined || inFlight?.requestId !== frame.requestId) {
         return;
@@ -2549,7 +2495,7 @@ export function createSidecarRouter(
   // Resolves once no undeploy of `agentAddress` is unanswered on `conn`. Fails
   // when the answer takes longer than a request may, or the caller aborts.
   async function undeployAnswered(
-    conn: SidecarConnection,
+    conn: Connection,
     agentAddress: string,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -2585,7 +2531,7 @@ export function createSidecarRouter(
   }
 
   async function announceAttached(
-    ws: WsHandle,
+    conn: Connection,
     bindings: readonly SidecarAuthIdentity[],
   ): Promise<void> {
     for (const binding of bindings) {
@@ -2593,9 +2539,9 @@ export function createSidecarRouter(
       // The socket can close or the binding move on while the waiters are
       // notified, and a connected event after its disconnect would wake the
       // allocation as if its sidecar were back.
-      const attached = allocatedConnections.get(binding.allocationId);
+      const attached = link.current(binding.allocationId);
       if (
-        attached?.ws !== ws ||
+        attached?.connection !== conn ||
         attached.identity.generation !== binding.generation
       )
         continue;
@@ -2616,16 +2562,16 @@ export function createSidecarRouter(
   async function readHostedWork(
     ws: WsHandle,
     sidecarId: string,
-    existing: SidecarConnection | undefined,
+    existing: Connection | undefined,
     incarnations: readonly HostedIncarnation[],
   ): Promise<{
     bindings: SidecarAuthIdentity[];
-    reclaimed: Map<string, Extract<SidecarAuthIdentity, { kind: "allocated" }>>;
-    retained: Map<string, Extract<SidecarAuthIdentity, { kind: "allocated" }>>;
+    reclaimed: Map<string, AllocatedIdentity>;
+    retained: Map<string, AllocatedIdentity>;
     unkept: HostedIncarnation[];
     stopOnly: Set<string>;
     failed: {
-      binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>;
+      binding: AllocatedIdentity;
       error: string;
     }[];
     refTips: Map<string, WorkflowRunRefTips>;
@@ -2660,18 +2606,12 @@ export function createSidecarRouter(
     // tearing down, or one whose deploy is still uncertain. The reconciler
     // fails a deployment whose current generation the sidecar no longer
     // reports.
-    const reclaimed = new Map<
-      string,
-      Extract<SidecarAuthIdentity, { kind: "allocated" }>
-    >();
-    const retained = new Map<
-      string,
-      Extract<SidecarAuthIdentity, { kind: "allocated" }>
-    >();
+    const reclaimed = new Map<string, AllocatedIdentity>();
+    const retained = new Map<string, AllocatedIdentity>();
     const stopOnly = new Set<string>();
     const unkept: HostedIncarnation[] = [];
     const failed: {
-      binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>;
+      binding: AllocatedIdentity;
       error: string;
     }[] = [];
     const refTips = new Map<string, WorkflowRunRefTips>();
@@ -2715,11 +2655,12 @@ export function createSidecarRouter(
       const reportedStopped =
         reportedStops.get(binding.allocationId)?.generation ===
         binding.generation;
+      const routedTo = link.routeOf(address);
       const alreadyRouted =
-        existing?.workflowAddresses.get(address) === binding.allocationId &&
-        existing.bindings.get(binding.allocationId)?.generation ===
-          binding.generation &&
-        addressIndex.get(address) === ws;
+        existing !== undefined &&
+        routedTo?.connection === existing &&
+        routedTo.identity.allocationId === binding.allocationId &&
+        routedTo.identity.generation === binding.generation;
       try {
         if (
           !reportedStopped &&
@@ -2812,7 +2753,7 @@ export function createSidecarRouter(
     cachedSenderAddresses: string[],
     capacity: SidecarCapacity,
   ): Promise<void> {
-    const existing = connections.get(ws);
+    const existing = link.connection(ws);
     if (existing !== undefined && existing.sidecarId !== sidecarId) {
       logger.warn`Rejected sidecar ${sidecarId}: socket is registered as sidecar ${existing.sidecarId}`;
       handleClose(ws);
@@ -2866,30 +2807,30 @@ export function createSidecarRouter(
     // A sidecar reconnecting on a new socket takes its bindings along. Move
     // them off the previous socket first so its close reports only the
     // bindings that did not follow.
-    const previous = sidecarSockets.get(sidecarId);
-    if (previous !== undefined && previous !== ws) {
+    const previous = link.sidecar(sidecarId);
+    if (previous !== undefined && previous.ws !== ws) {
       for (const binding of bindings.filter(isFencedAsCurrent)) {
-        if (allocatedConnections.get(binding.allocationId)?.ws === previous)
-          allocatedConnections.delete(binding.allocationId);
+        const held = link.current(binding.allocationId);
+        if (held?.connection === previous) link.release(held);
       }
-      handleClose(previous);
-      previous.close();
+      handleClose(previous.ws);
+      previous.ws.close();
     }
 
-    const conn: SidecarConnection = existing ?? {
+    const conn: Connection = existing ?? {
+      ws,
       sidecarId,
       capacity,
-      bindings: new Map(),
-      workflowAddresses: new Map(),
+      attachments: new Map(),
       unansweredDeploys: new Map(),
       undeploying: new Map(),
+      retention: new Map(),
       send(frame: HubFrame) {
         ws.send(JSON.stringify(frame));
       },
     };
     conn.capacity = capacity;
-    connections.set(ws, conn);
-    sidecarSockets.set(sidecarId, ws);
+    link.open(conn);
 
     const deployable = new Set(
       bindings.flatMap((binding) =>
@@ -2919,11 +2860,8 @@ export function createSidecarRouter(
         { waitable: deployable.has(incarnation.address) },
       );
     }
-    const { attached, added } = attachBindings(ws, conn, bindings);
-    const retention = new Map<
-      string,
-      { generation: number; retention: DeploymentRetention }
-    >();
+    const { attached, added } = attachBindings(conn, bindings);
+    const retention = new Map<string, RetainedCopy>();
     for (const incarnation of incarnations) {
       if (incarnation.retention === undefined) continue;
       const binding = attached.find(
@@ -2940,10 +2878,10 @@ export function createSidecarRouter(
           retention: incarnation.retention,
         });
     }
-    connectionRetention.set(ws, retention);
+    conn.retention = retention;
     for (const { binding, error } of failed) {
       if (
-        conn.bindings.get(binding.allocationId)?.generation ===
+        conn.attachments.get(binding.allocationId)?.identity.generation ===
         binding.generation
       )
         noteReportedStop(binding, error);
@@ -2960,10 +2898,8 @@ export function createSidecarRouter(
     // binding. Neither does a copy of a stale generation, which is undeployed.
     for (const [address, binding] of reclaimed) {
       if (getCleanupFence(binding) !== undefined) continue;
-      if (
-        conn.bindings.get(binding.allocationId)?.generation !==
-        binding.generation
-      ) {
+      const attachment = conn.attachments.get(binding.allocationId);
+      if (attachment?.identity.generation !== binding.generation) {
         sendUndeploy(
           conn,
           { address, generation: binding.generation },
@@ -2972,9 +2908,9 @@ export function createSidecarRouter(
         );
         continue;
       }
-      if (addressIndex.get(address) !== ws) newlyRoutedAddresses.add(address);
-      conn.workflowAddresses.set(address, binding.allocationId);
-      addressIndex.set(address, ws);
+      if (link.routeOf(address)?.connection !== conn)
+        newlyRoutedAddresses.add(address);
+      link.route(attachment, address);
       routed.push({ address, generation: binding.generation });
       keepTips(address);
     }
@@ -2982,7 +2918,7 @@ export function createSidecarRouter(
     for (const [address, binding] of retained) {
       if (getCleanupFence(binding) !== undefined) continue;
       if (
-        conn.bindings.get(binding.allocationId)?.generation !==
+        conn.attachments.get(binding.allocationId)?.identity.generation !==
         binding.generation
       ) {
         sendUndeploy(
@@ -3025,14 +2961,16 @@ export function createSidecarRouter(
       if (incarnation.state !== "live") continue;
       const validated = retained.get(incarnation.address);
       if (validated === undefined) continue;
-      const binding = conn.bindings.get(validated.allocationId);
+      const attachment = conn.attachments.get(validated.allocationId);
       if (
-        binding?.kind !== "allocated" ||
-        binding.generation !== validated.generation ||
-        !isFencedAsCurrent(binding) ||
-        connections.get(ws) !== conn
+        attachment === undefined ||
+        !isAllocatedAttachment(attachment) ||
+        attachment.identity.generation !== validated.generation ||
+        !isFencedAsCurrent(attachment.identity) ||
+        !link.isOpen(conn)
       )
         continue;
+      const binding = attachment.identity;
       const target = {
         allocationId: binding.allocationId,
         generation: binding.generation,
@@ -3040,7 +2978,7 @@ export function createSidecarRouter(
       const stopping = stopOnly.has(incarnation.address);
       const request = stopping
         ? sendWorkflowControlOnConnection(
-            { ws, conn, binding },
+            attachment,
             target,
             {
               runId: binding.anchorRunId,
@@ -3051,7 +2989,7 @@ export function createSidecarRouter(
             requestTimeoutMs,
             { terminal: true },
           )
-        : retainOnConnection({ ws, conn, binding }, target, requestTimeoutMs);
+        : retainOnConnection(attachment, target, requestTimeoutMs);
       void request.catch((cause: unknown) => {
         logger.warn`${stopping ? "Stop" : "Retention"} remains unconfirmed after reconnect for ${binding.allocationId}: ${cause instanceof Error ? cause.message : String(cause)}`;
       });
@@ -3064,12 +3002,12 @@ export function createSidecarRouter(
     // Newly attached cleanup bindings can wake pending attempts. Repeated
     // hellos on this socket must not bypass the normal retry backoff.
     await announceAttached(
-      ws,
+      conn,
       attached.filter(
         (binding) => binding.kind !== "cleanup" || added.includes(binding),
       ),
     );
-    if (connections.get(ws) !== conn) return;
+    if (!link.isOpen(conn)) return;
     for (const address of newlyRoutedAddresses) {
       await redeliverPendingMail(address, conn);
     }
@@ -3168,7 +3106,7 @@ export function createSidecarRouter(
   // The socket a sync for the sidecar runs on: the one registering it while
   // a handshake holds its claim, otherwise the one it is connected on.
   function syncTarget(sidecarId: string): WsHandle | undefined {
-    return sidecarClaims.get(sidecarId) ?? sidecarSockets.get(sidecarId);
+    return sidecarClaims.get(sidecarId) ?? link.sidecar(sidecarId)?.ws;
   }
 
   async function syncSidecar(
@@ -3186,19 +3124,19 @@ export function createSidecarRouter(
         redirectSync(sidecarId, signal);
         return;
       }
-      const conn = connections.get(ws);
+      const conn = link.connection(ws);
       if (conn === undefined) return;
-      const before = new Map(conn.bindings);
+      const before = new Map(conn.attachments);
       const bindings = await resolveSidecarBindings(sidecarId);
       signal?.throwIfAborted();
       if (syncTarget(sidecarId) !== ws) {
         redirectSync(sidecarId, signal);
         return;
       }
-      if (connections.get(ws) !== conn) return;
+      if (!link.isOpen(conn)) return;
       // A snapshot must not undo a fence or retirement published during its read.
-      const { added } = attachBindings(ws, conn, bindings, before);
-      await announceAttached(ws, added);
+      const { added } = attachBindings(conn, bindings, before);
+      await announceAttached(conn, added);
     });
   }
 
@@ -4030,14 +3968,14 @@ export function createSidecarRouter(
       frame.authenticatedSender,
       frame.messageId,
     );
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
-    if (!namesRoutedIncarnation(conn, frame)) {
+    if (!link.namesRoutedIncarnation(conn, frame)) {
       logger.warn`Dropping mail.inbound.ack for ${frame.agentAddress} generation ${String(frame.generation)}: this sidecar does not route that incarnation`;
       return;
     }
     resolvePendingMail(frame.agentAddress, deliveryKey, frame.generation);
-    const acknowledging = owningAllocation(conn, frame.agentAddress);
+    const acknowledging = link.owningAllocation(conn, frame.agentAddress);
     events.emit("mail.inbound.acknowledged", {
       agentAddress: frame.agentAddress,
       messageId: frame.messageId,
@@ -4061,9 +3999,9 @@ export function createSidecarRouter(
     // Only the incarnation this connection routes may register a correlation
     // for its address; otherwise a misbehaving sidecar that knows another
     // deployment's address could register a spurious one against it.
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
-    if (!namesRoutedIncarnation(conn, frame)) {
+    if (!link.namesRoutedIncarnation(conn, frame)) {
       logger.warn`Dropping signal.correlation.register for ${frame.agentAddress} generation ${String(frame.generation)}: this sidecar does not route that incarnation`;
       return;
     }
@@ -4126,86 +4064,40 @@ export function createSidecarRouter(
     // Drop the per-ws serialization chain; no more frames will queue on it.
     messageChains.delete(ws);
 
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
-    const allocated: { allocationId: string; generation: number }[] = [];
     // A deploy waiting on an answer this socket will not carry goes on and
     // finds the connection gone.
     for (const inFlight of conn.undeploying.values()) inFlight.settle();
     conn.undeploying.clear();
 
-    // Remove this connection's workflow-substrate routes. The sidecar reports
-    // what it still holds in its next `hello`, and its in-flight run state is
-    // reconstructed sidecar-locally, not from a hub-side queue. Only routes
-    // this connection still owns are removed, so a takeover by a newer ws is
-    // not clobbered by the prior owner's close.
-    for (const addr of conn.workflowAddresses.keys()) {
-      if (addressIndex.get(addr) === ws) {
-        addressIndex.delete(addr);
-        connectorStates.delete(addr);
-        // Retain un-acked trigger mail across the disconnect: its in-flight
-        // retry timers target a dead socket (cleared), but the entries are
-        // held so the next registration that routes the same incarnation
-        // redelivers them. Bounded by a retention TTL.
-        retainPendingMailForAddress(addr);
-      }
-    }
-    for (const [allocationId, binding] of conn.bindings) {
-      if (allocatedConnections.get(allocationId)?.ws !== ws) continue;
-      allocatedConnections.delete(allocationId);
-      if (binding.kind === "allocated") {
-        allocated.push({ allocationId, generation: binding.generation });
-      }
+    // The sidecar reports what it still holds in its next `hello`, and its
+    // in-flight run state is reconstructed sidecar-locally, not from a
+    // hub-side queue. Un-acked trigger mail is held for the next registration
+    // that routes the same incarnation, bounded by a retention TTL.
+    const ownedAddresses: string[] = [];
+    const allocated: { allocationId: string; generation: number }[] = [];
+    for (const attachment of [...conn.attachments.values()]) {
+      const { addresses, lost } = releaseAttachment(attachment);
+      ownedAddresses.push(...addresses);
+      if (lost !== undefined) allocated.push(lost);
     }
     recordLostAllocatedBindings(allocated);
-    if (sidecarSockets.get(conn.sidecarId) === ws) {
-      sidecarSockets.delete(conn.sidecarId);
-    }
-    connections.delete(ws);
+    link.close(conn);
 
-    // Reject any in-flight requests that were sent to this sidecar. Each
-    // entry's reject closure runs its own per-site cleanup (the deploy and
-    // undeploy closures roll routing back), exactly as a frame-error
-    // rejection would.
-    pendingRequests.rejectAllForWs(
-      ws,
-      `Sidecar ${conn.sidecarId} disconnected`,
-    );
-    // Reject every deploy issued on this socket.
-    pendingDeploys.rejectAllForWs(ws, `Sidecar ${conn.sidecarId} disconnected`);
-    // Reject any in-flight pack transfers for this sidecar.
-    pendingPacks.rejectAllForWs(ws, `Sidecar ${conn.sidecarId} disconnected`);
-    // Reject any in-flight undeploys for this sidecar.
-    pendingUndeploys.rejectAllForWs(
-      ws,
-      `Sidecar ${conn.sidecarId} disconnected`,
-    );
-    // Reject any in-flight probes sent to this sidecar. A probe never enters
-    // the address maps, so this ws-keyed sweep is its ONLY disconnect cleanup:
-    // without it a probe whose sidecar drops mid-flight would hang until its
-    // own timeout instead of failing fast on the disconnect.
-    pendingProbes.rejectAllForWs(ws, `Sidecar ${conn.sidecarId} disconnected`);
-    pendingWorkflowControls.rejectAllForWs(
-      ws,
-      `Sidecar ${conn.sidecarId} disconnected`,
-    );
+    // Each entry's reject closure runs its own per-site cleanup (the deploy
+    // and undeploy closures roll routing back), exactly as a frame-error
+    // rejection would. A probe never routes an address, so this sweep is its
+    // only disconnect cleanup.
+    const error = `Sidecar ${conn.sidecarId} disconnected`;
+    pendingRequests.rejectAllForWs(ws, error);
+    pendingDeploys.rejectAllForWs(ws, error);
+    pendingPacks.rejectAllForWs(ws, error);
+    pendingUndeploys.rejectAllForWs(ws, error);
+    pendingProbes.rejectAllForWs(ws, error);
+    pendingWorkflowControls.rejectAllForWs(ws, error);
 
-    // Cancel any in-flight inbound pack transfers from this sidecar.
-    const owned = new Set(conn.workflowAddresses.keys());
-    for (const addr of owned) {
-      workflowRunPackReceiver.cancelByAgent(addr);
-    }
-    // An own-repository transfer needs no route, so the owned addresses above
-    // can miss it. A successor for these allocations closes this connection
-    // while registering, before handling any frame of its own, so this cannot
-    // cancel the successor's transfers.
-    for (const binding of allocationBindings(conn))
-      workflowRunPackReceiver.cancelByAgent(binding.workflowRunAddress);
-
-    events.emit("sidecar.disconnect", {
-      ownedAddresses: [...owned],
-      allocated,
-    });
+    events.emit("sidecar.disconnect", { ownedAddresses, allocated });
 
     logger.info`Sidecar ${conn.sidecarId} disconnected`;
   }
@@ -4214,23 +4106,15 @@ export function createSidecarRouter(
     return `req-${++requestCounter}`;
   }
 
-  // The connection and incarnation the Hub routes `agentAddress` to, or
-  // undefined when it routes none. Frames sent through it name the generation
-  // of this incarnation.
-  function routedIncarnation(agentAddress: string):
-    | {
-        ws: WsHandle;
-        conn: SidecarConnection;
-        binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>;
-      }
-    | undefined {
-    const ws = addressIndex.get(agentAddress);
-    const conn = ws === undefined ? undefined : connections.get(ws);
-    const binding =
-      conn === undefined ? undefined : owningAllocation(conn, agentAddress);
-    if (ws === undefined || conn === undefined || binding === undefined)
-      return undefined;
-    return { ws, conn, binding };
+  // The incarnation the Hub routes `agentAddress` to, or undefined when it
+  // routes none. Frames sent through it name its generation.
+  function routedIncarnation(
+    agentAddress: string,
+  ): AllocatedAttachment | undefined {
+    const attachment = link.routeOf(agentAddress);
+    return attachment !== undefined && isAllocatedAttachment(attachment)
+      ? attachment
+      : undefined;
   }
 
   function sendRequest(
@@ -4243,7 +4127,11 @@ export function createSidecarRouter(
         new Error(`No sidecar connected for agent "${agentAddress}"`),
       );
     }
-    const { ws, conn, binding } = routed;
+    const {
+      connection: conn,
+      connection: { ws },
+      identity: binding,
+    } = routed;
 
     const requestId = nextRequestId();
     const frame = buildFrame(requestId, binding.generation);
@@ -4326,11 +4214,11 @@ export function createSidecarRouter(
     }
     const target = req.meta.target;
     if (target !== undefined) {
-      const current = allocatedConnections.get(target.allocationId);
+      const current = link.current(target.allocationId);
       if (
         allocationFences.get(target.allocationId)?.generation !==
           target.generation ||
-        current?.ws !== ws ||
+        current?.connection.ws !== ws ||
         current.identity.kind !== "cleanup" ||
         current.identity.generation !== target.generation
       ) {
@@ -4377,7 +4265,7 @@ export function createSidecarRouter(
   // The generation whose workflow stop the Hub confirmed, when the pack is
   // for its workflow-run repository. That history is final.
   function stoppedPackSender(
-    conn: SidecarConnection,
+    conn: Connection,
     frame: PackPushFrame | PackDoneFrame,
   ): SidecarAuthIdentity | undefined {
     const binding = deploymentBinding(conn, frame.agentAddress);
@@ -4394,7 +4282,7 @@ export function createSidecarRouter(
     ws: WsHandle,
     done: typeof MalformedPackDone.infer,
   ): void {
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
     if (done.repoId.kind === "workflow-run") {
       workflowRunPackReceiver.cancel(done.transferId);
@@ -4409,7 +4297,7 @@ export function createSidecarRouter(
   }
 
   function handlePackPush(ws: WsHandle, frame: PackPushFrame): void {
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
     // A chunk of a transfer the connection may not make is dropped: the
     // transfer is answered once, when its `repo.pack.done` is rejected.
@@ -4435,7 +4323,7 @@ export function createSidecarRouter(
     ws: WsHandle,
     frame: PackDoneFrame,
   ): Promise<void> {
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
     const stopped = stoppedPackSender(conn, frame);
     if (stopped !== undefined) {
@@ -4511,7 +4399,7 @@ export function createSidecarRouter(
     }
 
     // Connection may have closed during async verification.
-    const currentConn = connections.get(ws);
+    const currentConn = link.connection(ws);
     if (currentConn === undefined) return;
 
     if (verdict.accepted) {
@@ -4565,26 +4453,19 @@ export function createSidecarRouter(
       }
     }
 
-    const current = allocatedConnections.get(allocationId);
+    const current = link.current(allocationId);
     if (current !== undefined && current.identity.generation !== generation) {
       const cleanupCurrent = cleanup?.sidecarId === current.identity.sidecarId;
-      const conn = connections.get(current.ws);
-      detachBinding(
-        current.ws,
-        allocationId,
-        `Generation ${String(generation)} superseded it`,
-        { undeploy: !cleanupCurrent },
-      );
-      if (
-        cleanupCurrent &&
-        conn !== undefined &&
-        current.identity.kind !== "probe"
-      ) {
+      const conn = current.connection;
+      endAttachment(current, `Generation ${String(generation)} superseded it`, {
+        undeploy: !cleanupCurrent,
+      });
+      if (cleanupCurrent && current.identity.kind !== "probe") {
         // Keep the control binding while the reconciler releases the provider
         // hold. It carries no workflow routes, and cleanup still revalidates
         // the durable generation before sending.
-        attachBindings(current.ws, conn, [
-          ...conn.bindings.values(),
+        attachBindings(conn, [
+          ...[...conn.attachments.values()].map(({ identity }) => identity),
           { ...current.identity, kind: "cleanup", generation },
         ]);
       }
@@ -4644,7 +4525,7 @@ export function createSidecarRouter(
     }
   }
 
-  async function getProvisionedConnection(
+  async function getProvisionedAttachment(
     target: AllocatedSidecarTarget,
     use:
       | "readiness"
@@ -4652,11 +4533,7 @@ export function createSidecarRouter(
       | "cleanup"
       | "retention"
       | "retention-transition",
-  ): Promise<{
-    ws: WsHandle;
-    conn: SidecarConnection;
-    binding: SidecarAuthIdentity;
-  }> {
+  ): Promise<Attachment> {
     if (
       allocationFences.get(target.allocationId)?.generation !==
       target.generation
@@ -4665,7 +4542,7 @@ export function createSidecarRouter(
         `Allocation ${target.allocationId} generation ${String(target.generation)} is not current`,
       );
     }
-    const current = allocatedConnections.get(target.allocationId);
+    const current = link.current(target.allocationId);
     if (
       current === undefined ||
       current.identity.generation !== target.generation
@@ -4697,7 +4574,7 @@ export function createSidecarRouter(
       if (
         use !== "retention-transition" &&
         use !== "retention" &&
-        allocatedConnections.get(target.allocationId) === current
+        link.isCurrent(current)
       ) {
         // The database may have committed release before its caller published
         // the fence. Do not let an old acknowledgement undeploy that copy.
@@ -4711,67 +4588,48 @@ export function createSidecarRouter(
             cause,
           );
         }
-        if (allocatedConnections.get(target.allocationId) === current) {
+        if (link.isCurrent(current)) {
           fenceCleanupBindings(
             bindings.filter(
               (binding) => binding.allocationId === target.allocationId,
             ),
           );
-          if (allocatedConnections.get(target.allocationId) === current)
-            detachBinding(
-              current.ws,
-              target.allocationId,
-              "Its identity is no longer current",
-              { undeploy: true },
-            );
+          if (link.isCurrent(current))
+            endAttachment(current, "Its identity is no longer current", {
+              undeploy: true,
+            });
         }
       }
       throw new Error(
         `Allocated sidecar identity is no longer current for allocation ${target.allocationId}`,
       );
     }
-    if (allocatedConnections.get(target.allocationId) !== current) {
+    if (!link.isCurrent(current)) {
       throw new Error(
         `Allocated sidecar connection changed for allocation ${target.allocationId}`,
       );
     }
-    const conn = connections.get(current.ws);
-    const binding = conn?.bindings.get(target.allocationId);
-    if (
-      conn === undefined ||
-      binding === undefined ||
-      binding.generation !== target.generation
-    ) {
-      throw new SidecarNotConnectedError(
-        `Allocated sidecar is not connected for allocation ${target.allocationId}`,
-        notConnectedSince(target),
-      );
-    }
-    return { ws: current.ws, conn, binding };
+    return current;
   }
 
-  async function getAllocatedConnection(
+  async function getAllocatedAttachment(
     target: AllocatedSidecarTarget,
     use: "readiness" | "routing" | "retention" | "retention-transition",
-  ): Promise<{
-    ws: WsHandle;
-    conn: SidecarConnection;
-    binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>;
-  }> {
-    const { ws, conn, binding } = await getProvisionedConnection(target, use);
-    if (binding.kind !== "allocated") {
+  ): Promise<AllocatedAttachment> {
+    const attachment = await getProvisionedAttachment(target, use);
+    if (!isAllocatedAttachment(attachment)) {
       throw new Error(
         `Allocation ${target.allocationId} is connected as probe capacity`,
       );
     }
-    return { ws, conn, binding };
+    return attachment;
   }
 
   async function isAllocatedSidecarReady(
     target: AllocatedSidecarTarget,
   ): Promise<boolean> {
     try {
-      await getProvisionedConnection(target, "readiness");
+      await getProvisionedAttachment(target, "readiness");
       return true;
     } catch (error) {
       // A failed validation is unknown, not absent: the worker may be healthy
@@ -4783,42 +4641,41 @@ export function createSidecarRouter(
   }
 
   function holdsAllocatedBinding(target: AllocatedSidecarTarget): boolean {
-    const held = allocatedConnections.get(target.allocationId)?.identity;
+    const held = link.current(target.allocationId)?.identity;
     return held?.kind === "allocated" && held.generation === target.generation;
   }
 
   function getAllocationRetention(
     target: AllocatedSidecarTarget,
   ): DeploymentRetention | undefined {
-    const current = allocatedConnections.get(target.allocationId);
+    const current = link.current(target.allocationId);
     if (
-      current?.identity.kind !== "allocated" ||
+      current === undefined ||
+      !isAllocatedAttachment(current) ||
       current.identity.generation !== target.generation ||
-      !isFencedAsCurrent(current.identity) ||
-      connections.get(current.ws)?.bindings.get(target.allocationId) !==
-        current.identity
+      !isFencedAsCurrent(current.identity)
     )
       return undefined;
-    const retained = connectionRetention
-      .get(current.ws)
-      ?.get(current.identity.workflowRunAddress);
+    const retained = current.connection.retention.get(
+      current.identity.workflowRunAddress,
+    );
     return retained?.generation === target.generation
       ? retained.retention
       : undefined;
   }
 
-  function sidecarInventoryConnection(sidecarId: string) {
-    const ws = sidecarSockets.get(sidecarId);
-    const conn = ws === undefined ? undefined : connections.get(ws);
+  function sidecarInventoryConnection(
+    sidecarId: string,
+  ): Connection | undefined {
+    const conn = link.sidecar(sidecarId);
     if (
-      ws === undefined ||
       conn === undefined ||
-      closedSockets.has(ws) ||
-      !welcomedSockets.has(ws) ||
+      closedSockets.has(conn.ws) ||
+      !welcomedSockets.has(conn.ws) ||
       sidecarClaims.has(sidecarId)
     )
       return undefined;
-    return { ws, conn };
+    return conn;
   }
 
   function notifySidecarInventory(sidecarId: string): void {
@@ -4856,19 +4713,18 @@ export function createSidecarRouter(
   function getSidecarInventory(
     sidecarId: string,
   ): SidecarInventory | undefined {
-    const current = sidecarInventoryConnection(sidecarId);
-    if (current === undefined) return undefined;
-    const { ws, conn } = current;
-    const retained = connectionRetention.get(ws);
-    const retainedIncarnations = [...conn.bindings.values()].flatMap(
-      (binding) => {
+    const conn = sidecarInventoryConnection(sidecarId);
+    if (conn === undefined) return undefined;
+    const retainedIncarnations = [...conn.attachments.values()].flatMap(
+      (attachment) => {
+        const binding = attachment.identity;
         if (
           binding.kind === "probe" ||
           !isFencedAsCurrent(binding) ||
-          allocatedConnections.get(binding.allocationId)?.ws !== ws
+          !link.isCurrent(attachment)
         )
           return [];
-        const copy = retained?.get(binding.workflowRunAddress);
+        const copy = conn.retention.get(binding.workflowRunAddress);
         if (
           copy?.retention !== "kept" ||
           (binding.kind === "cleanup"
@@ -4889,22 +4745,19 @@ export function createSidecarRouter(
       sidecarId: string;
       runId: string;
     })[] = [];
-    for (const [allocationId, current] of allocatedConnections) {
-      const conn = connections.get(current.ws);
+    for (const { identity: binding, routes } of link.currents()) {
       if (
-        current.identity.kind !== "allocated" ||
-        !isFencedAsCurrent(current.identity) ||
-        conn?.bindings.get(allocationId) !== current.identity ||
-        conn.workflowAddresses.get(current.identity.workflowRunAddress) !==
-          allocationId
+        binding.kind !== "allocated" ||
+        !isFencedAsCurrent(binding) ||
+        !routes.has(binding.workflowRunAddress) ||
+        stoppedAllocations.get(binding.allocationId) === binding.generation
       )
         continue;
-      const target = { allocationId, generation: current.identity.generation };
-      if (stoppedAllocations.get(allocationId) === target.generation) continue;
       candidates.push({
-        ...target,
-        sidecarId: current.identity.sidecarId,
-        runId: current.identity.anchorRunId,
+        allocationId: binding.allocationId,
+        generation: binding.generation,
+        sidecarId: binding.sidecarId,
+        runId: binding.anchorRunId,
       });
     }
     return candidates;
@@ -4912,20 +4765,17 @@ export function createSidecarRouter(
 
   function getRetentionCandidates() {
     const candidates: (AllocatedSidecarTarget & { sidecarId: string })[] = [];
-    for (const [allocationId, current] of allocatedConnections) {
-      if (
-        current.identity.kind !== "allocated" ||
-        !isFencedAsCurrent(current.identity) ||
-        connections.get(current.ws)?.bindings.get(allocationId) !==
-          current.identity
-      )
-        continue;
-      const target = { allocationId, generation: current.identity.generation };
+    for (const { identity: binding } of link.currents()) {
+      if (binding.kind !== "allocated" || !isFencedAsCurrent(binding)) continue;
+      const target = {
+        allocationId: binding.allocationId,
+        generation: binding.generation,
+      };
       if (
         getAllocationRetention(target) !== "kept" ||
-        stoppedAllocations.get(allocationId) !== target.generation
+        stoppedAllocations.get(binding.allocationId) !== target.generation
       )
-        candidates.push({ ...target, sidecarId: current.identity.sidecarId });
+        candidates.push({ ...target, sidecarId: binding.sidecarId });
     }
     return candidates;
   }
@@ -4933,11 +4783,8 @@ export function createSidecarRouter(
   async function isAllocatedWorkflowActive(
     target: AllocatedSidecarTarget,
   ): Promise<boolean> {
-    const { conn, binding } = await getAllocatedConnection(target, "readiness");
-    return (
-      conn.workflowAddresses.get(binding.workflowRunAddress) ===
-      binding.allocationId
-    );
+    const attachment = await getAllocatedAttachment(target, "readiness");
+    return attachment.routes.has(attachment.identity.workflowRunAddress);
   }
 
   function reportedStop(target: AllocatedSidecarTarget) {
@@ -5064,8 +4911,7 @@ export function createSidecarRouter(
   const PACK_TIMEOUT_MS = requestTimeoutMs * 4;
 
   function sendPackOnConnection(
-    ws: WsHandle,
-    conn: SidecarConnection,
+    conn: Connection,
     agentAddress: string,
     generation: number,
     pack: Uint8Array,
@@ -5074,6 +4920,7 @@ export function createSidecarRouter(
     repoId: RepoId,
   ): Promise<void> {
     const transferId = `pack-${crypto.randomUUID()}`;
+    const { ws } = conn;
 
     // Register pending entry before sending frames so that a synchronous
     // repo.pack.ack (e.g. in tests or loopback transports) resolves correctly.
@@ -5127,10 +4974,8 @@ export function createSidecarRouter(
     signal?: AbortSignal,
   ): Promise<void> {
     signal?.throwIfAborted();
-    const { ws, conn, binding } = await getAllocatedConnection(
-      target,
-      "routing",
-    );
+    const attachment = await getAllocatedAttachment(target, "routing");
+    const { connection: conn, identity: binding } = attachment;
     signal?.throwIfAborted();
     if (agentAddress !== binding.workflowRunAddress) {
       throw new Error(
@@ -5139,16 +4984,14 @@ export function createSidecarRouter(
     }
     let transfer: Promise<void> | undefined;
     await withAllocationWorkAdmission(
-      ws,
-      binding,
+      attachment,
       () => {
-        if (conn.workflowAddresses.has(agentAddress)) {
+        if (link.routingAttachment(conn, agentAddress) !== undefined) {
           throw new Error(
             `Allocation ${target.allocationId} already hosts active workflow ${agentAddress}; refusing to overwrite its run history`,
           );
         }
         transfer = sendPackOnConnection(
-          ws,
           conn,
           agentAddress,
           target.generation,
@@ -5201,7 +5044,7 @@ export function createSidecarRouter(
         : await deriveDeliveryKey(authenticatedSender, messageId);
     const routed = routedIncarnation(agentAddress);
     if (routed === undefined) return false;
-    const { ws, conn, binding } = routed;
+    const { connection: conn, identity: binding } = routed;
     const frame: MailInboundFrame = {
       type: "mail.inbound",
       agentAddress,
@@ -5233,7 +5076,7 @@ export function createSidecarRouter(
       generation: binding.generation,
     };
     try {
-      return await withWorkflowWorkAdmission(ws, conn, agentAddress, () => {
+      return await withWorkflowWorkAdmission(routed, agentAddress, () => {
         if (grantsFrame !== undefined) conn.send(grantsFrame);
         conn.send(frame);
         // Track the delivery for redelivery until the sidecar acks its durable
@@ -5271,8 +5114,7 @@ export function createSidecarRouter(
         false,
         runGrants,
       );
-      const current = addressIndex.get(agentAddress);
-      if (current === undefined || !connections.has(current))
+      if (link.routeOf(agentAddress) === undefined)
         retainPendingMailForAddress(agentAddress);
       return true;
     }
@@ -5289,12 +5131,10 @@ export function createSidecarRouter(
     signal?: AbortSignal,
   ): Promise<void> {
     signal?.throwIfAborted();
-    const { ws, conn } = await getAllocatedConnection(target, "routing");
+    const attachment = await getAllocatedAttachment(target, "routing");
+    const conn = attachment.connection;
     signal?.throwIfAborted();
-    if (
-      addressIndex.get(agentAddress) !== ws ||
-      conn.workflowAddresses.get(agentAddress) !== target.allocationId
-    ) {
+    if (link.routeOf(agentAddress) !== attachment) {
       throw new Error(
         `Address ${agentAddress} is not routed on allocation ${target.allocationId}`,
       );
@@ -5349,8 +5189,7 @@ export function createSidecarRouter(
       messageId,
     };
     await withWorkflowWorkAdmission(
-      ws,
-      conn,
+      attachment,
       agentAddress,
       () => {
         conn.send({
@@ -5393,7 +5232,7 @@ export function createSidecarRouter(
   }
 
   function handleDeployAck(ws: WsHandle, frame: AgentDeployAckFrame): void {
-    connections.get(ws)?.unansweredDeploys.delete(frame.requestId);
+    link.connection(ws)?.unansweredDeploys.delete(frame.requestId);
     if (deployAnsweredBy(ws, frame) === undefined) {
       logger.warn`Ignoring agent.deploy.ack ${frame.requestId} for ${frame.agentAddress} generation ${String(frame.generation)}: it answers no deploy in flight on this connection`;
       return;
@@ -5405,7 +5244,7 @@ export function createSidecarRouter(
     ws: WsHandle,
     frame: AgentDeployErrorFrame,
   ): void {
-    connections.get(ws)?.unansweredDeploys.delete(frame.requestId);
+    link.connection(ws)?.unansweredDeploys.delete(frame.requestId);
     if (deployAnsweredBy(ws, frame) === undefined) {
       logger.warn`Ignoring agent.deploy.error ${frame.requestId} for ${frame.agentAddress} generation ${String(frame.generation)}: it answers no deploy in flight on this connection: ${frame.error.code}: ${frame.error.message}`;
       return;
@@ -5419,13 +5258,13 @@ export function createSidecarRouter(
   }
 
   function sendAgentDeployOnConnection(
-    ws: WsHandle,
-    conn: SidecarConnection,
-    target: AllocatedSidecarTarget,
+    attachment: AllocatedAttachment,
     agentAddress: string,
     config: AgentDeployFrame["config"],
     workflow: AgentDeployFrame["workflow"],
   ): Promise<{ publicKey: string }> {
+    const conn = attachment.connection;
+    const { generation } = attachment.identity;
     if (pendingDeploys.has(agentAddress)) {
       throw deployFrameFailure(
         `Deploy already in progress for agent "${agentAddress}"`,
@@ -5433,8 +5272,7 @@ export function createSidecarRouter(
       );
     }
 
-    conn.workflowAddresses.set(agentAddress, target.allocationId);
-    addressIndex.set(agentAddress, ws);
+    link.route(attachment, agentAddress);
 
     const requestId = nextRequestId();
     const response = Promise.withResolvers<{ publicKey: string }>();
@@ -5442,7 +5280,7 @@ export function createSidecarRouter(
     // proves the sidecar did not start; other replies and timeouts stay uncertain.
     pendingDeploys.register(
       agentAddress,
-      ws,
+      conn.ws,
       {
         timeoutMs: requestTimeoutMs,
         timeoutMessage: `Deploy of "${agentAddress}" timed out after ${requestTimeoutMs}ms`,
@@ -5450,10 +5288,7 @@ export function createSidecarRouter(
           response.resolve({ publicKey });
         },
         reject(error) {
-          if (addressIndex.get(agentAddress) === ws) {
-            conn.workflowAddresses.delete(agentAddress);
-            addressIndex.delete(agentAddress);
-          }
+          link.unroute(conn, agentAddress);
           // The deployment's owner settles any pre-ack sender mail parked on
           // this address once it knows the outcome.
           response.reject(
@@ -5461,7 +5296,7 @@ export function createSidecarRouter(
           );
         },
       },
-      { requestId, generation: target.generation },
+      { requestId, generation },
     );
 
     try {
@@ -5469,7 +5304,7 @@ export function createSidecarRouter(
         type: "agent.deploy",
         requestId,
         agentAddress,
-        generation: target.generation,
+        generation,
         config: { sessionId: config.sessionId },
         workflow,
       });
@@ -5478,10 +5313,7 @@ export function createSidecarRouter(
       // Throw synchronously on a proven-unsent frame. Returning the response
       // promise below is the caller's evidence that the send took place.
       pendingDeploys.delete(agentAddress);
-      if (addressIndex.get(agentAddress) === ws) {
-        conn.workflowAddresses.delete(agentAddress);
-        addressIndex.delete(agentAddress);
-      }
+      link.unroute(conn, agentAddress);
       throw deployFrameFailure(
         `Deploy of "${agentAddress}" failed to send: ${cause instanceof Error ? cause.message : String(cause)}`,
         false,
@@ -5502,18 +5334,16 @@ export function createSidecarRouter(
     let response: Promise<{ publicKey: string }> | undefined;
     try {
       signal?.throwIfAborted();
-      const { ws, conn, binding } = await getAllocatedConnection(
-        target,
-        "routing",
-      );
+      const attachment = await getAllocatedAttachment(target, "routing");
+      const conn = attachment.connection;
       signal?.throwIfAborted();
-      if (agentAddress !== binding.workflowRunAddress) {
+      if (agentAddress !== attachment.identity.workflowRunAddress) {
         throw new Error(
           `Allocation ${target.allocationId} cannot deploy unrelated address ${agentAddress}`,
         );
       }
-      const existing = addressIndex.get(agentAddress);
-      if (existing !== undefined && existing !== ws) {
+      const existing = link.routeOf(agentAddress);
+      if (existing !== undefined && existing.connection !== conn) {
         throw new Error(
           `Deployment ${agentAddress} is already routed to another sidecar`,
         );
@@ -5529,13 +5359,10 @@ export function createSidecarRouter(
       signal?.throwIfAborted();
       await beforeSend?.();
       await withAllocationWorkAdmission(
-        ws,
-        binding,
+        attachment,
         () => {
           response = sendAgentDeployOnConnection(
-            ws,
-            conn,
-            target,
+            attachment,
             agentAddress,
             config,
             workflow,
@@ -5561,8 +5388,7 @@ export function createSidecarRouter(
   }
 
   function sendProbeOnConnection(
-    ws: WsHandle,
-    conn: SidecarConnection,
+    conn: Connection,
     probeId: string,
     args: SendProbeArgs,
   ): Promise<WorkflowProbeResult> {
@@ -5571,7 +5397,7 @@ export function createSidecarRouter(
     return new Promise<WorkflowProbeResult>((resolve, reject) => {
       pendingProbes.register(
         requestId,
-        ws,
+        conn.ws,
         {
           timeoutMs: probeTimeoutMs,
           timeoutMessage: `Probe ${requestId} timed out after ${probeTimeoutMs}ms`,
@@ -5598,21 +5424,18 @@ export function createSidecarRouter(
     target: AllocatedSidecarTarget,
     args: SendProbeArgs,
   ): Promise<WorkflowProbeResult> {
-    const { ws, conn } = await getProvisionedConnection(target, "routing");
-    return sendProbeOnConnection(ws, conn, target.allocationId, args);
+    const attachment = await getProvisionedAttachment(target, "routing");
+    return sendProbeOnConnection(
+      attachment.connection,
+      target.allocationId,
+      args,
+    );
   }
 
   function detachAllocation(target: AllocatedSidecarTarget): void {
-    const current = allocatedConnections.get(target.allocationId);
-    if (
-      current === undefined ||
-      current.identity.generation !== target.generation
-    ) {
-      return;
-    }
-    detachBinding(current.ws, target.allocationId, "It was released", {
-      undeploy: true,
-    });
+    const current = link.current(target.allocationId);
+    if (current?.identity.generation !== target.generation) return;
+    endAttachment(current, "It was released", { undeploy: true });
   }
 
   async function handleWorkflowControlAck(
@@ -5627,11 +5450,11 @@ export function createSidecarRouter(
       entry.meta.fail(error);
     };
     try {
-      const current = await getAllocatedConnection(
+      const current = await getAllocatedAttachment(
         entry.meta,
         entry.meta.terminal ? "retention-transition" : "routing",
       );
-      if (current.ws !== ws) return;
+      if (current.connection.ws !== ws) return;
     } catch (cause) {
       // A failed lookup leaves the stop unknown, not refused. The caller
       // retries, and the worker acknowledges a repeated stop.
@@ -5664,12 +5487,10 @@ export function createSidecarRouter(
         }
         // A durable kept decision frees active capacity independently of the
         // earlier history receives that may still be settling on the Hub.
-        const retained = connectionRetention.get(ws) ?? new Map();
-        retained.set(entry.meta.agentAddress, {
+        link.connection(ws)?.retention.set(entry.meta.agentAddress, {
           generation: entry.meta.generation,
           retention: frame.retention,
         });
-        connectionRetention.set(ws, retained);
         removeRoute(ws, entry.meta.agentAddress);
       }
       const isStandby =
@@ -5720,9 +5541,9 @@ export function createSidecarRouter(
         }
         // History lookup can outlive the request, connection, or release fence.
         if (pendingWorkflowControls.get(frame.requestId) !== entry) return;
-        const current = allocatedConnections.get(entry.meta.allocationId);
+        const current = link.current(entry.meta.allocationId);
         if (
-          current?.ws !== ws ||
+          current?.connection.ws !== ws ||
           current.identity.generation !== entry.meta.generation ||
           !isFencedAsCurrent(current.identity)
         ) {
@@ -5767,7 +5588,7 @@ export function createSidecarRouter(
   // connection or frame carries it later, so a reconnect cannot restart the
   // wait for its history. The tips are the latest the sidecar reported.
   function noteReportedStop(
-    binding: Extract<SidecarAuthIdentity, { kind: "allocated" }>,
+    binding: AllocatedIdentity,
     error: string,
     refTips?: WorkflowRunRefTips,
   ): void {
@@ -5793,12 +5614,12 @@ export function createSidecarRouter(
     ws: WsHandle,
     frame: DeploymentStoppedFrame,
   ): void {
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
     // Cleanup bindings retain access for the reconciler's acknowledged removal.
     if (
-      [...conn.bindings.values()].some(
-        (binding) =>
+      [...conn.attachments.values()].some(
+        ({ identity: binding }) =>
           binding.kind === "cleanup" &&
           binding.workflowRunAddress === frame.agentAddress &&
           binding.generation >= frame.generation &&
@@ -5833,7 +5654,7 @@ export function createSidecarRouter(
     ws: WsHandle,
     frame: DeploymentWokenFrame,
   ): void {
-    const conn = connections.get(ws);
+    const conn = link.connection(ws);
     if (conn === undefined) return;
     const binding = deploymentBinding(conn, frame.agentAddress);
     if (binding?.generation !== frame.generation || !isFencedAsCurrent(binding))
@@ -5967,15 +5788,9 @@ export function createSidecarRouter(
       const sendOnConnection = (): true => {
         // The connection can have closed since the lookup, and its close
         // sweep never finds a request registered after it.
-        const held = allocatedConnections.get(target.allocationId);
         if (
-          held?.ws !== connection.ws ||
-          held.identity.generation !== target.generation ||
-          connections.get(connection.ws) !== connection.conn ||
-          connection.conn.bindings.get(target.allocationId) !==
-            connection.binding ||
-          allocationFences.get(target.allocationId)?.generation !==
-            target.generation
+          !link.isCurrent(connection) ||
+          !isFencedAsCurrent(connection.identity)
         ) {
           throw new WorkflowControlUnreachableError(
             `Allocated sidecar connection changed for allocation ${target.allocationId}`,
@@ -5985,8 +5800,8 @@ export function createSidecarRouter(
           control.action === "standby-if-idle" ||
           control.action === "idle-check"
             ? {
-                runId: connection.binding.anchorRunId,
-                agentAddress: connection.binding.workflowRunAddress,
+                runId: connection.identity.anchorRunId,
+                agentAddress: connection.identity.workflowRunAddress,
                 action: control.action,
                 minQuietMs: control.minQuietMs,
                 reason:
@@ -5995,8 +5810,8 @@ export function createSidecarRouter(
                     : "Put the deployment's workflow child in standby if its runs have waited long enough",
               }
             : {
-                runId: connection.binding.anchorRunId,
-                agentAddress: connection.binding.workflowRunAddress,
+                runId: connection.identity.anchorRunId,
+                agentAddress: connection.identity.workflowRunAddress,
                 action: control.action,
                 reason:
                   control.action === "wake"
@@ -6024,16 +5839,14 @@ export function createSidecarRouter(
       } else {
         // Sent under the anchor lock, so a wake never starts a child whose run
         // a cancellation or expiry already ended.
-        await withAllocationWorkAdmission(
-          connection.ws,
-          connection.binding,
-          sendOnConnection,
-        ).catch((cause: unknown) => {
-          // The lock only orders the send against a cancellation or expiry, so
-          // once the frame is out its answer stands.
-          if (answer === undefined) throw cause;
-          logger.warn`Workflow ${action} for allocation ${target.allocationId} was sent, but its admission did not end cleanly: ${cause instanceof Error ? cause.message : String(cause)}`;
-        });
+        await withAllocationWorkAdmission(connection, sendOnConnection).catch(
+          (cause: unknown) => {
+            // The lock only orders the send against a cancellation or expiry, so
+            // once the frame is out its answer stands.
+            if (answer === undefined) throw cause;
+            logger.warn`Workflow ${action} for allocation ${target.allocationId} was sent, but its admission did not end cleanly: ${cause instanceof Error ? cause.message : String(cause)}`;
+          },
+        );
       }
       if (answer === undefined)
         throw new Error(`Workflow ${action} was not sent`);
@@ -6050,16 +5863,16 @@ export function createSidecarRouter(
     target: AllocatedSidecarTarget,
     timeoutMs: number,
   ): Promise<DeploymentRetention> {
-    const connection = await getAllocatedConnection(target, "retention");
-    return retainOnConnection(connection, target, timeoutMs);
+    const attachment = await getAllocatedAttachment(target, "retention");
+    return retainOnConnection(attachment, target, timeoutMs);
   }
 
   async function retainOnConnection(
-    connection: Awaited<ReturnType<typeof getAllocatedConnection>>,
+    attachment: AllocatedAttachment,
     target: AllocatedSidecarTarget,
     timeoutMs: number,
   ): Promise<DeploymentRetention> {
-    const { ws, binding } = connection;
+    const { connection, identity: binding } = attachment;
     const confirmed = getAllocationRetention(target);
     if (
       confirmed !== undefined &&
@@ -6067,10 +5880,13 @@ export function createSidecarRouter(
     )
       return confirmed;
     const held = retainingAllocations.get(target.allocationId);
-    if (held?.ws === ws && held.generation === target.generation)
+    if (
+      held?.connection === connection &&
+      held.generation === target.generation
+    )
       return held.result;
     const result = sendWorkflowControlOnConnection(
-      connection,
+      attachment,
       target,
       {
         runId: binding.anchorRunId,
@@ -6085,7 +5901,7 @@ export function createSidecarRouter(
         throw new WorkflowControlRejectedError("Retention was not confirmed");
       return retention;
     });
-    const request = { ws, generation: target.generation, result };
+    const request = { connection, generation: target.generation, result };
     retainingAllocations.set(target.allocationId, request);
     try {
       return await result;
@@ -6099,9 +5915,9 @@ export function createSidecarRouter(
   // none for the allocation.
   async function routingConnection(
     target: AllocatedSidecarTarget,
-  ): Promise<Awaited<ReturnType<typeof getAllocatedConnection>>> {
+  ): Promise<AllocatedAttachment> {
     try {
-      return await getAllocatedConnection(target, "routing");
+      return await getAllocatedAttachment(target, "routing");
     } catch (cause) {
       if (cause instanceof SidecarIdentityValidationError) throw cause;
       if (cause instanceof SidecarNotConnectedError)
@@ -6128,7 +5944,7 @@ export function createSidecarRouter(
   }
 
   function sendWorkflowControlOnConnection(
-    connection: Awaited<ReturnType<typeof getAllocatedConnection>>,
+    attachment: AllocatedAttachment,
     target: AllocatedSidecarTarget,
     command: WorkflowControlFramePayload,
     timeoutMs: number,
@@ -6138,7 +5954,8 @@ export function createSidecarRouter(
       onAnswered,
     }: { terminal: boolean; untilAnswered?: boolean; onAnswered?: () => void },
   ): Promise<WorkflowControlResult> {
-    const { ws, conn, binding } = connection;
+    const { connection: conn, identity: binding } = attachment;
+    const { ws } = conn;
     if (
       command.agentAddress !== binding.workflowRunAddress ||
       command.runId !== binding.anchorRunId
@@ -6235,12 +6052,10 @@ export function createSidecarRouter(
         new Error(`No sidecar connected for agent "${agentAddress}"`),
       );
     }
-    const { ws, conn, binding } = routed;
     return requestUndeploy({
-      ws,
-      conn,
+      conn: routed.connection,
       agentAddress,
-      generation: binding.generation,
+      generation: routed.identity.generation,
       reason,
       timeoutMs: requestTimeoutMs,
     });
@@ -6249,12 +6064,12 @@ export function createSidecarRouter(
   function getCleanupConnection(
     target: AllocatedSidecarTarget,
   ): object | undefined {
-    const current = allocatedConnections.get(target.allocationId);
+    const current = link.current(target.allocationId);
     return allocationFences.get(target.allocationId)?.generation ===
       target.generation &&
       current?.identity.kind === "cleanup" &&
       current.identity.generation === target.generation
-      ? current.ws
+      ? current.connection.ws
       : undefined;
   }
 
@@ -6266,21 +6081,18 @@ export function createSidecarRouter(
     onSent: () => void,
   ): Promise<void> {
     signal.throwIfAborted();
-    const { ws, conn, binding } = await getProvisionedConnection(
-      target,
-      "cleanup",
-    );
+    const attachment = await getProvisionedAttachment(target, "cleanup");
+    const binding = attachment.identity;
     if (binding.kind !== "cleanup") {
       throw new Error(
         `Allocation ${target.allocationId} is not being cleaned up`,
       );
     }
-    if (ws !== expectedConnection) {
+    if (attachment.connection.ws !== expectedConnection) {
       throw new Error("Cleanup connection changed before the request was sent");
     }
     await requestUndeploy({
-      ws,
-      conn,
+      conn: attachment.connection,
       agentAddress: binding.workflowRunAddress,
       generation: binding.generation,
       reason: "The allocation is being released",
@@ -6292,8 +6104,7 @@ export function createSidecarRouter(
   }
 
   function requestUndeploy(args: {
-    ws: WsHandle;
-    conn: SidecarConnection;
+    conn: Connection;
     agentAddress: string;
     generation: number;
     reason: string;
@@ -6303,7 +6114,6 @@ export function createSidecarRouter(
     onSent?: () => void;
   }): Promise<void> {
     const {
-      ws,
       conn,
       agentAddress,
       generation,
@@ -6312,6 +6122,7 @@ export function createSidecarRouter(
       signal,
       target,
     } = args;
+    const { ws } = conn;
     signal?.throwIfAborted();
     if (pendingUndeploys.has(agentAddress)) {
       return Promise.reject(
@@ -6373,11 +6184,9 @@ export function createSidecarRouter(
   }
 
   function removeRoute(ws: WsHandle, agentAddress: string): void {
-    if (addressIndex.get(agentAddress) === ws) {
-      addressIndex.delete(agentAddress);
+    const conn = link.connection(ws);
+    if (conn !== undefined && link.unroute(conn, agentAddress))
       retainPendingMailForAddress(agentAddress);
-    }
-    connections.get(ws)?.workflowAddresses.delete(agentAddress);
   }
 
   function dispatchToSubscribers(agentAddress: string, event: unknown): void {
@@ -6413,11 +6222,11 @@ export function createSidecarRouter(
   }
 
   function getConnectedSidecars(): string[] {
-    return Array.from(connections.values()).map((c) => c.sidecarId);
+    return Array.from(link.connections(), (c) => c.sidecarId);
   }
 
   function getRoutableAddresses(): string[] {
-    return Array.from(addressIndex.keys());
+    return Array.from(link.routedAddresses());
   }
 
   function getConnectorState(
@@ -6451,20 +6260,13 @@ export function createSidecarRouter(
     if (route === undefined) return false;
     const frame = await signalGrantsFrame(
       agentAddress,
-      route.binding.generation,
+      route.identity.generation,
       runId,
     );
     if (frame === undefined) return false;
     // The load awaited; send only on the incarnation the frame was stamped for.
-    const current = routedIncarnation(agentAddress);
-    if (
-      current === undefined ||
-      current.ws !== route.ws ||
-      current.binding.generation !== route.binding.generation
-    ) {
-      return false;
-    }
-    current.conn.send(frame);
+    if (routedIncarnation(agentAddress) !== route) return false;
+    route.connection.send(frame);
     return true;
   }
 
@@ -6482,13 +6284,13 @@ export function createSidecarRouter(
         `No sidecar connected for deployment "${opts.agentAddress}"`,
       );
     }
-    const { ws, conn, binding } = routed;
+    const { connection: conn, identity: binding } = routed;
     const grantsFrame = await signalGrantsFrame(
       opts.agentAddress,
       binding.generation,
       opts.runId,
     );
-    await withWorkflowWorkAdmission(ws, conn, opts.agentAddress, () => {
+    await withWorkflowWorkAdmission(routed, opts.agentAddress, () => {
       if (grantsFrame !== undefined) conn.send(grantsFrame);
       conn.send({
         type: "signal.deliver",
@@ -6519,12 +6321,10 @@ export function createSidecarRouter(
     signal?: AbortSignal,
   ): Promise<void> {
     signal?.throwIfAborted();
-    const { ws, conn } = await getAllocatedConnection(target, "routing");
+    const attachment = await getAllocatedAttachment(target, "routing");
+    const conn = attachment.connection;
     signal?.throwIfAborted();
-    if (
-      addressIndex.get(opts.agentAddress) !== ws ||
-      conn.workflowAddresses.get(opts.agentAddress) !== target.allocationId
-    ) {
+    if (link.routeOf(opts.agentAddress) !== attachment) {
       throw new Error(
         `Address ${opts.agentAddress} is not routed on allocation ${target.allocationId}`,
       );
@@ -6536,8 +6336,7 @@ export function createSidecarRouter(
     );
     signal?.throwIfAborted();
     await withWorkflowWorkAdmission(
-      ws,
-      conn,
+      attachment,
       opts.agentAddress,
       () => {
         if (grantsFrame !== undefined) conn.send(grantsFrame);
@@ -6559,10 +6358,10 @@ export function createSidecarRouter(
         `No sidecar connected for deployment "${opts.agentAddress}"`,
       );
     }
-    routed.conn.send({
+    routed.connection.send({
       type: "drain.deliver",
       agentAddress: opts.agentAddress,
-      generation: routed.binding.generation,
+      generation: routed.identity.generation,
       deadlineMs: opts.deadlineMs,
     });
   }

@@ -17,7 +17,8 @@
 //
 // The authenticated sidecar identity is allocation-bound to one workflow run
 // address. Reconnect revalidates that durable identity and the current
-// allocation generation before restoring the address in `workflowAddresses`.
+// allocation generation before routing the address through the allocation's
+// attachment again.
 // Inter-step routing itself lives inside the workflow-process child, which the
 // surviving deployment address feeds.
 //
