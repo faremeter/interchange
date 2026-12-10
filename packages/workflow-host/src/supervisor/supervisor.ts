@@ -915,15 +915,6 @@ export function createWorkflowSupervisor(
   let authorityRevision = 0;
   let pendingSpawn: PendingSpawn | null = null;
   /**
-   * ALL runIds the current child cohort is driving, regardless of
-   * who spawned them: supervisor-dispatched + self-discovered.
-   * Populated at `trigger.fire` time and when the child reports
-   * `resumed.runs`. Removed on terminal event or cohort teardown.
-   *
-   * Used by: `drain()` to arm one drainTimeout accumulator per run.
-   */
-  const cohortRunIds = new Set<string>();
-  /**
    * Runs observed terminal in this supervisor process. The terminal control
    * frame follows the durable event commit, but retaining the observation
    * closes the short visibility window before the working tree reflects that
@@ -931,37 +922,6 @@ export function createWorkflowSupervisor(
    * top-level run is never cleared and fired again.
    */
   const terminalRunIds = new Set<string>();
-  /**
-   * Per-run input channel cache. When a long-lived run parks on an input
-   * signal, the child sends `park.notify` with `parkKind: "input"`. The
-   * supervisor stores the `correlationId` here so that subsequent mail
-   * deliveries can fire `signal.deliver` without re-reading the substrate.
-   * Cleared on terminal event or cohort abort.
-   */
-  const runInputChannels = new Map<
-    string,
-    { correlationId: string; parkKind: "input" }
-  >();
-  /**
-   * Waiters for dispatch loops blocked on a `park.notify` for a
-   * specific runId. When `park.notify` arrives, the handler resolves
-   * the waiter so the dispatch loop re-evaluates routing.
-   */
-  const parkNotifyWaiters = new Map<string, () => void>();
-  /**
-   * Monotonic per-run INPUT-park generation. Bumped on every
-   * `park.notify(input)` for a runId. `waitForRunTerminalOrPark` captures a
-   * `sinceGen` before its caller's pre-wait awaits and returns `"parked"` when
-   * the generation later exceeds it, so the wait keys on the park EDGE rather
-   * than `runInputChannels`' LEVEL state: a park that fired during the pre-wait
-   * awaits (before the waiter armed, so `resolveParkNotifyWaiter` no-op'd) is
-   * still observed, and a stale `runInputChannels` entry from a prior run or
-   * incarnation cannot false-positive because it did not bump the generation
-   * past `sinceGen`. Incarnation-scoped: cleared with `parkNotifyWaiters` on
-   * recycle/teardown so a reused runId cannot carry a stale captured generation
-   * across incarnations.
-   */
-  const parkGenerations = new Map<string, number>();
   // D2 attribution (measurement-only): the messageId the dispatch loop is
   // currently servicing. Set at `dispatch-start`, cleared after
   // `reply-produced`. The dispatch loop is strictly serial (one message
@@ -1327,7 +1287,7 @@ export function createWorkflowSupervisor(
   let deliveringSignals = 0;
   // The cohort whose dispatch loop is delivering mail. A retired loop that
   // finishes late must not clear the mark of the loop that replaced it.
-  let dispatching: AbortController | null = null;
+  let dispatching: Child | null = null;
   // The child that last became the `running` cohort, set atomically with
   // each transition to `running` (initial spawn and every respawn's
   // `installNewChild`). An exit watcher whose child is no longer current is
@@ -2174,8 +2134,8 @@ export function createWorkflowSupervisor(
         consumeOwnedMessages(payload.data.runId);
         // Clean up cohort tracking for the terminated run. Self-discovered
         // runs have no dispatch-loop entry, so their cleanup happens here.
-        cohortRunIds.delete(payload.data.runId);
-        runInputChannels.delete(payload.data.runId);
+        child.cohortRunIds.delete(payload.data.runId);
+        child.runInputChannels.delete(payload.data.runId);
         takenInputs.delete(payload.data.runId);
         continue;
       }
@@ -2212,8 +2172,8 @@ export function createWorkflowSupervisor(
           // already, so this is idempotent belt-and-suspenders. Cache the
           // correlationId so the dispatch loop can fire signal.deliver on
           // subsequent mail without a substrate round-trip.
-          cohortRunIds.add(payload.data.runId);
-          runInputChannels.set(payload.data.runId, {
+          child.cohortRunIds.add(payload.data.runId);
+          child.runInputChannels.set(payload.data.runId, {
             correlationId: payload.data.correlationId,
             parkKind: "input",
           });
@@ -2253,12 +2213,12 @@ export function createWorkflowSupervisor(
         // `sinceGen` for this run must see the newer generation both when its
         // armed waiter fires here and when it re-reads the generation after
         // arming (the check-after-register).
-        parkGenerations.set(
+        child.parkGenerations.set(
           payload.data.runId,
-          (parkGenerations.get(payload.data.runId) ?? 0) + 1,
+          (child.parkGenerations.get(payload.data.runId) ?? 0) + 1,
         );
         // Wake any dispatch loop waiting for this run to park.
-        resolveParkNotifyWaiter(payload.data.runId);
+        resolveParkNotifyWaiter(child, payload.data.runId);
         consumeOwnedMessages(payload.data.runId);
         continue;
       }
@@ -2283,7 +2243,7 @@ export function createWorkflowSupervisor(
         // or recycle. Seed cohort tracking so drain accumulators and dispatch
         // routing account for runs the supervisor did not personally fire.
         for (const runId of payload.data.runIds) {
-          cohortRunIds.add(runId);
+          child.cohortRunIds.add(runId);
         }
         continue;
       }
@@ -2377,7 +2337,7 @@ export function createWorkflowSupervisor(
   let dispatchAnswer: ((committed: boolean) => void) | null = null;
   // The cohort whose dispatch is waiting on its run or on a standby attempt,
   // neither of which a standby attempt has to wait out.
-  let dispatchWaiting: AbortController | null = null;
+  let dispatchWaiting: Child | null = null;
   // Mail a resumed run took before its child was replaced, by claim-check
   // identity. The dispatch that took it is gone, so it is consumed when the
   // run next parks or ends.
@@ -2459,7 +2419,10 @@ export function createWorkflowSupervisor(
    * waiting for park would sit on a resolver that the dying control
    * channel will never invoke.
    */
-  function rejectCohortAwaiters(reason: string): void {
+  function rejectCohortAwaiters(
+    reason: string,
+    child: Child | undefined,
+  ): void {
     for (const pending of pendingCancellations.values())
       pending.resolve(`cohort aborted: ${reason}`);
     pendingCancellations.clear();
@@ -2480,9 +2443,11 @@ export function createWorkflowSupervisor(
       pendingQuietQueries.delete(requestId);
       settle(null);
     }
-    for (const [runId, resolve] of parkNotifyWaiters.entries()) {
-      parkNotifyWaiters.delete(runId);
-      resolve();
+    if (child !== undefined) {
+      for (const [runId, resolve] of child.parkNotifyWaiters.entries()) {
+        child.parkNotifyWaiters.delete(runId);
+        resolve();
+      }
     }
     noteStandbyProgress();
   }
@@ -2716,13 +2681,15 @@ export function createWorkflowSupervisor(
         // A supervisor in standby has no cohort to route input to; the
         // respawned child's own re-emit registers the channel.
         if (state.phase === "standby") continue;
+        const child = stateChild();
+        if (child === null) continue;
         if (takenInputs.get(entry.runId) === entry.correlationId) continue;
         // Register cohort membership BEFORE the input channel so the run is
         // never a channel-without-cohort entry: the dispatch loop's routing
         // hygiene drops exactly such entries, and a live resumed run must not
         // be mistaken for a dead one and have its channel deleted.
-        cohortRunIds.add(entry.runId);
-        runInputChannels.set(entry.runId, {
+        child.cohortRunIds.add(entry.runId);
+        child.runInputChannels.set(entry.runId, {
           correlationId: entry.correlationId,
           parkKind: "input",
         });
@@ -2738,10 +2705,10 @@ export function createWorkflowSupervisor(
   // park notice.
   const inputChannelWaiters = new Map<string, () => void>();
 
-  function resolveParkNotifyWaiter(runId: string): void {
-    const resolve = parkNotifyWaiters.get(runId);
+  function resolveParkNotifyWaiter(child: Child, runId: string): void {
+    const resolve = child.parkNotifyWaiters.get(runId);
     if (resolve === undefined) return;
-    parkNotifyWaiters.delete(runId);
+    child.parkNotifyWaiters.delete(runId);
     resolve();
   }
 
@@ -3530,6 +3497,12 @@ export function createWorkflowSupervisor(
         },
       });
     }
+  }
+
+  // The child the state holds, whether it is starting, running, recycling, or
+  // stopped for standby.
+  function stateChild(): Child | null {
+    return "child" in state ? state.child : null;
   }
 
   function activeCohort(): Extract<
@@ -4329,7 +4302,7 @@ export function createWorkflowSupervisor(
    * dispatch loop waits on via `terminalEventSource`.
    */
   async function forwardDispatchedEntry(
-    sender: ControlChannelSender,
+    child: Child,
     mailIdentity: ConsumedMailIdentity,
     receivedAt: number,
     runId: string,
@@ -4338,7 +4311,7 @@ export function createWorkflowSupervisor(
     const requestId = nextInputRequest(null);
     dispatchRequestId = requestId;
     try {
-      await sender.send({
+      await child.controlSender.send({
         type: "trigger.fire",
         data: {
           runId,
@@ -4355,7 +4328,7 @@ export function createWorkflowSupervisor(
       if (dispatchRequestId === requestId) dispatchRequestId = null;
       throw cause;
     }
-    cohortRunIds.add(runId);
+    child.cohortRunIds.add(runId);
     return runId;
   }
 
@@ -4515,11 +4488,8 @@ export function createWorkflowSupervisor(
    * loop immediately) and `false` if the inbox was empty (caller should
    * await the next wake).
    */
-  async function dispatchOne(
-    sender: ControlChannelSender,
-    cohortAbort: AbortController,
-    broadcaster: TerminalBroadcaster,
-  ): Promise<boolean> {
+  async function dispatchOne(child: Child): Promise<boolean> {
+    const { controlSender: sender, cohortAbort, broadcaster } = child;
     if (cohortAbort.signal.aborted) return false;
     const beforeDequeueMs = dispatchTimingEnabled() ? performance.now() : 0;
     const dequeued = await inboxPrimitives
@@ -4587,14 +4557,14 @@ export function createWorkflowSupervisor(
     // recovery window; a terminal log is rejected permanently. The log is the
     // committed one, which boot recovery and the child read too: a failed
     // write can leave a run's start in the checkout alone.
-    if (!cohortRunIds.has(runId)) {
+    if (!child.cohortRunIds.has(runId)) {
       const lifecycle = terminalRunIds.has(runId)
         ? "terminal"
         : await readRunLifecycle(runId);
       if (lifecycle === "terminal") {
         rejectTerminalRun();
       } else if (lifecycle === "live") {
-        cohortRunIds.add(runId);
+        child.cohortRunIds.add(runId);
       }
     }
 
@@ -4616,8 +4586,8 @@ export function createWorkflowSupervisor(
         await waitForRunTerminal(preIter, cohortAbort.signal);
         // Clean up for synthetic barrier failure (real terminal events are
         // cleaned up by pumpUpstreamControl, but synthetic ones are not).
-        cohortRunIds.delete(runId);
-        runInputChannels.delete(runId);
+        child.cohortRunIds.delete(runId);
+        child.runInputChannels.delete(runId);
         takenInputs.delete(runId);
       } else {
         // Dispose the pre-created iterator; the normal path creates fresh
@@ -4636,7 +4606,7 @@ export function createWorkflowSupervisor(
           // so `waitForRunTerminalOrPark` can accept a strictly-newer park that
           // fires during them (see the latch there). Re-captured each iteration
           // so a wait that returned "parked" is not re-counted next time around.
-          const sinceGen = parkGenerations.get(runId) ?? 0;
+          const sinceGen = child.parkGenerations.get(runId) ?? 0;
           // Routing hygiene (defense-in-depth the latch never depends on): a
           // runInputChannels entry with no live run in this cohort is a stale
           // routing hazard left by a dead incarnation. Drop it BEFORE the signal
@@ -4644,10 +4614,13 @@ export function createWorkflowSupervisor(
           // correlation. The resumed.runs invariant (cohortRunIds registered
           // before its input channel) keeps a LIVE resumed run out of this
           // branch, so this only ever drops genuinely-dead entries.
-          if (!cohortRunIds.has(runId) && runInputChannels.has(runId)) {
-            runInputChannels.delete(runId);
+          if (
+            !child.cohortRunIds.has(runId) &&
+            child.runInputChannels.has(runId)
+          ) {
+            child.runInputChannels.delete(runId);
           }
-          const inputChannel = runInputChannels.get(runId);
+          const inputChannel = child.runInputChannels.get(runId);
           if (inputChannel !== undefined) {
             // Resolve the inbound mail to the run's input HERE, the single site
             // that knows this payload's provenance is mail, applying the SAME
@@ -4673,7 +4646,7 @@ export function createWorkflowSupervisor(
             // a terminal the resumed run reaches right after applying the signal
             // is not missed; the park watcher is armed inside
             // waitForRunTerminalOrPark.
-            if (!(await deliveryAllowed(cohortAbort))) break;
+            if (!(await deliveryAllowed(child))) break;
             if (giveWayToUnsettledMail(mail)) {
               gaveWay = true;
               break;
@@ -4716,7 +4689,7 @@ export function createWorkflowSupervisor(
               // that re-park waits via the in-flight branch rather than
               // delivering onto the stale channel. Routing hygiene only -- the
               // wait keys on the park-generation edge, not this level state.
-              runInputChannels.delete(runId);
+              child.runInputChannels.delete(runId);
               // The message was dispatched as a turn: mark its eager mailbox
               // entry \Seen/$Processed. Fire-and-forget off the dispatch path.
               markMailboxProcessed(claimCheckIdentity(envelope));
@@ -4740,8 +4713,9 @@ export function createWorkflowSupervisor(
                 if (!committed) declined.abort();
               });
               const outcome = await whileDispatchWaits(
-                cohortAbort,
+                child,
                 waitForRunTerminalOrPark(
+                  child,
                   iter,
                   AbortSignal.any([cohortAbort.signal, declined.signal]),
                   runId,
@@ -4749,7 +4723,7 @@ export function createWorkflowSupervisor(
                 ),
               );
               const committed = await waitForSignalAnswer(
-                cohortAbort,
+                child,
                 answer.promise,
                 runId,
               );
@@ -4779,7 +4753,7 @@ export function createWorkflowSupervisor(
             }
             break;
           }
-          if (!cohortRunIds.has(runId)) {
+          if (!child.cohortRunIds.has(runId)) {
             // Resolve the inbound mail to the run's input before firing. A
             // DETERMINISTICALLY malformed first trigger cannot start the run:
             // record the rejection on the consumed entry and drop it (break to
@@ -4801,12 +4775,12 @@ export function createWorkflowSupervisor(
             // before-fire contract), so a terminal that lands while
             // forwardDispatchedEntry is in flight would be lost and the wait
             // would hang to the backstop.
-            if (!(await deliveryAllowed(cohortAbort))) break;
+            if (!(await deliveryAllowed(child))) break;
             const iter = broadcaster.source(runId)[Symbol.asyncIterator]();
             let waitEntered = false;
             try {
               await forwardDispatchedEntry(
-                sender,
+                child,
                 envelope.deliveryKey !== undefined
                   ? { deliveryKey: envelope.deliveryKey }
                   : { messageId: envelope.messageId },
@@ -4831,8 +4805,9 @@ export function createWorkflowSupervisor(
               // wait this out once the child has committed `RunStarted`.
               waitEntered = true;
               await whileDispatchWaits(
-                cohortAbort,
+                child,
                 waitForRunTerminalOrPark(
+                  child,
                   iter,
                   cohortAbort.signal,
                   runId,
@@ -4861,8 +4836,9 @@ export function createWorkflowSupervisor(
           let outcome: Awaited<ReturnType<typeof waitForRunTerminalOrPark>>;
           try {
             outcome = await whileDispatchWaits(
-              cohortAbort,
+              child,
               waitForRunTerminalOrPark(
+                child,
                 iter,
                 AbortSignal.any([cohortAbort.signal, channelShown.signal]),
                 runId,
@@ -4984,6 +4960,7 @@ export function createWorkflowSupervisor(
    * channel entry from a prior run or incarnation cannot false-positive.
    */
   async function waitForRunTerminalOrPark(
+    child: Child,
     iter: AsyncIterator<TerminalRunEvent>,
     abortSignal: AbortSignal,
     runId: string,
@@ -5002,7 +4979,7 @@ export function createWorkflowSupervisor(
     let parkResolve: (() => void) | null = null;
     const parkPromise = new Promise<{ source: "park" }>((resolve) => {
       parkResolve = () => resolve({ source: "park" });
-      parkNotifyWaiters.set(runId, parkResolve);
+      child.parkNotifyWaiters.set(runId, parkResolve);
     });
 
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -5022,7 +4999,7 @@ export function createWorkflowSupervisor(
       // waiter armed, so `resolveParkNotifyWaiter` no-op'd and the armed
       // parkPromise would never fire -- and this catches it rather than hanging
       // to the backstop.
-      if ((parkGenerations.get(runId) ?? 0) > sinceGen) return "parked";
+      if ((child.parkGenerations.get(runId) ?? 0) > sinceGen) return "parked";
       const result = await Promise.race([
         iter.next().then((r) => ({ source: "iter" as const, r })),
         abortPromise,
@@ -5051,7 +5028,7 @@ export function createWorkflowSupervisor(
         clearTimeout(timeoutHandle);
       }
       if (parkResolve !== null) {
-        parkNotifyWaiters.delete(runId);
+        child.parkNotifyWaiters.delete(runId);
       }
       if (onAbort !== null) {
         abortSignal.removeEventListener("abort", onAbort);
@@ -5081,7 +5058,7 @@ export function createWorkflowSupervisor(
   // dispatch, as the park wait's backstop does; its mail stays in processing/
   // until it answers, since it can still commit it.
   async function waitForSignalAnswer(
-    cohortAbort: AbortController,
+    child: Child,
     answered: Promise<boolean>,
     runId: string,
   ): Promise<boolean | undefined> {
@@ -5095,8 +5072,8 @@ export function createWorkflowSupervisor(
     bindings.onDispatchAnswerWait?.(runId);
     try {
       const answer = await whileDispatchWaits(
-        cohortAbort,
-        raceAbort(cohortAbort.signal, Promise.race([answered, backstop])),
+        child,
+        raceAbort(child.cohortAbort.signal, Promise.race([answered, backstop])),
       );
       if (answer === "timeout") {
         throw new Error(
@@ -5128,7 +5105,7 @@ export function createWorkflowSupervisor(
     child: Child,
     replayGate: Promise<void> | null,
   ): Promise<void> {
-    const { controlSender: sender, cohortAbort, broadcaster } = child;
+    const { cohortAbort } = child;
     if (replayGate !== null) {
       await replayGate;
       if (cohortAbort.signal.aborted) return;
@@ -5162,9 +5139,9 @@ export function createWorkflowSupervisor(
       let dispatched: boolean;
       let failed = false;
       let dequeueFailure: string | null = null;
-      dispatching = cohortAbort;
+      dispatching = child;
       try {
-        dispatched = await dispatchOne(sender, cohortAbort, broadcaster);
+        dispatched = await dispatchOne(child);
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`dispatch loop iteration failed: ${message}`;
@@ -5181,7 +5158,7 @@ export function createWorkflowSupervisor(
         failed = true;
         dispatched = false;
       } finally {
-        if (dispatching === cohortAbort) dispatching = null;
+        if (dispatching === child) dispatching = null;
         // Between messages, so a long run of mail does not hold folds back.
         // A recycle's other loop can still be dispatching.
         if (dispatching === null) startQueuedFolds();
@@ -5636,10 +5613,6 @@ export function createWorkflowSupervisor(
       // `setTimeout` callback (or its terminal-event watcher's settle hook)
       // against a shutdown-mid-flight supervisor.
       stopDrainAccumulators("shutdown");
-      cohortRunIds.clear();
-      runInputChannels.clear();
-      parkNotifyWaiters.clear();
-      parkGenerations.clear();
       if (cohort !== null) {
         cohort.child.cohortAbort.abort();
         // Reject every pending merge round-trip and park-notify waiter
@@ -5648,7 +5621,7 @@ export function createWorkflowSupervisor(
         // dying cohort. Without this, the `await new Promise` inside
         // each handler would sit forever on a resolver the dying control
         // channel will never invoke.
-        rejectCohortAwaiters("shutdown");
+        rejectCohortAwaiters("shutdown", cohort.child);
         // Dispose the cohort broadcaster so any minted iterator settles
         // with `done: true` -- the dispatch loop's `waitForRunTerminal`
         // and any drainTimeout watcher unblock through the same shutdown
@@ -5870,15 +5843,14 @@ export function createWorkflowSupervisor(
     // tick. The supervisor never blocks on the child's acknowledgement
     // -- the accumulator below is the deadline-keeper, not the round
     // trip.
-    const sender = state.child.controlSender;
-    await sender.send({
+    const child = state.child;
+    await child.controlSender.send({
       type: "drain",
       data: { deadlineMs: opts.deadlineMs },
     });
     // A standby stop or a respawn during the send already dropped the drain
     // deadlines, and the child they were for is gone.
-    const cohort = activeCohort();
-    if (cohort === null || cohort.child.controlSender !== sender) return;
+    if (activeCohort()?.child !== child) return;
     // Arm one accumulator per in-flight run. Each accumulator's
     // `escalate` path commits a signed `CancelRequested{origin:
     // "supervisor-drain"}` against the workflow-run repo via the
@@ -5892,12 +5864,12 @@ export function createWorkflowSupervisor(
     // new mail. The cohort abort on shutdown/recycle will eventually
     // tear the run down.
     const cohortSource = perCohortTerminalSource(
-      cohort.child.cohortAbort,
-      cohort.child.broadcaster,
+      child.cohortAbort,
+      child.broadcaster,
     );
-    for (const runId of cohortRunIds) {
+    for (const runId of child.cohortRunIds) {
       if (drainAccumulators.has(runId)) continue;
-      if (runInputChannels.has(runId)) continue;
+      if (child.runInputChannels.has(runId)) continue;
       const accumulator = accumulatorFactory({
         runId,
         drainTimeoutMs,
@@ -6672,7 +6644,7 @@ export function createWorkflowSupervisor(
       /* the child is gone; its event channel ending is expected */
     });
     live.child.cohortAbort.abort();
-    rejectCohortAwaiters("standby");
+    rejectCohortAwaiters("standby", live.child);
     if (pendingChildExit?.child === attempt.child) {
       pendingChildExit = null;
     }
@@ -6962,7 +6934,7 @@ export function createWorkflowSupervisor(
             // would stall the dispatch on a re-park that never comes. The old
             // child is gone: its round-trips end, and the writes it asked for
             // settle before the scan.
-            rejectCohortAwaiters("recycle");
+            rejectCohortAwaiters("recycle", cohort?.child);
             while (detachedWrites.size > 0) {
               bindings.onRespawnWait?.("writes");
               await Promise.all([...detachedWrites]);
@@ -7010,7 +6982,6 @@ export function createWorkflowSupervisor(
           },
           // Kept inline rather than extracted: this cohort-swap closes over
           // the supervisor's full mutable cohort state (drainAccumulators,
-          // cohortRunIds, runInputChannels, parkNotifyWaiters, parkGenerations,
           // rejectCohortAwaiters, spawnContext, plus `prior`/`priorContext`).
           // A standalone helper would take all of it as parameters for zero
           // reuse -- the crash-respawn path reaches this callback transitively
@@ -7052,16 +7023,12 @@ export function createWorkflowSupervisor(
             // and the next `drain()` mints fresh accumulators
             // against the new cohort.
             stopDrainAccumulators("recycle");
-            cohortRunIds.clear();
-            runInputChannels.clear();
-            parkNotifyWaiters.clear();
-            parkGenerations.clear();
             // Reject every pending merge round-trip and park-notify
             // waiter registered against the dying cohort so handler
             // closures cannot survive the kill/respawn gap. The new
             // child will re-issue substrate writes through fresh
             // handlers under the new cohort's channel.
-            rejectCohortAwaiters("recycle");
+            rejectCohortAwaiters("recycle", cohort?.child);
             // The respawn's replay put back every mail no run took.
             untakenMail = null;
             unsettledMail.clear();
@@ -7321,29 +7288,27 @@ export function createWorkflowSupervisor(
   // A dispatch sends no input during a standby attempt's final check. The
   // attempt refuses while the dispatch holds mail the child has not taken, so
   // the input goes out once the check ends.
-  async function deliveryAllowed(cohortAbort: AbortController) {
+  async function deliveryAllowed(child: Child) {
+    const { signal } = child.cohortAbort;
     for (;;) {
       const frozen = standbyAttempt === null ? null : standbyAttempt.frozen;
-      if (frozen === null) return !cohortAbort.signal.aborted;
+      if (frozen === null) return !signal.aborted;
       bindings.onStandbyWait?.("input");
-      await whileDispatchWaits(
-        cohortAbort,
-        raceAbort(cohortAbort.signal, frozen.promise),
-      );
-      if (cohortAbort.signal.aborted) return false;
+      await whileDispatchWaits(child, raceAbort(signal, frozen.promise));
+      if (signal.aborted) return false;
     }
   }
 
   async function whileDispatchWaits<T>(
-    cohortAbort: AbortController,
+    child: Child,
     wait: Promise<T>,
   ): Promise<T> {
-    dispatchWaiting = cohortAbort;
+    dispatchWaiting = child;
     noteStandbyProgress();
     try {
       return await wait;
     } finally {
-      if (dispatchWaiting === cohortAbort) dispatchWaiting = null;
+      if (dispatchWaiting === child) dispatchWaiting = null;
     }
   }
 
@@ -7359,7 +7324,8 @@ export function createWorkflowSupervisor(
   ): void {
     for (const identity of identities) ownedMessages.add(identity);
     const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
-    const parked = opts.childRunning && parkGenerations.has(runId);
+    const parked =
+      opts.childRunning && stateChild()?.parkGenerations.has(runId) === true;
     if (parked || terminalRunIds.has(runId)) consumeOwnedMessages(runId);
   }
 
@@ -7636,6 +7602,31 @@ type Child = ChildWiring & {
   readonly broadcaster: TerminalBroadcaster;
   /** Set when the child exits while it is the current one. */
   exited: boolean;
+  /**
+   * Every run this child drives, dispatched or self-discovered. Populated at
+   * `trigger.fire` and when the child reports `resumed.runs`; removed on its
+   * terminal event. `drain()` arms one drainTimeout accumulator per run.
+   */
+  readonly cohortRunIds: Set<string>;
+  /**
+   * The input channel each of this child's runs is parked on, from its
+   * `park.notify`, so later mail fires `signal.deliver` without re-reading
+   * the substrate. Removed on the run's terminal event.
+   */
+  readonly runInputChannels: Map<
+    string,
+    { correlationId: string; parkKind: "input" }
+  >;
+  /** Dispatch loops waiting for one of this child's runs to park, by run. */
+  readonly parkNotifyWaiters: Map<string, () => void>;
+  /**
+   * How many parks of any kind this child reported, by run.
+   * `waitForRunTerminalOrPark` captures it before its caller's pre-wait
+   * awaits and returns `"parked"` once it grows, so the wait keys on the park
+   * EDGE rather than `runInputChannels`' LEVEL state: a park during those
+   * awaits is still observed, and a stale channel cannot false-positive.
+   */
+  readonly parkGenerations: Map<string, number>;
 };
 
 function createChild(wiring: ChildWiring): Child {
@@ -7644,6 +7635,10 @@ function createChild(wiring: ChildWiring): Child {
     cohortAbort: new AbortController(),
     broadcaster: createTerminalBroadcaster(),
     exited: false,
+    cohortRunIds: new Set(),
+    runInputChannels: new Map(),
+    parkNotifyWaiters: new Map(),
+    parkGenerations: new Map(),
   };
 }
 
