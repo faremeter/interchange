@@ -1329,6 +1329,37 @@ describe("SidecarRouter allocation cleanup", () => {
     },
   );
 
+  test("a same-generation release unroutes the live copy it turns into cleanup", async () => {
+    const { router, hosted } = createSharedRouter([first, second]);
+    const ws = await reconnect(router, [
+      first.workflowRunAddress,
+      second.workflowRunAddress,
+    ]);
+    const disconnects = recordDisconnects(router);
+    hosted.bindings = [{ ...first, kind: "cleanup" }, second];
+    router.fenceAllocation(first.allocationId, first.generation, {
+      cleanup: { sidecarId: SIDECAR },
+    });
+    await router.syncSidecar(SIDECAR);
+
+    expect(router.getRoutableAddresses()).toEqual([second.workflowRunAddress]);
+    expect(disconnects).toEqual([
+      {
+        ownedAddresses: [first.workflowRunAddress],
+        allocated: [target(first)],
+      },
+    ]);
+    expect(framesOfType(ws, "agent.undeploy")).toEqual([]);
+    expect(router.getCleanupConnection(target(first))).toBe(ws);
+    expect(
+      await router.routeMail(
+        first.workflowRunAddress,
+        "aGk=",
+        "sender@example.test",
+      ),
+    ).toBe(false);
+  });
+
   test("a cleanup obligation announces one recovery opportunity per connection", async () => {
     const { router } = createSharedRouter([cleanup]);
     const connections: AllocatedSidecarTarget[] = [];
