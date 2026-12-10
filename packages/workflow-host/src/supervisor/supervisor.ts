@@ -18,20 +18,13 @@ import { getLogger } from "@intx/log";
 import { generateKeyPair } from "@intx/crypto";
 import {
   claimCheckIdentity,
-  enqueueInbox as defaultEnqueueInbox,
-  dequeueToProcessing as defaultDequeueToProcessing,
-  hasInboxEntries as defaultHasInboxEntries,
-  markConsumed as defaultMarkConsumed,
   scanRunsForBoot,
   readCommittedWorkflowRunLifecycle,
-  replayProcessingToInbox as defaultReplayProcessingToInbox,
   StaleInboxEnqueueError,
   NotInProcessingError,
-  DEFAULT_CONSUMED_RETENTION_MS,
   WriteNotDurableError,
   WORKFLOW_RUN_MAILBOX_INBOX_DIR,
   type ClaimCheckEnvelope,
-  type Principal,
   type WorkflowRunSupervisorPrincipal,
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions/substrate";
@@ -112,11 +105,7 @@ import {
   type MailboxSyncResult,
   type SubstrateMailboxStore,
 } from "../adapters/substrate-mailbox-store";
-import {
-  createDrainTimeoutAccumulator,
-  DEFAULT_DRAIN_TIMEOUT_MS,
-  type DrainTimeoutAccumulator,
-} from "./drain-timeout";
+import type { DrainTimeoutAccumulator } from "./drain-timeout";
 import {
   createRecyclePolicy,
   triggerRecycle,
@@ -128,7 +117,6 @@ import {
 import type {
   DispatchStructuralCounters,
   DispatchSubstrateLeg,
-  InboxPrimitives,
   RecordedStandby,
   SubprocessHandle,
   SuspensionRelease,
@@ -142,13 +130,11 @@ import {
 import { createMailLedger, type LedgerMail } from "./mail-ledger";
 import {
   DEFAULT_KILL_TIMEOUT_MS,
-  DEFAULT_READY_TIMEOUT_MS,
-  defaultClearTimer,
-  defaultSetTimer,
   killChildHandle,
   waitDeadline,
 } from "./child-termination";
 import { raceAbort } from "./race-abort";
+import { resolveSupervisorConfig } from "./supervisor-config";
 
 const logger = getLogger(["workflow-host", "supervisor"]);
 
@@ -164,34 +150,6 @@ const MAILBOX_FLAG_DELETED = "\\Deleted";
  * The margin leaves room for the JSON wrapper inside the hub's body cap.
  */
 const MAX_COMPOSED_MAIL_BASE64_LENGTH = MAX_MAIL_OUTBOUND_BODY_BYTES - 1024;
-
-/** Unexpected child exits within the crash-loop window that latch the deployment. */
-export const DEFAULT_CRASH_LOOP_MAX_COUNT = 3;
-
-/** Sliding window (ms) for `DEFAULT_CRASH_LOOP_MAX_COUNT`. */
-export const DEFAULT_CRASH_LOOP_WINDOW_MS = 60_000;
-
-/**
- * How long (ms) a child that a crash respawn or a wake started must stay up
- * before the crash counter and the backoff reset, so flapping followed by
- * stability does not latch for good.
- */
-export const DEFAULT_CRASH_LOOP_STABLE_RESET_MS = 60_000;
-
-/** Wait (ms) before the first respawn after an unexpected exit. */
-export const DEFAULT_RESPAWN_BACKOFF_INITIAL_MS = 1_000;
-
-/**
- * Cap (ms) on the respawn backoff. Below the crash-loop window so a slow
- * flapper's crashes still land inside it and latch.
- */
-export const DEFAULT_RESPAWN_BACKOFF_MAX_MS = 30_000;
-
-/**
- * Watchdog for `reEmitParkedCorrelations`' wait on the child, so a
- * wedged-but-alive child cannot hang the reconnect caller.
- */
-export const DEFAULT_PARKED_QUERY_WATCHDOG_MS = 30_000;
 
 // The wake reason of a respawn `wake()` asked for.
 const REQUESTED_WAKE = "wake";
@@ -209,14 +167,6 @@ const WAKES_A_PAUSED_CHILD: ReadonlySet<string> = new Set([
 // does not finish within this bound counts the child as working and they go on.
 const QUIET_CHECK_WATCHDOG_MS = 30_000;
 
-/**
- * Backstop for `waitForRunTerminalOrPark`: a lost park wake or a wedged child
- * would otherwise hang the dispatch loop forever. Far beyond any healthy
- * dispatch; when it fires the dispatch fails loudly and the mail stays
- * reclaimable, never consumed.
- */
-export const TERMINAL_OR_PARK_BACKSTOP_MS = 300_000;
-
 // Attempts to consume mail a resumed run took, a second and then four apart.
 const OWNED_CONSUME_ATTEMPTS = 3;
 const OWNED_CONSUME_BACKOFF_MS = 1_000;
@@ -224,8 +174,6 @@ const OWNED_CONSUME_BACKOFF_MS = 1_000;
 // and is tried again, this many times in all, before it is rejected. The wait
 // before each new try is four times the one before it.
 const DISPATCH_ATTEMPTS = 5;
-/** Wait (ms) before the first new try of a mail whose dispatch failed. */
-export const DEFAULT_DISPATCH_RETRY_BACKOFF_MS = 1_000;
 // The longest wait before a failed write that puts mail back or rejects it is
 // tried again.
 const DISPATCH_SETTLE_BACKOFF_MAX_MS = 30_000;
@@ -742,6 +690,31 @@ type PendingSpawn = {
 export function createWorkflowSupervisor(
   bindings: WorkflowSupervisorBindings,
 ): WorkflowSupervisor {
+  const {
+    accumulatorFactory,
+    drainNow,
+    drainSetTimer,
+    drainClearTimer,
+    drainTimeoutMs,
+    parkedQueryWatchdogMs,
+    inboxPrimitives,
+    supervisorPrincipal,
+    inboxWritePrincipal,
+    consumedRetentionMs,
+    readyTimeoutMs,
+    readySetTimer,
+    readyClearTimer,
+    crashLoopMaxCount,
+    crashLoopWindowMs,
+    crashLoopStableResetMs,
+    respawnBackoffInitialMs,
+    dispatchRetryBackoffMs,
+    dispatchWaitBackstopMs,
+    respawnBackoffMaxMs,
+    recyclePolicyNow,
+    recyclePolicySetTimer,
+    recyclePolicyClearTimer,
+  } = resolveSupervisorConfig(bindings);
   let state: SupervisorState = { phase: "idle" };
   let shutdownPromise: Promise<void> | null = null;
   // Replacement processes belong to shutdown before their ready handshake
@@ -787,24 +760,6 @@ export function createWorkflowSupervisor(
     }
     drainAccumulators.clear();
   }
-  const accumulatorFactory =
-    bindings.drainTimeoutAccumulatorFactory ?? createDrainTimeoutAccumulator;
-  const drainNow = bindings.now ?? Date.now;
-  const drainSetTimer =
-    bindings.setTimer ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
-  const drainClearTimer =
-    bindings.clearTimer ??
-    ((h: unknown) => {
-      // The default `drainSetTimer` hands out `setTimeout` handles.
-      if (h !== null && typeof h === "object") {
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- handle round-trip: the matching `drainSetTimer` returns `ReturnType<typeof setTimeout>`; the accumulator preserves opaqueness, which forces a re-assertion here
-        clearTimeout(h as ReturnType<typeof setTimeout>);
-      }
-    });
-  const drainTimeoutMs = bindings.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
-  const parkedQueryWatchdogMs =
-    bindings.parkedQueryWatchdogMs ?? DEFAULT_PARKED_QUERY_WATCHDOG_MS;
-
   // A throwing observer is logged and swallowed so a benchmark hook cannot
   // wedge dispatch.
   function emitDispatchTiming(
@@ -933,39 +888,6 @@ export function createWorkflowSupervisor(
       bindings.onDispatchLegTiming !== undefined
     );
   }
-  const inboxPrimitives: InboxPrimitives = bindings.inboxPrimitives ?? {
-    enqueueInbox: defaultEnqueueInbox,
-    dequeueToProcessing: defaultDequeueToProcessing,
-    markConsumed: defaultMarkConsumed,
-    replayProcessingToInbox: defaultReplayProcessingToInbox,
-    hasInboxEntries: defaultHasInboxEntries,
-  };
-  const supervisorPrincipal: WorkflowRunSupervisorPrincipal = {
-    kind: "supervisor",
-    anchorRunId: bindings.anchorRunId,
-  };
-  const inboxWritePrincipal: Principal =
-    bindings.inboxWritePrincipal ?? supervisorPrincipal;
-  const consumedRetentionMs =
-    bindings.consumedRetentionMs ?? DEFAULT_CONSUMED_RETENTION_MS;
-  const readyTimeoutMs = bindings.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
-  const readySetTimer = bindings.setTimer ?? defaultSetTimer;
-  const readyClearTimer = bindings.clearTimer ?? defaultClearTimer;
-  const crashLoopMaxCount =
-    bindings.crashLoopMaxCount ?? DEFAULT_CRASH_LOOP_MAX_COUNT;
-  const crashLoopWindowMs =
-    bindings.crashLoopWindowMs ?? DEFAULT_CRASH_LOOP_WINDOW_MS;
-  const crashLoopStableResetMs =
-    bindings.crashLoopStableResetMs ?? DEFAULT_CRASH_LOOP_STABLE_RESET_MS;
-  const respawnBackoffInitialMs =
-    bindings.respawnBackoffInitialMs ?? DEFAULT_RESPAWN_BACKOFF_INITIAL_MS;
-  const dispatchRetryBackoffMs =
-    bindings.dispatchRetryBackoffMs ?? DEFAULT_DISPATCH_RETRY_BACKOFF_MS;
-  const dispatchWaitBackstopMs =
-    bindings.dispatchWaitBackstopMs ?? TERMINAL_OR_PARK_BACKSTOP_MS;
-  const respawnBackoffMaxMs =
-    bindings.respawnBackoffMaxMs ?? DEFAULT_RESPAWN_BACKOFF_MAX_MS;
-  const crashNow = bindings.recyclePolicyNow ?? defaultNow;
   /**
    * Resolved on every `enqueueInbox` so an idle dispatch loop resumes the
    * moment an entry lands; replaced on every wake.
@@ -1070,7 +992,7 @@ export function createWorkflowSupervisor(
   // An exit seen while a respawn was in flight, handled once `runRespawn`
   // clears the latch.
   let pendingChildExit: { child: Child; reason: string } | null = null;
-  // Recent unexpected exits (ms, from `crashNow`), pruned to the window.
+  // Recent unexpected exits (ms, from `recyclePolicyNow`), pruned to the window.
   const crashTimestamps: number[] = [];
   // Armed after a crash respawn, or a wake while the backoff is raised.
   let stableRunResetTimer: unknown = null;
@@ -1271,7 +1193,7 @@ export function createWorkflowSupervisor(
     // During the backoff below the phase is still `running` with this dead
     // child current, which the timer would read as stable.
     clearStableRunResetTimer();
-    const nowMs = crashNow();
+    const nowMs = recyclePolicyNow();
     crashTimestamps.push(nowMs);
     pruneCrashTimestamps(nowMs);
     if (crashTimestamps.length >= crashLoopMaxCount) {
@@ -3146,11 +3068,10 @@ export function createWorkflowSupervisor(
       // Mail may have landed before the loop first waits.
       wakeDispatch();
 
-      const now = bindings.recyclePolicyNow ?? defaultNow;
       spawnContext = {
         definitionHash: opts.definitionHash,
         onInferenceEvent: opts.onInferenceEvent,
-        spawnedAt: now(),
+        spawnedAt: recyclePolicyNow(),
       };
 
       void pumpUpstreamControl(wired.controlIncoming, child).catch((cause) => {
@@ -3239,11 +3160,10 @@ export function createWorkflowSupervisor(
       await spawn(opts);
       return { inStandby: false, reason: startedBy };
     }
-    const now = bindings.recyclePolicyNow ?? defaultNow;
     spawnContext = {
       definitionHash: opts.definitionHash,
       onInferenceEvent: opts.onInferenceEvent,
-      spawnedAt: now(),
+      spawnedAt: recyclePolicyNow(),
     };
     const { replayed, sweepDone } = recoverAtBoot({ childRunning: false });
     const restored: RestoredState = {
@@ -3424,11 +3344,9 @@ export function createWorkflowSupervisor(
   function armRecyclePolicy(spawnedAt: number): void {
     stopRecyclePolicy();
     if (bindings.recyclePolicy === undefined) return;
-    const setTimer = bindings.recyclePolicySetTimer ?? defaultSetTimer;
-    const clearTimer = bindings.recyclePolicyClearTimer ?? defaultClearTimer;
     recyclePolicy = createRecyclePolicy({
       bounds: bindings.recyclePolicy,
-      now: bindings.recyclePolicyNow ?? defaultNow,
+      now: recyclePolicyNow,
       spawnedAt,
       ...(bindings.readRssBytes !== undefined
         ? { readRssBytes: bindings.readRssBytes }
@@ -3436,8 +3354,8 @@ export function createWorkflowSupervisor(
       ...(bindings.readGrantsAgeMs !== undefined
         ? { readGrantsAgeMs: bindings.readGrantsAgeMs }
         : {}),
-      setTimer,
-      clearTimer,
+      setTimer: recyclePolicySetTimer,
+      clearTimer: recyclePolicyClearTimer,
       trigger: async (reason) => {
         await recycle({ reason, origin: "policy" });
       },
@@ -5943,11 +5861,10 @@ export function createWorkflowSupervisor(
             // No await since the swap, so the predecessor's watcher cannot
             // drive a spurious respawn.
             armChildForRunning(newChild);
-            const now = bindings.recyclePolicyNow ?? defaultNow;
             spawnContext = {
               definitionHash: priorContext.definitionHash,
               onInferenceEvent: priorContext.onInferenceEvent,
-              spawnedAt: now(),
+              spawnedAt: recyclePolicyNow(),
             };
             armRecyclePolicy(spawnContext.spawnedAt);
             void pumpUpstreamControl(controlIncoming, newChild).catch(
@@ -5981,12 +5898,8 @@ export function createWorkflowSupervisor(
           },
           onCrash: onChildCrash,
           readyTimeoutMs,
-          ...(bindings.recyclePolicySetTimer !== undefined
-            ? { setTimer: bindings.recyclePolicySetTimer }
-            : {}),
-          ...(bindings.recyclePolicyClearTimer !== undefined
-            ? { clearTimer: bindings.recyclePolicyClearTimer }
-            : {}),
+          setTimer: recyclePolicySetTimer,
+          clearTimer: recyclePolicyClearTimer,
         },
         { origin, reason },
       );
@@ -6542,10 +6455,6 @@ type SpawnContext = {
   onInferenceEvent: (event: EventPayload) => void;
   spawnedAt: number;
 };
-
-function defaultNow(): number {
-  return Date.now();
-}
 
 /** Feed event-channel frames to the host sink until the channel ends. */
 async function pumpEvents(
