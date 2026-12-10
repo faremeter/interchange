@@ -772,8 +772,8 @@ describe("supervisor crash-respawn: unexpected exit", () => {
 
     // Recycle deliberately kills the old child (resolving its `exited`)
     // and stands up a new one. The old child's exit must be classified as
-    // planned -- generation-stale plus observed during `recycling` -- so it
-    // does not spawn a THIRD child on top of the recycle's respawn.
+    // planned -- no longer the current child, observed during `recycling` --
+    // so it does not spawn a THIRD child on top of the recycle's respawn.
     const recyclePromise = supervisor.recycle({ reason: "planned" });
     await waitForChildren(tracker, 2);
     const secondChild = tracker.children[1];
@@ -977,7 +977,7 @@ describe("supervisor crash-respawn: crash-loop guard", () => {
     };
 
     // Crash 1 -> backoff -> respawn (child 2). The respawn arms the
-    // stable-run reset timer against child 2's generation.
+    // stable-run reset timer against child 2.
     const first = tracker.children[0];
     if (first === undefined) throw new Error("first child missing");
     first.crash();
@@ -1159,7 +1159,7 @@ describe("supervisor crash-respawn: exponential backoff", () => {
     await timers.awaitArmed(backoffMs);
 
     // An operator recycle runs WHILE the backoff is parked. It installs a
-    // fresh cohort (child 2), advancing the generation.
+    // fresh cohort (child 2), which becomes the current child.
     const recyclePromise = supervisor.recycle({ reason: "race-the-backoff" });
     await waitForChildren(tracker, 2);
     const second = tracker.children[1];
@@ -1168,7 +1168,7 @@ describe("supervisor crash-respawn: exponential backoff", () => {
     await recyclePromise;
 
     // Now fire the parked backoff. The crash coroutine wakes, sees the
-    // generation has advanced past the cohort it was armed for, and bails
+    // current child is no longer the one it was armed for, and bails
     // -- it must NOT respawn the healthy cohort the recycle just installed.
     timers.fireByDelay(backoffMs);
     // `fireByDelay` is synchronous: it runs the timer callback and returns,

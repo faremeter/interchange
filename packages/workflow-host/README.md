@@ -224,8 +224,8 @@ to a supervisor-initiated shutdown or recycle — is detected by watching
 the child process's `exited`, not the IPC channel: a clean process
 death ends the channel readers without a protocol-level crash callback,
 so `exited` is the only universal death signal. The supervisor
-classifies the exit by cohort generation and lifecycle phase — an exit
-of the current running cohort that no planned teardown owns is
+classifies the exit by which child exited and the lifecycle phase — an
+exit of the current running child that no planned teardown owns is
 unexpected.
 
 On an unexpected exit the supervisor, with no external intervention:

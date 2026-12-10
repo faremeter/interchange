@@ -1278,7 +1278,7 @@ export function createWorkflowSupervisor(
   // and `fence` queues the child's repository writes until the child is
   // stopped, so the log the child reported quiet on is the log it leaves.
   type StandbyAttempt = {
-    readonly generation: number;
+    readonly child: Child;
     readonly abandon: AbortController;
     readonly outcome: Promise<StandbyOutcome>;
     readonly settled: Promise<void>;
@@ -1288,8 +1288,6 @@ export function createWorkflowSupervisor(
     // Set when the host abandons the standby attempt, which leaves nobody else
     // to run a child it already stopped.
     wakeIfStopped: boolean;
-    // Set when the child exits on its own while the standby attempt runs.
-    childExited: boolean;
     // What the child reported it is parked on, before the stop. A hub
     // re-establishment while the child stops re-registers these.
     correlations: ParkedCorrelations | null;
@@ -1302,10 +1300,7 @@ export function createWorkflowSupervisor(
   };
   let standbyAttempt: StandbyAttempt | null = null;
   // What asking the child whether it is quiet needs of who asks.
-  type QuietCheck = Pick<
-    StandbyAttempt,
-    "generation" | "abandon" | "childExited" | "minQuietMs"
-  >;
+  type QuietCheck = Pick<StandbyAttempt, "child" | "abandon" | "minQuietMs">;
   // An idle check in progress. The child answers only its latest quiet check,
   // so one is out at a time and a standby attempt calls it off.
   let idleCheck: {
@@ -1333,23 +1328,18 @@ export function createWorkflowSupervisor(
   // The cohort whose dispatch loop is delivering mail. A retired loop that
   // finishes late must not clear the mark of the loop that replaced it.
   let dispatching: AbortController | null = null;
-  // Monotonic child-cohort generation, bumped atomically with each
-  // transition to `running` (initial spawn and every respawn's
-  // `installNewChild`). The exit-watcher captures the generation it was
-  // armed for; a watcher whose generation is no longer current is stale
-  // (a newer child already superseded it) and is ignored. Generation plus
-  // the phase guard plus `respawnInProgress` together classify every child
-  // exit as planned or unexpected without a separate per-handle marker.
-  let childGeneration = 0;
+  // The child that last became the `running` cohort, set atomically with
+  // each transition to `running` (initial spawn and every respawn's
+  // `installNewChild`). An exit watcher whose child is no longer current is
+  // stale and ignored. The current child, the phase guard, and
+  // `respawnInProgress` together classify every child exit as planned or
+  // unexpected. It stays set through standby.
+  let currentChild: Child | null = null;
   // An unexpected child exit that could not be handled the instant it was
-  // observed (a respawn was already in flight). Recorded generation-tagged
-  // and drained by `maybeHandleChildExit` once `runRespawn` clears the
-  // latch; a pending exit for a superseded generation is dropped as stale.
-  let pendingChildExit: { generation: number; reason: string } | null = null;
-  // The generation whose child last exited. While it is still current, the
-  // child is gone: its respawn waits out the backoff, or it stopped for
-  // standby.
-  let exitedGeneration: number | null = null;
+  // observed (a respawn was already in flight). Drained by
+  // `maybeHandleChildExit` once `runRespawn` clears the latch; a pending exit
+  // of a child that is no longer current is dropped as stale.
+  let pendingChildExit: { child: Child; reason: string } | null = null;
   // Monotonic timestamps (ms, from `crashNow`) of recent unexpected exits,
   // pruned to `crashLoopWindowMs`. The crash-loop guard latches when the
   // count within the window reaches `crashLoopMaxCount`.
@@ -1363,7 +1353,7 @@ export function createWorkflowSupervisor(
   let respawnBackoffMs = respawnBackoffInitialMs;
   // Every armed backoff wait: the injected timer handle plus the promise
   // resolver, so a shutdown can cancel all of them and unblock the parked
-  // respawn coroutines (each then bails at its phase/generation re-check).
+  // respawn coroutines (each then bails at its phase/child re-check).
   // A SET, not a single slot: more than one coroutine can be parked at once
   // -- a recycle can install a fresh, live child DURING one crash's backoff
   // wait, and that child crashing parks a second coroutine. A single slot
@@ -1382,10 +1372,10 @@ export function createWorkflowSupervisor(
   // watching `handle.exited`, the only universal death signal: a clean
   // process death ends the IPC channel readers without a protocol-level
   // crash callback (see `onChildCrash`). `armChildForRunning` arms that
-  // watcher and bumps `childGeneration` on every transition to `running`;
-  // an exit is classified as unexpected iff its generation is still current
-  // AND the phase is still `running` (a planned kill is observed in a
-  // non-running phase, or against a superseded generation).
+  // watcher and makes the child current on every transition to `running`;
+  // an exit is classified as unexpected iff its child is still current AND
+  // the phase is still `running` (a planned kill is observed in a
+  // non-running phase, or against a superseded child).
   //
   // On an unexpected exit `handleUnexpectedChildExit` runs: it records the
   // crash against the crash-loop guard and either
@@ -1402,7 +1392,7 @@ export function createWorkflowSupervisor(
   // A respawned child that survives `crashLoopStableResetMs`
   // (`armStableRunResetTimer`) resets both the crash counter and the
   // backoff. The backoff wait sits OUTSIDE the `respawnInProgress` latch,
-  // so the generation re-check after the wait is what stops a recycle that
+  // so the child re-check after the wait is what stops a recycle that
   // installed a fresh cohort mid-wait from being respawned a second time.
   // Full policy: `packages/workflow-host/README.md` "Respawn policy".
 
@@ -1460,12 +1450,13 @@ export function createWorkflowSupervisor(
   // the crash counter is cleared so a flap-then-stabilize sequence does not
   // latch. A crash before the timer fires re-arms it for the next cohort;
   // teardown clears it.
-  function armStableRunResetTimer(generation: number): void {
+  function armStableRunResetTimer(): void {
     clearStableRunResetTimer();
+    const child = currentChild;
     stableRunResetTimer = readySetTimer(() => {
       stableRunResetTimer = null;
       if (
-        generation === childGeneration &&
+        child === currentChild &&
         (state.phase === "running" || state.phase === "standby")
       ) {
         // The cohort ran stably: reset both the crash counter and the
@@ -1480,7 +1471,7 @@ export function createWorkflowSupervisor(
   // injected timer so tests drive it deterministically, and is cancellable:
   // `cancelRespawnBackoffWaits` (called on shutdown) clears the timer and
   // resolves the promise early so the parked respawn coroutine unblocks and
-  // bails at its phase/generation re-check rather than sleeping out a full
+  // bails at its phase/child re-check rather than sleeping out a full
   // 30s backoff against a torn-down supervisor.
   function waitRespawnBackoff(ms: number): Promise<void> {
     return new Promise<void>((resolve) => {
@@ -1506,23 +1497,22 @@ export function createWorkflowSupervisor(
     respawnBackoffWaits.clear();
   }
 
-  // Bump the generation and arm the `handle.exited` watcher for a child
-  // that just became the `running` cohort. Called atomically with the
+  // Make the child current and arm its `handle.exited` watcher as it
+  // becomes the `running` cohort. Called atomically with the
   // state swap to `running` (no await between the swap and this call).
   // `exited` resolving OR rejecting both mean the process is gone. The
   // stable-run reset timer is NOT armed here: on the pristine first spawn
   // there is no crash counter to reset, so it is armed only after a
   // respawn (see `handleUnexpectedChildExit`).
-  function armChildForRunning(handle: SubprocessHandle): void {
-    childGeneration += 1;
-    const generation = childGeneration;
-    void handle.exited
+  function armChildForRunning(child: Child): void {
+    currentChild = child;
+    void child.handle.exited
       .then(() => {
-        onChildExited(generation, "workflow-process child exited");
+        onChildExited(child, "workflow-process child exited");
       })
       .catch(() => {
         onChildExited(
-          generation,
+          child,
           "workflow-process child exited (exit promise rejected)",
         );
       });
@@ -1530,41 +1520,40 @@ export function createWorkflowSupervisor(
 
   // Record a child exit and try to act on it. Stale exits (a newer cohort
   // already installed) are dropped.
-  function onChildExited(generation: number, reason: string): void {
-    if (generation !== childGeneration) return;
-    exitedGeneration = generation;
-    if (standbyAttempt?.generation === generation) {
-      standbyAttempt.childExited = true;
-      noteStandbyProgress();
-    }
-    pendingChildExit = { generation, reason };
+  function onChildExited(child: Child, reason: string): void {
+    if (child !== currentChild) return;
+    child.exited = true;
+    if (standbyAttempt?.child === child) noteStandbyProgress();
+    pendingChildExit = { child, reason };
     maybeHandleChildExit();
   }
 
   // Drain a recorded child exit if the supervisor is in a state to act on
   // it. Declines (leaving the exit pending) while a respawn is in flight;
   // `runRespawn`'s `finally` re-invokes this after clearing the latch so
-  // an exit observed during the respawn is not lost. A pending exit for a
-  // superseded generation, or one observed after the deployment left the
+  // an exit observed during the respawn is not lost. A pending exit of a
+  // superseded child, or one observed after the deployment left the
   // `running` phase (shutdown/recycle owns that teardown), is dropped.
   function maybeHandleChildExit(): void {
     if (respawnInProgress) return;
     const pending = pendingChildExit;
     if (pending === null) return;
-    if (pending.generation !== childGeneration) {
+    if (pending.child !== currentChild) {
       pendingChildExit = null;
       return;
     }
     if (state.phase !== "running") return;
     pendingChildExit = null;
-    void handleUnexpectedChildExit(pending.reason).catch((cause) => {
-      // Fire-and-forget context (the exit-watcher has no caller to catch
-      // this). `runRespawn` already ran its own failure teardown to a
-      // terminal state before rethrowing, so the deployment is not wedged;
-      // surface the failure and stop.
-      const message = cause instanceof Error ? cause.message : String(cause);
-      logger.error`crash-respawn handling failed; deployment torn down: ${message}`;
-    });
+    void handleUnexpectedChildExit(pending.child, pending.reason).catch(
+      (cause) => {
+        // Fire-and-forget context (the exit-watcher has no caller to catch
+        // this). `runRespawn` already ran its own failure teardown to a
+        // terminal state before rethrowing, so the deployment is not wedged;
+        // surface the failure and stop.
+        const message = cause instanceof Error ? cause.message : String(cause);
+        logger.error`crash-respawn handling failed; deployment torn down: ${message}`;
+      },
+    );
   }
 
   // The RunFailed tombstone of a deployment that stopped itself.
@@ -1599,7 +1588,10 @@ export function createWorkflowSupervisor(
 
   // Handle one unexpected child exit: record it against the crash-loop
   // guard and either latch the deployment (guard tripped) or respawn.
-  async function handleUnexpectedChildExit(reason: string): Promise<void> {
+  async function handleUnexpectedChildExit(
+    child: Child,
+    reason: string,
+  ): Promise<void> {
     if (state.phase !== "running" || spawnContext === null) {
       // Raced a shutdown/recycle between the drain check and here; the
       // owning lifecycle path handles teardown.
@@ -1607,15 +1599,10 @@ export function createWorkflowSupervisor(
     }
     // A cohort that just crashed did not earn a stability reward: disarm its
     // stable-run reset timer up front so it cannot fire during the backoff
-    // wait below (where the phase is still `running` and the generation is
-    // still this dead cohort's -- exactly the state the timer's own guard
+    // wait below (where the phase is still `running` and the current child
+    // is still this dead one -- exactly the state the timer's own guard
     // reads as "alive and stable") and wrongly clear the crash counter.
     clearStableRunResetTimer();
-    // Capture the crashing cohort's generation. If a recycle or policy
-    // respawn installs a fresh cohort while the backoff wait below is
-    // parked, the generation advances and this handler must NOT respawn
-    // that healthy cohort -- the post-wait guard bails on the mismatch.
-    const armedGeneration = childGeneration;
     const nowMs = crashNow();
     crashTimestamps.push(nowMs);
     pruneCrashTimestamps(nowMs);
@@ -1650,19 +1637,19 @@ export function createWorkflowSupervisor(
     await waitRespawnBackoff(thisBackoffMs);
     // A recycle/policy respawn, or a shutdown, may have run during the
     // backoff wait. Bail unless THIS dead cohort is still the current
-    // running one: the generation guard prevents respawning a healthy
+    // running one: the child guard prevents respawning a healthy
     // cohort a recycle just installed, and the phase guard prevents acting
     // after teardown. No await separates this re-check from `runRespawn`'s
     // synchronous `respawnInProgress` set, so nothing can interleave.
     if (
-      childGeneration !== armedGeneration ||
+      currentChild !== child ||
       state.phase !== "running" ||
       spawnContext === null
     ) {
       // The backoff above announced a respawn before parking. Report the bail
       // too, so a deployment that stops respawning does not leave an operator
       // with a promised respawn and no record of what happened to it.
-      logger.info`respawn backoff elapsed but the crashed cohort is no longer the running one; skipping respawn (phase=${state.phase}, armed generation ${String(armedGeneration)}, current generation ${String(childGeneration)}): ${reason}`;
+      logger.info`respawn backoff elapsed but the crashed cohort is no longer the running one; skipping respawn (phase=${state.phase}, crashed pid ${String(child.handle.pid)}, current pid ${String(currentChild?.handle.pid)}): ${reason}`;
       return;
     }
     const priorRunning = state;
@@ -1682,10 +1669,10 @@ export function createWorkflowSupervisor(
       drain: async () => undefined,
     });
     // The respawned child is now the running cohort. Arm the stable-run
-    // reset against its generation: if it survives `crashLoopStableResetMs`
+    // reset against it: if it survives `crashLoopStableResetMs`
     // the crash counter and backoff reset, so a flap followed by stability
     // does not latch on a later, unrelated crash.
-    armStableRunResetTimer(childGeneration);
+    armStableRunResetTimer();
   }
 
   // Eager per-run mailbox (§3b inbound). On arrival the supervisor commits each
@@ -3916,11 +3903,10 @@ export function createWorkflowSupervisor(
         replayDone,
         sweepDone,
       };
-      // Bump the generation and arm the exit-watcher atomically with the
+      // Make the child current and arm its exit-watcher atomically with the
       // running transition (no await between the swap above and this call)
-      // so an unexpected exit of this child is classified against the
-      // right generation.
-      armChildForRunning(handle);
+      // so an unexpected exit of this child is classified against it.
+      armChildForRunning(child);
       // Kick the dispatch loop in case mail landed in the inbox
       // before the loop's first `await dispatchWake`. A wake against a
       // freshly-minted promise is a no-op; the dispatch loop's first
@@ -6055,14 +6041,14 @@ export function createWorkflowSupervisor(
       return Promise.resolve(inStandby.outcome);
     }
     // A child that exited is replaced once its respawn backoff passes.
-    if (state.phase !== "running" || exitedGeneration === childGeneration) {
+    if (state.phase !== "running" || state.child.exited) {
       return Promise.reject(
         new StandbyDeferredError("the workflow child is restarting"),
       );
     }
     const done = Promise.withResolvers<StandbyOutcome>();
     const attempt: StandbyAttempt = {
-      generation: childGeneration,
+      child: state.child,
       abandon: new AbortController(),
       outcome: done.promise,
       settled: done.promise.then(
@@ -6073,7 +6059,6 @@ export function createWorkflowSupervisor(
       frozen: null,
       fence: null,
       wakeIfStopped: false,
-      childExited: false,
       correlations: null,
       ...(minQuietMs !== undefined ? { minQuietMs } : {}),
       pause,
@@ -6111,7 +6096,7 @@ export function createWorkflowSupervisor(
     if (state.phase === "standby" && inStandby !== null) {
       return Promise.resolve();
     }
-    if (state.phase !== "running" || exitedGeneration === childGeneration) {
+    if (state.phase !== "running" || state.child.exited) {
       return Promise.reject(
         new StandbyDeferredError("the workflow child is restarting"),
       );
@@ -6123,17 +6108,10 @@ export function createWorkflowSupervisor(
             new StandbyDeferredError("another idle check is in progress"),
           );
     }
-    const generation = childGeneration;
+    const { child } = state;
     const abandon = new AbortController();
     const done = refuseUnlessIdle(
-      {
-        generation,
-        abandon,
-        get childExited() {
-          return exitedGeneration === generation;
-        },
-        minQuietMs,
-      },
+      { child, abandon, minQuietMs },
       deriveWorkflowRunId(bindings.deploymentMailAddress),
       minQuietMs,
     ).finally(() => {
@@ -6527,8 +6505,8 @@ export function createWorkflowSupervisor(
     attempt.abandon.signal.throwIfAborted();
     if (
       state.phase !== "running" ||
-      childGeneration !== attempt.generation ||
-      attempt.childExited
+      currentChild !== attempt.child ||
+      attempt.child.exited
     ) {
       throw new StandbyDeferredError(
         "the workflow child restarted while entering standby",
@@ -6565,7 +6543,7 @@ export function createWorkflowSupervisor(
   function releaseStandbyFence(attempt: StandbyAttempt): void {
     const held = attempt.fence;
     attempt.fence = null;
-    if (held === null || attempt.childExited) return;
+    if (held === null || attempt.child.exited) return;
     for (const request of held) {
       ownDetachedWrite(
         handleSubstrateWriteRequest(request).catch((cause) => {
@@ -6695,7 +6673,7 @@ export function createWorkflowSupervisor(
     });
     live.child.cohortAbort.abort();
     rejectCohortAwaiters("standby");
-    if (pendingChildExit?.generation === attempt.generation) {
+    if (pendingChildExit?.child === attempt.child) {
       pendingChildExit = null;
     }
     // The stopped child's held writes never land. A child that wrote after it
@@ -6872,7 +6850,7 @@ export function createWorkflowSupervisor(
       // A stop and wake are planned, so the woken child can still earn back a
       // backoff that a crash raised.
       if (respawnBackoffMs !== respawnBackoffInitialMs) {
-        armStableRunResetTimer(childGeneration);
+        armStableRunResetTimer();
       }
       try {
         bindings.onWake?.({ reason, requested: reason === REQUESTED_WAKE });
@@ -7117,12 +7095,11 @@ export function createWorkflowSupervisor(
               sweepDone: prior.sweepDone,
             };
             uninstalledChildren.delete(wiring.handle);
-            // Bump the generation and arm the exit-watcher for the
-            // respawned child atomically with this running transition, so
-            // the predecessor's watcher (already stale by generation) never
-            // drives a spurious respawn and a crash of THIS child is
-            // classified against the new generation.
-            armChildForRunning(wiring.handle);
+            // Make the respawned child current and arm its exit-watcher
+            // atomically with this running transition, so the predecessor's
+            // watcher (no longer current) never drives a spurious respawn
+            // and a crash of THIS child is classified against it.
+            armChildForRunning(newChild);
             const now = bindings.recyclePolicyNow ?? defaultNow;
             spawnContext = {
               definitionHash: priorContext.definitionHash,
@@ -7233,7 +7210,7 @@ export function createWorkflowSupervisor(
       // Drain any child exit observed during the respawn. A crash of the
       // freshly-installed child that raced this respawn's completion was
       // deferred (respawnInProgress was set); handle it now that the latch
-      // is clear. A pending exit for a superseded generation drops as stale.
+      // is clear. A pending exit of a superseded child drops as stale.
       maybeHandleChildExit();
     }
     return attempt;
@@ -7657,6 +7634,8 @@ type Child = ChildWiring & {
    * replaced, so every minted iterator settles with `done: true`.
    */
   readonly broadcaster: TerminalBroadcaster;
+  /** Set when the child exits while it is the current one. */
+  exited: boolean;
 };
 
 function createChild(wiring: ChildWiring): Child {
@@ -7664,6 +7643,7 @@ function createChild(wiring: ChildWiring): Child {
     ...wiring,
     cohortAbort: new AbortController(),
     broadcaster: createTerminalBroadcaster(),
+    exited: false,
   };
 }
 
