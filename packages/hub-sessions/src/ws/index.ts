@@ -1,5 +1,5 @@
+export { createSidecarRouter } from "./sidecar-handler";
 export {
-  createSidecarRouter,
   SidecarIdentityValidationError,
   SidecarNotConnectedError,
   WorkflowControlHistoryPendingError,
@@ -10,6 +10,8 @@ export {
   WorkflowControlTimeoutError,
   WorkflowControlUnconfirmedError,
   WorkflowControlUnreachableError,
+} from "./sidecar-errors";
+export {
   type SidecarRouter,
   type SidecarRouterConfig,
   type SenderDeploySettledOutcome,
@@ -18,8 +20,8 @@ export {
   type SidecarAuthenticator,
   type AllocatedSidecarTarget,
   type SidecarAllocationRouter,
-  type WsHandle,
-} from "./sidecar-handler";
+} from "./sidecar-contracts";
+export { type WsHandle } from "./pending-tracker";
 export {
   createSidecarCredentialResolver,
   createSidecarTokenAuthenticator,

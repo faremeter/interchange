@@ -17,12 +17,14 @@ import {
   WorkflowControlNotConnectedError,
   WorkflowControlNotIdleError,
   WorkflowControlRejectedError,
-  type AllocatedSidecarTarget,
-  type SidecarRouterConfig,
   WorkflowControlTimeoutError,
   WorkflowControlUnconfirmedError,
   WorkflowControlUnreachableError,
-} from "./sidecar-handler";
+} from "./sidecar-errors";
+import {
+  type AllocatedSidecarTarget,
+  type SidecarRouterConfig,
+} from "./sidecar-contracts";
 import {
   connectAllocated,
   createAllocatedRouter,

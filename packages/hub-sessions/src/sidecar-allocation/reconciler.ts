@@ -22,8 +22,8 @@ import { hexEncode, type AdapterManifest } from "@intx/types";
 import type {
   AllocatedSidecarTarget,
   SidecarAllocationRouter,
-} from "../ws/sidecar-handler";
-import { SidecarIdentityValidationError } from "../ws/sidecar-handler";
+} from "../ws/sidecar-contracts";
+import { SidecarIdentityValidationError } from "../ws/sidecar-errors";
 import { SessionLaunchError } from "../session-service";
 import { DEFAULT_SIDECAR_ALLOCATION_CONCURRENCY } from "../reconciliation-scheduler";
 import {

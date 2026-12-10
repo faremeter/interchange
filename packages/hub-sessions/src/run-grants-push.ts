@@ -1,6 +1,6 @@
 import { getLogger } from "@intx/log";
 
-import type { SidecarRouter } from "./ws/sidecar-handler";
+import type { SidecarRouter } from "./ws/sidecar-contracts";
 
 const log = getLogger(["hub", "run-grants"]);
 

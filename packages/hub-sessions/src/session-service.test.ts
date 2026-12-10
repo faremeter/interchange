@@ -47,7 +47,7 @@ import {
 import type {
   SidecarAllocationRouter,
   SidecarRouter,
-} from "./ws/sidecar-handler";
+} from "./ws/sidecar-contracts";
 import { createSidecarEmitter } from "./ws/sidecar-events";
 import { createRepoDirectoryReads } from "./repo-store/directory-reads";
 import {

@@ -21,12 +21,12 @@ import {
   tick,
   undeployAck,
 } from "./sidecar-handler.test-helpers";
+import { createSidecarRouter } from "./sidecar-handler";
 import {
-  createSidecarRouter,
   isDeployFrameFailure,
-  type SidecarAuthIdentity,
   SidecarIdentityValidationError,
-} from "./sidecar-handler";
+} from "./sidecar-errors";
+import { type SidecarAuthIdentity } from "./sidecar-contracts";
 
 function lastFrame(ws: { sent: string[] }): Record<string, unknown> {
   const raw = ws.sent.at(-1);

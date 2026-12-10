@@ -11,7 +11,7 @@ import {
   recheckDeliveredCredentials,
   revokeRemovedCredentials,
 } from "./credential-push";
-import type { SidecarRouter } from "./ws/sidecar-handler";
+import type { SidecarRouter } from "./ws/sidecar-contracts";
 
 // The push runs fire-and-forget from request handlers (callers discard the
 // promise), so a database failure inside it must surface as a logged warning,

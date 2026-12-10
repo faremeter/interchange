@@ -20,13 +20,13 @@ import {
   tick,
   undeployAck,
 } from "./sidecar-handler.test-helpers";
+import { createSidecarRouter } from "./sidecar-handler";
+import { WorkflowControlHistoryPendingError } from "./sidecar-errors";
 import {
-  createSidecarRouter,
-  WorkflowControlHistoryPendingError,
   type AllocatedSidecarTarget,
   type SidecarAuthIdentity,
   type SidecarRouterConfig,
-} from "./sidecar-handler";
+} from "./sidecar-contracts";
 
 type AllocatedBinding = Extract<SidecarAuthIdentity, { kind: "allocated" }>;
 type TestRouter = ReturnType<typeof createSidecarRouter>;

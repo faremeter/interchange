@@ -15,7 +15,7 @@ import {
   type Buffering,
 } from "./repo-store/buffering-runtime.test-helpers";
 import { WriteNotDurableError } from "./repo-store/types";
-import type { SidecarAllocationRouter } from "./ws/sidecar-handler";
+import type { SidecarAllocationRouter } from "./ws/sidecar-contracts";
 import {
   readWorkflowRunRefTips,
   restoreWorkflowRunToAllocation,

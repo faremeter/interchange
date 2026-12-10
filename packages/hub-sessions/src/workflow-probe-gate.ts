@@ -102,7 +102,10 @@ import {
 } from "./workflow-closure-resolution";
 import type { SourceTreeReads } from "./workflow-source-closure";
 import { ensureWorkflowDefinitionForAsset } from "./workflow-definition-ensure";
-import type { SendProbeArgs, WorkflowProbeResult } from "./ws/sidecar-handler";
+import type {
+  SendProbeArgs,
+  WorkflowProbeResult,
+} from "./ws/sidecar-contracts";
 import {
   withCachedWorkflowProbe,
   type WorkflowProbeCache,

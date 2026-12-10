@@ -67,7 +67,7 @@ import {
 import type {
   AllocatedSidecarTarget,
   SidecarAllocationRouter,
-} from "./ws/sidecar-handler";
+} from "./ws/sidecar-contracts";
 import {
   buildStepStateSeeds,
   removeStepStateSeeds,

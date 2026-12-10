@@ -15,7 +15,7 @@ import { SignalDeliverFrame } from "@intx/types/sidecar";
 import type {
   AllocatedSidecarTarget,
   SidecarAllocationRouter,
-} from "./ws/sidecar-handler";
+} from "./ws/sidecar-contracts";
 import type { SidecarEventEmitter } from "./ws/sidecar-events";
 import {
   runSidecarOperation,
