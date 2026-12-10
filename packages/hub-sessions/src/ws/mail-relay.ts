@@ -31,6 +31,61 @@ export function senderIdentitiesFromKey(
   return publicKey !== null ? [{ address, publicKey }] : undefined;
 }
 
+type HeldMail = {
+  rawMessage: string;
+  recipients: string[];
+  cancelTimer: (() => void) | null;
+};
+
+// Mail parked per address. A claim removes one entry by identity and clears
+// its TTL timer, and returns whether THIS call removed it. The parking
+// attempt, a settle, and the TTL all race to claim the same entry; only the
+// claimer acts on it, so a claim that finds nothing is a no-op. That keeps two
+// of them from delivering the same message.
+function createMailHold<E extends HeldMail>(keyOf: (entry: E) => string) {
+  const held = new Map<string, Set<E>>();
+
+  function release(entry: E): void {
+    if (entry.cancelTimer === null) return;
+    entry.cancelTimer();
+    entry.cancelTimer = null;
+  }
+
+  return {
+    park(entry: E): void {
+      const key = keyOf(entry);
+      let parked = held.get(key);
+      if (parked === undefined) {
+        parked = new Set();
+        held.set(key, parked);
+      }
+      parked.add(entry);
+    },
+    holds(entry: E): boolean {
+      return held.get(keyOf(entry))?.has(entry) === true;
+    },
+    entries(key: string): E[] {
+      return [...(held.get(key) ?? [])];
+    },
+    claim(entry: E): boolean {
+      const key = keyOf(entry);
+      const parked = held.get(key);
+      if (parked === undefined || !parked.delete(entry)) return false;
+      release(entry);
+      if (parked.size === 0) held.delete(key);
+      return true;
+    },
+    claimAll(key: string): E[] {
+      const parked = held.get(key);
+      if (parked === undefined) return [];
+      held.delete(key);
+      const entries = [...parked];
+      for (const entry of entries) release(entry);
+      return entries;
+    },
+  };
+}
+
 /** Mail a sidecar sends: send checks, sender-key holds, and fan-out. */
 export function createMailRelay({
   lookups,
@@ -67,40 +122,41 @@ export function createMailRelay({
   // drives an entry to delivery once the key lands or to
   // `mail.outbound.undelivered` when the deploy fails; the TTL backstops the case
   // where neither happens.
-  type DeferredSenderMailEntry = {
-    authenticatedSender: string;
-    rawMessage: string;
-    recipients: string[];
-    timer: ReturnType<typeof setTimeout>;
-  };
-  const deferredSenderMail = new Map<string, Set<DeferredSenderMailEntry>>();
+  type DeferredSenderMailEntry = HeldMail & { authenticatedSender: string };
+  const deferredSenderMail = createMailHold<DeferredSenderMailEntry>(
+    (entry) => entry.authenticatedSender,
+  );
   // Recipient address → mail held because that deployment has not recorded
   // credential resolution. A sibling of `deferredSenderMail`: keyed by the
   // RECIPIENT. A recorded settle re-drives with the sender key bound when
   // the mail was accepted, not the recipient's key. `rejected` is the
   // wrong outcome here -- it drops the mail.
-  type DeferredRecipientResolutionMailEntry = {
+  type DeferredRecipientResolutionMailEntry = HeldMail & {
     recipient: string;
     authenticatedSender: string;
-    rawMessage: string;
-    recipients: string[];
     // The sender key bound for this message before the hold. Null means
     // that resolve found no key. A redrive passes this value so a later
     // key cannot replace it; omitting it would resolve again.
     recordedSenderKey: string | null;
-    // Armed when the attempt finishes parked with no wake. Null while the
-    // attempt is in flight, and after the hold is claimed.
-    cancelTimer: (() => void) | null;
+    // `cancelTimer` is armed when the attempt finishes parked with no wake.
+    // It is null while the attempt is in flight, and after the hold is claimed.
     // True until the attempt that parked this entry finishes. A settle during
     // that await records `wake` and does not re-drive yet: the attempt may
     // still route, and a re-drive beside it would deliver the mail twice.
     inflight: boolean;
     wake: SenderDeploySettledOutcome | null;
   };
-  const deferredRecipientResolutionMail = new Map<
-    string,
-    Set<DeferredRecipientResolutionMailEntry>
-  >();
+  const deferredRecipientResolutionMail =
+    createMailHold<DeferredRecipientResolutionMailEntry>(
+      (entry) => entry.recipient,
+    );
+
+  function reportUndelivered(entry: HeldMail): void {
+    events.emit("mail.outbound.undelivered", {
+      rawMessage: entry.rawMessage,
+      recipients: entry.recipients,
+    });
+  }
 
   // Park a pre-ack sender's mail synchronously and return its entry. Registering
   // the entry BEFORE the caller awaits `resolveSenderKey` is the interlock that
@@ -112,72 +168,35 @@ export function createMailRelay({
     rawMessage: string,
     recipients: string[],
   ): DeferredSenderMailEntry {
-    let parked = deferredSenderMail.get(authenticatedSender);
-    if (parked === undefined) {
-      parked = new Set();
-      deferredSenderMail.set(authenticatedSender, parked);
-    }
     const entry: DeferredSenderMailEntry = {
       authenticatedSender,
       rawMessage,
       recipients,
-      timer: setTimeout(() => {
-        // TTL backstop for the case where a settle never arrives (the sender's
-        // deploy never acked and never failed loudly). Claim the entry and
-        // surface it as undelivered so the mail is not held forever.
-        if (!claimDeferredSenderEntry(entry)) return;
-        events.emit("mail.outbound.undelivered", {
-          rawMessage: entry.rawMessage,
-          recipients: entry.recipients,
-        });
-        logger.warn`Dropping mail from ${entry.authenticatedSender}: its sender key was not recorded before the deferred-mail TTL expired`;
-      }, mailHoldTTLMs),
+      cancelTimer: null,
     };
-    parked.add(entry);
+    const timer = setTimeout(() => {
+      // TTL backstop for the case where a settle never arrives (the sender's
+      // deploy never acked and never failed loudly). Claim the entry and
+      // surface it as undelivered so the mail is not held forever.
+      if (!deferredSenderMail.claim(entry)) return;
+      reportUndelivered(entry);
+      logger.warn`Dropping mail from ${entry.authenticatedSender}: its sender key was not recorded before the deferred-mail TTL expired`;
+    }, mailHoldTTLMs);
+    entry.cancelTimer = () => {
+      clearTimeout(timer);
+    };
+    deferredSenderMail.park(entry);
     return entry;
-  }
-
-  // Remove one parked entry by identity, clearing its TTL timer. Returns whether
-  // THIS call removed it. The inline-deliver path, a settle, and the TTL all
-  // race to claim the same entry; only the claimer acts on it, so a claim that
-  // finds nothing (already claimed) is a no-op. This is the idempotent
-  // remove-by-key that keeps a settle and the inline non-null branch from both
-  // delivering the same message.
-  function claimDeferredSenderEntry(entry: DeferredSenderMailEntry): boolean {
-    const parked = deferredSenderMail.get(entry.authenticatedSender);
-    if (parked === undefined) return false;
-    const claimed = parked.delete(entry);
-    if (!claimed) return false;
-    clearTimeout(entry.timer);
-    if (parked.size === 0) deferredSenderMail.delete(entry.authenticatedSender);
-    return true;
-  }
-
-  // Claim every entry parked for a sender, clearing their TTL timers. A later
-  // settle or TTL for the same sender then finds nothing.
-  function claimAllDeferredSenderMail(
-    authenticatedSender: string,
-  ): DeferredSenderMailEntry[] {
-    const parked = deferredSenderMail.get(authenticatedSender);
-    if (parked === undefined) return [];
-    deferredSenderMail.delete(authenticatedSender);
-    const entries = [...parked];
-    for (const entry of entries) clearTimeout(entry.timer);
-    return entries;
   }
 
   function drainDeferredSenderMail(
     authenticatedSender: string,
     reason: string,
   ): void {
-    const entries = claimAllDeferredSenderMail(authenticatedSender);
+    // Claiming every entry leaves nothing for a later settle or TTL.
+    const entries = deferredSenderMail.claimAll(authenticatedSender);
     if (entries.length === 0) return;
-    for (const entry of entries) {
-      events.emit("mail.outbound.undelivered", {
-        rawMessage: entry.rawMessage,
-        recipients: entry.recipients,
-      });
-    }
+    for (const entry of entries) reportUndelivered(entry);
     logger.warn`Dropping ${String(entries.length)} deferred message(s) from ${authenticatedSender}: ${reason}`;
   }
 
@@ -214,11 +233,6 @@ export function createMailRelay({
     authenticatedSender: string,
     recordedSenderKey: string | null,
   ): DeferredRecipientResolutionMailEntry {
-    let parked = deferredRecipientResolutionMail.get(recipient);
-    if (parked === undefined) {
-      parked = new Set();
-      deferredRecipientResolutionMail.set(recipient, parked);
-    }
     // The hold owns this recipient alone. Its settle, TTL, and drain report
     // `recipients`, and a recorded settle re-drives only that list.
     const entry: DeferredRecipientResolutionMailEntry = {
@@ -231,24 +245,8 @@ export function createMailRelay({
       wake: null,
       cancelTimer: null,
     };
-    parked.add(entry);
+    deferredRecipientResolutionMail.park(entry);
     return entry;
-  }
-
-  function claimDeferredRecipientResolutionEntry(
-    entry: DeferredRecipientResolutionMailEntry,
-  ): boolean {
-    const parked = deferredRecipientResolutionMail.get(entry.recipient);
-    if (parked === undefined) return false;
-    const claimed = parked.delete(entry);
-    if (!claimed) return false;
-    if (entry.cancelTimer !== null) {
-      entry.cancelTimer();
-      entry.cancelTimer = null;
-    }
-    if (parked.size === 0)
-      deferredRecipientResolutionMail.delete(entry.recipient);
-    return true;
   }
 
   function redriveRecipientResolutionMail(
@@ -275,10 +273,7 @@ export function createMailRelay({
     entry: DeferredRecipientResolutionMailEntry,
     reason: string,
   ): void {
-    events.emit("mail.outbound.undelivered", {
-      rawMessage: entry.rawMessage,
-      recipients: entry.recipients,
-    });
+    reportUndelivered(entry);
     logger.warn`Dropping mail to ${entry.recipient}: ${reason}`;
   }
 
@@ -289,7 +284,7 @@ export function createMailRelay({
   ): boolean {
     entry.inflight = false;
     entry.wake = null;
-    return claimDeferredRecipientResolutionEntry(entry);
+    return deferredRecipientResolutionMail.claim(entry);
   }
 
   // The TTL starts once the attempt has finished parked. Arming it at
@@ -301,15 +296,13 @@ export function createMailRelay({
     entry: DeferredRecipientResolutionMailEntry,
   ): void {
     if (entry.cancelTimer !== null) return;
-    const parked = deferredRecipientResolutionMail.get(entry.recipient);
-    if (parked === undefined || !parked.has(entry)) return;
+    if (!deferredRecipientResolutionMail.holds(entry)) return;
     entry.cancelTimer = scheduleTimeout(() => {
-      if (!claimDeferredRecipientResolutionEntry(entry)) return;
-      events.emit("mail.outbound.undelivered", {
-        rawMessage: entry.rawMessage,
-        recipients: entry.recipients,
-      });
-      logger.warn`Dropping mail to ${entry.recipient}: credential resolution was not recorded before the deferred-mail TTL expired`;
+      if (!deferredRecipientResolutionMail.claim(entry)) return;
+      undeliverRecipientResolutionEntry(
+        entry,
+        "credential resolution was not recorded before the deferred-mail TTL expired",
+      );
     }, mailHoldTTLMs);
   }
 
@@ -325,7 +318,7 @@ export function createMailRelay({
       armRecipientResolutionTtl(entry);
       return;
     }
-    if (!claimDeferredRecipientResolutionEntry(entry)) return;
+    if (!deferredRecipientResolutionMail.claim(entry)) return;
     if ("failed" in wake) {
       undeliverRecipientResolutionEntry(
         entry,
@@ -343,7 +336,7 @@ export function createMailRelay({
   ): void {
     entry.inflight = false;
     entry.wake = null;
-    claimDeferredRecipientResolutionEntry(entry);
+    deferredRecipientResolutionMail.claim(entry);
   }
 
   function settleRecipientResolutionMail(
@@ -354,10 +347,8 @@ export function createMailRelay({
     // later attempt will not. Claiming the hold drops mail the next
     // recorded settle can still deliver. The TTL undelivers if none does.
     if ("failed" in outcome) return;
-    const parked = deferredRecipientResolutionMail.get(address);
-    if (parked === undefined) return;
     const idle: DeferredRecipientResolutionMailEntry[] = [];
-    for (const entry of parked) {
+    for (const entry of deferredRecipientResolutionMail.entries(address)) {
       if (entry.inflight) {
         entry.wake = outcome;
       } else {
@@ -365,7 +356,7 @@ export function createMailRelay({
       }
     }
     for (const entry of idle) {
-      if (!claimDeferredRecipientResolutionEntry(entry)) continue;
+      if (!deferredRecipientResolutionMail.claim(entry)) continue;
       redriveRecipientResolutionMail(entry);
     }
   }
@@ -382,7 +373,7 @@ export function createMailRelay({
       );
       return;
     }
-    for (const entry of claimAllDeferredSenderMail(address)) {
+    for (const entry of deferredSenderMail.claimAll(address)) {
       // Re-drive delivery as its OWN task, off the settle's stack, so delivery
       // work never runs on the deploy-ack handler's stack. Carry the confirmed
       // key: another attempt may start before this task runs, and must not
@@ -464,7 +455,7 @@ export function createMailRelay({
     // The key was already recorded before we parked. Claim our entry and deliver
     // inline -- unless a concurrent settle already claimed it and is re-driving
     // this message, in which case claiming fails and we must NOT deliver again.
-    if (!claimDeferredSenderEntry(entry)) {
+    if (!deferredSenderMail.claim(entry)) {
       return { deliver: false };
     }
     return {
