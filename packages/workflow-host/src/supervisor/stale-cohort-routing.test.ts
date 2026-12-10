@@ -51,6 +51,7 @@ import {
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
+import type { DrainTimeoutAccumulatorFactory } from "./drain-timeout";
 import {
   createWorkflowSupervisor,
   type InboxPrimitives,
@@ -473,5 +474,120 @@ describe("H-S2 stale-cohort routing pinch-point", () => {
 
     childA.c2s.close();
     await supervisor.shutdown();
+  });
+});
+
+type ChildToReplace = {
+  supervisor: ReturnType<typeof createWorkflowSupervisor>;
+  tracker: ReturnType<typeof createSpawnTracker>;
+  ipcKp: { privateKey: Uint8Array; publicKey: Uint8Array };
+  childA: FakeChild;
+  senderA: ReturnType<typeof createControlChannelSender>;
+};
+
+// The child a test replaces. Its pipe stays open past its kill, so the test
+// can send the frames a real child still had buffered when it was replaced.
+async function spawnChildToReplace(opts: {
+  prefix: string;
+  bindings?: (baseDir: string) => Partial<WorkflowSupervisorBindings>;
+}): Promise<ChildToReplace> {
+  const baseDir = await makeTempDir(opts.prefix);
+  const ipcKp = await generateKeyPair();
+  const tracker = createSpawnTracker();
+  await seedStepGrants(baseDir, "step-1", [
+    { resource: "thing", action: "read" },
+  ]);
+  const supervisor = createWorkflowSupervisor({
+    repoStore: createStubRepoStore(baseDir),
+    signAsPrincipal: async (): Promise<SignedPayload> => ({
+      sig: new Uint8Array(64),
+      principalKind: "supervisor",
+    }),
+    mailBus: createMockMailBus(),
+    subprocessSpawner: tracker.spawner,
+    substrateEnv: { DATA_DIR: baseDir },
+    workflowRunRepoId: { kind: "workflow-run", id: "run_deployment-x" },
+    workflowRunRef: "refs/heads/main",
+    anchorRunId: "run_deployment-x",
+    deploymentMailAddress: "run_deployment-x@example.com",
+    onRunStart: seededOnRunStart(baseDir),
+    layoutSteps: () => Promise.resolve(["step-1"]),
+    ipcKeyPairFactory: () => Promise.resolve(ipcKp),
+    inboxPrimitives: createMemoryInbox(),
+    ...opts.bindings?.(baseDir),
+  });
+  const spawned = supervisor.spawn({
+    definitionHash: TEST_DEFINITION_HASH,
+    onInferenceEvent: () => undefined,
+  });
+  await tracker.awaitChildren(1);
+  const childA = tracker.children[0];
+  if (childA === undefined) throw new Error("tracker.children[0] missing");
+  childA.closeOnKill = false;
+  const senderA = await driveReady(childA, ipcKp);
+  await spawned;
+  return { supervisor, tracker, ipcKp, childA, senderA };
+}
+
+async function replaceChild(
+  harness: ChildToReplace,
+  recycled = harness.supervisor.recycle({ reason: "replace-probe" }),
+) {
+  await harness.tracker.awaitChildren(2);
+  const childB = harness.tracker.children[1];
+  if (childB === undefined) throw new Error("tracker.children[1] missing");
+  const senderB = await driveReady(childB, harness.ipcKp);
+  await recycled;
+  return { childB, senderB };
+}
+
+// Sends a frame from the replaced child and waits until its pump is done
+// with it.
+async function sendFromOldChild(
+  harness: ChildToReplace,
+  frame: Parameters<ChildToReplace["senderA"]["send"]>[0],
+): Promise<void> {
+  const readsBefore = harness.childA.c2s.readCount();
+  await harness.senderA.send(frame);
+  await harness.childA.c2s.awaitReadCount(readsBefore + 1);
+}
+
+async function stopHarness(harness: ChildToReplace): Promise<void> {
+  harness.childA.c2s.close();
+  await harness.supervisor.shutdown();
+}
+
+describe("a replaced child's late frames", () => {
+  test("runs a replaced child reports late do not join the new child's runs", async () => {
+    const armedRunIds: string[] = [];
+    const drainTimeoutAccumulatorFactory: DrainTimeoutAccumulatorFactory = (
+      opts,
+    ) => {
+      armedRunIds.push(opts.runId);
+      return {
+        start: () => undefined,
+        pause: () => undefined,
+        resume: () => undefined,
+        stop: () => undefined,
+        accumulatedMs: () => 0,
+        escalated: false,
+        disposed: () => Promise.resolve(),
+      };
+    };
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-runs-",
+      bindings: () => ({ drainTimeoutAccumulatorFactory }),
+    });
+    await replaceChild(harness);
+
+    await sendFromOldChild(harness, {
+      type: "resumed.runs",
+      data: { runIds: ["run_ghost"] },
+    });
+
+    // The new child drives no run, so a drain arms nothing.
+    await harness.supervisor.drain({ deadlineMs: 5_000 });
+    expect(armedRunIds).toEqual([]);
+    await stopHarness(harness);
   });
 });
