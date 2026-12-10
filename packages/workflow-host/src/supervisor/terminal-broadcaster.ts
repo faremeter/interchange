@@ -36,7 +36,7 @@ type Listener = {
 
 /**
  * Per-cohort terminal-run broadcaster. Lifetime matches the supervisor
- * spawn cohort's `terminalCohortAbort`; `dispose()` is invoked when the
+ * spawn cohort's `cohortAbort`; `dispose()` is invoked when the
  * cohort is torn down (shutdown or recycle's `installNewChild`).
  */
 export interface TerminalBroadcaster {
