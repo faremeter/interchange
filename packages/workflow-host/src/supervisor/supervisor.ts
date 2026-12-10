@@ -90,6 +90,7 @@ import {
   createTerminalBroadcaster,
   type TerminalBroadcaster,
 } from "./terminal-broadcaster";
+import { createCrashPolicy } from "./crash-policy";
 import { createDispatchTelemetry } from "./dispatch-telemetry";
 import { createMailLedger, type LedgerMail } from "./mail-ledger";
 import {
@@ -632,20 +633,25 @@ export function createWorkflowSupervisor(
   // An exit seen while a respawn was in flight, handled once `runRespawn`
   // clears the latch.
   let pendingChildExit: { child: Child; reason: string } | null = null;
-  // Recent unexpected exits (ms, from `recyclePolicyNow`), pruned to the window.
-  const crashTimestamps: number[] = [];
-  // Armed after a crash respawn, or a wake while the backoff is raised.
-  let stableRunResetTimer: unknown = null;
-  // Doubles per crash respawn up to the cap; resets when the child a crash
-  // respawn or a wake started stays up.
-  let respawnBackoffMs = respawnBackoffInitialMs;
-  // Every armed backoff wait, so shutdown can cancel them all. A set: a
-  // recycle can install a live child during one crash's backoff, and that
-  // child crashing parks a second wait.
-  const respawnBackoffWaits = new Set<{
-    timer: unknown;
-    resolve: () => void;
-  }>();
+  const {
+    recordCrash,
+    currentRespawnBackoffMs,
+    raiseRespawnBackoff,
+    respawnBackoffRaised,
+    clearStableRunResetTimer,
+    armStableRunReset,
+    waitRespawnBackoff,
+    cancelRespawnBackoffWaits,
+  } = createCrashPolicy({
+    now: recyclePolicyNow,
+    setTimer: readySetTimer,
+    clearTimer: readyClearTimer,
+    crashLoopMaxCount,
+    crashLoopWindowMs,
+    crashLoopStableResetMs,
+    respawnBackoffInitialMs,
+    respawnBackoffMaxMs,
+  });
 
   // A frame-level protocol violation on a channel. On the live cohort, kill
   // the child so the crash takes the same respawn/crash-loop path as a clean
@@ -693,61 +699,15 @@ export function createWorkflowSupervisor(
     return !uninstalledChildren.has(handle);
   }
 
-  function pruneCrashTimestamps(nowMs: number): void {
-    const cutoff = nowMs - crashLoopWindowMs;
-    while (true) {
-      const oldest = crashTimestamps[0];
-      if (oldest === undefined || oldest > cutoff) break;
-      crashTimestamps.shift();
-    }
-  }
-
-  function clearStableRunResetTimer(): void {
-    if (stableRunResetTimer !== null) {
-      readyClearTimer(stableRunResetTimer);
-      stableRunResetTimer = null;
-    }
-  }
-
   // Reset the crash counter and backoff once the current cohort stays live
   // (or in standby) for `crashLoopStableResetMs`.
   function armStableRunResetTimer(): void {
-    clearStableRunResetTimer();
     const child = currentChild;
-    stableRunResetTimer = readySetTimer(() => {
-      stableRunResetTimer = null;
-      if (
+    armStableRunReset(
+      () =>
         child === currentChild &&
-        (state.phase === "running" || state.phase === "standby")
-      ) {
-        crashTimestamps.length = 0;
-        respawnBackoffMs = respawnBackoffInitialMs;
-      }
-    }, crashLoopStableResetMs);
-  }
-
-  // Cancellable so shutdown unblocks the parked respawn instead of letting it
-  // sleep out the backoff against a torn-down supervisor.
-  function waitRespawnBackoff(ms: number): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const entry: { timer: unknown; resolve: () => void } = {
-        timer: null,
-        resolve,
-      };
-      entry.timer = readySetTimer(() => {
-        respawnBackoffWaits.delete(entry);
-        resolve();
-      }, ms);
-      respawnBackoffWaits.add(entry);
-    });
-  }
-
-  function cancelRespawnBackoffWaits(): void {
-    for (const entry of respawnBackoffWaits) {
-      readyClearTimer(entry.timer);
-      entry.resolve();
-    }
-    respawnBackoffWaits.clear();
+        (state.phase === "running" || state.phase === "standby"),
+    );
   }
 
   // Called with no await after the swap to `running`. Only a crash respawn and
@@ -833,11 +793,8 @@ export function createWorkflowSupervisor(
     // During the backoff below the phase is still `running` with this dead
     // child current, which the timer would read as stable.
     clearStableRunResetTimer();
-    const nowMs = recyclePolicyNow();
-    crashTimestamps.push(nowMs);
-    pruneCrashTimestamps(nowMs);
-    if (crashTimestamps.length >= crashLoopMaxCount) {
-      const crashCount = crashTimestamps.length;
+    const { nowMs, crashCount, crashLooped } = recordCrash();
+    if (crashLooped) {
       logger.error`workflow-process crash-looped: ${String(crashCount)} unexpected exits within ${String(crashLoopWindowMs)}ms; stopping the deployment (${reason})`;
       // The tombstone is the only durable signal of the crash-loop. Shutdown
       // commits it after quiescing the drain accumulators, so no escalation
@@ -855,7 +812,7 @@ export function createWorkflowSupervisor(
       });
       return;
     }
-    const thisBackoffMs = respawnBackoffMs;
+    const thisBackoffMs = currentRespawnBackoffMs();
     logger.warn`workflow-process exited unexpectedly; respawning after ${String(thisBackoffMs)}ms backoff (${reason})`;
     await waitRespawnBackoff(thisBackoffMs);
     // A recycle or shutdown may have run during the backoff. No await
@@ -873,7 +830,7 @@ export function createWorkflowSupervisor(
     const priorRunning = state;
     const priorContext = spawnContext;
     // Only now, so a bail above does not inflate the next wait.
-    respawnBackoffMs = Math.min(respawnBackoffMs * 2, respawnBackoffMaxMs);
+    raiseRespawnBackoff();
     await runRespawn({
       origin: "crash",
       reason,
@@ -4706,7 +4663,7 @@ export function createWorkflowSupervisor(
       inStandby = null;
       // A stop and wake are planned, so the woken child can still earn back a
       // backoff that a crash raised.
-      if (respawnBackoffMs !== respawnBackoffInitialMs) {
+      if (respawnBackoffRaised()) {
         armStableRunResetTimer();
       }
       try {
