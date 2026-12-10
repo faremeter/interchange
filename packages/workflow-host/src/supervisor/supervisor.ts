@@ -2246,22 +2246,6 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // Aborted once a child exits, so a wait on it ends without each one
-  // subscribing to `exited` and staying subscribed after it is answered.
-  const childExitSignals = new WeakMap<SubprocessHandle, AbortSignal>();
-  function childExitSignal(handle: SubprocessHandle): AbortSignal {
-    let signal = childExitSignals.get(handle);
-    if (signal === undefined) {
-      const exited = new AbortController();
-      const abort = (): void => {
-        exited.abort();
-      };
-      void handle.exited.then(abort, abort);
-      signal = exited.signal;
-      childExitSignals.set(handle, signal);
-    }
-    return signal;
-  }
   let cancellationSeq = 0;
   const cancellationCommits = new Set<Promise<CancelCommitInfo>>();
   // Drain deadlines' cancellations, which outlive the accumulator a standby
@@ -3179,7 +3163,7 @@ export function createWorkflowSupervisor(
     });
     let result: Awaited<typeof answered> | undefined;
     try {
-      result = await raceAbort(childExitSignal(child.handle), answered);
+      result = await raceAbort(child.exitSignal, answered);
     } finally {
       child.pendingMerges.delete(requestId);
     }
@@ -7511,7 +7495,10 @@ type Child = ChildWiring & {
    * replaced, so every minted iterator settles with `done: true`.
    */
   readonly broadcaster: TerminalBroadcaster;
-  /** Set when the child exits while it is the current one. */
+  /**
+   * Set when the child exits while it is the current one. `exitSignal` fires
+   * on any exit, current or not.
+   */
   exited: boolean;
   /**
    * Repository writes the child has asked for, so a standby attempt can tell
@@ -7523,6 +7510,11 @@ type Child = ChildWiring & {
    * memory held for attachments and the signed message.
    */
   composing: boolean;
+  /**
+   * Aborted once the child exits, so a wait on it ends without each one
+   * subscribing to `exited` and staying subscribed after it is answered.
+   */
+  readonly exitSignal: AbortSignal;
   /**
    * Every run this child drives, dispatched or self-discovered, by run id.
    * `drain()` arms one drainTimeout accumulator per run that is not parked on
@@ -7587,6 +7579,11 @@ function forgetInputChannel(child: Child, runId: string): void {
 }
 
 function createChild(wiring: ChildWiring): Child {
+  const exit = new AbortController();
+  const abortExit = (): void => {
+    exit.abort();
+  };
+  void wiring.handle.exited.then(abortExit, abortExit);
   return {
     ...wiring,
     cohortAbort: new AbortController(),
@@ -7594,6 +7591,7 @@ function createChild(wiring: ChildWiring): Child {
     exited: false,
     writes: 0,
     composing: false,
+    exitSignal: exit.signal,
     runs: new Map(),
     pendingMerges: new Map(),
     pendingParkedQueries: new Map(),
