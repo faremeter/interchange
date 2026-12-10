@@ -3926,7 +3926,7 @@ describe("createWorkflowSupervisor", () => {
     // and forward its `trigger.fire`. The H-S1 contract gates the
     // dispatch loop's first iteration on the spawn-time replayDone;
     // without polling for the forwarded frame the test would call
-    // `drain()` while `cohortRunIds` is still empty and no
+    // `drain()` while the child tracks no run yet and no
     // accumulator would arm.
     await waitForTriggerFireRunIds(supervisorToChild, 1);
     expect(
@@ -4120,7 +4120,7 @@ describe("createWorkflowSupervisor", () => {
     await spawnPromise;
 
     // Wait for the dispatch loop to forward the buffered mail's
-    // `trigger.fire` so the run is in `cohortRunIds` when `drain()`
+    // `trigger.fire` so the child tracks the run when `drain()`
     // arms its accumulator. With the H-S1 replayDone gate the first
     // dispatch is no longer synchronous with `await spawnPromise`.
     await waitForTriggerFireRunIds(supervisorToChild, 1);
@@ -4410,7 +4410,7 @@ describe("createWorkflowSupervisor", () => {
     await childSender.send({ type: "ready" });
     await spawnPromise;
     // Wait for the dispatch loop to forward the buffered mail's
-    // `trigger.fire` so the run is in `cohortRunIds` when `drain()`
+    // `trigger.fire` so the child tracks the run when `drain()`
     // arms its accumulator. The H-S1 replayDone gate moves the first
     // dispatch off the `await spawnPromise` critical path.
     await waitForTriggerFireRunIds(supervisorToChild, 1);
@@ -4557,7 +4557,7 @@ describe("createWorkflowSupervisor", () => {
     await childSender.send({ type: "ready" });
     await spawnPromise;
     // Wait for the dispatch loop to forward the buffered mail's
-    // `trigger.fire` so the run is in `cohortRunIds` when `drain()`
+    // `trigger.fire` so the child tracks the run when `drain()`
     // arms its accumulator. The H-S1 replayDone gate moves the first
     // dispatch off the `await spawnPromise` critical path.
     await waitForTriggerFireRunIds(supervisorToChild, 1);
@@ -5716,10 +5716,8 @@ describe("createWorkflowSupervisor", () => {
 
     // Register the run's input channel via park.notify with NO prior local
     // trigger.fire -- the shape the reconnect/resumed path produces, where
-    // cohort membership and the channel both come from park discovery, not a
-    // fire. The handler must add cohortRunIds BEFORE the channel; otherwise the
-    // dispatch loop's routing hygiene sees a channel-without-cohort entry,
-    // deletes it as stale, and the next mail wrongly starts a FRESH run.
+    // the run and its channel both come from park discovery, not a
+    // fire. The next mail must resume that run, not start a FRESH one.
     await wired.childSender.send({
       type: "park.notify",
       data: {
