@@ -1281,9 +1281,6 @@ export function createWorkflowSupervisor(
     pausing: Promise<void> | null;
   } | null = null;
   let waking: Promise<void> | null = null;
-  // Repository writes the child has asked for, so a standby attempt can tell
-  // that the child wrote after it reported quiet.
-  let childWrites = 0;
   let deliveringSignals = 0;
   // The cohort whose dispatch loop is delivering mail. A retired loop that
   // finishes late must not clear the mark of the loop that replaced it.
@@ -1967,8 +1964,8 @@ export function createWorkflowSupervisor(
   ): Promise<void> {
     for await (const payload of iter) {
       if (payload.type === "input.taken") {
-        const input = inputCommits.get(payload.data.requestId);
-        inputCommits.delete(payload.data.requestId);
+        const input = child.inputCommits.get(payload.data.requestId);
+        child.inputCommits.delete(payload.data.requestId);
         // A declined delivery leaves the run waiting on that input.
         if (input !== undefined && input !== null && !payload.data.committed)
           releaseTakenInput(input);
@@ -1985,11 +1982,17 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "cancel.prepared") {
-        const pending = pendingCancellations.get(payload.data.requestId);
-        if (pending?.child === child) pending.resolve(payload.data.error);
+        child.pendingCancellations.get(payload.data.requestId)?.(
+          payload.data.error,
+        );
         continue;
       }
       if (payload.type === "recycle.request") {
+        if (!isCurrentChild(child)) {
+          // It would recycle the child that took over, or one already going.
+          logger.warn`recycle.request from a child that is no longer active dropped: ${payload.data.reason}`;
+          continue;
+        }
         logger.info`workflow-process self-initiated recycle.request: ${payload.data.reason}`;
         // Run the recycle off the iterator's loop so the iterator can
         // continue draining frames the supervisor's drain step will
@@ -2006,8 +2009,8 @@ export function createWorkflowSupervisor(
         return;
       }
       if (payload.type === "substrate.write.request") {
-        childWrites += 1;
-        if (standbyAttempt !== null && standbyAttempt.fence !== null) {
+        child.writes += 1;
+        if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
           standbyAttempt.fence.push({ kind: "prefix", data: payload.data });
           continue;
         }
@@ -2018,7 +2021,7 @@ export function createWorkflowSupervisor(
         // merge response could not be consumed and the write would
         // deadlock).
         ownDetachedWrite(
-          handleSubstrateWriteRequest({
+          handleSubstrateWriteRequest(child, {
             kind: "prefix",
             data: payload.data,
           }).catch((cause) => {
@@ -2030,15 +2033,15 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "substrate.write-delta.request") {
-        childWrites += 1;
-        if (standbyAttempt !== null && standbyAttempt.fence !== null) {
+        child.writes += 1;
+        if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
           standbyAttempt.fence.push({ kind: "delta", data: payload.data });
           continue;
         }
         // Off the iterator's loop for the same reason as
         // `substrate.write.request`: the delta response must still drain.
         ownDetachedWrite(
-          handleSubstrateWriteRequest({
+          handleSubstrateWriteRequest(child, {
             kind: "delta",
             data: payload.data,
           }).catch((cause) => {
@@ -2056,7 +2059,7 @@ export function createWorkflowSupervisor(
         // Resume the pending round-trip with the child's response. The
         // handler resolves a per-write awaiter inside the substrate write
         // handler's merge or delta callback.
-        resolveChildWriteResponse(payload);
+        resolveChildWriteResponse(child, payload);
         continue;
       }
       if (payload.type === "outbound.message") {
@@ -2067,7 +2070,7 @@ export function createWorkflowSupervisor(
         // iterator keeps draining other upstream frames while the host
         // transport assembles and signs the mail; the handler owns the
         // `outbound.result` reply that resolves the child's awaiter.
-        void handleOutboundMessage(payload.data).catch((cause) => {
+        void handleOutboundMessage(child, payload.data).catch((cause) => {
           const message =
             cause instanceof Error ? cause.message : String(cause);
           logger.error`outbound.message handler crashed: ${message}`;
@@ -2078,7 +2081,7 @@ export function createWorkflowSupervisor(
         // Run code asked for a signed message to post to the hub itself.
         // Run it off the iterator's loop like a send; the handler owns the
         // `mail.compose.response` reply.
-        void handleMailCompose(payload.data).catch((cause) => {
+        void handleMailCompose(child, payload.data).catch((cause) => {
           const message =
             cause instanceof Error ? cause.message : String(cause);
           logger.error`mail.compose.request handler crashed: ${message}`;
@@ -2092,7 +2095,7 @@ export function createWorkflowSupervisor(
         // draining while the store flushes; the handler owns the
         // `mailbox.mutate.response` reply that resolves the child's awaiter.
         ownDetachedWrite(
-          handleMailboxMutation(payload.data).catch((cause) => {
+          handleMailboxMutation(child, payload.data).catch((cause) => {
             const message =
               cause instanceof Error ? cause.message : String(cause);
             logger.error`mailbox.mutate.request handler crashed: ${message}`;
@@ -2104,11 +2107,15 @@ export function createWorkflowSupervisor(
         // A mailbox read, append, or refusal. Run it off the iterator so
         // the pump keeps draining; the handler owns the
         // `mailbox.call.response` that answers the request.
-        void handleMailboxCall(payload.data).catch((cause) => {
-          const message =
-            cause instanceof Error ? cause.message : String(cause);
-          logger.error`mailbox.call.request handler crashed: ${message}`;
-        });
+        const handled = handleMailboxCall(child, payload.data).catch(
+          (cause) => {
+            const message =
+              cause instanceof Error ? cause.message : String(cause);
+            logger.error`mailbox.call.request handler crashed: ${message}`;
+          },
+        );
+        // An append writes the mailbox, so it is owned like a mutation.
+        if (payload.data.op === "append") ownDetachedWrite(handled);
         continue;
       }
       if (payload.type === "terminal.event") {
@@ -2215,9 +2222,9 @@ export function createWorkflowSupervisor(
       if (payload.type === "quiet.response") {
         // A response for a query the standby attempt already gave up on is
         // dropped.
-        const settle = pendingQuietQueries.get(payload.data.requestId);
-        pendingQuietQueries.delete(payload.data.requestId);
-        settle?.({ ...payload.data, writes: childWrites });
+        const settle = child.pendingQuietQueries.get(payload.data.requestId);
+        child.pendingQuietQueries.delete(payload.data.requestId);
+        settle?.({ ...payload.data, writes: child.writes });
         continue;
       }
       if (payload.type === "parked-correlations.response") {
@@ -2225,7 +2232,7 @@ export function createWorkflowSupervisor(
         // awaiting driver; a response with no pending entry (the query already
         // timed out and dropped it) is logged and dropped, never thrown, so it
         // cannot tear the pump down.
-        resolveParkedResponse(payload.data);
+        resolveParkedResponse(child, payload.data);
         continue;
       }
       if (payload.type === "resumed.runs") {
@@ -2239,26 +2246,6 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // Pending merge and delta round-trips keyed by the child's `requestId`.
-  // The substrate-write handler installs an entry under each `requestId`
-  // before emitting `substrate.merge.request` or `substrate.delta.request`
-  // upstream; the matching response resolves the awaiter so the
-  // supervisor's merge or delta callback continues. The entry stays alive
-  // only across one round-trip; the substrate may invoke the callback
-  // multiple times per write (per-repo lock retry semantics), so a fresh
-  // requestId-scoped allocator-per-merge-call is used.
-  type ChildWriteContent = {
-    files: Record<string, string | Uint8Array>;
-    deletes: readonly string[];
-  };
-  type PendingMerge = {
-    resolve: (
-      result:
-        | ({ ok: true } & ChildWriteContent)
-        | { ok: false; reason: string },
-    ) => void;
-  };
-  const pendingMerges = new Map<string, PendingMerge>();
   // Aborted once a child exits, so a wait on it ends without each one
   // subscribing to `exited` and staying subscribed after it is answered.
   const childExitSignals = new WeakMap<SubprocessHandle, AbortSignal>();
@@ -2275,22 +2262,11 @@ export function createWorkflowSupervisor(
     }
     return signal;
   }
-  const pendingCancellations = new Map<
-    string,
-    {
-      child: Child;
-      resolve: (error: string | undefined) => void;
-    }
-  >();
   let cancellationSeq = 0;
   const cancellationCommits = new Set<Promise<CancelCommitInfo>>();
   // Drain deadlines' cancellations, which outlive the accumulator a standby
   // stop or a recycle drops.
   const drainCancellations = new Set<Promise<void>>();
-  // Inputs sent to the child that it has not committed yet, by request, with
-  // the run input a mail delivery went to. Its writes are dropped when a
-  // standby attempt stops it, so a standby attempt waits for these.
-  const inputCommits = new Map<string, RunInput | null>();
   // The input of each run that mail was last delivered to. History the child
   // read before it committed that input still shows the run waiting on it, so
   // a re-registration must not register it again.
@@ -2399,60 +2375,45 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Reject every pending merge round-trip and every park-notify
-   * waiter. Invoked on cohort transitions (shutdown, recycle's
-   * `installNewChild`) so closures awaiting these promises do not
-   * outlive the cohort that armed them. Without this, a
-   * `handleSubstrateWriteRequest` mid-merge or a dispatch loop
-   * waiting for park would sit on a resolver that the dying control
-   * channel will never invoke.
+   * Settle everything still waiting on an answer from `child`. Invoked when
+   * the child is shut down, stopped for standby or replaced, since its dying
+   * control channel will never answer.
    */
-  function rejectCohortAwaiters(
-    reason: string,
-    child: Child | undefined,
-  ): void {
-    for (const pending of pendingCancellations.values())
-      pending.resolve(`cohort aborted: ${reason}`);
-    pendingCancellations.clear();
+  function settleChildAwaiters(reason: string, child: Child): void {
+    const aborted = `cohort aborted: ${reason}`;
+    for (const resolve of child.pendingCancellations.values()) resolve(aborted);
+    child.pendingCancellations.clear();
     // A replaced child commits nothing more, and the next one reports a run
     // input it did not commit as one the run still waits on.
-    for (const input of inputCommits.values())
+    for (const input of child.inputCommits.values())
       if (input !== null) releaseTakenInput(input);
-    inputCommits.clear();
-    for (const [requestId, entry] of pendingMerges) {
-      pendingMerges.delete(requestId);
-      entry.resolve({ ok: false, reason: `cohort aborted: ${reason}` });
-    }
-    for (const [requestId, entry] of pendingParkedQueries) {
-      pendingParkedQueries.delete(requestId);
-      entry.settle(null);
-    }
-    for (const [requestId, settle] of pendingQuietQueries) {
-      pendingQuietQueries.delete(requestId);
-      settle(null);
-    }
-    if (child !== undefined) {
-      for (const [runId, resolve] of child.parkNotifyWaiters.entries()) {
-        child.parkNotifyWaiters.delete(runId);
-        resolve();
-      }
-    }
+    child.inputCommits.clear();
+    for (const entry of child.pendingMerges.values())
+      entry.resolve({ ok: false, reason: aborted });
+    child.pendingMerges.clear();
+    for (const entry of child.pendingParkedQueries.values()) entry.settle(null);
+    child.pendingParkedQueries.clear();
+    for (const settle of child.pendingQuietQueries.values()) settle(null);
+    child.pendingQuietQueries.clear();
+    for (const resolve of child.parkNotifyWaiters.values()) resolve();
+    child.parkNotifyWaiters.clear();
     noteStandbyProgress();
   }
 
   function resolveChildWriteResponse(
+    child: Child,
     payload: Extract<
       ControlPayload,
       { type: "substrate.merge.response" | "substrate.delta.response" }
     >,
   ): void {
     const { data } = payload;
-    const entry = pendingMerges.get(data.requestId);
+    const entry = child.pendingMerges.get(data.requestId);
     if (entry === undefined) {
       logger.warn`${payload.type} landed with no pending entry; requestId=${data.requestId} dropped`;
       return;
     }
-    pendingMerges.delete(data.requestId);
+    child.pendingMerges.delete(data.requestId);
     if (!data.result.ok) {
       entry.resolve({ ok: false, reason: data.result.reason });
       return;
@@ -2532,54 +2493,22 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // Pending `reEmitParkedCorrelations` queries keyed by the supervisor-minted
-  // `requestId`. The driver installs an entry, sends `parked-correlations.
-  // request`, and awaits; the matching `parked-correlations.response` resolves
-  // it. Supervisor-minted (not child-echoed like `pendingMerges`) because the
-  // supervisor originates this request; the counter lives in the factory
-  // closure so a recycle does not reset it and let a late old-child response
-  // resolve a new query.
-  type ParkedCorrelations = Extract<
-    ControlPayload,
-    { type: "parked-correlations.response" }
-  >["data"]["parked"];
-  // Settle with the child's `parked` list, or `null` when the cohort is torn
-  // down before it answers. Mirrors `pendingMerges`: a settle-with-sentinel,
-  // never a reject, because a cohort abort is an ordinary outcome the driver
-  // handles -- and Trigger A fires the driver concurrently with arbitrary
-  // shutdown/recycle, so a rejection here would surface as an unhandled
-  // rejection the moment a teardown aborts an in-flight auto-emit.
-  type PendingParkedQuery = {
-    settle: (parked: ParkedCorrelations | null) => void;
-    onParked: ((parked: ParkedCorrelations) => void) | undefined;
-  };
-  const pendingParkedQueries = new Map<string, PendingParkedQuery>();
   let parkedQuerySeq = 0;
-  // A child's quiet answer, with how many writes it had asked for when the
-  // answer arrived: a later write means it is working again.
-  type QuietAnswer = Extract<
-    ControlPayload,
-    { type: "quiet.response" }
-  >["data"] & { writes: number };
-  // Pending `quiet.request`s, settled with `null` when the cohort goes away.
-  const pendingQuietQueries = new Map<
-    string,
-    (answer: QuietAnswer | null) => void
-  >();
   let quietQuerySeq = 0;
 
   function resolveParkedResponse(
+    child: Child,
     data: Extract<
       ControlPayload,
       { type: "parked-correlations.response" }
     >["data"],
   ): void {
-    const entry = pendingParkedQueries.get(data.requestId);
+    const entry = child.pendingParkedQueries.get(data.requestId);
     if (entry === undefined) {
       logger.warn`parked-correlations.response landed with no pending entry; requestId=${data.requestId} dropped`;
       return;
     }
-    pendingParkedQueries.delete(data.requestId);
+    child.pendingParkedQueries.delete(data.requestId);
     entry.onParked?.(data.parked);
     entry.settle(data.parked);
   }
@@ -2607,22 +2536,19 @@ export function createWorkflowSupervisor(
     // child's next payload: a `park.release` the child sent after its answer
     // then finds these registers to cancel. A failed query is re-driven by
     // the next re-establishment.
-    await queryParkedCorrelations(
-      state.child.controlSender,
-      registerParkedCorrelations,
-    );
+    await queryParkedCorrelations(state.child, registerParkedCorrelations);
   }
 
   // Ask the child which correlations its runs are parked on: `timeout` when it
   // does not answer in time, `unreachable` when the send fails or the cohort
   // is torn down before it answers.
   async function queryParkedCorrelations(
-    controlSender: ControlChannelSender,
+    child: Child,
     onParked?: (parked: ParkedCorrelations) => void,
   ): Promise<ParkedCorrelations | "timeout" | "unreachable"> {
     const requestId = `pc-${String((parkedQuerySeq += 1))}`;
     const responded = new Promise<ParkedCorrelations | null>((resolve) => {
-      pendingParkedQueries.set(requestId, { settle: resolve, onParked });
+      child.pendingParkedQueries.set(requestId, { settle: resolve, onParked });
     });
     // Watchdog: a wedged-but-alive child never tears its cohort down, so the
     // cohort-abort settle would never fire and this await would hang the
@@ -2632,7 +2558,7 @@ export function createWorkflowSupervisor(
     const watchdog = new Promise<"timeout">((resolve) => {
       timeoutHandle = setTimeout(() => {
         timeoutHandle = null;
-        if (pendingParkedQueries.delete(requestId)) {
+        if (child.pendingParkedQueries.delete(requestId)) {
           logger.warn`reEmitParkedCorrelations: requestId=${requestId} did not respond within ${String(parkedQueryWatchdogMs)}ms; re-registration retries on the next re-establishment`;
         }
         resolve("timeout");
@@ -2642,7 +2568,7 @@ export function createWorkflowSupervisor(
     try {
       // A wedged child can block the send too, so the watchdog bounds it.
       outcome = await Promise.race([
-        controlSender
+        child.controlSender
           .send({
             type: "parked-correlations.request",
             data: { requestId },
@@ -2653,7 +2579,7 @@ export function createWorkflowSupervisor(
     } catch (cause) {
       // The downstream send failed (a closing pipe). Best-effort: drop the
       // pending entry, log, and return; the next re-establishment re-drives.
-      pendingParkedQueries.delete(requestId);
+      child.pendingParkedQueries.delete(requestId);
       if (timeoutHandle !== null) clearTimeout(timeoutHandle);
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`reEmitParkedCorrelations query failed: ${message}; re-registration retries on the next re-establishment`;
@@ -2712,19 +2638,15 @@ export function createWorkflowSupervisor(
    * transport would sign as that deployment.
    */
   async function handleOutboundMessage(
+    child: Child,
     data: Extract<ControlPayload, { type: "outbound.message" }>["data"],
   ): Promise<void> {
-    const controlSender = activeControlSender();
-    if (controlSender === null) {
-      // The request arrived after the control sender was cleared (the
-      // supervisor is mid-recycle or tearing down). The child's read end
-      // is being closed alongside this transition, so its pending
-      // mail-tool awaiter surfaces a pipe-close error on its own read.
-      // There is no sender to write the `outbound.result` on; dropping
-      // the frame is the only available action, logged loudly.
-      logger.warn`outbound.message received outside running phase; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
+    if (!isCurrentChild(child)) {
+      // The mail must not go out for a child that is gone or going.
+      logger.warn`outbound.message from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return;
     }
+    const { controlSender } = child;
     try {
       if (data.senderAddress !== bindings.deploymentMailAddress) {
         logger.warn`outbound.message requestId=${data.requestId} named sender ${data.senderAddress}; refused, the child sends only as ${bindings.deploymentMailAddress}`;
@@ -2760,13 +2682,6 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // A compose holds the attachments and the signed message in memory, each
-  // up to the mail size limit. One at a time per child bounds that. The child
-  // bridge queues its own requests, so only a child that ignores the protocol
-  // sees the refusal. The guard is keyed by the child's control sender, so a
-  // child spawned while its predecessor's compose finishes is not refused.
-  const composingChildren = new Set<ControlChannelSender>();
-
   /**
    * Sign a conversation message for the child without sending it. The
    * signer is always the deployment's mail address, and the attachments
@@ -2775,14 +2690,15 @@ export function createWorkflowSupervisor(
    * refused here rather than by the hub after it is signed.
    */
   async function handleMailCompose(
+    child: Child,
     data: Extract<ControlPayload, { type: "mail.compose.request" }>["data"],
   ): Promise<void> {
-    const controlSender = activeControlSender();
-    if (controlSender === null) {
-      logger.warn`mail.compose.request received outside running phase; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
+    if (!isCurrentChild(child)) {
+      logger.warn`mail.compose.request from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return;
     }
-    if (composingChildren.has(controlSender)) {
+    const { controlSender } = child;
+    if (child.composing) {
       await controlSender.send({
         type: "mail.compose.response",
         data: {
@@ -2795,7 +2711,7 @@ export function createWorkflowSupervisor(
       });
       return;
     }
-    composingChildren.add(controlSender);
+    child.composing = true;
     try {
       const attachments = validateAttachments(
         (data.message.attachments ?? []).map((a) => ({
@@ -2865,7 +2781,7 @@ export function createWorkflowSupervisor(
         },
       });
     } finally {
-      composingChildren.delete(controlSender);
+      child.composing = false;
     }
   }
 
@@ -2883,19 +2799,15 @@ export function createWorkflowSupervisor(
    * mutation silently.
    */
   async function handleMailboxMutation(
+    child: Child,
     data: Extract<ControlPayload, { type: "mailbox.mutate.request" }>["data"],
   ): Promise<void> {
-    // Capture the sender once. Re-fetching after the flush could return a
-    // successor cohort's sender and misroute the reply to the wrong child
-    // (see the substrate-write handler's note). A null sender means the
-    // supervisor is mid-recycle or tearing down: there is nothing to reply
-    // on, so drop and warn -- the child's read end is closing alongside, so
-    // its pending awaiter is rejected by the control loop's `cancelAll`.
-    const controlSender = activeControlSender();
-    if (controlSender === null) {
-      logger.warn`mailbox.mutate.request received outside running phase; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
+    if (!isCurrentChild(child)) {
+      // The mutation must not land for a child that is gone or going.
+      logger.warn`mailbox.mutate.request from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return;
     }
+    const { controlSender } = child;
     // The supervisor owns exactly one mailbox, the substrate INBOX. Reject a
     // request for any other name rather than silently mutate INBOX under it,
     // which would be a wrong-target durable write reported as success. The
@@ -2916,7 +2828,9 @@ export function createWorkflowSupervisor(
       return;
     }
     try {
-      const expungedUids = await runMailboxExclusive(async () => {
+      const applied = await runMailboxExclusive(async () => {
+        // The lock can be held long enough for the child to be replaced.
+        if (!isCurrentChild(child)) return null;
         const store = await getMailboxStore();
         if (data.op === "expunge") {
           // Snapshot the \Deleted uids before removing: `store.messages` is
@@ -2937,7 +2851,7 @@ export function createWorkflowSupervisor(
             }
           }
           await store.flush();
-          return uids;
+          return { expungedUids: uids };
         }
         if (data.op === "addFlags") {
           store.addFlags(data.uid, data.flags);
@@ -2945,16 +2859,20 @@ export function createWorkflowSupervisor(
           store.removeFlags(data.uid, data.flags);
         }
         await store.flush();
-        return undefined;
+        return {};
       });
+      if (applied === null) {
+        logger.warn`mailbox.mutate.request from a child that stopped being active while it waited for the mailbox; requestId=${data.requestId} dropped`;
+        return;
+      }
       await controlSender.send({
         type: "mailbox.mutate.response",
         data: {
           requestId: data.requestId,
           result:
-            expungedUids === undefined
+            applied.expungedUids === undefined
               ? { ok: true }
-              : { ok: true, expungedUids },
+              : { ok: true, expungedUids: applied.expungedUids },
         },
       });
     } catch (cause) {
@@ -2977,21 +2895,23 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Answer one mailbox operation from the deployment the supervisor owns.
+   * Answer one mailbox operation for the child that asked.
    * Refusals are decided here and do not open the store. Reads, sync, status,
-   * and append run under `runMailboxExclusive` and reply after the lock, on
-   * the sender captured before it. `readMailPart` reads committed part blobs
+   * and append run under `runMailboxExclusive`. `readMailPart` reads committed part blobs
    * through the same principal and ref that wrote them, and does not take the
    * mailbox lock. `fetchFull` verifies with no key, so the signature status
    * stays `unknown`. `append` stores the shared text/plain encoding and does
    * not notify.
    */
-  async function handleMailboxCall(data: MailboxCallRequest): Promise<void> {
-    const controlSender = activeControlSender();
-    if (controlSender === null) {
-      logger.warn`mailbox.call.request received outside running phase; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
+  async function handleMailboxCall(
+    child: Child,
+    data: MailboxCallRequest,
+  ): Promise<void> {
+    if (!isCurrentChild(child)) {
+      logger.warn`mailbox.call.request from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return;
     }
+    const { controlSender } = child;
     const refusal = refuseMailboxCall(data);
     if (refusal !== undefined) {
       await controlSender.send({
@@ -3001,7 +2921,11 @@ export function createWorkflowSupervisor(
       return;
     }
     try {
-      const answer = await answerMailboxCall(data);
+      const answer = await answerMailboxCall(child, data);
+      if (answer === null) {
+        logger.warn`mailbox.call.request from a child that stopped being active while it waited for the mailbox; requestId=${data.requestId} dropped`;
+        return;
+      }
       await controlSender.send({
         type: "mailbox.call.response",
         data: answer,
@@ -3019,8 +2943,9 @@ export function createWorkflowSupervisor(
   }
 
   async function answerMailboxCall(
+    child: Child,
     data: MailboxCallRequest,
-  ): Promise<MailboxCallSuccess> {
+  ): Promise<MailboxCallSuccess | null> {
     switch (data.op) {
       case "listMailboxes":
         return {
@@ -3182,6 +3107,8 @@ export function createWorkflowSupervisor(
         // flush and wedge every later write.
         const stored = inboundMessageToRaw(appended);
         return runMailboxExclusive(async () => {
+          // The lock can be held long enough for the child to be replaced.
+          if (!isCurrentChild(child)) return null;
           const store = await getMailboxStore();
           const uid = store.append(stored.raw, stored.envelope, flags);
           await store.flush();
@@ -3232,24 +3159,17 @@ export function createWorkflowSupervisor(
   // without an answer ever coming. The wait holds the repo lock, so it also
   // ends when the child exits.
   async function childRoundTrip(
-    cohort: NonNullable<ReturnType<typeof activeCohort>>,
+    child: Child,
     requestId: string,
     frame: ControlPayload,
   ): Promise<ChildWriteContent> {
     const childGone = `supervisor ${frame.type}: the workflow child that asked for this write is gone`;
-    const sender = cohort.child.controlSender;
-    if (
-      cohort.child.cohortAbort.signal.aborted ||
-      activeControlSender() !== sender
-    ) {
-      throw new Error(childGone);
-    }
+    if (!isCurrentChild(child)) throw new Error(childGone);
     const answered = new Promise<
       ({ ok: true } & ChildWriteContent) | { ok: false; reason: string }
     >((resolve) => {
-      pendingMerges.set(requestId, { resolve });
-      void sender.send(frame).catch((cause) => {
-        pendingMerges.delete(requestId);
+      child.pendingMerges.set(requestId, { resolve });
+      void child.controlSender.send(frame).catch((cause) => {
         const reason = cause instanceof Error ? cause.message : String(cause);
         resolve({
           ok: false,
@@ -3257,11 +3177,12 @@ export function createWorkflowSupervisor(
         });
       });
     });
-    const result = await raceAbort(
-      childExitSignal(cohort.child.handle),
-      answered,
-    );
-    pendingMerges.delete(requestId);
+    let result: Awaited<typeof answered> | undefined;
+    try {
+      result = await raceAbort(childExitSignal(child.handle), answered);
+    } finally {
+      child.pendingMerges.delete(requestId);
+    }
     if (result === undefined) throw new Error(childGone);
     if (!result.ok) {
       throw new Error(
@@ -3272,6 +3193,7 @@ export function createWorkflowSupervisor(
   }
 
   async function handleSubstrateWriteRequest(
+    child: Child,
     request: ProxiedWriteRequest,
   ): Promise<void> {
     const { data } = request;
@@ -3279,20 +3201,14 @@ export function createWorkflowSupervisor(
       request.kind === "prefix"
         ? "substrate.write.request"
         : "substrate.write-delta.request";
-    const cohort = activeCohort();
-    if (cohort === null) {
-      // The request arrived with no live cohort: the supervisor is
-      // stopping, stopped, crash-looping or in standby, so the child
-      // that sent it is gone or going, and its pending waiter fails
-      // when its pipe closes rather than wedge. Dropping the frame
-      // here is the only available action -- there is no sender to
-      // write the response on, and routing the response to a later
-      // cohort's sender would deliver it to the wrong child. Logged
-      // loudly so persistent occurrences surface in operator logs.
-      logger.warn`${frameType} received outside running phase; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
+    if (!isCurrentChild(child)) {
+      // The child that sent it is gone or going: the supervisor is stopping,
+      // in standby, or has replaced it. Its pending waiter fails when its
+      // pipe closes, and the write must not land on its behalf.
+      logger.warn`${frameType} from a child that is no longer active; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
       return;
     }
-    const controlSender = cohort.child.controlSender;
+    const controlSender = child.controlSender;
     const validatedRepoId = RepoId(data.repoId);
     if (validatedRepoId instanceof type.errors) {
       onChildCrash(
@@ -3403,7 +3319,7 @@ export function createWorkflowSupervisor(
                     });
                   }
                   const { files } = await childRoundTrip(
-                    cohort,
+                    child,
                     data.requestId,
                     {
                       type: "substrate.merge.request",
@@ -3429,7 +3345,7 @@ export function createWorkflowSupervisor(
                 message: request.data.message,
                 computeDelta: async (parentCommitSha) => {
                   const { files, deletes } = await childRoundTrip(
-                    cohort,
+                    child,
                     data.requestId,
                     {
                       type: "substrate.delta.request",
@@ -3461,13 +3377,6 @@ export function createWorkflowSupervisor(
       // fails.
       if (cause instanceof WriteNotDurableError)
         sealTerminalRuns(cause.result.newlyTerminalRuns);
-      // Clean up any round-trip awaiter that the substrate may not have
-      // reached (e.g. the write threw before invoking the merge or delta
-      // callback at all, leaving the map empty -- safe), and the
-      // common case where the write reached the callback but then threw
-      // downstream (the awaiter is already resolved by the reply path,
-      // so the delete here is a no-op).
-      pendingMerges.delete(data.requestId);
       const reason = cause instanceof Error ? cause.message : String(cause);
       await controlSender.send({
         type: "substrate.write.response",
@@ -3501,6 +3410,13 @@ export function createWorkflowSupervisor(
 
   function activeControlSender(): ControlChannelSender | null {
     return activeCohort()?.child.controlSender ?? null;
+  }
+
+  // A child stops speaking for its runs once another takes over or its cohort
+  // is aborted for a stop: the runs resume on the next child, which redoes
+  // whatever a late request would have done.
+  function isCurrentChild(child: Child): boolean {
+    return !child.cohortAbort.signal.aborted && activeCohort()?.child === child;
   }
 
   // Whether another child has taken over from `child`. A cohort that was only
@@ -4288,7 +4204,7 @@ export function createWorkflowSupervisor(
     runId: string,
     payload: Mail,
   ): Promise<string> {
-    const requestId = nextInputRequest(null);
+    const requestId = nextInputRequest(child, null);
     dispatchRequestId = requestId;
     try {
       await child.controlSender.send({
@@ -4304,7 +4220,7 @@ export function createWorkflowSupervisor(
     } catch (cause) {
       // A send that throws is taken as not delivered: the child acts on whole
       // lines only. So no answer is outstanding.
-      inputCommits.delete(requestId);
+      child.inputCommits.delete(requestId);
       if (dispatchRequestId === requestId) dispatchRequestId = null;
       throw cause;
     }
@@ -4625,7 +4541,7 @@ export function createWorkflowSupervisor(
                 runId,
                 correlationId: inputCorrelationId,
               };
-              const requestId = nextInputRequest(input);
+              const requestId = nextInputRequest(child, input);
               dispatchRequestId = requestId;
               const answer = Promise.withResolvers<boolean>();
               dispatchAnswer = answer.resolve;
@@ -4644,7 +4560,7 @@ export function createWorkflowSupervisor(
                 .catch((cause: unknown) => {
                   // A send that throws is taken as not delivered: the child
                   // acts on whole lines only. So no answer is outstanding.
-                  inputCommits.delete(requestId);
+                  child.inputCommits.delete(requestId);
                   if (dispatchRequestId === requestId) dispatchRequestId = null;
                   releaseTakenInput(input);
                   throw cause;
@@ -5420,10 +5336,7 @@ export function createWorkflowSupervisor(
 
     const requestId = `cancel-${String((cancellationSeq += 1))}`;
     const prepared = Promise.withResolvers<string | undefined>();
-    pendingCancellations.set(requestId, {
-      child: cohort.child,
-      resolve: prepared.resolve,
-    });
+    cohort.child.pendingCancellations.set(requestId, prepared.resolve);
     try {
       await sender.send({
         type: "cancel.prepare",
@@ -5432,7 +5345,7 @@ export function createWorkflowSupervisor(
       const error = await prepared.promise;
       if (error !== undefined) throw new Error(error);
       cohort.child.cohortAbort.signal.throwIfAborted();
-      if (activeControlSender() !== sender)
+      if (activeCohort()?.child !== cohort.child)
         throw new Error("Cancellation's workflow child was replaced");
       const result = await commitCancellation(opts);
       await sender
@@ -5453,7 +5366,7 @@ export function createWorkflowSupervisor(
         .catch(() => undefined);
       throw cause;
     } finally {
-      pendingCancellations.delete(requestId);
+      cohort.child.pendingCancellations.delete(requestId);
       noteStandbyProgress();
     }
   }
@@ -5546,7 +5459,7 @@ export function createWorkflowSupervisor(
     // fail-loud rule: leaking the child or wedging the supervisor in
     // `stopping` is strictly worse than logging and continuing, so the
     // steps that can throw surface at `logger.warn` and execution proceeds.
-    // (`cohortAbort.abort`, `rejectCohortAwaiters`, and
+    // (`cohortAbort.abort`, `settleChildAwaiters`, and
     // `wakeDispatch` cannot throw, and the broadcaster's `dispose` is total
     // by construction; they sit inside the `try` regardless so the
     // invariant survives if that ever changes.)
@@ -5588,7 +5501,7 @@ export function createWorkflowSupervisor(
         // dying cohort. Without this, the `await new Promise` inside
         // each handler would sit forever on a resolver the dying control
         // channel will never invoke.
-        rejectCohortAwaiters("shutdown", cohort.child);
+        settleChildAwaiters("shutdown", cohort.child);
         // Dispose the cohort broadcaster so any minted iterator settles
         // with `done: true` -- the dispatch loop's `waitForRunTerminal`
         // and any drainTimeout watcher unblock through the same shutdown
@@ -6296,7 +6209,7 @@ export function createWorkflowSupervisor(
       attempt.fence = [];
       if (
         !(await untilDetachedWritesLand(deadline.promise)) ||
-        childWrites !== final.writes ||
+        attempt.child.writes !== final.writes ||
         !isStandbyQuiet()
       ) {
         releaseStandbyFence(attempt);
@@ -6377,7 +6290,7 @@ export function createWorkflowSupervisor(
     const cohort = currentStandbyCohort(attempt);
     const requestId = `quiet-${String((quietQuerySeq += 1))}`;
     const answered = new Promise<QuietAnswer | null>((resolve) => {
-      pendingQuietQueries.set(requestId, resolve);
+      cohort.child.pendingQuietQueries.set(requestId, resolve);
     });
     const deadline = now?.deadline;
     const wait = now === undefined;
@@ -6412,7 +6325,7 @@ export function createWorkflowSupervisor(
       );
       currentStandbyCohort(attempt);
       if (answer === undefined || answer === "late") {
-        return { quiet: false, writes: childWrites };
+        return { quiet: false, writes: attempt.child.writes };
       }
       if (answer === null) {
         throw new StandbyDeferredError(
@@ -6432,7 +6345,7 @@ export function createWorkflowSupervisor(
       }
       return answer;
     } finally {
-      pendingQuietQueries.delete(requestId);
+      cohort.child.pendingQuietQueries.delete(requestId);
     }
   }
 
@@ -6456,15 +6369,16 @@ export function createWorkflowSupervisor(
 
   // Nothing the supervisor drives for the child is in flight.
   function isStandbyQuiet(): boolean {
+    const child = stateChild();
     return (
       dispatchIdle() &&
       // A frozen attempt's final check starts the queued folds.
       (standbyAttempt?.frozen === null || queuedFolds.length === 0) &&
       detachedWrites.size === 0 &&
-      pendingCancellations.size === 0 &&
+      (child === null || child.pendingCancellations.size === 0) &&
       cancellationCommits.size === 0 &&
       deliveringSignals === 0 &&
-      inputCommits.size === 0 &&
+      (child === null || child.inputCommits.size === 0) &&
       !processingReplayPending
     );
   }
@@ -6485,7 +6399,7 @@ export function createWorkflowSupervisor(
     if (held === null || attempt.child.exited) return;
     for (const request of held) {
       ownDetachedWrite(
-        handleSubstrateWriteRequest(request).catch((cause) => {
+        handleSubstrateWriteRequest(attempt.child, request).catch((cause) => {
           const message =
             cause instanceof Error ? cause.message : String(cause);
           logger.error`handler of a ${request.kind} write the standby fence held crashed: ${message}`;
@@ -6541,9 +6455,7 @@ export function createWorkflowSupervisor(
       }
       currentStandbyCohort(attempt);
     }
-    const correlations = await queryParkedCorrelations(
-      cohort.child.controlSender,
-    );
+    const correlations = await queryParkedCorrelations(cohort.child);
     currentStandbyCohort(attempt);
     if (correlations === "unreachable") {
       throw new StandbyDeferredError(
@@ -6611,7 +6523,7 @@ export function createWorkflowSupervisor(
       /* the child is gone; its event channel ending is expected */
     });
     live.child.cohortAbort.abort();
-    rejectCohortAwaiters("standby", live.child);
+    settleChildAwaiters("standby", live.child);
     if (pendingChildExit?.child === attempt.child) {
       pendingChildExit = null;
     }
@@ -6901,7 +6813,7 @@ export function createWorkflowSupervisor(
             // would stall the dispatch on a re-park that never comes. The old
             // child is gone: its round-trips end, and the writes it asked for
             // settle before the scan.
-            rejectCohortAwaiters("recycle", cohort?.child);
+            if (cohort !== null) settleChildAwaiters("recycle", cohort.child);
             while (detachedWrites.size > 0) {
               bindings.onRespawnWait?.("writes");
               await Promise.all([...detachedWrites]);
@@ -6949,7 +6861,7 @@ export function createWorkflowSupervisor(
           },
           // Kept inline rather than extracted: this cohort-swap closes over
           // the supervisor's full mutable cohort state (drainAccumulators,
-          // rejectCohortAwaiters, spawnContext, plus `prior`/`priorContext`).
+          // settleChildAwaiters, spawnContext, plus `prior`/`priorContext`).
           // A standalone helper would take all of it as parameters for zero
           // reuse -- the crash-respawn path reaches this callback transitively
           // through `runRespawn`, so it needs no separate extraction.
@@ -6995,7 +6907,7 @@ export function createWorkflowSupervisor(
             // closures cannot survive the kill/respawn gap. The new
             // child will re-issue substrate writes through fresh
             // handlers under the new cohort's channel.
-            rejectCohortAwaiters("recycle", cohort?.child);
+            if (cohort !== null) settleChildAwaiters("recycle", cohort.child);
             // The respawn's replay put back every mail no run took.
             untakenMail = null;
             unsettledMail.clear();
@@ -7220,9 +7132,10 @@ export function createWorkflowSupervisor(
         `supervisor: deliverSignal raced a recycle in phase ${phaseAfterRefresh}; expected starting/running`,
       );
     }
-    const requestId = nextInputRequest(null);
+    const child = state.child;
+    const requestId = nextInputRequest(child, null);
     try {
-      await state.child.controlSender.send({
+      await child.controlSender.send({
         type: "signal.deliver",
         data: {
           runId: opts.runId,
@@ -7236,14 +7149,14 @@ export function createWorkflowSupervisor(
         },
       });
     } catch (cause) {
-      inputCommits.delete(requestId);
+      child.inputCommits.delete(requestId);
       throw cause;
     }
   }
 
-  function nextInputRequest(input: RunInput | null): string {
+  function nextInputRequest(child: Child, input: RunInput | null): string {
     const requestId = `input-${String((inputSeq += 1))}`;
-    inputCommits.set(requestId, input);
+    child.inputCommits.set(requestId, input);
     return requestId;
   }
 
@@ -7550,6 +7463,37 @@ type RestoredState = {
   sweepDone: Promise<void>;
 };
 
+type ChildWriteContent = {
+  files: Record<string, string | Uint8Array>;
+  deletes: readonly string[];
+};
+
+type PendingMerge = {
+  resolve: (
+    result: ({ ok: true } & ChildWriteContent) | { ok: false; reason: string },
+  ) => void;
+};
+
+type ParkedCorrelations = Extract<
+  ControlPayload,
+  { type: "parked-correlations.response" }
+>["data"]["parked"];
+
+// Settled with `null`, never rejected, when the child goes away before it
+// answers: a teardown racing an in-flight re-emit is an ordinary outcome, and
+// a rejection there would surface as an unhandled one.
+type PendingParkedQuery = {
+  settle: (parked: ParkedCorrelations | null) => void;
+  onParked: ((parked: ParkedCorrelations) => void) | undefined;
+};
+
+// A child's quiet answer, with how many writes it had asked for when the
+// answer arrived: a later write means it is working again.
+type QuietAnswer = Extract<
+  ControlPayload,
+  { type: "quiet.response" }
+>["data"] & { writes: number };
+
 /**
  * One spawned workflow-process child and what lives exactly as long as it. A
  * child is never reused: a respawn gets a new one, so code that awaited holds
@@ -7570,11 +7514,42 @@ type Child = ChildWiring & {
   /** Set when the child exits while it is the current one. */
   exited: boolean;
   /**
+   * Repository writes the child has asked for, so a standby attempt can tell
+   * that it wrote after it reported quiet.
+   */
+  writes: number;
+  /**
+   * Set while a mail compose runs for the child. One at a time bounds the
+   * memory held for attachments and the signed message.
+   */
+  composing: boolean;
+  /**
    * Every run this child drives, dispatched or self-discovered, by run id.
    * `drain()` arms one drainTimeout accumulator per run that is not parked on
    * input.
    */
   readonly runs: Map<string, ChildRun>;
+  /**
+   * This child's merge and delta round-trips inside a proxied write, by the
+   * child's `requestId`. One entry lives across one round-trip; the substrate
+   * may call the merge more than once per write when it retries its lock.
+   */
+  readonly pendingMerges: Map<string, PendingMerge>;
+  readonly pendingParkedQueries: Map<string, PendingParkedQuery>;
+  readonly pendingQuietQueries: Map<
+    string,
+    (answer: QuietAnswer | null) => void
+  >;
+  readonly pendingCancellations: Map<
+    string,
+    (error: string | undefined) => void
+  >;
+  /**
+   * Inputs sent to this child that it has not committed yet, by request, with
+   * the run input a mail delivery went to. Its writes are dropped when a
+   * standby attempt stops it, so a standby attempt waits for these.
+   */
+  readonly inputCommits: Map<string, RunInput | null>;
   /** Dispatch loops waiting for one of this child's runs to park, by run. */
   readonly parkNotifyWaiters: Map<string, () => void>;
   /**
@@ -7617,7 +7592,14 @@ function createChild(wiring: ChildWiring): Child {
     cohortAbort: new AbortController(),
     broadcaster: createTerminalBroadcaster(),
     exited: false,
+    writes: 0,
+    composing: false,
     runs: new Map(),
+    pendingMerges: new Map(),
+    pendingParkedQueries: new Map(),
+    pendingQuietQueries: new Map(),
+    pendingCancellations: new Map(),
+    inputCommits: new Map(),
     parkNotifyWaiters: new Map(),
     parkGenerations: new Map(),
   };
