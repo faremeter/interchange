@@ -37,11 +37,9 @@ type HeldMail = {
   cancelTimer: (() => void) | null;
 };
 
-// Mail parked per address. A claim removes one entry by identity and clears
-// its TTL timer, and returns whether THIS call removed it. The parking
-// attempt, a settle, and the TTL all race to claim the same entry; only the
-// claimer acts on it, so a claim that finds nothing is a no-op. That keeps two
-// of them from delivering the same message.
+// Mail parked per address. The parking attempt, a settle, and the TTL race to
+// claim an entry; a claim returns whether this call removed it, and only the
+// claimer acts, so two paths never deliver the same message.
 function createMailHold<E extends HeldMail>(keyOf: (entry: E) => string) {
   const held = new Map<string, Set<E>>();
 
@@ -100,49 +98,35 @@ export function createMailRelay({
   mailHoldTTLMs: number;
   scheduleTimeout: (handler: () => void, ms: number) => () => void;
 }) {
-  // Run addresses whose ALLOCATED deploy is mid-flight -- key-record has been
-  // started but not yet committed. Mail from such a sender parks until the
-  // attempt settles. session-service brackets this marker across its deploy
-  // try/catch: set before the deploy emit, cleared by noteSenderDeploySettled
-  // on record or failure.
+  // Run addresses whose allocated deploy has started but not yet recorded its
+  // key. Mail from such a sender parks until the attempt settles.
+  // session-service sets it before the deploy emit; `noteSenderDeploySettled`
+  // clears it on record or failure.
   const allocatedKeyRecordInFlight = new Map<
     string,
     AllocatedSenderDeployAttempt
   >();
 
-  // sender address → pre-ack mail parked while the sender's public key is not
-  // yet recorded. A run mints its signing keypair locally at the sidecar and can
-  // send mail before the hub has recorded its public key; such mail resolves a
-  // null sender key, so no key co-delivers and a strict recipient drops it as an
-  // unknown sender. Each entry holds what a re-drive of `handleMailOutbound`
-  // needs -- the raw message and its recipients -- plus a per-entry TTL timer.
-  // This is a SIBLING of `pendingMail`, keyed by SENDER: it means "the SENDER's
-  // key is missing," not that the recipient is unreachable. Here the
-  // recipient is live; only the sender's key is absent. `noteSenderDeploySettled`
-  // drives an entry to delivery once the key lands or to
-  // `mail.outbound.undelivered` when the deploy fails; the TTL backstops the case
-  // where neither happens.
+  // Sender address -> mail parked until the sender's public key is recorded.
+  // A run mints its keypair at the sidecar and can send before the hub records
+  // the key; delivered keyless, a strict recipient drops it as an unknown
+  // sender. A settle delivers or undelivers the entry; the TTL backstops both.
   type DeferredSenderMailEntry = HeldMail & { authenticatedSender: string };
   const deferredSenderMail = createMailHold<DeferredSenderMailEntry>(
     (entry) => entry.authenticatedSender,
   );
-  // Recipient address → mail held because that deployment has not recorded
-  // credential resolution. A sibling of `deferredSenderMail`: keyed by the
-  // RECIPIENT. A recorded settle re-drives with the sender key bound when
-  // the mail was accepted, not the recipient's key. `rejected` is the
-  // wrong outcome here -- it drops the mail.
+  // Recipient address -> mail held because that deployment has not recorded
+  // credential resolution. Holding, not `rejected`, because rejecting drops
+  // the mail.
   type DeferredRecipientResolutionMailEntry = HeldMail & {
     recipient: string;
     authenticatedSender: string;
-    // The sender key bound for this message before the hold. Null means
-    // that resolve found no key. A redrive passes this value so a later
-    // key cannot replace it; omitting it would resolve again.
+    // The sender key bound before the hold; null means none was found. A
+    // redrive passes it so a later key cannot replace it.
     recordedSenderKey: string | null;
-    // `cancelTimer` is armed when the attempt finishes parked with no wake.
-    // It is null while the attempt is in flight, and after the hold is claimed.
-    // True until the attempt that parked this entry finishes. A settle during
-    // that await records `wake` and does not re-drive yet: the attempt may
-    // still route, and a re-drive beside it would deliver the mail twice.
+    // True until the parking attempt finishes. A settle during that await
+    // only records `wake`: the attempt may still route, and a re-drive
+    // beside it would deliver twice.
     inflight: boolean;
     wake: SenderDeploySettledOutcome | null;
   };
@@ -158,11 +142,8 @@ export function createMailRelay({
     });
   }
 
-  // Park a pre-ack sender's mail synchronously and return its entry. Registering
-  // the entry BEFORE the caller awaits `resolveSenderKey` is the interlock that
-  // guarantees a settle landing during the resolve has an entry to find: the
-  // event loop is single-threaded, so no settle can interleave between this
-  // synchronous registration and the caller's first await.
+  // Synchronous, so the caller registers the entry before awaiting
+  // `resolveSenderKey` and a settle landing during the resolve finds it.
   function parkDeferredSenderMail(
     authenticatedSender: string,
     rawMessage: string,
@@ -175,9 +156,7 @@ export function createMailRelay({
       cancelTimer: null,
     };
     const timer = setTimeout(() => {
-      // TTL backstop for the case where a settle never arrives (the sender's
-      // deploy never acked and never failed loudly). Claim the entry and
-      // surface it as undelivered so the mail is not held forever.
+      // A settle never arrived: the deploy neither acked nor failed loudly.
       if (!deferredSenderMail.claim(entry)) return;
       reportUndelivered(entry);
       logger.warn`Dropping mail from ${entry.authenticatedSender}: its sender key was not recorded before the deferred-mail TTL expired`;
@@ -233,8 +212,8 @@ export function createMailRelay({
     authenticatedSender: string,
     recordedSenderKey: string | null,
   ): DeferredRecipientResolutionMailEntry {
-    // The hold owns this recipient alone. Its settle, TTL, and drain report
-    // `recipients`, and a recorded settle re-drives only that list.
+    // The hold owns this recipient alone, so its settle, TTL, and re-drive
+    // touch no co-recipient.
     const entry: DeferredRecipientResolutionMailEntry = {
       recipient,
       authenticatedSender,
@@ -252,9 +231,8 @@ export function createMailRelay({
   function redriveRecipientResolutionMail(
     entry: DeferredRecipientResolutionMailEntry,
   ): void {
-    // Re-drive with the sender key bound when this mail was accepted. The
-    // recipient's recorded key authenticates the deployment, not the
-    // sender, so it is not the fourth argument.
+    // The sender key bound at acceptance, not the recipient's key: that one
+    // authenticates the deployment, not the sender.
     void Promise.resolve()
       .then(() =>
         handleMailOutbound(
@@ -287,11 +265,9 @@ export function createMailRelay({
     return deferredRecipientResolutionMail.claim(entry);
   }
 
-  // The TTL starts once the attempt has finished parked. Arming it at
-  // park time can claim the hold while materialize is still in flight,
-  // which drops a recorded wake and supersedes a return that is ready
-  // to route. A drain during that await detaches the entry; arming then
-  // would leak a timer whose callback no-ops.
+  // Armed only after the attempt finishes parked: a TTL firing while
+  // materialize is in flight would drop a recorded wake and supersede an
+  // attempt ready to route. A detached entry gets no timer.
   function armRecipientResolutionTtl(
     entry: DeferredRecipientResolutionMailEntry,
   ): void {
@@ -343,9 +319,8 @@ export function createMailRelay({
     address: string,
     outcome: SenderDeploySettledOutcome,
   ): void {
-    // A failed attempt has not recorded resolution and does not prove a
-    // later attempt will not. Claiming the hold drops mail the next
-    // recorded settle can still deliver. The TTL undelivers if none does.
+    // A failed attempt does not rule out a later one recording resolution,
+    // so keep the hold; the TTL undelivers if none does.
     if ("failed" in outcome) return;
     const idle: DeferredRecipientResolutionMailEntry[] = [];
     for (const entry of deferredRecipientResolutionMail.entries(address)) {
@@ -374,10 +349,9 @@ export function createMailRelay({
       return;
     }
     for (const entry of deferredSenderMail.claimAll(address)) {
-      // Re-drive delivery as its OWN task, off the settle's stack, so delivery
-      // work never runs on the deploy-ack handler's stack. Carry the confirmed
-      // key: another attempt may start before this task runs, and must not
-      // capture this mail or change the key that authenticates it.
+      // Its own task, off the deploy-ack handler's stack. Carry the confirmed
+      // key: another attempt may start before this runs, and must not capture
+      // this mail or change the key that authenticates it.
       void Promise.resolve()
         .then(() =>
           handleMailOutbound(
@@ -393,11 +367,7 @@ export function createMailRelay({
     }
   }
 
-  // Resolve the co-delivered sender identities for a message, applying the
-  // register-before-read interlock for a pre-ack run sender. Returns either
-  // `deliver: true` with the resolved identities (undefined when there is no
-  // resolvable key), or `deliver: false` when the message is parked and will be
-  // driven later by a settle (`noteSenderDeploySettled`) or the TTL.
+  // `deliver: false` means the message is parked for a settle or the TTL.
   async function resolveSenderIdentitiesOrPark(
     rawMessage: string,
     authenticatedSender: string,
@@ -410,13 +380,12 @@ export function createMailRelay({
     if (resolveSenderKey === undefined)
       return { deliver: true, senderIdentities: undefined };
 
-    // The co-delivered key is consumed only by a run recipient caching it from the
-    // run.grants frame. Purely external/federated mail never uses it and is never
-    // locally verified, so resolve nothing and never park it.
+    // Only a run recipient uses the co-delivered key; external mail is never
+    // verified locally, so never park it.
     if (!recipients.some(isRunAddress))
       return { deliver: true, senderIdentities: undefined };
 
-    // A stable-key (non-run) sender has no pre-ack window; resolve inline.
+    // A non-run sender has a stable key and no pre-ack window.
     if (!isRunAddress(authenticatedSender)) {
       const key = await resolveSenderKey(authenticatedSender);
       return {
@@ -425,11 +394,8 @@ export function createMailRelay({
       };
     }
 
-    // Park a run sender ONLY while a key-record settle is guaranteed to arrive --
-    // its allocated deploy attempt is open, and that attempt's completion or
-    // failure settles it. Without one, a null resolve is a transient fault or a
-    // genuine absence on an already-settled run: no settle is coming, so parking
-    // would strand the mail to the TTL. Deliver on the normal path instead.
+    // Park only while an open deploy attempt guarantees a settle. Without
+    // one, no settle is coming and parking would strand the mail to the TTL.
     if (!allocatedKeyRecordInFlight.has(authenticatedSender)) {
       const key = await resolveSenderKey(authenticatedSender);
       return {
@@ -438,10 +404,8 @@ export function createMailRelay({
       };
     }
 
-    // Register-before-read: park a waiter entry synchronously (NO await) so a
-    // settle that lands while we resolve below has an entry to find, THEN
-    // resolve. The single-threaded event loop cannot interleave a settle between
-    // this registration and the await.
+    // Register-before-read: park before the await so a settle landing during
+    // the resolve finds the entry.
     const entry = parkDeferredSenderMail(
       authenticatedSender,
       rawMessage,
@@ -449,12 +413,9 @@ export function createMailRelay({
     );
     const key = await resolveSenderKey(authenticatedSender);
     if (key === null) {
-      // Not recorded yet. Leave the entry parked; a settle or the TTL drives it.
       return { deliver: false };
     }
-    // The key was already recorded before we parked. Claim our entry and deliver
-    // inline -- unless a concurrent settle already claimed it and is re-driving
-    // this message, in which case claiming fails and we must NOT deliver again.
+    // A failed claim means a settle already took the entry and re-drives it.
     if (!deferredSenderMail.claim(entry)) {
       return { deliver: false };
     }
@@ -468,29 +429,15 @@ export function createMailRelay({
     rawMessage: string,
     authenticatedSender: string,
     recipients: string[],
-    // undefined resolves now. null is a finished resolve that found no
-    // key, and a string is the key already bound for this message. null
-    // and undefined are different: treating null as missing resolves again
-    // and can co-deliver a key this message was not accepted under.
+    // undefined resolves now, null is a finished resolve that found no key,
+    // and a string is the key already bound. Treating null as missing would
+    // resolve again and could co-deliver a key the mail was not accepted under.
     recordedSenderKey?: string | null,
   ): Promise<void> {
-    // A mail addressed to more than one workflow deployment would birth a
-    // run per recipient from a single inbound mail. The stable runId
-    // removed the Message-ID collision that originally forced this guard --
-    // each recipient now derives its own per-deployment runId (its mail
-    // address), so it is no longer a runId-collision guard. It stays a
-    // deliberate one-workflow-recipient-per-mail restriction because the
-    // fan-out is not verified end-to-end: per-recipient grants
-    // materialization, consumed-tracking, and reply-addressing all assume a
-    // single workflow recipient today. Lifting it means proving those three
-    // hold per recipient, not just relaxing this check -- so fail loudly
-    // rather than materialize a partial set. The guard only applies when a
-    // materializer is wired -- absent one, no run is born from the mail, so
-    // there is nothing to restrict.
+    // One workflow recipient per mail: per-recipient grant materialization,
+    // consumed-tracking, and reply-addressing all assume a single workflow
+    // recipient, so fail loudly rather than materialize a partial set.
     if (lookups.materializeMailTriggeredRunGrants !== undefined) {
-      // A workflow recipient is one this hub owns: its address parses as a run
-      // address. An external/federated address does not, and is not ours to
-      // materialize a run for.
       const workflowRecipients = recipients.filter(isRunAddress);
       if (workflowRecipients.length > 1) {
         throw new Error(
@@ -502,11 +449,9 @@ export function createMailRelay({
     const messageId = await relayedMessageId(rawMessage, authenticatedSender);
     if (messageId === null) return;
 
-    // The send check runs before anything holds or relays the mail: a parked
-    // message whose sender never initializes is reported undelivered with its
-    // recipients, and the host can relay that report. Both re-drives of a
-    // parked message enter here again, so a grant revoked while the message
-    // waited still refuses it.
+    // Check before anything holds the mail, so an undelivered report the
+    // host may relay never names a refused recipient. Re-drives enter here
+    // again, so a grant revoked while the mail waited still refuses it.
     const permitted = await permittedRecipients(
       authenticatedSender,
       recipients,
@@ -521,12 +466,9 @@ export function createMailRelay({
     );
   }
 
-  // The Message-ID of a relayed mail, or null when the hub refuses the mail
-  // for it. A record written before the delivery key, or for a legacy
-  // claim-check entry, holds a bare Message-ID where a sender-scoped record
-  // holds a key, and dispatch settlement reads an id with the delivery-key
-  // prefix in such a record as a key. A relayed Message-ID with the prefix
-  // could then pass for another sender's key, so the hub refuses it.
+  // Null refuses the mail. Some records hold a bare Message-ID where others
+  // hold a delivery key, and dispatch settlement reads a prefixed id as a
+  // key, so a prefixed Message-ID could pass for another sender's key.
   async function relayedMessageId(
     rawMessage: string,
     authenticatedSender: string,
@@ -537,9 +479,8 @@ export function createMailRelay({
     return null;
   }
 
-  // The recipients of a relayed mail that its sender may send to. A refused
-  // recipient is logged and dropped. With no authorizer wired, an unresolved
-  // sender, or an authorizer fault, every recipient is refused.
+  // Fails closed: no authorizer, an unresolved sender, or a fault refuses
+  // every recipient.
   async function permittedRecipients(
     authenticatedSender: string,
     recipients: string[],
@@ -580,7 +521,6 @@ export function createMailRelay({
     return permitted;
   }
 
-  // Route a relayed mail to the recipients its sender may send to.
   async function routePermittedMail(
     rawMessage: string,
     messageId: string,
@@ -588,14 +528,7 @@ export function createMailRelay({
     recipients: string[],
     recordedSenderKey: string | null | undefined,
   ): Promise<void> {
-    // Resolve the sender's hub-held key ONCE for the whole message, ahead of the
-    // recipient fan-out and any grant materialization, so every recipient in
-    // this fan-out binds the same key snapshot. A run-address sender may be
-    // pre-ack -- it minted its keypair locally and can send before the hub
-    // records its public key. The register-before-read interlock holds such mail
-    // until the key lands rather than delivering it keyless, which a strict
-    // recipient drops as an unknown sender. A parked message returns here and is
-    // re-driven later by a settle or the TTL.
+    // Resolved once so every recipient binds the same key snapshot.
     const resolution =
       recordedSenderKey === undefined
         ? await resolveSenderIdentitiesOrPark(
@@ -616,15 +549,10 @@ export function createMailRelay({
     const boundSenderKey =
       boundIdentity === undefined ? null : boundIdentity.publicKey;
 
-    // Resolve the authenticated sender's durable identity ONCE for the whole
-    // fan-out (the sender is the same for every recipient), scoped to the
-    // run-address deliver path -- only a run recipient gates mail on it. This is
-    // the STRICT, coordinate-carrying resolution, kept separate from the
-    // best-effort key co-delivery above: an unresolvable or ambiguous sender
-    // yields no coordinates, so the gate never admits it. The strict resolver
-    // throws on a fault; catch it and keep the sender unadmitted rather than
-    // abort the fan-out, so co-delivery to co-recipients (and the
-    // unknown-sender park path) is unaffected.
+    // Strict resolution for the run recipient's sender gate, separate from the
+    // best-effort key above: an unresolvable or ambiguous sender gets no
+    // coordinates and is never admitted. A fault leaves the sender unadmitted
+    // instead of aborting delivery to co-recipients.
     let senderPrincipal: ResolvedSenderPrincipal | null = null;
     if (
       lookups.materializeMailTriggeredRunGrants !== undefined &&
@@ -640,20 +568,10 @@ export function createMailRelay({
       }
     }
 
-    // Record the recipients as correspondents of the sending run so their
-    // replies are admitted (the dynamic `correspondent` relation). Minted on
-    // the send ACT, independent of the routing outcome below, once for the whole
-    // fan-out and only when the sender is one of our runs. The minter no-ops
-    // unless the sending definition authored `correspondent` and the run is
-    // executable (live and not stopping), and never throws, so it cannot break
-    // delivery.
-    //
-    // The delivery outcome does not limit the grant: a recipient whose
-    // delivery fails closed keeps it. The run chose to mail that party, a
-    // parked or relayed mail can still arrive, and a grant minted after
-    // routing would let a fast reply arrive before it. The run's lifetime
-    // limits the grant instead, because a stopping or terminal run admits no
-    // mail.
+    // Record the recipients as correspondents so their replies are admitted.
+    // Minted on the send act, before routing, so a fast reply cannot beat the
+    // grant; a failed delivery keeps it, since parked or relayed mail can
+    // still arrive. The run's lifetime bounds it. The minter never throws.
     if (
       lookups.mintCorrespondentGrant !== undefined &&
       isRunAddress(authenticatedSender)
@@ -664,17 +582,11 @@ export function createMailRelay({
       });
     }
 
-    // Route each recipient over the connection that routes its address.
     const unrouted: string[] = [];
     for (const recipient of recipients) {
-      // Each recipient is isolated: a materialization failure or a
-      // fail-closed rejection for one must not drop the mail for its
-      // co-recipients. The catch fails THIS recipient closed (its run never
-      // starts under-authorized) and continues to the rest.
-      // Register the hold before awaiting materialization. A settle that
-      // lands during that await finds the entry and records a wake; it does
-      // not re-drive until this attempt finishes, so a ready attempt routes
-      // once and a not-ready attempt hands the mail to that wake.
+      // A failure fails only this recipient closed; co-recipients still get
+      // the mail. The hold is registered before awaiting materialization so
+      // a settle during the await records a wake instead of routing twice.
       let parked: DeferredRecipientResolutionMailEntry | undefined;
       try {
         parked =
@@ -700,8 +612,6 @@ export function createMailRelay({
           parked !== undefined &&
           (outcome === "parked" || outcome === "superseded")
         ) {
-          // This hold is only this recipient. Its settle, TTL, and drain
-          // report that recipient, so the rest of this attempt still runs.
           if (outcome === "parked") finishParkedRecipientResolution(parked);
           continue;
         }
@@ -712,9 +622,7 @@ export function createMailRelay({
       }
     }
 
-    // Anything not routed locally is emitted as a notification. The
-    // host decides whether to relay onto an external transport, log,
-    // or drop. The wire layer takes no stance.
+    // The host decides whether to relay, log, or drop unrouted mail.
     if (unrouted.length > 0) {
       events.emit("mail.outbound.undelivered", {
         rawMessage,
@@ -723,28 +631,19 @@ export function createMailRelay({
     }
   }
 
-  // Deliver an inbound mail to one recipient, materializing a
-  // mail-triggered run's grants first when the recipient is a workflow
-  // deployment. Returns:
-  //   - `routed`: the mail reached the connection that routes the recipient,
-  //     or pending redelivery after a transient admission failure.
-  //   - `unrouted`: the mail was locally undeliverable and should be
-  //     relayed externally by the host.
-  //   - `failed-closed`: the run's grants could not be materialized safely,
-  //     so the mail is deliberately DROPPED for this recipient (not relayed)
-  //     to keep its run from starting under-authorized.
-  //   - `parked`: credential resolution is not recorded yet. The caller holds
-  //     the mail and retries after initialization; it is not relayed.
-  //   - `superseded`: something else claimed the hold during this attempt.
-  //     The caller must not also route.
+  // Returns:
+  //   - `routed`: reached the recipient's connection, or pending redelivery.
+  //   - `unrouted`: locally undeliverable; the host may relay it.
+  //   - `failed-closed`: grants could not be materialized safely, so the
+  //     mail is dropped, not relayed, to keep the run from starting
+  //     under-authorized.
+  //   - `parked`: credential resolution is not recorded yet; not relayed.
+  //   - `superseded`: something else claimed the hold; do not also route.
   //
-  // A workflow deployment is the only recipient whose inbound mail can first
-  // fire its stable run. Its grants are reserved, and the `run.grants` frame is
-  // sent BEFORE the mail. Same-address FIFO guarantees it lands ahead of the
-  // mail that dispatches the run, so the run's `onRunStart` barrier resolves its
-  // grants rather than failing closed. Reservation happens before routing so
-  // concurrent first deliveries cannot send different snapshots; a routing
-  // failure leaves a grants-only, still-unfired run.
+  // For a workflow deployment the `run.grants` frame goes before the mail,
+  // and same-address FIFO lands it first, so the run's `onRunStart` barrier
+  // finds its grants. Grants are reserved before routing so concurrent first
+  // deliveries cannot send different snapshots.
   async function deliverMailToRecipient(
     recipient: string,
     rawMessage: string,
@@ -761,41 +660,26 @@ export function createMailRelay({
       isRunAddress(recipient)
     ) {
       const runId = deriveWorkflowRunId(recipient);
-      // This does NOT let mail mutate a run's authorization. First delivery
-      // reserves and commits the run's grants (the mail IS the trigger);
-      // every later delivery only RE-READS the current committed grants
-      // (`loadCommittedRunGrants`) and re-asserts them ahead of the dispatch.
-      // The committed rows already carry any standing-approval change (an
-      // approve/reject-with-`always` resolution mutates them through its own
-      // path), so this re-send is idempotent -- it re-establishes the run's
-      // current floor on the sidecar, self-healing a `grants.json` a sidecar
-      // may have lost, and never overwrites it with anything staler.
-      // Thread the once-resolved sender into the materializer, which gates
-      // the mail on it. A `null` senderPrincipal (unresolvable/ambiguous
-      // sender, or no strict resolver wired) names no principal coordinate.
-      // The run's invoker is the deployment's deployer, not this sender.
+      // Mail cannot change a run's authorization: the first delivery commits
+      // the grants, and later ones re-send the committed grants, which heals
+      // a lost `grants.json` without ever sending anything staler. The
+      // materializer gates the mail on the sender; the run's invoker is the
+      // deployer, not this sender.
       const result = await lookups.materializeMailTriggeredRunGrants({
         agentAddress: recipient,
         runId,
-        // The resolved sender rendered as admission coordinates. The
-        // materializer gates the mail-transport start and deliver-to-existing
-        // paths on them; a null (unresolvable/ambiguous sender) is never
-        // admitted.
+        // Null (unresolvable or ambiguous sender) is never admitted.
         senderCoordinates: senderPrincipal?.coordinates ?? null,
       });
       if (result.outcome === "notReady") return "parked";
-      // Claim before any send. A settle that arrived during the await must
-      // not route beside this attempt.
+      // Claim before any send so a settle during the await cannot also route.
       if (hold !== undefined && !takeInFlightRecipientDelivery(hold)) {
         return "superseded";
       }
       if (result.outcome === "rejected") {
-        // The sender gate refused the sender, the run's grants could not be
-        // materialized with sufficient authority, or the run is already
-        // terminal. Fail the mail closed for this recipient: routing or
-        // external relay would bypass that decision. A refused sender is an
-        // expected policy outcome that any sender can cause, so it logs at
-        // info; the other codes are faults and log at error.
+        // Fail closed: routing or external relay would bypass the decision.
+        // A refused sender is expected policy that any sender can trigger, so
+        // it logs at info; other codes are faults.
         if (result.code === MAIL_ADMISSION_DENIED_CODE) {
           logger.info`Refusing mail to run ${runId} at ${recipient} from sender ${authenticatedSender} (principal ${senderPrincipal?.principalId ?? "unresolved"}): sender not admitted: ${result.message}`;
         } else {
@@ -804,26 +688,11 @@ export function createMailRelay({
         return "failed-closed";
       }
       if (result.outcome === "materialized") {
-        // The sender's hub-held key was resolved ONCE in handleMailOutbound,
-        // ahead of this fan-out, and threaded in as `senderIdentities`. Co-
-        // deliver it on the run's grants barrier so a recipient that caches from
-        // the `run.grants` frame binds the sender address to the key and can
-        // verify the sender's mail locally. A null key is never carried (the
-        // list is undefined then), so the "authorized-with-a-key implies key
-        // cached" invariant holds; a recipient with no cached key resolves such
-        // mail as `unknown`, which its admission policy rejects by default (a
-        // workflow may relax `unknown` to admit). The sender gate has already
-        // admitted this sender, so it resolved to a principal; a sender the hub
-        // cannot resolve never reaches this point.
-        // Route through the messageId handshake `routeMail` -- NOT a
-        // fire-and-forget send. This branch COMMITS a run, so a mail dropped in
-        // the connected window (a socket that half-dies before the sidecar's
-        // durable-write ack) would otherwise leave the run row "running"
-        // forever with no body and no error. `routeMail` tracks the delivery
-        // and redelivers identical bytes on reconnect, bringing the mail-relay
-        // run-trigger to parity with the HTTP-trigger path. The messageId is the
-        // mail's own id (derived over the same bytes the sidecar derives), so a
-        // redelivery replays identically and the downstream RunStarted /
+        // Co-deliver the sender key on the grants frame so the recipient can
+        // verify the sender locally; with no key, the recipient sees `unknown`.
+        // Use the messageId handshake, not fire-and-forget: this commits a
+        // run, and a mail lost before the sidecar's durable-write ack would
+        // leave it "running" forever. Redelivery resends identical bytes, and
         // stable-runId dedup makes it effectively-once.
         const outcome: "routed" | "unrouted" = (await routeMail(
           recipient,
@@ -840,9 +709,8 @@ export function createMailRelay({
           : "unrouted";
         return outcome;
       }
-      // `skip`: the address named no deployed workflow deployment. Forward
-      // the mail without grants -- the run, if any, is not ours to
-      // authorize. No run is committed here, so no ack handshake is needed.
+      // `skip`: no deployed workflow deployment. Forward without grants; no
+      // run is committed, so no ack handshake is needed.
     }
 
     return (await routeMail(recipient, rawMessage, authenticatedSender))
@@ -856,10 +724,9 @@ export function createMailRelay({
     senderAddress: string,
     recipients: string[],
   ): Promise<void> {
-    // The audit copy stores the mail as delivered in each recipient's session
-    // and pushes it to that recipient's subscribers, so it is a delivery too
-    // and gets the same send check and Message-ID refusal. The sender's own
-    // record stays when they refuse every recipient.
+    // The audit copy is a delivery too (stored in and pushed to each
+    // recipient's session), so it gets the same checks. The sender's own
+    // record stays when every recipient is refused.
     const permitted =
       (await relayedMessageId(rawMessage, senderAddress)) === null
         ? []

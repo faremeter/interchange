@@ -1,8 +1,5 @@
-// Hub-side websocket handler for sidecar connections.
-//
-// Accepts websocket upgrades, processes hello frames, maintains a routing
-// table of agentAddress → sidecar connection, and dispatches frames between
-// sidecars and the hub's internal systems.
+// Hub-side websocket router for sidecars: registers them on hello, keeps the
+// agentAddress -> sidecar routing table, and dispatches frames.
 
 import { getLogger } from "@intx/log";
 import { WorkflowRunNotExecutableError, type SidecarInventory } from "@intx/db";
@@ -115,9 +112,8 @@ type WorkflowControlResult = {
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-// A probe fetches a workflow's dependency closure from a registry and
-// evaluates it on the sidecar, so it runs longer than a routine request; its
-// default timeout is correspondingly wider than DEFAULT_REQUEST_TIMEOUT_MS.
+// A probe fetches and evaluates a workflow's dependency closure, so it gets
+// more time than a routine request.
 export const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
 const DEFAULT_MAIL_HOLD_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_PING_TIMEOUT_MS = 60_000;
@@ -139,19 +135,11 @@ const MalformedPackDone = type({
   repoId: RepoId,
 });
 
-// The hub re-resolves and re-pushes a key for each rotatable sender a sidecar
-// reports on (re)connect. A legitimate sidecar caches keys for tens, maybe low
-// hundreds of distinct user senders, so this cap sits well above ten times that
-// ceiling, where a real report should not reach it -- dropping a genuine sender
-// would leave its key stale, the exact failure this refresh exists to prevent.
-// It bounds a hostile or buggy sidecar, since a compromised authenticated
-// sidecar could otherwise report an unbounded set and drive that many sequential
-// DB resolves on every reconnect. Over the cap the hub reconciles the first
-// entries in the order reported, so the sidecar lists the senders that need a
-// repair first. The cap lives in the handler, not on the arktype frame
-// schema, on purpose: rejecting an over-cap frame at parse would fail the
-// whole reconnect (a hard outage) rather than degrade gracefully to a bounded
-// refresh.
+// Bounds the senders whose keys a (re)connecting sidecar can make the hub
+// re-resolve, so a hostile sidecar cannot drive unbounded DB lookups. It sits
+// far above real use, since a dropped sender keeps a stale key. Over the cap
+// the hub takes the first entries reported. Enforced here, not in the frame
+// schema, so an over-cap report degrades instead of failing the reconnect.
 export const MAX_RESYNC_SENDER_ADDRESSES = 2048;
 
 export function createSidecarRouter(
@@ -180,8 +168,6 @@ export function createSidecarRouter(
   // No sidecar is connected to a router that was just created.
   const createdAt = now();
 
-  // Receiver-dispatch surface. Wire-layer callsites emit events here;
-  // host code subscribes via `router.events`.
   const events = createSidecarEmitter();
 
   // Runs `send` under the run's admission lock only while `attachment` is
@@ -284,17 +270,11 @@ export function createSidecarRouter(
   };
   const allocationWaiters = new Map<string, Set<AllocationWaiter>>();
   const inventoryWaiters = new Map<string, Set<() => void>>();
-  // requestId → pending promise (resolved by session.ack, rejected by
-  // session.error), carrying the target address so an allocation leaving a
-  // shared connection rejects only its own requests. `PendingTracker` owns the
-  // register/timeout/settle/sweep lifecycle shared by all five pending
-  // round-trips below; each entry's resolve/reject closures carry the
-  // per-round-trip cleanup.
+  // requestId -> session request. Carries the target address so an allocation
+  // leaving a shared connection rejects only its own requests.
   const pendingRequests = new PendingTracker<string, void, string>();
-  // agentAddress → the deploy in flight for it, answered by the
-  // agent.deploy.ack or agent.deploy.error carrying its request id and
-  // generation. One deploy per address is in flight at a time; a reply that
-  // names another request answers a deploy the Hub already gave up on.
+  // agentAddress -> the one deploy in flight for it. A reply naming another
+  // request answers a deploy the Hub already gave up on.
   type PendingDeploy = { requestId: string; generation: number };
   const pendingDeploys = new PendingTracker<
     string,
@@ -316,40 +296,27 @@ export function createSidecarRouter(
     mailHoldTTLMs,
     scheduleTimeout,
   });
-  // agentAddress → set of subscriber callbacks for agent events
   const agentSubscribers = new Map<string, Set<(event: unknown) => void>>();
-  // agentAddress → cached connector-thread state, populated by
-  // connector.state.changed frames. Hub-side mail composition reads this
-  // to set threading headers on user-originated mail. Absent entries mean
-  // "no state reported yet" (e.g. mid-reconnect); callers must treat that
-  // identically to a null entry (no active thread).
+  // agentAddress -> connector-thread state, read for threading headers on
+  // user mail. A missing entry (e.g. mid-reconnect) means the same as null:
+  // no active thread.
   const connectorStates = new Map<string, ConnectorThreadState | null>();
   // ws handle → liveness timer (reset on each ping from the sidecar)
   const livenessTimers = new Map<WsHandle, () => void>();
 
-  // Per-ws serialization chain for QUEUE-class frames (see `frameBypassesQueue`
-  // for the split and the invariant behind it). A frame that establishes or
-  // reads routing waits for earlier queued frames on the same ws to complete,
-  // so it observes their finished effects -- most importantly a hello's
-  // routing write, which would otherwise land after a following
-  // connector.state.changed / mail / pack frame and silently drop it. It holds
-  // a single in-flight promise per ws (replaced each queued frame), cleared on
-  // close.
+  // Per-ws chain of queued frames (see `frameBypassesQueue`). Each waits for
+  // the earlier ones, mainly so a hello's routing write lands before a
+  // following frame that would otherwise be dropped.
   const messageChains = new Map<WsHandle, Promise<void>>();
 
-  // transferId → pending pack transfer (resolved by repo.pack.ack, rejected
-  // by repo.pack.reject). The entry carries the send-site agentAddress and
-  // repoId so an ack/reject is honored only when it comes from the
-  // connection that owns the transfer for the same repo. Transfer ids are
-  // random, so an answer to a transfer from before a Hub restart never
-  // matches a new one.
+  // transferId -> pack transfer. An ack or reject counts only from the
+  // connection that owns the transfer for the same repo. Ids are random, so an
+  // answer from before a Hub restart never matches.
   type PackTransferMeta = { agentAddress: string; repoId: RepoId };
   const pendingPacks = new PendingTracker<string, void, PackTransferMeta>();
 
   // allocation:generation → the last standby or wake waiting to go out.
   const standbySends = new Map<string, Promise<void>>();
-  // agentAddress → the undeploy a caller awaits for it, answered by the
-  // agent.undeploy.ack or agent.undeploy.error carrying its request id.
   const pendingUndeploys = new PendingTracker<
     string,
     void,
@@ -367,21 +334,15 @@ export function createSidecarRouter(
       }
   >(scheduleTimeout);
 
-  // requestId → pending workflow probe (resolved by workflow.probe.result,
-  // rejected by workflow.probe.error). Result-carrying, unlike the other
-  // trackers (which resolve void): a probe returns the sidecar's inert
-  // projection + grant set + wire hash. The probe runs in the sidecar's
-  // pre-deploy state and enters no address map, so each entry carries its
-  // probe id: the ws-keyed sweeps -- the whole connection closing, or that
-  // probe leaving a connection other bindings keep open -- are its only
-  // disconnect cleanup.
+  // requestId -> workflow probe. A probe enters no address map, so the ws-keyed
+  // sweeps (the connection closing, or the probe leaving a shared connection)
+  // are its only disconnect cleanup.
   const pendingProbes = new PendingTracker<
     string,
     WorkflowProbeResult,
     string
   >();
 
-  // Receives workflow-run packs pushed from sidecars.
   const packIngest = createPackIngest({
     link,
     isStopped: (binding) =>
@@ -426,16 +387,13 @@ export function createSidecarRouter(
 
   function handlePing(ws: WsHandle): void {
     resetLivenessTimer(ws);
-    // Always respond with pong, even before the hello is answered. The
-    // sidecar's ping timer starts on open, which may fire before the async
-    // registration handshake finishes.
+    // Answer even before the hello is: the sidecar's ping timer starts on
+    // open, before registration finishes.
     ws.send(JSON.stringify({ type: "pong" }));
   }
 
   function handleOpen(ws: WsHandle): void {
-    // Connection is not usable until a hello frame arrives.
-    // Start the liveness timer immediately — a sidecar that connects
-    // but never sends a ping will be reaped.
+    // Reaps a sidecar that connects but never pings.
     resetLivenessTimer(ws);
   }
 
@@ -487,9 +445,6 @@ export function createSidecarRouter(
     }
     const frame = validated;
 
-    // Bypass frames (liveness + terminal responses to outbound requests)
-    // dispatch immediately: they resolve the very promises a queued handler
-    // may be blocked on, so queuing them would deadlock the round-trip.
     // A queued stop acknowledgement may wait behind slow pack ingestion. The
     // worker has answered, so its silence timeout stops here.
     if (frame.type === "workflow.control.ack") {
@@ -497,17 +452,12 @@ export function createSidecarRouter(
       if (entry?.ws === ws) entry.meta.received();
     }
     if (frameBypassesQueue(frame)) {
-      // Guard so a bypass handler's failure -- a synchronous throw or an async
-      // ack handler's rejection -- is logged rather than floating out of the
-      // immediate dispatch. The async wrapper turns a synchronous throw into a
-      // rejection too, matching the queue path's .then/.catch coverage.
+      // The async wrapper turns a synchronous throw into a logged rejection.
       void (async () => dispatchFrame(ws, frame))().catch((err: unknown) => {
         logger.warn`Frame handler failed for ${frame.type}: ${err instanceof Error ? err.message : String(err)}`;
       });
       return;
     }
-    // Everything else serializes per ws so a frame that establishes or reads
-    // routing observes earlier queued frames' completed effects.
     const prev = messageChains.get(ws) ?? Promise.resolve();
     const next = prev
       .then(() => dispatchFrame(ws, frame))
@@ -517,10 +467,8 @@ export function createSidecarRouter(
     messageChains.set(ws, next);
   }
 
-  // Run Hub-initiated connection work on the same per-ws chain as inbound
-  // frames, so it observes a completed registration and a registration
-  // observes its effects. The caller sees the task's own outcome; the chain
-  // only needs it settled.
+  // Runs Hub-initiated work on the per-ws frame chain, so it and a
+  // registration each observe the other's effects.
   function enqueueOnConnection<T>(
     ws: WsHandle,
     task: () => Promise<T>,
@@ -541,20 +489,14 @@ export function createSidecarRouter(
     throw new Error(`Unclassified sidecar frame type: ${JSON.stringify(x)}`);
   }
 
-  // Whether `frame` bypasses the per-ws serialization chain. Invariant: a frame
-  // bypasses IFF it is liveness (ping) OR a terminal response to an
-  // already-issued outbound request -- correlated purely by
-  // requestId/transferId/agentAddress in the pending maps, touching no routing
-  // state. Such a frame has no ordering obligation against new inbound frames
-  // (a response cannot resolve "too early" for a request that already went
-  // out), and it is exactly what in-flight queued handlers block on, so it MUST
-  // run out of band. Every other frame establishes or reads routing, or carries
-  // an inbound payload whose order matters, so it queues. A workflow stop
-  // acknowledgement queues too: it ends the worker's history, so the packs the
-  // worker sent before it must land before the stop resolves and later packs
-  // are fenced. The exhaustive switch + assertNever makes adding a SidecarFrame
-  // variant without classifying it a compile error, not a latent deadlock or a
-  // silent bypass hole.
+  // A frame bypasses the per-ws chain iff it is a ping or a terminal response
+  // to a request already sent. Those touch no routing state, cannot arrive too
+  // early for a request already sent, and are what queued handlers wait on,
+  // so queuing them would deadlock. Every other frame
+  // reads or writes routing or carries order-sensitive payload. A workflow
+  // stop ack queues so the worker's earlier packs land before the stop
+  // resolves. The exhaustive switch makes an unclassified frame a compile
+  // error.
   function frameBypassesQueue(frame: SidecarFrame): boolean {
     switch (frame.type) {
       case "ping":
@@ -586,9 +528,7 @@ export function createSidecarRouter(
     }
   }
 
-  // Runs one frame's handler. Returns the handler's promise for async handlers
-  // so the per-ws chain can await bounded completion; sync handlers return
-  // void. Never awaits a promise that resolves on a later same-ws frame.
+  // Must never await a promise that a later frame on the same ws resolves.
   function dispatchFrame(
     ws: WsHandle,
     frame: SidecarFrame,
@@ -597,11 +537,10 @@ export function createSidecarRouter(
       case "hello": {
         const { incarnations } = frame;
         const cachedSenderAddresses = frame.cachedSenderAddresses ?? [];
-        // A hello is answered with `welcome` or with the socket closing, never
-        // left waiting: a registration that fails before its welcome closes
-        // the socket, and the sidecar registers again on a new one. One that
-        // fails after it is only reported, since registering again would meet
-        // the same failure and resend the sidecar's pending mail each time.
+        // A hello gets `welcome` or a closed socket. A failure before the
+        // welcome closes the socket so the sidecar retries; one after it is
+        // only logged, since a retry would meet the same failure and resend
+        // the sidecar's pending mail each time.
         return authenticateHandshake(
           ws,
           frame,
@@ -655,21 +594,17 @@ export function createSidecarRouter(
           logger.warn`Dropping mail.outbound from ${frame.senderAddress} generation ${String(frame.generation)}: this sidecar does not route that incarnation`;
           return;
         }
-        // The DoS backstop and the trust boundary for an untrusted sidecar's
-        // mail body: measure the true byte cost (a hostile sidecar can send
-        // multi-byte UTF-8, so `.length` would undercount) and drop an over-cap
-        // frame here before either delivery path allocates on it. The socket's
-        // maxPayloadLength has already closed the connection for a truly huge
-        // frame; this catches one between the mail cap and that ceiling.
+        // Trust boundary for an untrusted sidecar's mail body: count UTF-8
+        // bytes (`.length` undercounts) and drop an over-cap frame before
+        // either delivery path allocates on it. The socket's maxPayloadLength
+        // only closes the connection on a far larger frame.
         const bodyBytes = utf8ByteLength(frame.rawMessage);
         if (bodyBytes > MAX_MAIL_OUTBOUND_BODY_BYTES) {
           logger.warn`Dropping mail.outbound from ${frame.senderAddress}: rawMessage of ${String(bodyBytes)} bytes exceeds the ${String(MAX_MAIL_OUTBOUND_BODY_BYTES)}-byte cap`;
           return;
         }
         if (frame.delivered !== true) {
-          // frame.senderAddress is the sender this connection was just gated
-          // on above -- a hub-verified value. Thread it so the relayed
-          // inbound frame is stamped with it, not the MIME From.
+          // Stamp relayed mail with the sender gated above, not the MIME From.
           return handleMailOutbound(
             frame.rawMessage,
             frame.senderAddress,
@@ -703,9 +638,7 @@ export function createSidecarRouter(
         return;
       }
       case "connector.state.changed":
-        // Gate the cache write on the sending sidecar actually owning
-        // the named agent. A misbehaving sidecar that knows another
-        // agent's address could otherwise poison the cached state.
+        // Only the sidecar routing the agent may write its cached state.
         if (link.routeOf(frame.agentAddress)?.connection.ws !== ws) {
           logger.warn`Dropping connector.state.changed for ${frame.agentAddress}: not registered to this sidecar`;
           return;
@@ -761,13 +694,9 @@ export function createSidecarRouter(
     }
   }
 
-  // Authenticate a hello handshake exactly once, then run the
-  // frame's handler with the verified sidecar id. The claimed `sidecarId` on
-  // the frame is an unauthenticated hint: it is logged if it disagrees with
-  // the verified id but never trusted -- routing keys off the verified id.
-  // Fails closed by closing the connection when the authenticator rejects
-  // (returns null) or throws (e.g. a database failure), so a handshake never
-  // proceeds on unverified credentials.
+  // The frame's `sidecarId` is an unauthenticated hint; routing keys off the
+  // verified id. Fails closed: an authenticator that rejects or throws closes
+  // the connection.
   async function authenticateHandshake(
     ws: WsHandle,
     frame: { type: string; sidecarId: string; token: string },
@@ -896,18 +825,13 @@ export function createSidecarRouter(
     }
   }
 
-  // Make `bindings` the connection's current set. A binding the in-memory
-  // fence no longer accepts is skipped; one this socket held that is absent
-  // or superseded is detached; one still attached to another sidecar's socket
-  // moves here. Returns the attached bindings and, of those, the ones this
-  // socket did not already hold at the same generation and kind. A binding it
-  // already holds that way keeps its attachment: readiness and routing checks
-  // hold the attachment across their awaits and treat a replaced one as a
-  // changed connection, so a sync that changes nothing must not replace it. A
-  // newer generation attaches at once even while the sidecar is still tearing
-  // an older one of the same deployment down: every frame names its
-  // generation, so nothing the older one still sends is credited to the newer
-  // one.
+  // Makes `bindings` the connection's current set: skips ones the fence no
+  // longer accepts, detaches ones this socket held that are absent or
+  // superseded, and moves ones attached to another socket here. Returns the
+  // attached bindings and the newly added subset. An unchanged binding keeps
+  // its attachment, since readiness and routing checks treat a replaced one as
+  // a changed connection. A newer generation attaches even while an older one
+  // tears down: every frame names its generation.
   function attachBindings(
     conn: Connection,
     bindings: readonly SidecarAuthIdentity[],
@@ -1122,15 +1046,10 @@ export function createSidecarRouter(
       });
   }
 
-  // Only a later deploy of the address on this connection waits on the
-  // answer, bounded by the request timeout. What the sidecar still sends for
-  // the incarnation names its generation and is dropped, and an incarnation
-  // still held after an undeploy lost with its connection is in the sidecar's
-  // next `hello`. Orphans are undeployed again; cleanup bindings leave removal
-  // to the reconciler's retry policy. An undeploy no deploy can wait on,
-  // such as one of an address the sidecar reports but no binding of it
-  // deploys, is not kept, so a sidecar cannot make the Hub keep any number of
-  // them.
+  // An undeploy lost with its connection shows up again in the sidecar's next
+  // `hello`, where an orphan is undeployed again. Only a later deploy of the
+  // address on this connection waits on the answer, so only `waitable` ones
+  // are tracked; a sidecar cannot make the Hub keep any number of the others.
   function sendUndeploy(
     conn: Pick<Connection, "sidecarId" | "send" | "undeploying">,
     incarnation: { address: string; generation: number },
@@ -1290,20 +1209,15 @@ export function createSidecarRouter(
       ws.close();
       return null;
     }
-    // A reported incarnation takes its route back only when it is live, it is
-    // the generation of a binding current for this sidecar, that deployment's
-    // first deploy has completed, and its run has not ended. A stopped one of
-    // a current binding, and a live one whose run ended, stay
-    // unrouted, their local state kept for inspection until the Hub releases
-    // the deployment; one that stopped on its own is noted, and the reconciler
-    // fails its deployment. A cleanup binding leaves removal to allocation
-    // reconciliation. Every other one is undeployed: an earlier
-    // generation, a live one of a still-live run whose sidecar already reported
-    // it stopped, a deployment
-    // that left this sidecar while it was disconnected, one still deploying or
-    // tearing down, or one whose deploy is still uncertain. The reconciler
-    // fails a deployment whose current generation the sidecar no longer
-    // reports.
+    // A reported incarnation takes its route back only if it is live, is the
+    // generation of a binding current for this sidecar, its first deploy
+    // completed, and its run has not ended. A stopped one of a current
+    // binding, or a live one whose run ended, stays unrouted with its state
+    // kept for inspection until the Hub releases the deployment; one that
+    // stopped on its own is noted so the reconciler fails its deployment. A
+    // cleanup binding leaves removal to allocation reconciliation. Every other
+    // one is undeployed. The reconciler fails a deployment whose current
+    // generation the sidecar no longer reports.
     const reclaimed = new Map<string, AllocatedIdentity>();
     const retained = new Map<string, AllocatedIdentity>();
     const stopOnly = new Set<string>();
@@ -1313,10 +1227,9 @@ export function createSidecarRouter(
       error: string;
     }[] = [];
     const refTips = new Map<string, WorkflowRunRefTips>();
-    // `welcome` tells the sidecar where the history of each incarnation the
-    // Hub keeps stands, so the sidecar sends each branch from there. Durable
-    // reads are unnecessary here because a crash that loses an unsynced tip
-    // also drops this connection, and one whose tips cannot be read gets none.
+    // `welcome` carries each kept incarnation's history tips so the sidecar
+    // sends only what follows. Non-durable reads suffice: a crash that loses
+    // an unsynced tip also drops this connection.
     async function readKeptTips(address: string): Promise<WorkflowRunRefTips> {
       if (lookups.readWorkflowRunRefTips === undefined) return {};
       try {
@@ -1385,10 +1298,9 @@ export function createSidecarRouter(
         throw err;
       }
     }
-    // Each validation reads the database. Bound the fan-out while avoiding a
-    // serial round trip for every deployment before the welcome deadline.
-    // Apply results in inventory order; no routes are published until every
-    // batch succeeds and handleRegistration rechecks the connection/fences.
+    // Bounded parallel DB validations, to finish before the welcome deadline.
+    // No route is published until every batch succeeds and handleRegistration
+    // rechecks the connection and fences.
     try {
       for (
         let offset = 0;
@@ -1461,11 +1373,10 @@ export function createSidecarRouter(
 
     if (closedSockets.has(ws)) return;
 
-    // Claim the sidecar before reading what it hosts. A sync for it queues
-    // behind this registration from here on, and a sync that ran earlier
-    // followed a placement this read sees, so work placed on the sidecar
-    // while it connects is attached either way. The claim ends with the read:
-    // the takeover below runs without yielding, or the registration stops.
+    // Claim the sidecar before reading what it hosts: later syncs queue behind
+    // this registration, and earlier ones placed work this read sees, so work
+    // placed while it connects is attached either way. The claim ends with the
+    // read: the takeover below runs without yielding, or the registration stops.
     sidecarClaims.set(sidecarId, ws);
     let hosted: Awaited<ReturnType<typeof readHostedWork>>;
     let claimHeld: boolean;
@@ -1629,9 +1540,8 @@ export function createSidecarRouter(
       }
       keepTips(address);
     }
-    // Routing is settled, so the sidecar can stop holding back what must be
-    // delivered and re-drive what it owes each routed incarnation, from where
-    // the Hub's history of each stands.
+    // Routing is settled: the sidecar may now deliver what it held back and
+    // re-drive what it owes from the Hub's history tips.
     conn.send({
       type: "welcome",
       routed,
@@ -1652,9 +1562,8 @@ export function createSidecarRouter(
         inStandby: incarnation.inStandby === true,
       });
     }
-    // Live retained copies were validated in readHostedWork's bounded batches.
-    // Stop them without repeating those queries or awaiting acknowledgements
-    // inside the hello handler that must finish before processing the replies.
+    // Live retained copies were validated in readHostedWork. Acks are not
+    // awaited: the hello handler must finish before the replies are handled.
     for (const incarnation of incarnations) {
       if (incarnation.state !== "live") continue;
       const validated = retained.get(incarnation.address);
@@ -1696,9 +1605,9 @@ export function createSidecarRouter(
       logger.info`Provisioned sidecar ${sidecarId} registered hosting nothing`;
     else
       logger.info`Provisioned sidecar ${sidecarId} registered for ${attached.map((binding) => `${binding.kind} ${binding.allocationId} generation ${String(binding.generation)}`).join(", ")}`;
-    // Replay can wait on database admission without delaying connection readiness.
-    // Newly attached cleanup bindings can wake pending attempts. Repeated
-    // hellos on this socket must not bypass the normal retry backoff.
+    // Replay may wait on DB admission without delaying readiness. An announced
+    // cleanup binding wakes pending attempts, so only newly added ones are
+    // announced: a repeated hello must not bypass the retry backoff.
     await announceAttached(
       conn,
       attached.filter(
@@ -1709,11 +1618,8 @@ export function createSidecarRouter(
     for (const address of newlyRoutedAddresses) {
       await redeliverPendingMail(address, conn);
     }
-    // Reconcile a reconnecting deployment's credentials, closing the offline
-    // window: a credential revoked, deleted, or rotated while the sidecar was
-    // disconnected is applied to the child now. Fire-and-forget so
-    // registration is not blocked; the lookup no-ops for a run that persisted
-    // no credential refs.
+    // Credential and grant changes made while the sidecar was offline reach
+    // the child now. Not awaited, so registration is not blocked.
     const resyncCredentials = lookups.resyncCredentials;
     if (resyncCredentials !== undefined) {
       for (const address of newlyRoutedAddresses) {
@@ -1721,37 +1627,23 @@ export function createSidecarRouter(
         resyncCredentials(address);
       }
     }
-    // Send each reconnecting deployment its committed grants, closing the same
-    // window for grant rows: a grant change made while the sidecar was
-    // disconnected reaches the running child now, not at its next signal or
-    // trigger. Fire-and-forget so registration is not blocked.
     for (const address of newlyRoutedAddresses) {
       if (!isRunAddress(address)) continue;
       void sendRunGrants(address).catch((cause: unknown) => {
         logger.warn`Reconnect grants send to ${address} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
       });
     }
-    // Reconcile the sidecar's cached sender keys, closing the offline window: a
-    // user-principal key that rotated while the sidecar was disconnected is
-    // re-resolved and re-pushed, and a sender whose principal was DELETED while
-    // the sidecar was disconnected is evicted, so the recipient stops verifying
-    // either against a key the hub no longer vouches for. Only allocated
-    // sidecars host a sender cache worth reconciling. Resolve and push
-    // SEQUENTIALLY in one detached task: registration is never blocked, and a
-    // large cache cannot fan out into one concurrent DB query per reported
-    // sender on every reconnect.
+    // Refresh cached sender keys that rotated while the sidecar was offline,
+    // and evict senders whose principal was deleted. Sequential in one detached
+    // task, so registration is not blocked and a large cache cannot fan out
+    // into concurrent DB queries.
     const resolveSenderKeyStrict = lookups.resolveSenderKeyStrict;
     if (
       allocationBindings(conn).length > 0 &&
       resolveSenderKeyStrict !== undefined
     ) {
       const rotatableSenders = new Set(cachedSenderAddresses);
-      // Resolve-don't-trust applied to input SIZE: bound the reported set before
-      // acting on it. Run addresses count toward the cap by design -- the
-      // isRunAddress skip below is inside the loop, so the iteration, and thus
-      // the DB resolves, can never exceed the cap regardless of the run/non-run
-      // mix. Over the cap, reconcile the first MAX_RESYNC_SENDER_ADDRESSES and
-      // log the overflow so a misbehaving sidecar is detectable.
+      // Run addresses count toward the cap, so the DB resolves never exceed it.
       let sendersToResync = [...rotatableSenders];
       if (sendersToResync.length > MAX_RESYNC_SENDER_ADDRESSES) {
         logger.warn`Sidecar ${conn.sidecarId} reported ${String(sendersToResync.length)} cached sender addresses, over the ${String(MAX_RESYNC_SENDER_ADDRESSES)} resync cap; reconciling the first ${String(MAX_RESYNC_SENDER_ADDRESSES)} and ignoring the rest`;
@@ -1759,22 +1651,13 @@ export function createSidecarRouter(
       }
       void (async () => {
         for (const address of sendersToResync) {
-          // The sidecar already reports only non-run senders, but do not trust
-          // the report: a run sender's key reaches a receiver with that run's
-          // next mail, on its grants barrier, and is never refreshed or
-          // evicted here, so skip it here too rather than couple correctness
-          // to the sidecar's filter.
+          // Do not trust the sidecar's filter: a run sender's key travels with
+          // that run's mail on its grants barrier and is never refreshed here.
           if (isRunAddress(address)) continue;
-          // Tri-state, deleted-vs-fault distinguished by the STRICT resolver:
-          //   - resolves to a key -> refresh the sidecar's cached key;
-          //   - CONFIRMED null (no matching principal = a deleted sender) ->
-          //     evict it;
-          //   - THROWS (fault: ambiguous address, keyless-principal invariant
-          //     break, DB error) -> keep the stale key, evict nothing.
-          // Never evicting on a fault is the load-bearing property: dropping a
-          // live key on a transient DB fault would be worse than doing nothing.
-          // Only the resolve is guarded here; conn.send stays outside so a
-          // socket-gone throw propagates to the outer catch and stops the loop.
+          // A key refreshes; a confirmed null (deleted sender) evicts; a throw
+          // keeps the stale key, since evicting a live key on a transient fault
+          // is worse than doing nothing. conn.send stays outside the try so a
+          // closed socket stops the loop.
           let publicKey: string | null;
           try {
             publicKey = await resolveSenderKeyStrict(address);
@@ -1791,10 +1674,7 @@ export function createSidecarRouter(
           }
         }
       })().catch((cause) => {
-        // The per-address resolve is guarded above, so the only throw reaching
-        // here is conn.send (JSON.stringify + the socket write) once the sidecar
-        // is gone. That means the connection left, so stop -- the remaining
-        // sends would fail the same way.
+        // Only conn.send throws here, once the sidecar is gone.
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.warn`Sender-key resync for sidecar ${conn.sidecarId} stopped: ${message}`;
       });
@@ -1847,11 +1727,9 @@ export function createSidecarRouter(
     });
   }
 
-  // Terminal receipt for a connected-window `mail.inbound`: the sidecar has
-  // durably written the message to the inbox of the incarnation the ack names.
-  // Only the incarnation this connection routes may settle it: an ack from a
-  // generation the Hub fenced is for an inbox that may be gone, and crediting
-  // it would settle mail the routed generation never received.
+  // Terminal receipt: the sidecar durably wrote the message to the inbox of
+  // the incarnation the ack names. Only the routed incarnation may settle it;
+  // a fenced generation's inbox may be gone.
   async function handleMailInboundAck(
     ws: WsHandle,
     frame: MailInboundAckFrame,
@@ -1890,9 +1768,7 @@ export function createSidecarRouter(
     ws: WsHandle,
     frame: SignalCorrelationRegisterFrame,
   ): Promise<void> {
-    // Only the incarnation this connection routes may register a correlation
-    // for its address; otherwise a misbehaving sidecar that knows another
-    // deployment's address could register a spurious one against it.
+    // Only the routed incarnation may register a correlation for its address.
     const conn = link.connection(ws);
     if (conn === undefined) return;
     if (!link.namesRoutedIncarnation(conn, frame)) {
@@ -1920,14 +1796,9 @@ export function createSidecarRouter(
       // have written nothing for it. The sidecar registers its parked
       // approvals again on its next connection.
       if (closedSockets.has(ws)) return;
-      // On an open connection the co-write resolves when a row exists --
-      // freshly inserted or already present (both stores are idempotent on the
-      // correlationId) -- or when the run has already ended and nothing was
-      // written for it. Either way the sidecar has nothing more to send, so
-      // ack: its link stops retrying a register whose frame may have been
-      // lost on an open socket. A thrown co-write (undeployed deployment, id
-      // mismatch) means no row, so no ack: the sidecar keeps retrying and the
-      // reconnect re-emit remains the ultimate backstop.
+      // The co-write resolves once a row exists (both stores are idempotent on
+      // the correlationId) or the run has ended, so ack to stop the sidecar
+      // retrying. A thrown co-write means no row and no ack, so it retries.
       conn.send({
         type: "signal.correlation.register.ack",
         agentAddress: frame.agentAddress,
@@ -1948,14 +1819,12 @@ export function createSidecarRouter(
       }
     }
 
-    // Cancel the liveness timer for this connection.
     const cancelLiveness = livenessTimers.get(ws);
     if (cancelLiveness !== undefined) {
       cancelLiveness();
       livenessTimers.delete(ws);
     }
 
-    // Drop the per-ws serialization chain; no more frames will queue on it.
     messageChains.delete(ws);
 
     const conn = link.connection(ws);
@@ -1965,10 +1834,9 @@ export function createSidecarRouter(
     for (const inFlight of conn.undeploying.values()) inFlight.settle();
     conn.undeploying.clear();
 
-    // The sidecar reports what it still holds in its next `hello`, and its
-    // in-flight run state is reconstructed sidecar-locally, not from a
-    // hub-side queue. Un-acked trigger mail is held for the next registration
-    // that routes the same incarnation, bounded by a retention TTL.
+    // The sidecar reports what it still holds in its next `hello`. Un-acked
+    // trigger mail is held, up to a TTL, for the next registration that routes
+    // the same incarnation.
     const ownedAddresses: string[] = [];
     const allocated: { allocationId: string; generation: number }[] = [];
     for (const attachment of [...conn.attachments.values()]) {
@@ -1979,10 +1847,8 @@ export function createSidecarRouter(
     recordLostAllocatedBindings(allocated);
     link.close(conn);
 
-    // Each entry's reject closure runs its own per-site cleanup (the deploy
-    // and undeploy closures roll routing back), exactly as a frame-error
-    // rejection would. A probe never routes an address, so this sweep is its
-    // only disconnect cleanup.
+    // Each entry's reject closure runs its own cleanup; the deploy and
+    // undeploy closures roll routing back.
     const error = `Sidecar ${conn.sidecarId} disconnected`;
     pendingRequests.rejectAllForWs(ws, error);
     pendingDeploys.rejectAllForWs(ws, error);
@@ -2079,10 +1945,8 @@ export function createSidecarRouter(
       logger.warn`Ignoring repo.pack.reject for transfer ${frame.transferId} from a connection that does not own the pending transfer`;
       return;
     }
-    // Surface the receiver's specific cause when it carried one, so the awaiting
-    // push sees "corrupt: <detail>" rather than only the coarse reason. The
-    // "Pack rejected:" prefix is applied here rather than in the entry's
-    // reject closure because a TIMEOUT rejection must not carry it.
+    // The prefix goes here, not in the entry's reject closure, because a
+    // timeout rejection must not carry it.
     pendingPacks.reject(
       frame.transferId,
       `Pack rejected: ${
@@ -2658,8 +2522,8 @@ export function createSidecarRouter(
     const transferId = `pack-${crypto.randomUUID()}`;
     const { ws } = conn;
 
-    // Register pending entry before sending frames so that a synchronous
-    // repo.pack.ack (e.g. in tests or loopback transports) resolves correctly.
+    // Register before sending so a synchronous repo.pack.ack (loopback
+    // transports, tests) finds the entry.
     return new Promise<void>((resolve, reject) => {
       pendingPacks.register(
         transferId,
@@ -2675,7 +2539,6 @@ export function createSidecarRouter(
         { agentAddress, repoId },
       );
 
-      // Send chunks
       for (const chunk of chunkPack(pack)) {
         conn.send({
           type: "repo.pack.push",
@@ -2688,7 +2551,6 @@ export function createSidecarRouter(
         });
       }
 
-      // Send done
       conn.send({
         type: "repo.pack.done",
         agentAddress,
@@ -2754,22 +2616,11 @@ export function createSidecarRouter(
     messageId?: string,
     runGrants?: TriggerGrants,
   ): Promise<boolean> {
-    // `authenticatedSender` is hub-assigned by the caller from a hub-verified
-    // value (the ownership-gated sender of a relayed mail, or the triggering
-    // principal's address) -- never the message's own MIME `From`. It rides
-    // the frame as the hub-verified sender of record, so a recipient can take
-    // the sender from it rather than the forgeable `From`. The recipient's
-    // signature check reads it as the sender of record -- resolving the
-    // sender's key from its local cache to verify the signature -- and its
-    // admission policy gates delivery on the verdict.
-    //
-    // Carry the messageId on the frame so the sidecar's durable-receipt ack
-    // (`mail.inbound.ack`) names it; the hub tracks the delivery under the key
-    // of the authenticated sender and the messageId, and a redelivery replays
-    // identical bytes for the downstream RunStarted dedup.
-    // Optional: the workflow-trigger and session-conversation callers supply
-    // it (they participate in the ack/retry handshake); a caller without a
-    // hub-minted id omits it and the delivery is not tracked for redelivery.
+    // `authenticatedSender` is hub-verified by the caller, never the forgeable
+    // MIME `From`; the recipient verifies the signature against it. With a
+    // hub-minted `messageId` the delivery is tracked until the sidecar's
+    // `mail.inbound.ack`, and redelivery replays identical bytes for the
+    // downstream RunStarted dedup. Without one it is fire-and-forget.
     const deliveryKey =
       messageId === undefined
         ? undefined
@@ -2806,12 +2657,8 @@ export function createSidecarRouter(
       return await withWorkflowWorkAdmission(routed, agentAddress, () => {
         if (grantsFrame !== undefined) conn.send(grantsFrame);
         conn.send(frame);
-        // Track the delivery for redelivery until the sidecar acks its durable
-        // inbox write. Only mail carrying a hub-minted messageId participates
-        // in the ack handshake; relayed agent-to-agent mail omits it and is
-        // delivered fire-and-forget as before. A mail that triggered a workflow
-        // run carries the run's grants so redelivery can replay them ahead of
-        // the mail.
+        // A trigger mail keeps its run's grants so redelivery replays them
+        // ahead of the mail.
         if (messageId !== undefined && deliveryKey !== undefined) {
           trackPendingMail(
             agentAddress,
@@ -2859,28 +2706,21 @@ export function createSidecarRouter(
   ): Promise<void> {
     const attachment = await allocationRoute(target, agentAddress, signal);
     const conn = attachment.connection;
-    // authenticatedSender is the sender persisted at enqueue on the dispatch
-    // row (the triggering principal's hub-verified address); the caller reads
-    // it from that row. It is never the message's MIME From.
-    //
-    // Resolve its key here, at dispatch (redelivery) time, from that persisted
-    // address, to co-deliver on the run's grants barrier so the recipient
-    // caches the sender's current hub-held key. A run sender's key changes
-    // only when its sidecar is replaced, and the hub vouches for no retired
-    // key; a user sender's key rotating mid-flight would
-    // leave the fixed signed bytes checked against the new key, which the
-    // recipient logs as unverifiable. Null when unresolvable (no resolver
-    // wired, or the sender has no durable key). The lookup contract (see
-    // SidecarLookups.resolveSenderKey) is best-effort and never throws, so
-    // resolving ahead of the run.grants send cannot block it.
+    // `authenticatedSender` is the hub-verified sender persisted on the
+    // dispatch row, never the MIME From. Its key is resolved at each
+    // (re)delivery and sent on the run's grants barrier, so the recipient
+    // caches the current hub-held key. Unlike the reconnect replay, this
+    // resolves user senders too: a user sender's key that rotates mid-flight
+    // leaves the fixed signed bytes checked against the new key, which the
+    // recipient logs as unverifiable. `resolveSenderKey` never throws, so it
+    // cannot block the run.grants send.
     const authenticatedSenderPublicKey =
       lookups.resolveSenderKey !== undefined
         ? await lookups.resolveSenderKey(authenticatedSender)
         : null;
     signal?.throwIfAborted();
-    // Co-deliver the resolved key on the run's grants barrier, omitting a null
-    // key so it is never cached (see deliverMailToRecipient). The same list
-    // rides the pending-mail entry so the reconnect replay carries it too.
+    // A null key is omitted so it is never cached. The pending-mail entry
+    // carries the same list for the reconnect replay.
     const senderIdentities =
       authenticatedSenderPublicKey !== null
         ? [
@@ -2936,8 +2776,6 @@ export function createSidecarRouter(
     );
   }
 
-  // The deploy in flight for a reply's address on this connection, when the
-  // reply answers it: the one with the reply's request id and generation.
   function deployAnsweredBy(
     ws: WsHandle,
     frame: AgentDeployAckFrame | AgentDeployErrorFrame,

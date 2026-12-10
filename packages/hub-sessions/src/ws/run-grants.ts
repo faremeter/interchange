@@ -35,15 +35,10 @@ export type RunGrantsLoader = ReturnType<typeof createRunGrantsLoader>;
 
 /** A run's committed grants and hub credentials, loaded for a send. */
 export function createRunGrantsLoader(lookups: SidecarLookups) {
-  // The run's hub credentials for a `run.grants` barrier, or null when the
-  // run has none or no loader is wired. The tokens are minted when the first
-  // trigger commits the run principal, which every barrier follows.
-  //
-  // Best-effort and NEVER throws, like `resolveSenderKey`: it runs on the
-  // reconnect replay and ahead of a committed trigger, where a throw would
-  // drop the pending mail. A fault is logged and degrades to null, so the
-  // barrier carries no hub credentials and each consumer that declares the
-  // hub handle fails closed when its step is built.
+  // Best-effort and never throws: it runs on the reconnect replay and ahead
+  // of a committed trigger, where a throw would drop the pending mail. A
+  // fault degrades to null, and each consumer that declares the hub handle
+  // then fails closed when its step is built.
   async function loadRunCredentials(
     runId: string,
   ): Promise<CredentialDelivery | null> {
@@ -57,13 +52,10 @@ export function createRunGrantsLoader(lookups: SidecarLookups) {
     }
   }
 
-  // A trigger's grants as of now: the run's committed grants when the lookup
-  // loads them, so a decision that committed after the enqueue rides the
-  // trigger and a queued or redelivered trigger does not restore older grants.
-  // A trigger is always for the deployment's own run, so a load that finds no
-  // run principal means the run or its principal is gone: the trigger then
-  // carries no grants and fails closed. Only an unwired lookup or a load
-  // fault falls back to the grants the trigger already holds.
+  // Reload the committed grants so a decision committed after the enqueue
+  // rides the trigger and a redelivered trigger does not restore older ones.
+  // No run principal means the run is gone, so the trigger fails closed with
+  // no grants. Only an unwired lookup or a fault falls back to `held`.
   async function currentTriggerGrants(
     runId: string,
     held: RunGrantsFrame["stepGrants"],
@@ -73,10 +65,9 @@ export function createRunGrantsLoader(lookups: SidecarLookups) {
     return result.stepGrants === null ? [] : result.stepGrants;
   }
 
-  // Best-effort and NEVER throws, like `loadRunCredentials`: it runs ahead of
-  // a committed signal or trigger, where a throw would drop it. An unwired
-  // lookup or a fault (logged) reports `loaded: false`; a load reports the
-  // run's committed grants, or null when the run has no run principal.
+  // Never throws, like `loadRunCredentials`: a throw would drop the signal or
+  // trigger it runs ahead of. `stepGrants` is null when the run has no run
+  // principal.
   async function loadRunGrants(
     runId: string,
   ): Promise<
@@ -96,16 +87,13 @@ export function createRunGrantsLoader(lookups: SidecarLookups) {
     }
   }
 
-  // The `run.grants` frame that precedes a `signal.deliver`: the run's
-  // committed grants and hub credentials, loaded now. A decision commits its
-  // grant change before its signal is sent, so the frame carries it, and a
-  // retried signal carries it again. The caller sends the frame and the signal
-  // back-to-back with no await between them, so the sidecar applies the
-  // grants first on its ordered per-address lane. Two concurrent sends for
-  // one run are not ordered by when they loaded, so an older load can still
-  // land after a newer one; the sidecar keeps the last frame. Only the
-  // deployment's own run gets the frame: a frame for another run id would
-  // carry that run's grants to this address. Undefined when no frame is sent.
+  // The `run.grants` frame that precedes a `signal.deliver`. A decision
+  // commits its grant change before its signal is sent, so the frame carries
+  // it. The caller sends frame and signal with no await between them, so the
+  // sidecar applies the grants first on its ordered per-address lane. Two
+  // concurrent sends can land an older load after a newer one; the sidecar
+  // keeps the last frame. Only the deployment's own run gets a frame: one for
+  // another run id would leak that run's grants to this address.
   async function signalGrantsFrame(
     agentAddress: string,
     generation: number,

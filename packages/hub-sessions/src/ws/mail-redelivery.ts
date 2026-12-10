@@ -46,16 +46,12 @@ export function createMailRedelivery({
   mailAckMaxRetries: number;
   mailHoldTTLMs: number;
 }) {
-  // agentAddress → delivery key → connected-window mail awaiting a
-  // `mail.inbound.ack`. A `mail.inbound` delivered over a LIVE connection with
-  // a messageId is tracked here and redelivered -- identical bytes, same
-  // messageId -- on a timer until the sidecar acknowledges its durable inbox
-  // write, so a frame silently dropped in the connected window (a socket that
-  // half-died before the sidecar wrote the message) is recovered rather than
-  // lost. The entry is keyed by the delivery key of its authenticated sender
-  // and messageId, so two senders that reuse one Message-ID are tracked
-  // apart. The sidecar inbox de-duplicates a redelivery of a message it
-  // already wrote: at-least-once redelivery is effectively-once.
+  // agentAddress → delivery key → mail sent over a live connection, awaiting
+  // `mail.inbound.ack`. Redelivered with identical bytes until the sidecar acks
+  // its durable inbox write, so a frame lost to a half-dead socket is
+  // recovered. Keyed by the sender's delivery key so two senders reusing one
+  // Message-ID stay apart. The inbox dedupes redeliveries, so at-least-once
+  // redelivery is effectively-once.
   type PendingMailEntry = {
     agentAddress: string;
     messageId: string;
@@ -63,54 +59,39 @@ export function createMailRedelivery({
     frame: MailInboundFrame;
     attempts: number;
     /**
-     * Disarms this entry's redelivery retry. Safe to call more than once:
-     * `scheduleTimeout` requires an idempotent canceller. The second call is
-     * reached when a reconnect drops a generation-local entry the disconnect
-     * had already cancelled -- the disconnect keeps the entry for replay, so
-     * its spent canceller is still on it.
+     * Must be idempotent (`scheduleTimeout` contract): a reconnect can drop an
+     * entry whose canceller the disconnect already called.
      */
     cancelRetry: () => void;
     /**
-     * The retry loop that owns the entry's redelivery, replaced when a
-     * redelivery rearms the retry. Cancelling a timer cannot stop a retry
-     * already awaiting its replay, so a retry whose loop was replaced neither
-     * sends nor rearms.
+     * Token of the retry loop that owns redelivery, replaced when a redelivery
+     * rearms. Cancelling a timer cannot stop a retry already awaiting its
+     * replay, so a retry whose loop was replaced neither sends nor rearms.
      */
     retryLoop: symbol;
-    // When this mail triggers a workflow run, the run's already-materialized
-    // grants ride alongside it. Redelivery sends a `run.grants` frame AHEAD of
-    // the mail so the redelivered trigger lands on a sidecar that has the
-    // run's grants, rather than failing its onRunStart barrier closed. The
-    // frame carries the run's committed grants loaded at redelivery time (a
-    // read, never a re-materialization, which carries commit/authority
-    // semantics); a redelivery stores them here, and this snapshot is the
-    // fallback when the load faults. The
-    // co-delivered `senderIdentities` ride the same snapshot, so a sidecar that
-    // first learns the grant on the reconnect replay also learns the key.
+    // Grants of the workflow run this mail triggers. Redelivery sends them as a
+    // `run.grants` frame ahead of the mail so the run's onRunStart barrier does
+    // not fail closed. The frame carries the committed grants read at
+    // redelivery time (never re-materialized); this snapshot is the fallback
+    // when that read faults. Its `senderIdentities` let a sidecar that first
+    // sees the grant on replay also learn the sender key.
     runGrants?: TriggerGrants;
     /** The incarnation the mail was delivered to, which alone may ack it. */
     allocatedTarget: AllocatedSidecarTarget;
     /**
      * Whether a durable dispatch row stands behind the mail. The row delivers
-     * it again to whichever generation replaces the one it went to, so the
-     * entry covers only that generation. Mail with no row behind it follows
-     * the deployment to the generation routed next instead.
+     * it to any replacing generation, so the entry covers only this one; mail
+     * without a row follows the deployment to the next routed generation.
      */
     dispatchBacked: boolean;
   };
   const pendingMail = new Map<string, Map<string, PendingMailEntry>>();
-  // agentAddress → retention TTL timer for un-acked pending mail held across a
-  // disconnect. On close the per-entry retry timers are cleared (the socket is
-  // gone) but the entries are RETAINED so a verified reconnect can redeliver
-  // them; this timer bounds that retention so a sidecar that never reconnects
-  // does not leak entries. Cleared when the address reconnects (redelivery) or
-  // its last pending entry is acked.
+  // agentAddress → TTL bounding how long un-acked mail is held across a
+  // disconnect, so a sidecar that never reconnects does not leak entries.
   const pendingMailRetention = new Map<string, ReturnType<typeof setTimeout>>();
 
-  // Arm a redelivery-retry timer for a tracked pending mail. Wraps the async
-  // `retryPendingMail` so a rejection -- a socket write that throws once the
-  // sidecar is gone -- is logged rather than floating out of the timer as an
-  // unhandled rejection.
+  // Logs a rejected retry (a socket write that throws once the sidecar is
+  // gone) instead of leaving it unhandled.
   function scheduleMailRetry(
     agentAddress: string,
     messageId: string,
@@ -126,11 +107,8 @@ export function createMailRedelivery({
     }, mailAckRetryIntervalMs);
   }
 
-  // Track a connected-window `mail.inbound` for redelivery until the sidecar
-  // acks its durable inbox write. Replaces any prior entry for the same
-  // (agentAddress, deliveryKey) -- clearing its timer first so no timer leaks
-  // -- which keeps a re-sent delivery from arming a second concurrent retry
-  // loop.
+  // Replaces any prior entry for the same (agentAddress, deliveryKey) and
+  // cancels its timer, so a re-sent delivery never runs two retry loops.
   function trackPendingMail(
     agentAddress: string,
     messageId: string,
@@ -167,10 +145,9 @@ export function createMailRedelivery({
     });
   }
 
-  // A pending mail the Hub stops redelivering. Mail a dispatch row stands
-  // behind is left to the row: it delivers the mail again once the deployment
-  // is next ready, unless the deployment ended, which abandons the row. Any
-  // other mail is surfaced as undelivered.
+  // Dispatch-backed mail is left to its row, which delivers it again once the
+  // deployment is next ready (unless the deployment ended). Other mail is
+  // surfaced as undelivered.
   function abandonPendingMail(entry: PendingMailEntry, reason: string): void {
     if (entry.dispatchBacked) {
       logger.warn`Stopped redelivering mail ${entry.messageId} (${entry.deliveryKey}) to ${entry.agentAddress} and left it to its dispatch row: ${reason}`;
@@ -183,11 +160,10 @@ export function createMailRedelivery({
     logger.warn`Dropping un-acked mail ${entry.messageId} (${entry.deliveryKey}) for ${entry.agentAddress}: ${reason}`;
   }
 
-  // A pending mail whose generation no longer holds its address. Mail a
-  // dispatch row stands behind is left to the row, which delivers it to the
-  // generation routed now. Any other mail follows the deployment there,
-  // restamped for that generation, or is surfaced as undelivered when no
-  // generation holds the address. Returns whether the entry is still pending.
+  // For mail whose generation no longer holds its address: dispatch-backed
+  // mail is left to its row; other mail is restamped for the routed
+  // generation, or surfaced as undelivered when none is routed. Returns
+  // whether the entry is still pending.
   function followRoutedGeneration(
     byId: Map<string, PendingMailEntry>,
     entry: PendingMailEntry,
@@ -216,33 +192,21 @@ export function createMailRedelivery({
     return true;
   }
 
-  // Resolve the frame that must precede a redelivery of a trigger mail on the
-  // FIFO socket, re-resolving a keyless run sender's key so it still
-  // co-delivers. Returns:
-  //   - a `run.grants` frame when the entry carries run grants (the redelivered
-  //     run resolves its onRunStart barrier instead of failing closed on
-  //     missing grants);
-  //   - a bare `sender.key.refresh` frame when the entry carries NO run grants
-  //     but its run sender's key was never co-delivered, so the recipient still
-  //     caches the key ahead of the mail;
+  // The frame that must precede a replayed mail on the FIFO socket:
+  //   - `run.grants` when the entry carries run grants, so the run's
+  //     onRunStart barrier does not fail closed;
+  //   - `sender.key.refresh` when it carries none but its run sender's key was
+  //     never co-delivered;
   //   - `undefined` when nothing must precede the mail.
   //
-  // The re-resolve is KIND-GATED to run-address senders only. A run's key
-  // changes only when its sidecar is replaced, so the re-resolve returns the
-  // signing-time key, except for mail the replaced sidecar signed and that is
-  // replayed after the replacement: that resolves to no key, or to the
-  // replacement's key, which fails the check. The hub never vouches for a
-  // retired key, so the mail is refused rather than admitted. A user (non-run)
-  // sender's key may have rotated
-  // since it signed, so re-resolving would check the fixed signed bytes against
-  // a newer key and turn a valid message into a false `invalid`; such a sender
-  // lacking a captured key stays keyless (an honest `unknown`). An entry that
-  // captured `senderIdentities` at track time replays that snapshot as-is: it
-  // holds the signing-time key and is never re-resolved.
-  //
-  // Awaits any key resolve so the caller sends the returned frame and the mail
-  // back-to-back with no await between them, keeping the co-delivered key ahead
-  // of the mail on the FIFO socket.
+  // Only run-address senders are re-resolved. A run's key changes only when
+  // its sidecar is replaced, so re-resolving yields the signing-time key,
+  // except for mail a replaced sidecar signed, which then fails the check: the
+  // hub never vouches for a retired key. A user sender's key may have rotated
+  // since signing, so re-resolving would turn a valid message into a false
+  // `invalid`; without a captured key it stays keyless (`unknown`). A captured
+  // `senderIdentities` snapshot holds the signing-time key and is replayed
+  // as-is.
   async function resolveReplayLeadFrame(
     entry: PendingMailEntry,
   ): Promise<HubFrame | undefined> {
@@ -281,24 +245,12 @@ export function createMailRedelivery({
     );
   }
 
-  // Best-effort re-resolve of a run sender's hub-held key at replay time. Only
-  // called for a run-address sender, whose key changes only when its sidecar is
-  // replaced; the hub vouches for no retired key, so the current key is the
-  // right one to co-deliver. Returns null when no resolver is wired or the
-  // sender has no durable key.
-  //
-  // This relies on `lookups.resolveSenderKey` being the BEST-EFFORT,
-  // NEVER-THROWS resolver (the contract at sidecar-events.ts:274-279, wired to
-  // resolveFrameSenderKey, which swallows faults to null). That contract is
-  // load-bearing here: `redeliverPendingMail` clears the retention TTL up-front
-  // and re-arms each entry's per-entry timer only on a successful send, so a
-  // resolver that THREW would abort the redeliver loop and strand the
-  // not-yet-processed entries with no timer and no TTL until a process restart.
-  // A strict/throwing resolver must NOT be wired here. Do not add a try/catch:
-  // the boundary owns the never-throws contract; duplicating it here would
-  // violate that ownership. The dispatch-time resolveSenderKey call
-  // (sendWorkflowRunDispatchToAllocation path) carries the same dependency
-  // note.
+  // Returns null when no resolver is wired or the sender has no durable key.
+  // Relies on `lookups.resolveSenderKey` never throwing (its contract in
+  // sidecar-events.ts): `redeliverPendingMail` clears the retention TTL first
+  // and rearms timers only on a successful send, so a throw would strand the
+  // remaining entries with no timer and no TTL. Do not wire a throwing
+  // resolver, and do not add a try/catch here: the boundary owns the contract.
   async function reresolveRunSenderKey(
     authenticatedSender: string,
   ): Promise<string | null> {
@@ -307,46 +259,37 @@ export function createMailRedelivery({
     return resolveSenderKey(authenticatedSender);
   }
 
-  // Replay a pending mail's lead frame (its run grants or a re-resolved sender
-  // key) and then the mail itself over `conn`. Awaits the resolve FIRST, then
-  // sends the lead frame and the mail back-to-back with NO await between them,
-  // so the co-delivered key always precedes the mail on the FIFO socket.
-  // Returns whether the mail was sent and arms its retry inside admission,
-  // before an acknowledgement can remove the pending entry. A retry passes its
-  // loop, and sends nothing once a redelivery has replaced that loop; a
-  // redelivery passes none and starts the entry's one retry loop afresh.
+  // Resolves the lead frame first, then sends it and the mail with no await
+  // between them, so the lead always precedes the mail on the FIFO socket.
+  // Arms the retry inside admission, before an ack can remove the entry. A
+  // retry passes its loop and sends nothing once a redelivery replaced it; a
+  // redelivery passes none and starts a fresh loop. Returns whether the mail
+  // was sent.
   async function replaySendPendingMail(
     conn: Connection,
     entry: PendingMailEntry,
     retryLoop: symbol | undefined,
   ): Promise<boolean> {
     const lead = await resolveReplayLeadFrame(entry);
-    // The resolve above may have awaited real I/O; during that gap a queued
-    // `mail.inbound.ack` can advance and delete this entry and clear its
-    // timer. `mail.inbound.ack` is a QUEUED frame
-    // (frameBypassesQueue returns false for it), so it interleaves only with a
-    // replay that runs off the owning ws's message chain: the retry, an
-    // independent setTimeout macrotask (retryPendingMail). On the hello's
-    // redelivery the ack cannot interleave -- it queues behind the
-    // still-running registration on the same ws. Re-confirm it is still the
-    // tracked entry before sending, or a post-ack redelivery would arm a retry
-    // timer on a detached entry.
+    // A queued `mail.inbound.ack` can delete this entry while the resolve
+    // awaits. Only a retry (its own timer macrotask) can interleave with it;
+    // on the hello's redelivery the ack queues behind the registration on the
+    // same ws. Re-check, or a post-ack send would arm a retry on a detached
+    // entry.
     if (pendingMail.get(entry.agentAddress)?.get(entry.deliveryKey) !== entry) {
       return false;
     }
     if (retryLoop !== undefined && entry.retryLoop !== retryLoop) return false;
-    // The same gap can span a disconnect or a takeover that moves the address
-    // off `conn`. Sending on the stale conn would write to a dead socket and
-    // re-arm a retry that later drops a still-retained entry. Skip so the entry
-    // survives for the reconnect redelivery.
+    // The gap can also span a disconnect or takeover. Sending on the stale
+    // conn would rearm a retry that later drops a retained entry; skip so the
+    // reconnect redelivers it.
     const attachment = link.routeOf(entry.agentAddress);
     if (attachment?.connection !== conn) return false;
     const stillOwned = (): boolean =>
       pendingMail.get(entry.agentAddress)?.get(entry.deliveryKey) === entry &&
       (retryLoop === undefined || entry.retryLoop === retryLoop);
-    // Mail tracked since the address was routed here still has its retry
-    // armed, and a retry of it may still be awaiting its replay; one retry
-    // loop per entry, so a redelivery replaces the loop.
+    // A retry of this entry may still be awaiting its replay; one loop per
+    // entry, so a redelivery replaces the loop.
     const rearm = (attempts: number): void => {
       entry.cancelRetry();
       entry.attempts = attempts;
@@ -400,8 +343,6 @@ export function createMailRedelivery({
     byId.delete(deliveryKey);
     if (byId.size === 0) {
       pendingMail.delete(agentAddress);
-      // The retention TTL guards a non-empty pending set; drop it once the set
-      // is empty so it never outlives the entries it was bounding.
       const retention = pendingMailRetention.get(agentAddress);
       if (retention !== undefined) {
         clearTimeout(retention);
@@ -421,10 +362,7 @@ export function createMailRedelivery({
     if (entry?.retryLoop !== retryLoop) return;
 
     if (entry.attempts >= mailAckMaxRetries) {
-      // The sidecar never acked within the retry budget. The ack is withheld
-      // precisely because the sidecar's durable inbox write failed, so the
-      // mail was NOT delivered. Drop the pending entry so its timer does not
-      // leak.
+      // A withheld ack means the durable inbox write failed: not delivered.
       deletePendingMail(byId, agentAddress, deliveryKey);
       abandonPendingMail(
         entry,
@@ -433,8 +371,7 @@ export function createMailRedelivery({
       return;
     }
 
-    // Redeliver over the address's CURRENT owner: a verified reconnect may have
-    // moved the address to a new connection since the original delivery.
+    // A verified reconnect may have moved the address to a new connection.
     const conn = link.routeOf(agentAddress)?.connection;
     if (conn === undefined) {
       followRoutedGeneration(byId, entry, undefined);
@@ -472,12 +409,9 @@ export function createMailRedelivery({
     deletePendingMail(byId, agentAddress, deliveryKey);
   }
 
-  // Hold an address's un-acked pending mail across a disconnect. The per-entry
-  // retry timers are cleared -- retrying over the dead socket is pointless --
-  // but the entries are KEPT so a verified reconnect can redeliver them. A
-  // retention TTL bounds the hold so a sidecar that never reconnects does not
-  // leak; on expiry the still-un-acked entries are given up, since a withheld
-  // ack means the sidecar's durable write never landed.
+  // Retry timers stop (the socket is dead) but the entries stay for a verified
+  // reconnect to redeliver. On TTL expiry they are abandoned, since a withheld
+  // ack means the durable write never landed.
   function retainPendingMailForAddress(agentAddress: string): void {
     const byId = pendingMail.get(agentAddress);
     if (byId === undefined) return;
@@ -498,13 +432,8 @@ export function createMailRedelivery({
     pendingMailRetention.set(agentAddress, timer);
   }
 
-  // Redeliver an address's retained un-acked pending mail once a `hello`
-  // routes the address again.
-  // Replays identical bytes (same messageId) over that connection, so the
-  // sidecar's inbox dedups a message it already wrote (effectively-once) and
-  // processes one it had dropped (no loss). Re-arms the connected-window retry
-  // over that connection with a fresh per-generation budget, so a redelivery
-  // that is itself dropped before its ack is retried.
+  // Runs once a `hello` routes the address again. Rearms each retry with a
+  // fresh budget so a redelivery that is itself dropped is retried.
   async function redeliverPendingMail(
     agentAddress: string,
     conn: Connection,
@@ -524,8 +453,8 @@ export function createMailRedelivery({
       const routed = link.owningAllocation(conn, agentAddress);
       if (routed === undefined) {
         // The route went while an earlier entry awaited its replay. The rest
-        // waits for the generation routed next, as a detach leaves it, unless
-        // another connection already routes the address and delivers it there.
+        // waits for the next routed generation, unless another connection
+        // already routes the address and delivers it there.
         if (link.routeOf(agentAddress) === undefined) {
           retainPendingMailForAddress(agentAddress);
         }
