@@ -292,7 +292,7 @@ describe("waitForReady -> pumpUpstreamControl iterator handoff (Gap A)", () => {
     });
 
     // Wait until the supervisor has invoked the spawner. At this
-    // moment the supervisor's `wireChild` has constructed the receive
+    // moment the supervisor's `launchChild` has constructed the receive
     // generator but no consumer has subscribed -- both frames injected
     // below sit in the reader's internal buffer until the generator
     // pulls them.
