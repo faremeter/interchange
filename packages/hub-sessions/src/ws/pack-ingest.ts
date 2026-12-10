@@ -156,9 +156,11 @@ export function createPackIngest({
       );
     } catch (err) {
       // Still answer: the socket stays open for the sidecar's other
-      // deployments, so nothing else settles the transfer.
+      // deployments, so nothing else settles the transfer. The lookup judges
+      // the pack itself, so a throw is the Hub's own fault, and the sender
+      // may retry.
       logger.error`Receiving the pack for ${frame.agentAddress} generation ${String(frame.generation)} failed: ${err instanceof Error ? err.message : String(err)}`;
-      verdict = { accepted: false, reason: "corrupt" };
+      verdict = { accepted: false, reason: "unavailable" };
     }
 
     // Connection may have closed during async verification.

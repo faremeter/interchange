@@ -141,6 +141,12 @@ function packFailureReason(
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the repository was removed during the receive`;
     return "path_violation";
   }
+  if (err instanceof HeldCommitMovedOffError) {
+    // Another receive moved the ref while this one was checked, so the
+    // sender may send the pack again against the ref as it now stands.
+    logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a conflict: the ref moved while the receive was checked: ${err.message}`;
+    return "conflict";
+  }
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.startsWith("path_violation")) {
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: ${msg}`;
@@ -152,14 +158,25 @@ function packFailureReason(
     logger.error`Workflow-run pack rejected for ${workflowRunRepoId}: ${msg}`;
     return "missing_objects";
   }
-  // Any other failure
-  // (transaction failures, filesystem races, a staged pack whose bytes do
-  // not match its tip, kind-handler diagnostics surfaced as Error messages,
-  // etc.) becomes a structured `corrupt` rejection so the sender can
-  // re-push, and the underlying error is logged so the cause stays traceable
-  // on the hub side.
+  // Any other failure (filesystem races, a staged pack whose bytes do not
+  // match its tip, kind-handler diagnostics surfaced as Error messages, etc.)
+  // becomes a structured `corrupt` rejection, and the underlying error is
+  // logged so the cause stays traceable on the hub side. Prepare and commit
+  // also mix the Hub's own disk faults into this path: nothing tells them
+  // apart from an unprefixed error a malformed pack raises, so they stay
+  // `corrupt` rather than inviting a retry that could never succeed.
   logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: ${msg}`;
   return "corrupt";
+}
+
+// A receive step that failed on the Hub's own database or filesystem rather
+// than on the pack. The sender may retry the same pack once the Hub
+// recovers: a pack whose ref write landed before the failure is accepted as
+// already applied.
+function hubFaultReject(workflowRunRepoId: string, step: string, err: unknown) {
+  const msg = err instanceof Error ? err.message : String(err);
+  logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: ${step}: ${msg}`;
+  return { accepted: false, reason: "unavailable" } as const;
 }
 
 export type HubSessionLookupsDeps = {
@@ -504,24 +521,33 @@ export function createHubSessionLookups(
         logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: source address does not own the repository`;
         return { accepted: false, reason: "path_violation" as const };
       }
-      const [anchor] = await db
-        .select({
-          id: workflowRun.id,
-          address: workflowRun.address,
-          anchorRunId: workflowRun.anchorRunId,
-          tenantId: workflowRun.tenantId,
-          definitionId: workflowRun.definitionId,
-          createdAt: workflowRun.createdAt,
-        })
-        .from(workflowRun)
-        .where(
-          and(
-            eq(workflowRun.address, source.agentAddress),
-            inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
-            isNotNull(workflowRun.definitionId),
-          ),
-        )
-        .limit(1);
+      let anchor;
+      try {
+        [anchor] = await db
+          .select({
+            id: workflowRun.id,
+            address: workflowRun.address,
+            anchorRunId: workflowRun.anchorRunId,
+            tenantId: workflowRun.tenantId,
+            definitionId: workflowRun.definitionId,
+            createdAt: workflowRun.createdAt,
+          })
+          .from(workflowRun)
+          .where(
+            and(
+              eq(workflowRun.address, source.agentAddress),
+              inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
+              isNotNull(workflowRun.definitionId),
+            ),
+          )
+          .limit(1);
+      } catch (err) {
+        return hubFaultReject(
+          workflowRunRepoId,
+          "cannot read deployment anchor",
+          err,
+        );
+      }
       if (
         anchor === undefined ||
         anchor.anchorRunId !== anchor.id ||
@@ -535,11 +561,16 @@ export function createHubSessionLookups(
       // before it stages or validates anything. It decides nothing on its
       // own: the same check runs again under the allocation lock before
       // Git moves.
-      const [unlockedAllocation] = await db
-        .select()
-        .from(sidecarAllocation)
-        .where(eq(sidecarAllocation.anchorRunId, anchor.id))
-        .limit(1);
+      let unlockedAllocation;
+      try {
+        [unlockedAllocation] = await db
+          .select()
+          .from(sidecarAllocation)
+          .where(eq(sidecarAllocation.anchorRunId, anchor.id))
+          .limit(1);
+      } catch (err) {
+        return hubFaultReject(workflowRunRepoId, "cannot read allocation", err);
+      }
       if (!sourceOwnsAllocation(unlockedAllocation, source, anchor.id)) {
         logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: source connection does not own the deployment's current allocation`;
         return { accepted: false, reason: "path_violation" as const };
@@ -551,9 +582,11 @@ export function createHubSessionLookups(
       try {
         await agentRepoStore.repoStore.initRepo(repoId);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: cannot initialize repository: ${msg}`;
-        return { accepted: false, reason: "corrupt" as const };
+        return hubFaultReject(
+          workflowRunRepoId,
+          "cannot initialize repository",
+          err,
+        );
       }
       // Validation is the slow step, so it runs with no DB transaction open
       // and no allocation lock held. It cannot move Git, so a failure here
@@ -587,15 +620,23 @@ export function createHubSessionLookups(
       const pendingId = generateId("workflowPendingProjection");
       let newlyTerminalRuns;
       let decided = true;
-      let reachedGit = false;
+      // Where the receive stood when it failed: before Git, inside the ref
+      // write, or after it. Only a failure inside the ref write can be the
+      // pack's fault; any other failure is the Hub's own. An object, because
+      // the transaction callback moves it on.
+      const progress: { phase: "before-git" | "commit" | "after-commit" } = {
+        phase: "before-git",
+      };
       try {
         historyReceives.begin(pendingId);
         try {
           await pendingProjections.open(pendingId, anchor.id);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: cannot record pending projection: ${msg}`;
-          return { accepted: false, reason: "corrupt" as const };
+          return hubFaultReject(
+            workflowRunRepoId,
+            "cannot record pending projection",
+            err,
+          );
         }
         const received = await db.transaction(async (tx) => {
           const [allocation] = await tx
@@ -635,8 +676,9 @@ export function createHubSessionLookups(
           // records an outcome under its lock. Keep the lock until the ref
           // decision is made, so ownership cannot change between the
           // rechecks above and the ref write.
-          reachedGit = true;
+          progress.phase = "commit";
           const committed = await prepared.commit();
+          progress.phase = "after-commit";
           // Settled while this lock is still held, so two packs settle their
           // approvals in the order their commits reached Git, whichever
           // connection carried each, and a registration lands wholly before
@@ -721,13 +763,19 @@ export function createHubSessionLookups(
         // row kept for a removed repository would make recovery report lost
         // history on every pass.
         if (
-          !reachedGit ||
+          progress.phase === "before-git" ||
           err instanceof RepoRemovedDuringReceiveError ||
           err instanceof HeldCommitMovedOffError
         )
           await pendingProjections.close(pendingId).catch((cause: unknown) => {
             logger.warn`Cannot clear pending projection for ${anchor.id}: ${cause instanceof Error ? cause.message : String(cause)}`;
           });
+        if (progress.phase !== "commit")
+          return hubFaultReject(
+            workflowRunRepoId,
+            "receive transaction failed",
+            err,
+          );
         return {
           accepted: false,
           reason: packFailureReason(workflowRunRepoId, err),

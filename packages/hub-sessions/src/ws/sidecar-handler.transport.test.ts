@@ -889,7 +889,7 @@ describe("SidecarRouter allocation pack transport", () => {
     expect(lastFrame(ws)).toMatchObject({
       type: "repo.pack.reject",
       transferId: "transfer-failed",
-      reason: "corrupt",
+      reason: "unavailable",
     });
     expect(ws.closed).toBe(false);
   });

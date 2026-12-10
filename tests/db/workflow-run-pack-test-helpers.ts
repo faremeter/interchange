@@ -5,6 +5,25 @@ import git from "isomorphic-git";
 
 import { WORKFLOW_RUN_RUNS_PREFIX } from "@intx/hub-sessions";
 import { collectReachableObjects } from "@intx/storage-isogit/node";
+import type { TestDb } from "@intx/test-harness/db-harness";
+
+/**
+ * `db`, but each transaction rolls back after its callback returns, as one
+ * whose COMMIT fails does.
+ */
+export function dbWithFailingCommit(db: TestDb["db"]): TestDb["db"] {
+  return new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === "transaction")
+        return async (run: Parameters<typeof target.transaction>[0]) =>
+          target.transaction(async (tx) => {
+            await run(tx);
+            throw new Error("database commit failed");
+          });
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+}
 
 /** The events one commit adds for one run. */
 export type WorkflowRunPackRun = {

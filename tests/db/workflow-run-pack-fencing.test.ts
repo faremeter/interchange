@@ -43,6 +43,7 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { applyWorkflowRunPack } from "../hub-agent/lib/deploy-flow-env";
 import {
   buildWorkflowRunLine,
+  dbWithFailingCommit,
   type WorkflowRunLine,
 } from "./workflow-run-pack-test-helpers";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
@@ -158,9 +159,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     function createLookups(
       agentRepoStore: AgentRepoStore,
       historyReceives = createWorkflowHistoryReceiveTracker(),
+      db: TestDb["db"] = h.db,
     ) {
       return createHubSessionLookups({
-        db: h.db,
+        db,
         agentRepoStore,
         historyReceives,
       });
@@ -850,31 +852,113 @@ describe.skipIf(!harnessDbEnvAvailable())(
     test("a DB commit failure after the ref moved keeps the pack's objects and the pending projection", async () => {
       const line = await runLine([[{ runId: "run-a" }]]);
       const tip = commitAt(line, 0);
-      const agentRepoStore = await createRepoStore(
-        (real) =>
-          async (...args) => {
-            const prepared = await real.prepareWorkflowRunPack(...args);
-            if (prepared.kind !== "prepared") return prepared;
-            return {
-              kind: "prepared",
-              dispatchEvidence: prepared.dispatchEvidence,
-              commit: async () => {
-                await prepared.commit();
-                throw new Error("database commit failed");
-              },
-              discard: prepared.discard,
-            };
-          },
-      );
+      const agentRepoStore = await createRepoStore();
 
+      // The Hub failed, not the pack, so the sender may send it again.
       expect(
-        await receivePack(createLookups(agentRepoStore), await pushOf(line, 0)),
-      ).toEqual({ accepted: false, reason: "corrupt" });
+        await receivePack(
+          createLookups(
+            agentRepoStore,
+            createWorkflowHistoryReceiveTracker(),
+            dbWithFailingCommit(h.db),
+          ),
+          await pushOf(line, 0),
+        ),
+      ).toEqual({ accepted: false, reason: "unavailable" });
       expect(await refTip(agentRepoStore)).toBe(tip);
       expect(await publishedPacks(agentRepoStore)).toEqual([]);
       expect(await holdsLoose(agentRepoStore, tip)).toBe(true);
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([{ anchorRunId: ANCHOR_RUN_ID }]);
+      // Sent again once the Hub recovers, the pack is accepted: Git holds
+      // its tip already.
+      expect(
+        await receivePack(createLookups(agentRepoStore), await pushOf(line, 0)),
+      ).toEqual({ accepted: true });
+    });
+
+    test("a failed deployment read is rejected as unavailable before any Git work", async () => {
+      let prepareCalls = 0;
+      const agentRepoStore = await createRepoStore(() => async () => {
+        prepareCalls += 1;
+        throw new Error("prepare must not run");
+      });
+      const failReadDb = new Proxy(h.db, {
+        get(target, prop, receiver) {
+          if (prop === "select")
+            return (): never => {
+              throw new Error("injected read failure");
+            };
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      expect(
+        await receivePack(
+          createLookups(
+            agentRepoStore,
+            createWorkflowHistoryReceiveTracker(),
+            failReadDb,
+          ),
+        ),
+      ).toEqual({ accepted: false, reason: "unavailable" });
+      expect(prepareCalls).toBe(0);
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    test("a failed allocation read is rejected as unavailable before any Git work", async () => {
+      let prepareCalls = 0;
+      const agentRepoStore = await createRepoStore(() => async () => {
+        prepareCalls += 1;
+        throw new Error("prepare must not run");
+      });
+      // The deployment read is the first select, the allocation read the
+      // second.
+      let selects = 0;
+      const failSecondReadDb = new Proxy(h.db, {
+        get(target, prop, receiver) {
+          if (prop === "select") {
+            selects += 1;
+            if (selects === 2)
+              return (): never => {
+                throw new Error("injected allocation read failure");
+              };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      expect(
+        await receivePack(
+          createLookups(
+            agentRepoStore,
+            createWorkflowHistoryReceiveTracker(),
+            failSecondReadDb,
+          ),
+        ),
+      ).toEqual({ accepted: false, reason: "unavailable" });
+      expect(selects).toBe(2);
+      expect(prepareCalls).toBe(0);
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    test("a repository the Hub cannot initialize is rejected as unavailable", async () => {
+      const real = await createRepoStore();
+      const agentRepoStore: AgentRepoStore = {
+        ...real,
+        repoStore: new Proxy(real.repoStore, {
+          get(target, prop, receiver) {
+            if (prop === "initRepo")
+              return (): never => {
+                throw new Error("injected disk failure");
+              };
+            return Reflect.get(target, prop, receiver);
+          },
+        }),
+      };
+      expect(await receivePack(createLookups(agentRepoStore))).toEqual({
+        accepted: false,
+        reason: "unavailable",
+      });
+      expect(await pendingRows()).toEqual([]);
     });
 
     test("a pack that fails validation leaves no pending projection", async () => {
@@ -927,7 +1011,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       );
       expect(await receivePack(createLookups(agentRepoStore))).toEqual({
         accepted: false,
-        reason: "path_violation",
+        reason: "conflict",
       });
       expect(await pendingRows()).toEqual([]);
     });
@@ -981,7 +1065,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         `);
         expect(await receivePack(lookups, await pushOf(line, 0))).toEqual({
           accepted: false,
-          reason: "corrupt",
+          reason: "unavailable",
         });
       } finally {
         await h.db.execute(sql`

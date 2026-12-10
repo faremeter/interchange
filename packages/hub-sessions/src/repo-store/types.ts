@@ -829,7 +829,9 @@ export class NoBlobAtPathError extends Error {
 /**
  * A receive of a commit the ref held when its pack was staged found that
  * the ref moved to another line before the receive finished, so the ref
- * does not move. The message starts with `path_violation`.
+ * does not move. The message starts with `path_violation`, which a git
+ * smart-HTTP receive reports; a workflow-run pack receive answers this
+ * error with `conflict` instead.
  */
 export class HeldCommitMovedOffError extends Error {
   constructor(commitSha: string, ref: string, liveTip: string | null) {
