@@ -35,7 +35,7 @@ import type {
   CredentialMaterialEntry,
 } from "@intx/types/credential-delivery";
 
-import type { SidecarRouter } from "./ws/sidecar-handler";
+import type { SidecarRouter } from "./ws/sidecar-contracts";
 
 const log = getLogger(["hub", "credentials"]);
 

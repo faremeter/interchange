@@ -60,8 +60,8 @@ import type {
   SidecarAllocationRouter,
   SidecarRouter,
   WorkflowProbeResult,
-} from "./ws/sidecar-handler";
-import { isDeployFrameFailure } from "./ws/sidecar-handler";
+} from "./ws/sidecar-contracts";
+import { isDeployFrameFailure } from "./ws/sidecar-errors";
 import type { Principal, RepoKind } from "./repo-store";
 import {
   buildSourceAssetMounts,

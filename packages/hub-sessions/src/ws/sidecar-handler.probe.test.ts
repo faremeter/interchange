@@ -2,11 +2,9 @@ import { describe, test, expect } from "bun:test";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import { waitUntil } from "@intx/types/testing";
-import {
-  createSidecarRouter,
-  type SendProbeArgs,
-  type WsHandle,
-} from "./sidecar-handler";
+import { createSidecarRouter } from "./sidecar-handler";
+import { type SendProbeArgs } from "./sidecar-contracts";
+import { type WsHandle } from "./pending-tracker";
 import { helloFrame, sidecarAuth } from "./sidecar-handler.test-helpers";
 
 type TestRouter = ReturnType<typeof createSidecarRouter>;

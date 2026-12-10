@@ -23,10 +23,8 @@ import {
   TEST_TARGET,
   tick,
 } from "./sidecar-handler.test-helpers";
-import {
-  createSidecarRouter,
-  type SidecarAuthIdentity,
-} from "./sidecar-handler";
+import { createSidecarRouter } from "./sidecar-handler";
+import { type SidecarAuthIdentity } from "./sidecar-contracts";
 import type { SidecarLookups } from "./sidecar-events";
 import { deriveDeliveryKey } from "@intx/types/message-id";
 import {

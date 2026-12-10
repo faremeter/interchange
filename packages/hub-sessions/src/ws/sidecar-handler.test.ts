@@ -18,9 +18,9 @@ import { waitUntil } from "@intx/types/testing";
 import {
   createSidecarRouter,
   MAX_RESYNC_SENDER_ADDRESSES,
-  type SidecarAuthIdentity,
-  type WsHandle,
 } from "./sidecar-handler";
+import { type SidecarAuthIdentity } from "./sidecar-contracts";
+import { type WsHandle } from "./pending-tracker";
 import { permitAllMailSend } from "../testing";
 import type { SidecarLookups } from "./sidecar-events";
 import {

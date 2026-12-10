@@ -5,13 +5,13 @@ import type { SidecarCredentials } from "../sidecar-allocation/contracts";
 import { permitAllMailSend } from "../testing";
 
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
+import { createSidecarRouter } from "./sidecar-handler";
 import {
-  createSidecarRouter,
   type AllocatedSidecarTarget,
   type SidecarAuthIdentity,
   type SidecarRouterConfig,
-  type WsHandle,
-} from "./sidecar-handler";
+} from "./sidecar-contracts";
+import { type WsHandle } from "./pending-tracker";
 
 export const TEST_IDENTITY: Extract<
   SidecarAuthIdentity,

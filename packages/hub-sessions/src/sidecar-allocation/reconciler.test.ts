@@ -18,7 +18,7 @@ import { DeploymentRejectedError } from "@intx/types/sidecar";
 import {
   isDeployFrameFailure,
   SidecarIdentityValidationError,
-} from "../ws/sidecar-handler";
+} from "../ws/sidecar-errors";
 import {
   connectAllocated,
   createAllocatedRouter,

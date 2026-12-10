@@ -15,7 +15,7 @@ import {
   type TriggerGrants,
 } from "./run-grants";
 import type { SidecarEventEmitter, SidecarLookups } from "./sidecar-events";
-import type { AllocatedSidecarTarget } from "./sidecar-handler";
+import type { AllocatedSidecarTarget } from "./sidecar-contracts";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
 

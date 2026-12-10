@@ -11,10 +11,8 @@ import {
   TEST_TARGET,
   tick,
 } from "./sidecar-handler.test-helpers";
-import {
-  createSidecarRouter,
-  SidecarIdentityValidationError,
-} from "./sidecar-handler";
+import { createSidecarRouter } from "./sidecar-handler";
+import { SidecarIdentityValidationError } from "./sidecar-errors";
 
 /**
  * The router's timers, driven by the test. The intervals were already

@@ -18,7 +18,7 @@ import type {
   SidecarCredentialResolver,
   SidecarIdentityUse,
 } from "../sidecar-allocation/contracts";
-import type { SidecarAuthenticator } from "./sidecar-handler";
+import type { SidecarAuthenticator } from "./sidecar-contracts";
 
 export type CreateSidecarTokenAuthenticatorDeps = {
   db: DB["db"];

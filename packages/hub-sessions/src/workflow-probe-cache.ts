@@ -4,7 +4,7 @@ import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import type { ToolPackageManifest } from "@intx/types/tool-packages";
 import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 
-import type { WorkflowProbeResult } from "./ws/sidecar-handler";
+import type { WorkflowProbeResult } from "./ws/sidecar-contracts";
 
 // Bump when probe semantics or the stored result shape changes. Probe workers
 // must use compatible evaluator code and environments within this version.

@@ -15,7 +15,7 @@ import {
   gateAndFreezeProbeResult,
   type PersistFrozenApprovalFn,
 } from "./workflow-probe-gate";
-import type { WorkflowProbeResult } from "./ws/sidecar-handler";
+import type { WorkflowProbeResult } from "./ws/sidecar-contracts";
 
 const DEFINITION_SOURCE: WorkflowDefinitionSource = {
   kind: "asset",

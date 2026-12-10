@@ -7,7 +7,7 @@ import { WORKFLOW_RUN_RESTORE_REFS } from "./workflow-run-layout";
 import type {
   AllocatedSidecarTarget,
   SidecarAllocationRouter,
-} from "./ws/sidecar-handler";
+} from "./ws/sidecar-contracts";
 
 /**
  * Read the Hub's tip of each authoritative ref of a deployment's history.

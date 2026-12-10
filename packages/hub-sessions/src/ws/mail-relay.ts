@@ -20,7 +20,7 @@ import type {
   AllocatedSidecarTarget,
   SenderDeploySettledOutcome,
   SidecarRouter,
-} from "./sidecar-handler";
+} from "./sidecar-contracts";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
 

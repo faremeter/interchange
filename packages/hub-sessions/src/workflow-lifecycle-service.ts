@@ -68,9 +68,11 @@ import {
   WorkflowControlTimeoutError,
   WorkflowControlUnconfirmedError,
   WorkflowControlUnreachableError,
+} from "./ws/sidecar-errors";
+import {
   type AllocatedSidecarTarget,
   type SidecarAllocationRouter,
-} from "./ws/sidecar-handler";
+} from "./ws/sidecar-contracts";
 import { latestApprovalWaits } from "./workflow-run-kind";
 import { WORKFLOW_RUN_REF } from "./workflow-run-layout";
 import type { WorkflowDispatchProjection } from "./workflow-dispatch-projection";
