@@ -110,9 +110,10 @@ export function allocationBindings(conn: Connection): AllocatedIdentity[] {
  * address routes to. Mutations are synchronous, so a caller that awaited
  * checks its attachment once and applies its change without yielding.
  *
- * Invariants: a current attachment is attached to an open connection, and an
- * address routes to an attachment exactly when that attachment's `routes`
- * holds it.
+ * Invariants: a current attachment is attached to an open connection, an
+ * ended attachment routes nothing, and an address routes to an attachment
+ * exactly when that attachment's `routes` holds it. Breaking one is a router
+ * bug, so the mutations throw instead of skipping the change.
  */
 export function createLinkState() {
   const connections = new Map<WsHandle, Connection>();
@@ -140,6 +141,11 @@ export function createLinkState() {
     conn: Connection,
     identity: SidecarCredentialIdentity,
   ): Attachment {
+    if (!isOpen(conn)) {
+      throw new Error(
+        `Cannot attach ${identity.kind} ${identity.allocationId} to a closed connection of sidecar ${conn.sidecarId}`,
+      );
+    }
     const held = conn.attachments.get(identity.allocationId);
     if (held !== undefined && held.routes.size > 0) {
       throw new Error(
@@ -178,6 +184,11 @@ export function createLinkState() {
   }
 
   function route(attachment: Attachment, address: string): void {
+    if (attachment.ended) {
+      throw new Error(
+        `Cannot route ${address} to an ended attachment of ${attachment.identity.allocationId}`,
+      );
+    }
     routes.get(address)?.routes.delete(address);
     routes.set(address, attachment);
     attachment.routes.add(address);
