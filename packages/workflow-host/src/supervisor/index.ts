@@ -41,12 +41,13 @@ export {
 
 export { DEFAULT_KILL_TIMEOUT_MS } from "./child-termination";
 
+export type { ChildWiring } from "./child-launch";
+
 export {
   createRecyclePolicy,
   triggerRecycle,
   DEFAULT_POLICY_INTERVAL_MS,
   MAX_BUFFERED_MAIL,
-  type ChildWiring,
   type RecycleAttempt,
   type RecycleContext,
   type RecycleOrigin,

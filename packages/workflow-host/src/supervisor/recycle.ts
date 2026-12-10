@@ -93,20 +93,16 @@
 
 import { getLogger } from "@intx/log";
 
-import { generateKeyPair } from "@intx/crypto";
-
-import {
-  createControlChannelSender,
-  type ControlChannelSender,
-} from "../ipc/control-sender";
-import { generateChannelId, generateHmacKey } from "../ipc/crypto";
-import { receiveControlChannel } from "../ipc/control-receiver";
-import { receiveEventChannel, type EventPayload } from "../ipc/event-channel";
+import type { EventPayload } from "../ipc/event-channel";
 import type { AuthoritySetData, ControlPayload } from "../ipc/control-payloads";
 
-import { waitForDefinition, waitForReady } from "./child-handshake";
-import type { SubprocessHandle, WorkflowSupervisorBindings } from "./types";
-import { buildChildSpawnEnv } from "./spawn-env";
+import { waitForReady } from "./child-handshake";
+import { type ChildWiring, launchChild } from "./child-launch";
+import type {
+  SubprocessHandle,
+  SubprocessSpawner,
+  WorkflowSupervisorBindings,
+} from "./types";
 import {
   DEFAULT_KILL_TIMEOUT_MS,
   DEFAULT_READY_TIMEOUT_MS,
@@ -157,18 +153,6 @@ export interface RecycleAttempt {
 }
 
 /**
- * Per-handle subprocess wiring the recycle path owns. The supervisor
- * passes the live child's wiring on entry; the recycle path replaces
- * it with the freshly-spawned child's wiring before returning.
- */
-export interface ChildWiring {
-  handle: SubprocessHandle;
-  controlSender: ControlChannelSender;
-  channelId: string;
-  eventPump: Promise<void>;
-}
-
-/**
  * Bindings the supervisor passes into `triggerRecycle`. The shape
  * mirrors the subset of supervisor state the recycle sequence
  * touches; it intentionally does NOT include the supervisor's mail-
@@ -179,6 +163,8 @@ export interface ChildWiring {
 export interface RecycleContext {
   /** The supervisor's full bindings, reused on respawn. */
   readonly bindings: WorkflowSupervisorBindings;
+  /** Lets the supervisor own a replacement before its handshake completes. */
+  readonly spawn?: SubprocessSpawner;
   /**
    * Hub-approved definition hash, carried on the respawn env and checked
    * against the new child's reported definition (unchanged across recycle).
@@ -350,72 +336,26 @@ export async function triggerRecycle(
   // credential material in its first frame, before it resumes any run.
   // The materialized source closure and the workflow-asset repo are
   // UNCHANGED.
-  const channelId = generateChannelId();
-  const hmacKey = generateHmacKey();
-  const ipcKeypair = await (
-    ctx.bindings.ipcKeyPairFactory ?? generateKeyPair
-  )();
-  const env = buildChildSpawnEnv({
-    substrateEnv: ctx.bindings.substrateEnv,
-    channelId,
-    hmacKey,
-    hostPublicKey: ipcKeypair.publicKey,
-    anchorRunId: ctx.bindings.anchorRunId,
-    deploymentMailAddress: ctx.bindings.deploymentMailAddress,
-    definitionHash: ctx.definitionHash,
-  });
-
-  const handle = ctx.bindings.subprocessSpawner({ env });
-
-  const controlSender = createControlChannelSender({
-    privateKeySeed: ipcKeypair.privateKey,
-    channelId,
-    writer: handle.controlWriter,
-  });
-
-  const controlIncoming = receiveControlChannel({
-    publicKey: { bootstrapFromDefinition: true },
-    channelId,
-    reader: handle.controlReader,
-    onCrash: (reason) => {
-      ctx.onCrash(handle, reason);
-    },
-  });
-
-  // The new child reports its definition, then readies. The layout is
-  // already known, so the supervisor does not wait for the report before it
-  // reads the run's authority: it only checks the report against the
-  // approved hash.
-  const definitionPromise = waitForDefinition(
-    controlIncoming,
-    ctx.definitionHash,
-  );
-  // Attach a benign handler at creation, before the fold below consumes
-  // the rejection: `definitionPromise` is created here but not raced until
-  // after the authority read awaits. A child that exits during
-  // that window rejects `definitionPromise` with no handler yet attached --
-  // an unhandled rejection across the await boundary. Mirrors the spawn
-  // path's identical guard. Attaching `.catch` here and `.then` at the
-  // race is fine; both observe the same settled value.
-  void definitionPromise.catch(() => undefined);
-
-  const eventIter = receiveEventChannel({
-    hmacKey,
-    channelId,
-    reader: handle.eventReader,
-    onCrash: (reason) => {
-      ctx.onCrash(handle, reason);
-    },
-  });
-  const eventPump = pumpEvents(eventIter, ctx.onInferenceEvent);
-
-  // The child handshake below is deadline-bounded and needs these timer
-  // bindings.
   const setTimer = ctx.setTimer ?? defaultSetTimer;
   const clearTimer = ctx.clearTimer ?? defaultClearTimer;
+  const {
+    wiring: newWiring,
+    controlIncoming,
+    definitionPromise,
+  } = await launchChild({
+    bindings: ctx.bindings,
+    spawn: ctx.spawn ?? ((args) => ctx.bindings.subprocessSpawner(args)),
+    definitionHash: ctx.definitionHash,
+    onInferenceEvent: ctx.onInferenceEvent,
+    onCrash: ctx.onCrash,
+    setTimer,
+    clearTimer,
+  });
+  const { handle, controlSender, channelId, eventPump } = newWiring;
 
-  // Read the run's authority for the new child's first frame. The read cannot
-  // reject: a failed grants read gives the child a null snapshot.
+  // The step layout is already known, so we can read authority while the
+  // child reports its definition. The send still waits for the hash check.
+  // A failed grants read gives the child a null snapshot.
   const authority = await ctx.buildAuthority();
 
   // Steps 4 + 5: self-discover + resume. These run inside the child
@@ -488,12 +428,6 @@ export async function triggerRecycle(
   );
   logger.info`recycle ${opts.origin}: child ready (pid=${String(readyInfo.childPid)}, newChannelId=${channelId})`;
 
-  const newWiring: ChildWiring = {
-    handle,
-    controlSender,
-    channelId,
-    eventPump,
-  };
   ctx.installNewChild({
     wiring: newWiring,
     controlIncoming,
@@ -553,15 +487,6 @@ async function reapUnreadyChild(
     const message = cause instanceof Error ? cause.message : String(cause);
     logger.warn`recycle: reaped child controlIncoming.return failed after ${deps.phase}: ${message}`;
   });
-}
-
-async function pumpEvents(
-  iter: AsyncGenerator<EventPayload, void, void>,
-  onInferenceEvent: (event: EventPayload) => void,
-): Promise<void> {
-  for await (const event of iter) {
-    onInferenceEvent(event);
-  }
 }
 
 // =============================================================

@@ -15,7 +15,6 @@ import { type } from "arktype";
 
 import { getLogger } from "@intx/log";
 
-import { generateKeyPair } from "@intx/crypto";
 import {
   claimCheckIdentity,
   scanRunsForBoot,
@@ -44,27 +43,22 @@ import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type { CancelOrigin, ConsumedMailIdentity } from "@intx/workflow";
 import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
-import {
-  createControlChannelSender,
-  type ControlChannelSender,
-} from "../ipc/control-sender";
-import { generateChannelId, generateHmacKey } from "../ipc/crypto";
-import { receiveControlChannel } from "../ipc/control-receiver";
-import { receiveEventChannel, type EventPayload } from "../ipc/event-channel";
+import type { ControlChannelSender } from "../ipc/control-sender";
+import type { EventPayload } from "../ipc/event-channel";
 import type {
   ControlPayload,
   UpstreamControlPayload,
 } from "../ipc/control-payloads";
 
 import { toCredentialsSnapshotPayload } from "./credentials";
+import { waitForReady } from "./child-handshake";
 import {
-  type ChildDefinitionReport,
-  waitForDefinition,
-  waitForReady,
-} from "./child-handshake";
+  type ChildWiring,
+  type LaunchedChild,
+  launchChild,
+} from "./child-launch";
 import { commitCancelRequested } from "./cancel-signing";
 import { commitRunFailed } from "./terminal-commit";
-import { buildChildSpawnEnv } from "./spawn-env";
 import { compactRunEvents } from "./run-event-compaction";
 import { recoverInterruptedCompactions } from "./run-event-recovery";
 import { decodeMail } from "@intx/mime";
@@ -73,7 +67,6 @@ import type { DrainTimeoutAccumulator } from "./drain-timeout";
 import {
   createRecyclePolicy,
   triggerRecycle,
-  type ChildWiring,
   type RecycleAttempt,
   type RecycleOrigin,
   type RecyclePolicy,
@@ -1756,65 +1749,6 @@ export function createWorkflowSupervisor(
     return live !== null && live.child !== child;
   }
 
-  async function wireChild(args: {
-    channelId: string;
-    hmacKey: Uint8Array;
-    ipcKeypair: { privateKey: Uint8Array; publicKey: Uint8Array };
-    handle: SubprocessHandle;
-    definitionHash: string;
-    onInferenceEvent: (event: EventPayload) => void;
-  }): Promise<{
-    wiring: ChildWiring;
-    definitionPromise: Promise<ChildDefinitionReport>;
-    readyPromise: Promise<void>;
-    controlIncoming: AsyncGenerator<ControlPayload, void, void>;
-  }> {
-    const controlSender = createControlChannelSender({
-      privateKeySeed: args.ipcKeypair.privateKey,
-      channelId: args.channelId,
-      writer: args.handle.controlWriter,
-    });
-
-    const controlIncoming = receiveControlChannel({
-      publicKey: { bootstrapFromDefinition: true },
-      channelId: args.channelId,
-      reader: args.handle.controlReader,
-      onCrash: (reason) => {
-        onChildCrash(args.handle, reason);
-      },
-    });
-
-    const definitionPromise = waitForDefinition(
-      controlIncoming,
-      args.definitionHash,
-    );
-    const readyPromise = definitionPromise.then(() =>
-      waitForReady(controlIncoming),
-    );
-
-    const eventIter = receiveEventChannel({
-      hmacKey: args.hmacKey,
-      channelId: args.channelId,
-      reader: args.handle.eventReader,
-      onCrash: (reason) => {
-        onChildCrash(args.handle, reason);
-      },
-    });
-    const eventPump = pumpEvents(eventIter, args.onInferenceEvent);
-
-    return {
-      wiring: {
-        handle: args.handle,
-        controlSender,
-        channelId: args.channelId,
-        eventPump,
-      },
-      definitionPromise,
-      readyPromise,
-      controlIncoming,
-    };
-  }
-
   async function spawn(opts: SpawnOpts): Promise<SpawnResult> {
     if (state.phase !== "idle") {
       throw new Error(
@@ -1835,68 +1769,36 @@ export function createWorkflowSupervisor(
       pendingSpawn = null;
       pending.done.resolve(undefined);
     };
-    const channelId = generateChannelId();
-    const hmacKey = generateHmacKey();
-    let ipcKeypair: Awaited<ReturnType<typeof generateKeyPair>>;
+    let launched: LaunchedChild;
     try {
-      ipcKeypair = await (bindings.ipcKeyPairFactory ?? generateKeyPair)();
-    } catch (cause) {
-      settlePending();
-      throw cause;
-    }
-    if (pending.cancelled) {
-      settlePending();
-      throw new Error(
-        "workflow-host supervisor: shut down before the spawn started its child",
-      );
-    }
-    let handle: SubprocessHandle;
-    try {
-      const env = buildChildSpawnEnv({
-        substrateEnv: bindings.substrateEnv,
-        channelId,
-        hmacKey,
-        hostPublicKey: ipcKeypair.publicKey,
-        anchorRunId: bindings.anchorRunId,
-        deploymentMailAddress: bindings.deploymentMailAddress,
-        definitionHash: opts.definitionHash,
-      });
-
-      // The spawner throws synchronously when it cannot start the child.
-      handle = bindings.subprocessSpawner({ env });
-    } catch (cause) {
-      settlePending();
-      throw cause;
-    }
-
-    let wired: Awaited<ReturnType<typeof wireChild>>;
-    try {
-      wired = await wireChild({
-        channelId,
-        hmacKey,
-        ipcKeypair,
-        handle,
+      launched = await launchChild({
+        bindings,
+        spawn: (spawnArgs) => {
+          if (pending.cancelled) {
+            throw new Error(
+              "workflow-host supervisor: shut down before the spawn started its child",
+            );
+          }
+          return bindings.subprocessSpawner(spawnArgs);
+        },
         definitionHash: opts.definitionHash,
         onInferenceEvent: opts.onInferenceEvent,
-      });
-    } catch (cause) {
-      // No state record owns the handle yet, so shutdownInternal would not
-      // kill it.
-      await killChildHandle(handle, DEFAULT_KILL_TIMEOUT_MS, {
+        onCrash: onChildCrash,
         setTimer: readySetTimer,
         clearTimer: readyClearTimer,
-        logger,
       });
+    } catch (cause) {
       settlePending();
       throw cause;
     }
-
-    // A teardown before a handshake kills the child, which rejects both
-    // promises; keep those rejections from going unhandled.
-    void wired.definitionPromise.catch(() => {
-      /* handled by the definition-handshake fold below */
-    });
-    void wired.readyPromise.catch(() => {
+    const { wiring, controlIncoming, definitionPromise } = launched;
+    const { handle, channelId } = wiring;
+    const readyPromise = definitionPromise.then(() =>
+      waitForReady(controlIncoming),
+    );
+    // A teardown before the ready handshake kills the child, which rejects
+    // this promise; keep that rejection from going unhandled.
+    void readyPromise.catch(() => {
       /* handled by the ready-handshake fold when the handshake runs */
     });
 
@@ -1917,7 +1819,7 @@ export function createWorkflowSupervisor(
       try {
         // Bounded: a child that neither reports nor exits must not park the
         // spawn, or a shutdown waiting on it.
-        const definitionOutcome = wired.definitionPromise.then(
+        const definitionOutcome = definitionPromise.then(
           (report) => ({ kind: "reported" as const, report }),
           (err: unknown) => ({ kind: "failed" as const, err }),
         );
@@ -1957,7 +1859,7 @@ export function createWorkflowSupervisor(
       settlePending();
     }
 
-    const child = createChild(wired.wiring);
+    const child = createChild(wiring);
     state = {
       phase: "starting",
       child,
@@ -1973,7 +1875,7 @@ export function createWorkflowSupervisor(
     // the send is folded into the bounded ready handshake below instead of
     // being awaited here.
     const authoritySent = sendAuthority(
-      wired.wiring.controlSender,
+      wiring.controlSender,
       authority.snapshot,
     );
     void authoritySent.catch(() => {
@@ -2006,10 +1908,7 @@ export function createWorkflowSupervisor(
       // Bounded: a child that neither readies nor exits would block forever.
       // Outcomes are folded into values so the timer is cleared on every path;
       // a race that could reject would leak the deadline on child exit.
-      const readyOutcome = Promise.all([
-        wired.readyPromise,
-        authoritySent,
-      ]).then(
+      const readyOutcome = Promise.all([readyPromise, authoritySent]).then(
         () => ({ kind: "ready" as const }),
         (err: unknown) => ({ kind: "failed" as const, err }),
       );
@@ -2020,7 +1919,7 @@ export function createWorkflowSupervisor(
       ]);
       readyClearTimer(readyDeadline.handle);
       if (readyRace.kind === "timeout") {
-        await killChildHandle(wired.wiring.handle, DEFAULT_KILL_TIMEOUT_MS, {
+        await killChildHandle(handle, DEFAULT_KILL_TIMEOUT_MS, {
           setTimer: readySetTimer,
           clearTimer: readyClearTimer,
           logger,
@@ -2064,7 +1963,7 @@ export function createWorkflowSupervisor(
         spawnedAt: recyclePolicyNow(),
       };
 
-      void pumpUpstreamControl(wired.controlIncoming, child).catch((cause) => {
+      void pumpUpstreamControl(controlIncoming, child).catch((cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`upstream control pump failed: ${message}`;
       });
@@ -4693,21 +4592,18 @@ export function createWorkflowSupervisor(
     try {
       attempt = await triggerRecycle(
         {
-          bindings: {
-            ...bindings,
-            subprocessSpawner: (spawnArgs) => {
-              if (!respawning()) {
-                throw new Error(
-                  `Cannot spawn a replacement in supervisor phase ${state.phase}`,
-                );
-              }
-              const handle = bindings.subprocessSpawner(spawnArgs);
-              uninstalledChildren.add(handle);
-              const forgetExitedChild = () =>
-                uninstalledChildren.delete(handle);
-              void handle.exited.then(forgetExitedChild, forgetExitedChild);
-              return handle;
-            },
+          bindings,
+          spawn: (spawnArgs) => {
+            if (!respawning()) {
+              throw new Error(
+                `Cannot spawn a replacement in supervisor phase ${state.phase}`,
+              );
+            }
+            const handle = bindings.subprocessSpawner(spawnArgs);
+            uninstalledChildren.add(handle);
+            const forgetExitedChild = () => uninstalledChildren.delete(handle);
+            void handle.exited.then(forgetExitedChild, forgetExitedChild);
+            return handle;
           },
           definitionHash: priorContext.definitionHash,
           onInferenceEvent: priorContext.onInferenceEvent,
@@ -5362,16 +5258,6 @@ type SpawnContext = {
   onInferenceEvent: (event: EventPayload) => void;
   spawnedAt: number;
 };
-
-/** Feed event-channel frames to the host sink until the channel ends. */
-async function pumpEvents(
-  iter: AsyncGenerator<EventPayload, void, void>,
-  onInferenceEvent: (event: EventPayload) => void,
-): Promise<void> {
-  for await (const event of iter) {
-    onInferenceEvent(event);
-  }
-}
 
 /** Map a `terminal.event` frame, already validated, onto `TerminalRunEvent`. */
 function terminalEventFromPayload(
