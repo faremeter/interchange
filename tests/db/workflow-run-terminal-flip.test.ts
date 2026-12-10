@@ -77,6 +77,7 @@ import {
 } from "./sidecar-test-helpers";
 import {
   buildWorkflowRunLine,
+  dbWithFailingCommit,
   type WorkflowRunPackRun,
 } from "./workflow-run-pack-test-helpers";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
@@ -1805,30 +1806,15 @@ describe.skipIf(!harnessDbEnvAvailable())(
           dataDir: await makeTempDir("dispatch-commit-failed-"),
           signingKey,
         });
-        const failing: AgentRepoStore = {
-          ...real,
-          prepareWorkflowRunPack: async (...args) => {
-            const prepared = await real.prepareWorkflowRunPack(...args);
-            if (prepared.kind !== "prepared") return prepared;
-            return {
-              ...prepared,
-              commit: async () => {
-                await prepared.commit();
-                throw new Error("database commit failed");
-              },
-            };
-          },
-        };
-
         expect(
           await receiveWith(
-            h.db,
+            dbWithFailingCommit(h.db),
             pack,
             commitSha,
-            failing,
+            real,
             WORKFLOW_RUN_CLAIM_CHECK_REF,
           ),
-        ).toEqual({ accepted: false, reason: "corrupt" });
+        ).toEqual({ accepted: false, reason: "unavailable" });
         expect(
           await real.repoStore.resolveRef(
             { kind: "hub" },
@@ -3163,7 +3149,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ]);
       expect(await receiveWith(failLockDb, pack, tip)).toEqual({
         accepted: false,
-        reason: "corrupt",
+        reason: "unavailable",
       });
       expect(await h.db.select().from(workflowPendingProjection)).toEqual([]);
     });

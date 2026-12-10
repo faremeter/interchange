@@ -146,6 +146,10 @@ describe("PackRejectFrame reason forward-compat", () => {
       true,
     );
   });
+
+  test("PackRejectReason names a receiver fault apart from a bad pack", () => {
+    expect(PackRejectReason("unavailable") instanceof type.errors).toBe(false);
+  });
 });
 
 describe("AgentDeployFrame", () => {

@@ -1121,12 +1121,16 @@ export const PackAckFrame = type({
 });
 export type PackAckFrame = typeof PackAckFrame.infer;
 
+// `unavailable` is a fault in the receiver itself (its database or its
+// filesystem), not a verdict on the pack, so the same pack may succeed once
+// the receiver recovers.
 export const PackRejectReason = type.enumerated(
   "path_violation",
   "conflict",
   "corrupt",
   "sha_mismatch",
   "missing_objects",
+  "unavailable",
 );
 export type PackRejectReason = typeof PackRejectReason.infer;
 
