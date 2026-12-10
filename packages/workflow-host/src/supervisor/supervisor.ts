@@ -104,6 +104,7 @@ import {
   waitDeadline,
 } from "./child-termination";
 import { createOutboundMail } from "./outbound-mail";
+import { createPendingTable, type PendingTable } from "./pending-table";
 import { raceAbort } from "./race-abort";
 import { resolveSupervisorConfig } from "./supervisor-config";
 
@@ -945,7 +946,8 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "cancel.prepared") {
-        child.pendingCancellations.get(payload.data.requestId)?.(
+        child.pendingCancellations.answer(
+          payload.data.requestId,
           payload.data.error,
         );
         continue;
@@ -1137,9 +1139,10 @@ export function createWorkflowSupervisor(
       if (payload.type === "quiet.response") {
         // A response for a query the standby attempt already gave up on is
         // dropped.
-        const settle = child.pendingQuietQueries.get(payload.data.requestId);
-        child.pendingQuietQueries.delete(payload.data.requestId);
-        settle?.({ ...payload.data, writes: child.writes });
+        child.pendingQuietQueries.answer(payload.data.requestId, {
+          ...payload.data,
+          writes: child.writes,
+        });
         continue;
       }
       if (payload.type === "parked-correlations.response") {
@@ -1248,20 +1251,15 @@ export function createWorkflowSupervisor(
   /** Settle everything waiting on `child`, whose dying channel will never answer. */
   function settleChildAwaiters(reason: string, child: Child): void {
     const aborted = `cohort aborted: ${reason}`;
-    for (const resolve of child.pendingCancellations.values()) resolve(aborted);
-    child.pendingCancellations.clear();
+    child.pendingCancellations.settleAll(aborted);
     // A replaced child commits nothing more, and the next one reports a run
     // input it did not commit as one the run still waits on.
     for (const input of child.inputCommits.values())
       if (input !== null) releaseTakenInput(input);
     child.inputCommits.clear();
-    for (const entry of child.pendingMerges.values())
-      entry.resolve({ ok: false, reason: aborted });
-    child.pendingMerges.clear();
-    for (const entry of child.pendingParkedQueries.values()) entry.settle(null);
-    child.pendingParkedQueries.clear();
-    for (const settle of child.pendingQuietQueries.values()) settle(null);
-    child.pendingQuietQueries.clear();
+    child.pendingMerges.settleAll({ ok: false, reason: aborted });
+    child.pendingParkedQueries.settleAll(null);
+    child.pendingQuietQueries.settleAll(null);
     for (const resolve of child.parkNotifyWaiters.values()) resolve();
     child.parkNotifyWaiters.clear();
     noteStandbyProgress();
@@ -1275,19 +1273,23 @@ export function createWorkflowSupervisor(
     >,
   ): void {
     const { data } = payload;
-    const entry = child.pendingMerges.get(data.requestId);
-    if (entry === undefined) {
+    if (!child.pendingMerges.has(data.requestId)) {
       logger.warn`${payload.type} landed with no pending entry; requestId=${data.requestId} dropped`;
       return;
     }
-    child.pendingMerges.delete(data.requestId);
-    if (!data.result.ok) {
-      entry.resolve({ ok: false, reason: data.result.reason });
-      return;
-    }
-    const wireFiles =
-      "files" in data.result ? data.result.files : data.result.puts;
-    const deletes = "deletes" in data.result ? data.result.deletes : [];
+    child.pendingMerges.answer(data.requestId, decodeChildWrite(payload));
+  }
+
+  function decodeChildWrite(
+    payload: Extract<
+      ControlPayload,
+      { type: "substrate.merge.response" | "substrate.delta.response" }
+    >,
+  ): ChildWriteResult {
+    const { result } = payload.data;
+    if (!result.ok) return { ok: false, reason: result.reason };
+    const wireFiles = "files" in result ? result.files : result.puts;
+    const deletes = "deletes" in result ? result.deletes : [];
     const files: Record<string, string | Uint8Array> = {};
     try {
       for (const file of wireFiles) {
@@ -1297,13 +1299,12 @@ export function createWorkflowSupervisor(
       // Runs inside the pump's loop, so a throw would stop the pump. Fail the
       // round-trip instead.
       const reason = cause instanceof Error ? cause.message : String(cause);
-      entry.resolve({
+      return {
         ok: false,
         reason: `supervisor ${payload.type}: decode failed: ${reason}`,
-      });
-      return;
+      };
     }
-    entry.resolve({ ok: true, files, deletes });
+    return { ok: true, files, deletes };
   }
 
   // Stamp the deployment identity onto a child's park and hand it to the
@@ -1360,14 +1361,9 @@ export function createWorkflowSupervisor(
       { type: "parked-correlations.response" }
     >["data"],
   ): void {
-    const entry = child.pendingParkedQueries.get(data.requestId);
-    if (entry === undefined) {
+    if (!child.pendingParkedQueries.answer(data.requestId, data.parked)) {
       logger.warn`parked-correlations.response landed with no pending entry; requestId=${data.requestId} dropped`;
-      return;
     }
-    child.pendingParkedQueries.delete(data.requestId);
-    entry.onParked?.(data.parked);
-    entry.settle(data.parked);
   }
 
   async function reEmitParkedCorrelations(): Promise<void> {
@@ -1398,15 +1394,16 @@ export function createWorkflowSupervisor(
     onParked?: (parked: ParkedCorrelations) => void,
   ): Promise<ParkedCorrelations | "timeout" | "unreachable"> {
     const requestId = `pc-${String((parkedQuerySeq += 1))}`;
-    const responded = new Promise<ParkedCorrelations | null>((resolve) => {
-      child.pendingParkedQueries.set(requestId, { settle: resolve, onParked });
-    });
+    const responded = child.pendingParkedQueries.open(
+      requestId,
+      onParked,
+    ).promise;
     // A wedged-but-alive child never tears its cohort down, so the abort
     // settle would never fire.
     let timeoutHandle: unknown;
     const watchdog = new Promise<"timeout">((resolve) => {
       timeoutHandle = readySetTimer(() => {
-        if (child.pendingParkedQueries.delete(requestId)) {
+        if (child.pendingParkedQueries.drop(requestId)) {
           logger.warn`reEmitParkedCorrelations: requestId=${requestId} did not respond within ${String(parkedQueryWatchdogMs)}ms; re-registration retries on the next re-establishment`;
         }
         resolve("timeout");
@@ -1425,7 +1422,7 @@ export function createWorkflowSupervisor(
         watchdog,
       ]);
     } catch (cause) {
-      child.pendingParkedQueries.delete(requestId);
+      child.pendingParkedQueries.drop(requestId);
       readyClearTimer(timeoutHandle);
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`reEmitParkedCorrelations query failed: ${message}; re-registration retries on the next re-establishment`;
@@ -1540,23 +1537,19 @@ export function createWorkflowSupervisor(
   ): Promise<ChildWriteContent> {
     const childGone = `supervisor ${frame.type}: the workflow child that asked for this write is gone`;
     if (!isCurrentChild(child)) throw new Error(childGone);
-    const answered = new Promise<
-      ({ ok: true } & ChildWriteContent) | { ok: false; reason: string }
-    >((resolve) => {
-      child.pendingMerges.set(requestId, { resolve });
-      void child.controlSender.send(frame).catch((cause) => {
-        const reason = cause instanceof Error ? cause.message : String(cause);
-        resolve({
-          ok: false,
-          reason: `supervisor ${frame.type} send failed: ${reason}`,
-        });
+    const answered = child.pendingMerges.open(requestId);
+    void child.controlSender.send(frame).catch((cause) => {
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      answered.settle({
+        ok: false,
+        reason: `supervisor ${frame.type} send failed: ${reason}`,
       });
     });
-    let result: Awaited<typeof answered> | undefined;
+    let result: ChildWriteResult | undefined;
     try {
-      result = await raceAbort(child.exitSignal, answered);
+      result = await raceAbort(child.exitSignal, answered.promise);
     } finally {
-      child.pendingMerges.delete(requestId);
+      child.pendingMerges.drop(requestId);
     }
     if (result === undefined) throw new Error(childGone);
     if (!result.ok) {
@@ -3383,8 +3376,7 @@ export function createWorkflowSupervisor(
     const sender = cohort.child.controlSender;
 
     const requestId = `cancel-${String((cancellationSeq += 1))}`;
-    const prepared = Promise.withResolvers<string | undefined>();
-    cohort.child.pendingCancellations.set(requestId, prepared.resolve);
+    const prepared = cohort.child.pendingCancellations.open(requestId);
     try {
       await sender.send({
         type: "cancel.prepare",
@@ -3414,7 +3406,7 @@ export function createWorkflowSupervisor(
         .catch(() => undefined);
       throw cause;
     } finally {
-      cohort.child.pendingCancellations.delete(requestId);
+      cohort.child.pendingCancellations.drop(requestId);
       noteStandbyProgress();
     }
   }
@@ -4232,9 +4224,7 @@ export function createWorkflowSupervisor(
   > {
     const cohort = currentStandbyCohort(attempt);
     const requestId = `quiet-${String((quietQuerySeq += 1))}`;
-    const answered = new Promise<QuietAnswer | null>((resolve) => {
-      cohort.child.pendingQuietQueries.set(requestId, resolve);
-    });
+    const answered = cohort.child.pendingQuietQueries.open(requestId).promise;
     const deadline = now?.deadline;
     const wait = now === undefined;
     try {
@@ -4288,7 +4278,7 @@ export function createWorkflowSupervisor(
       }
       return answer;
     } finally {
-      cohort.child.pendingQuietQueries.delete(requestId);
+      cohort.child.pendingQuietQueries.drop(requestId);
     }
   }
 
@@ -5178,24 +5168,14 @@ type ChildWriteContent = {
   deletes: readonly string[];
 };
 
-type PendingMerge = {
-  resolve: (
-    result: ({ ok: true } & ChildWriteContent) | { ok: false; reason: string },
-  ) => void;
-};
+type ChildWriteResult =
+  | ({ ok: true } & ChildWriteContent)
+  | { ok: false; reason: string };
 
 type ParkedCorrelations = Extract<
   ControlPayload,
   { type: "parked-correlations.response" }
 >["data"]["parked"];
-
-// Settled with `null`, never rejected, when the child goes away before it
-// answers: a teardown racing an in-flight re-emit is an ordinary outcome, and
-// a rejection there would surface as an unhandled one.
-type PendingParkedQuery = {
-  settle: (parked: ParkedCorrelations | null) => void;
-  onParked: ((parked: ParkedCorrelations) => void) | undefined;
-};
 
 // A child's quiet answer, with how many writes it had asked for when the
 // answer arrived: a later write means it is working again.
@@ -5252,16 +5232,13 @@ type Child = ChildWiring & {
    * child's `requestId`. One entry lives across one round-trip; the substrate
    * may call the merge more than once per write when it retries its lock.
    */
-  readonly pendingMerges: Map<string, PendingMerge>;
-  readonly pendingParkedQueries: Map<string, PendingParkedQuery>;
-  readonly pendingQuietQueries: Map<
-    string,
-    (answer: QuietAnswer | null) => void
-  >;
-  readonly pendingCancellations: Map<
-    string,
-    (error: string | undefined) => void
-  >;
+  readonly pendingMerges: PendingTable<ChildWriteResult>;
+  // Settled with `null` when the child goes away before it answers: a
+  // teardown racing an in-flight re-emit is an ordinary outcome, and a
+  // rejection there would surface as an unhandled one.
+  readonly pendingParkedQueries: PendingTable<ParkedCorrelations, null>;
+  readonly pendingQuietQueries: PendingTable<QuietAnswer, null>;
+  readonly pendingCancellations: PendingTable<string | undefined, string>;
   /**
    * Inputs sent to this child that it has not committed yet, by request, with
    * the run input a mail delivery went to. Its writes are dropped when a
@@ -5317,10 +5294,12 @@ function createChild(wiring: ChildWiring): Child {
     composing: false,
     exitSignal: exit.signal,
     runs: new Map(),
-    pendingMerges: new Map(),
-    pendingParkedQueries: new Map(),
-    pendingQuietQueries: new Map(),
-    pendingCancellations: new Map(),
+    pendingMerges: createPendingTable({ keepAnswered: false }),
+    pendingParkedQueries: createPendingTable({ keepAnswered: false }),
+    pendingQuietQueries: createPendingTable({ keepAnswered: false }),
+    // A cancellation counts as in flight until `requestCancel` is done with
+    // the answer, which the standby quiet check reads.
+    pendingCancellations: createPendingTable({ keepAnswered: true }),
     inputCommits: new Map(),
     parkNotifyWaiters: new Map(),
     parkGenerations: new Map(),
