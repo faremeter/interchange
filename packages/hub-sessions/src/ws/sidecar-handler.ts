@@ -414,6 +414,21 @@ export type SidecarRouter = {
  */
 export type SidecarAuthIdentity = SidecarCredentialIdentity;
 
+type TriggerGrants = {
+  runId: string;
+  stepGrants: RunGrantsFrame["stepGrants"];
+  senderIdentities?: RunGrantsFrame["senderIdentities"];
+};
+
+type SignalDelivery = {
+  agentAddress: string;
+  runId: string;
+  signalName: string;
+  signalId: string;
+  payload: unknown;
+  correlationId?: string;
+};
+
 export type AllocatedSidecarTarget = {
   readonly allocationId: string;
   readonly generation: number;
@@ -1000,11 +1015,7 @@ export function createSidecarRouter(
     // fallback when the load faults. The
     // co-delivered `senderIdentities` ride the same snapshot, so a sidecar that
     // first learns the grant on the reconnect replay also learns the key.
-    runGrants?: {
-      runId: string;
-      stepGrants: RunGrantsFrame["stepGrants"];
-      senderIdentities?: RunGrantsFrame["senderIdentities"];
-    };
+    runGrants?: TriggerGrants;
     /** The incarnation the mail was delivered to, which alone may ack it. */
     allocatedTarget: AllocatedSidecarTarget;
     /**
@@ -1175,11 +1186,7 @@ export function createSidecarRouter(
     frame: MailInboundFrame,
     allocatedTarget: AllocatedSidecarTarget,
     dispatchBacked: boolean,
-    runGrants?: {
-      runId: string;
-      stepGrants: RunGrantsFrame["stepGrants"];
-      senderIdentities?: RunGrantsFrame["senderIdentities"];
-    },
+    runGrants?: TriggerGrants,
   ): void {
     let byId = pendingMail.get(agentAddress);
     if (byId === undefined) {
@@ -1338,12 +1345,29 @@ export function createSidecarRouter(
     if (!loaded.loaded || loaded.stepGrants === null) return undefined;
     const stepGrants = loaded.stepGrants;
     const credentials = await loadRunCredentials(runId);
+    return runGrantsFrame(
+      agentAddress,
+      generation,
+      { runId, stepGrants },
+      credentials,
+    );
+  }
+
+  function runGrantsFrame(
+    agentAddress: string,
+    generation: number,
+    grants: TriggerGrants,
+    credentials: CredentialDelivery | null,
+  ): Extract<HubFrame, { type: "run.grants" }> {
     return {
       type: "run.grants",
       agentAddress,
       generation,
-      runId,
-      stepGrants,
+      runId: grants.runId,
+      stepGrants: grants.stepGrants,
+      ...(grants.senderIdentities !== undefined
+        ? { senderIdentities: grants.senderIdentities }
+        : {}),
       ...(credentials !== null ? { credentials } : {}),
     };
   }
@@ -1405,15 +1429,12 @@ export function createSidecarRouter(
     // Keep the newest grants on the entry, so a later redelivery whose load
     // faults falls back to them, not to the grants it was tracked with.
     entry.runGrants = { ...entry.runGrants, stepGrants };
-    return {
-      type: "run.grants",
-      agentAddress: entry.agentAddress,
-      generation: entry.frame.generation,
-      runId: entry.runGrants.runId,
-      stepGrants,
-      ...(senderIdentities !== undefined ? { senderIdentities } : {}),
-      ...(credentials !== null ? { credentials } : {}),
-    };
+    return runGrantsFrame(
+      entry.agentAddress,
+      entry.frame.generation,
+      { runId: entry.runGrants.runId, stepGrants, senderIdentities },
+      credentials,
+    );
   }
 
   // Best-effort re-resolve of a run sender's hub-held key at replay time. Only
@@ -4825,11 +4846,7 @@ export function createSidecarRouter(
     rawMessage: string,
     authenticatedSender: string,
     messageId?: string,
-    runGrants?: {
-      runId: string;
-      stepGrants: RunGrantsFrame["stepGrants"];
-      senderIdentities?: RunGrantsFrame["senderIdentities"];
-    },
+    runGrants?: TriggerGrants,
   ): Promise<boolean> {
     // `authenticatedSender` is hub-assigned by the caller from a hub-verified
     // value (the ownership-gated sender of a relayed mail, or the triggering
@@ -4866,20 +4883,15 @@ export function createSidecarRouter(
       runGrants === undefined
         ? null
         : await loadRunCredentials(runGrants.runId);
-    const grantsFrame: HubFrame | undefined =
+    const grantsFrame =
       runGrants === undefined
         ? undefined
-        : {
-            type: "run.grants",
+        : runGrantsFrame(
             agentAddress,
-            generation: binding.generation,
-            runId: runGrants.runId,
-            stepGrants: runGrants.stepGrants,
-            ...(runGrants.senderIdentities !== undefined
-              ? { senderIdentities: runGrants.senderIdentities }
-              : {}),
-            ...(credentials !== null ? { credentials } : {}),
-          };
+            binding.generation,
+            runGrants,
+            credentials,
+          );
     const target = {
       allocationId: binding.allocationId,
       generation: binding.generation,
@@ -4939,15 +4951,8 @@ export function createSidecarRouter(
     messageId: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    signal?.throwIfAborted();
-    const attachment = await getAllocatedAttachment(target, "routing");
+    const attachment = await allocationRoute(target, agentAddress, signal);
     const conn = attachment.connection;
-    signal?.throwIfAborted();
-    if (link.routeOf(agentAddress) !== attachment) {
-      throw new Error(
-        `Address ${agentAddress} is not routed on allocation ${target.allocationId}`,
-      );
-    }
     // authenticatedSender is the sender persisted at enqueue on the dispatch
     // row (the triggering principal's hub-verified address); the caller reads
     // it from that row. It is never the message's MIME From.
@@ -5001,13 +5006,14 @@ export function createSidecarRouter(
       attachment,
       agentAddress,
       () => {
-        conn.send({
-          type: "run.grants",
-          agentAddress,
-          generation: target.generation,
-          ...runGrants,
-          ...(credentials !== null ? { credentials } : {}),
-        });
+        conn.send(
+          runGrantsFrame(
+            agentAddress,
+            target.generation,
+            runGrants,
+            credentials,
+          ),
+        );
         conn.send(frame);
         trackPendingMail(
           agentAddress,
@@ -6079,68 +6085,34 @@ export function createSidecarRouter(
     return true;
   }
 
-  async function sendSignalDeliver(opts: {
-    agentAddress: string;
-    runId: string;
-    signalName: string;
-    signalId: string;
-    payload: unknown;
-    correlationId?: string;
-  }): Promise<void> {
+  async function sendSignalDeliver(opts: SignalDelivery): Promise<void> {
     const routed = routedIncarnation(opts.agentAddress);
     if (routed === undefined) {
       throw new Error(
         `No sidecar connected for deployment "${opts.agentAddress}"`,
       );
     }
-    const { connection: conn, identity: binding } = routed;
-    const grantsFrame = await signalGrantsFrame(
-      opts.agentAddress,
-      binding.generation,
-      opts.runId,
-    );
-    await withWorkflowWorkAdmission(routed, opts.agentAddress, () => {
-      if (grantsFrame !== undefined) conn.send(grantsFrame);
-      conn.send({
-        type: "signal.deliver",
-        agentAddress: opts.agentAddress,
-        generation: binding.generation,
-        runId: opts.runId,
-        signalName: opts.signalName,
-        signalId: opts.signalId,
-        payload: opts.payload,
-        ...(opts.correlationId !== undefined
-          ? { correlationId: opts.correlationId }
-          : {}),
-      });
-      return true;
-    });
+    await deliverSignal(routed, opts);
   }
 
   async function sendSignalDeliverToAllocation(
     target: AllocatedSidecarTarget,
-    opts: {
-      agentAddress: string;
-      runId: string;
-      signalName: string;
-      signalId: string;
-      payload: unknown;
-      correlationId?: string;
-    },
+    opts: SignalDelivery,
     signal?: AbortSignal,
   ): Promise<void> {
-    signal?.throwIfAborted();
-    const attachment = await getAllocatedAttachment(target, "routing");
-    const conn = attachment.connection;
-    signal?.throwIfAborted();
-    if (link.routeOf(opts.agentAddress) !== attachment) {
-      throw new Error(
-        `Address ${opts.agentAddress} is not routed on allocation ${target.allocationId}`,
-      );
-    }
+    const attachment = await allocationRoute(target, opts.agentAddress, signal);
+    await deliverSignal(attachment, opts, signal);
+  }
+
+  async function deliverSignal(
+    attachment: AllocatedAttachment,
+    opts: SignalDelivery,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const { generation } = attachment.identity;
     const grantsFrame = await signalGrantsFrame(
       opts.agentAddress,
-      target.generation,
+      generation,
       opts.runId,
     );
     signal?.throwIfAborted();
@@ -6148,16 +6120,40 @@ export function createSidecarRouter(
       attachment,
       opts.agentAddress,
       () => {
-        if (grantsFrame !== undefined) conn.send(grantsFrame);
-        conn.send({
+        if (grantsFrame !== undefined) attachment.connection.send(grantsFrame);
+        attachment.connection.send({
           type: "signal.deliver",
-          ...opts,
-          generation: target.generation,
+          agentAddress: opts.agentAddress,
+          generation,
+          runId: opts.runId,
+          signalName: opts.signalName,
+          signalId: opts.signalId,
+          payload: opts.payload,
+          ...(opts.correlationId !== undefined
+            ? { correlationId: opts.correlationId }
+            : {}),
         });
         return true;
       },
       signal,
     );
+  }
+
+  // The generation's attachment, while it still routes `agentAddress`.
+  async function allocationRoute(
+    target: AllocatedSidecarTarget,
+    agentAddress: string,
+    signal: AbortSignal | undefined,
+  ): Promise<AllocatedAttachment> {
+    signal?.throwIfAborted();
+    const attachment = await getAllocatedAttachment(target, "routing");
+    signal?.throwIfAborted();
+    if (link.routeOf(agentAddress) !== attachment) {
+      throw new Error(
+        `Address ${agentAddress} is not routed on allocation ${target.allocationId}`,
+      );
+    }
+    return attachment;
   }
 
   function sendDrain(opts: { agentAddress: string; deadlineMs: number }): void {
