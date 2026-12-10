@@ -11,7 +11,7 @@ import {
   type SidecarInventory,
   type WorkflowRunExecutionTarget,
 } from "@intx/db";
-import { chunkPack, createPackReceiver } from "@intx/pack-transport";
+import { chunkPack } from "@intx/pack-transport";
 import {
   base64Decode,
   DELIVERY_KEY_PREFIX,
@@ -43,8 +43,6 @@ import {
   type HubFrame,
   type MailInboundAckFrame,
   type MailInboundFrame,
-  type PackPushFrame,
-  type PackDoneFrame,
   type PackRejectFrame,
   type RunGrantsFrame,
   type WorkflowControlFrame,
@@ -79,7 +77,9 @@ import {
 } from "./pending-tracker";
 import {
   allocatedIdentity,
+  allocationBindings,
   createLinkState,
+  deploymentBinding,
   isAllocatedAttachment,
   type AllocatedAttachment,
   type AllocatedIdentity,
@@ -88,6 +88,7 @@ import {
   type RetainedCopy,
   type UndeployInFlight,
 } from "./link-state";
+import { createPackIngest } from "./pack-ingest";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
 
@@ -238,45 +239,6 @@ export class WorkflowControlHistoryPendingError extends Error {
     super(`Workflow history has not reached the Hub: ${message}`, options);
     this.name = "WorkflowControlHistoryPendingError";
   }
-}
-
-/**
- * The allocation this connection hosts whose deployment address is
- * `address`, whether or not the address is routed.
- */
-function deploymentBinding(
-  conn: Connection,
-  address: string,
-): AllocatedIdentity | undefined {
-  return allocationBindings(conn).find(
-    (binding) => binding.workflowRunAddress === address,
-  );
-}
-
-/**
- * Bind pack writes to the repository implied by the authenticated
- * incarnation: an allocation may only write its own deployment's workflow-run
- * repository, and only as the generation this connection hosts. It authorizes the write even when the
- * address is not routed: a stopped worker is not routed, but its stop is
- * confirmed only once its remaining history reaches the Hub.
- */
-function connCanPushRepo(
-  conn: Connection,
-  frame: { agentAddress: string; generation: number; repoId: RepoId },
-): boolean {
-  const binding = deploymentBinding(conn, frame.agentAddress);
-  if (binding?.generation !== frame.generation) return false;
-  return (
-    frame.repoId.kind === "workflow-run" &&
-    frame.repoId.id === workflowRunRepoIdForAddress(frame.agentAddress).id
-  );
-}
-
-function allocationBindings(conn: Connection): AllocatedIdentity[] {
-  return [...conn.attachments.values()].flatMap((attachment) => {
-    const identity = allocatedIdentity(attachment);
-    return identity === undefined ? [] : [identity];
-  });
 }
 
 /**
@@ -1173,7 +1135,12 @@ export function createSidecarRouter(
   >();
 
   // Receives workflow-run packs pushed from sidecars.
-  const workflowRunPackReceiver = createPackReceiver();
+  const packIngest = createPackIngest({
+    link,
+    isStopped: (binding) =>
+      stoppedAllocations.get(binding.allocationId) === binding.generation,
+    lookups,
+  });
 
   let requestCounter = 0;
 
@@ -1780,7 +1747,7 @@ export function createSidecarRouter(
         // Behind the frames the sidecar sent before it, such as the
         // transfer's own chunks, so the rejection cannot overtake them.
         enqueueOnConnection(ws, async () => {
-          rejectMalformedPackDone(ws, done);
+          packIngest.rejectMalformedDone(ws, done);
         }).catch((err: unknown) => {
           logger.warn`Rejecting a malformed repo.pack.done failed: ${err instanceof Error ? err.message : String(err)}`;
         });
@@ -2037,10 +2004,10 @@ export function createSidecarRouter(
         rejectPackPending(ws, frame);
         return;
       case "repo.pack.push":
-        handlePackPush(ws, frame);
+        packIngest.handlePush(ws, frame);
         return;
       case "repo.pack.done":
-        return handlePackDone(ws, frame);
+        return packIngest.handleDone(ws, frame);
       case "workflow.probe.result":
         resolveProbe(ws, frame.requestId, {
           projection: frame.projection,
@@ -2296,7 +2263,7 @@ export function createSidecarRouter(
     for (const address of addresses) {
       connectorStates.delete(address);
       retainPendingMailForAddress(address);
-      workflowRunPackReceiver.cancelByAgent(address);
+      packIngest.cancelByAgent(address);
     }
     const binding = allocatedIdentity(attachment);
     // An own-repository transfer needs no route, so the loop above can miss
@@ -2304,7 +2271,7 @@ export function createSidecarRouter(
     // this one while registering, before it handles a frame of its own, so
     // this cannot cancel the successor's transfers.
     if (binding !== undefined)
-      workflowRunPackReceiver.cancelByAgent(binding.workflowRunAddress);
+      packIngest.cancelByAgent(binding.workflowRunAddress);
     return {
       addresses,
       lost:
@@ -4260,164 +4227,6 @@ export function createSidecarRouter(
     const req = pendingProbes.get(requestId);
     if (req === undefined || req.ws !== ws) return;
     pendingProbes.reject(requestId, error);
-  }
-
-  // The generation whose workflow stop the Hub confirmed, when the pack is
-  // for its workflow-run repository. That history is final.
-  function stoppedPackSender(
-    conn: Connection,
-    frame: PackPushFrame | PackDoneFrame,
-  ): SidecarAuthIdentity | undefined {
-    const binding = deploymentBinding(conn, frame.agentAddress);
-    return frame.repoId.kind === "workflow-run" &&
-      binding !== undefined &&
-      stoppedAllocations.get(binding.allocationId) === binding.generation
-      ? binding
-      : undefined;
-  }
-
-  // The sender holds a transfer open until it is answered, so a done that
-  // fails validation is still rejected when it names its transfer.
-  function rejectMalformedPackDone(
-    ws: WsHandle,
-    done: typeof MalformedPackDone.infer,
-  ): void {
-    const conn = link.connection(ws);
-    if (conn === undefined) return;
-    if (done.repoId.kind === "workflow-run") {
-      workflowRunPackReceiver.cancel(done.transferId);
-    }
-    conn.send({
-      type: "repo.pack.reject",
-      agentAddress: done.agentAddress,
-      repoId: done.repoId,
-      transferId: done.transferId,
-      reason: "corrupt",
-    });
-  }
-
-  function handlePackPush(ws: WsHandle, frame: PackPushFrame): void {
-    const conn = link.connection(ws);
-    if (conn === undefined) return;
-    // A chunk of a transfer the connection may not make is dropped: the
-    // transfer is answered once, when its `repo.pack.done` is rejected.
-    if (
-      stoppedPackSender(conn, frame) !== undefined ||
-      !connCanPushRepo(conn, frame)
-    )
-      return;
-
-    const reason = workflowRunPackReceiver.handlePush(frame);
-    if (reason !== null) {
-      conn.send({
-        type: "repo.pack.reject",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-        reason,
-      });
-    }
-  }
-
-  async function handlePackDone(
-    ws: WsHandle,
-    frame: PackDoneFrame,
-  ): Promise<void> {
-    const conn = link.connection(ws);
-    if (conn === undefined) return;
-    const stopped = stoppedPackSender(conn, frame);
-    if (stopped !== undefined) {
-      logger.warn`Rejected repo.pack.done from allocation ${stopped.allocationId} after its workflow stop`;
-      conn.send({
-        type: "repo.pack.reject",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-        reason: "path_violation",
-      });
-      return;
-    }
-    const identity = deploymentBinding(conn, frame.agentAddress);
-    if (identity === undefined || !connCanPushRepo(conn, frame)) {
-      // Answer rather than drop: the sender holds the transfer open until it
-      // is answered, and later pushes to the same repository wait behind it.
-      logger.warn`Rejected repo.pack.done for ${frame.agentAddress} generation ${String(frame.generation)} outside sidecar ${conn.sidecarId}'s routed repositories`;
-      conn.send({
-        type: "repo.pack.reject",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-        reason: "path_violation",
-      });
-      return;
-    }
-
-    const result = workflowRunPackReceiver.handleDone(frame);
-    if (result === null) {
-      conn.send({
-        type: "repo.pack.reject",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-        reason: "corrupt",
-      });
-      return;
-    }
-
-    const receivePackLookup = lookups.receiveWorkflowRunPack;
-    if (receivePackLookup === undefined) {
-      conn.send({
-        type: "repo.pack.ack",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-      });
-      return;
-    }
-
-    let verdict: Awaited<ReturnType<typeof receivePackLookup>>;
-    try {
-      verdict = await receivePackLookup(
-        frame.repoId,
-        result.pack,
-        result.ref,
-        result.commitSha,
-        {
-          kind: "allocated",
-          agentAddress: frame.agentAddress,
-          allocationId: identity.allocationId,
-          anchorRunId: identity.anchorRunId,
-          generation: identity.generation,
-        },
-      );
-    } catch (err) {
-      // A lookup that throws still owes the sender its answer: the socket
-      // stays open for the sidecar's other deployments, so nothing else
-      // settles the transfer, and later pushes to the repository wait on it.
-      logger.error`Receiving the pack for ${frame.agentAddress} generation ${String(frame.generation)} failed: ${err instanceof Error ? err.message : String(err)}`;
-      verdict = { accepted: false, reason: "corrupt" };
-    }
-
-    // Connection may have closed during async verification.
-    const currentConn = link.connection(ws);
-    if (currentConn === undefined) return;
-
-    if (verdict.accepted) {
-      currentConn.send({
-        type: "repo.pack.ack",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-      });
-    } else {
-      currentConn.send({
-        type: "repo.pack.reject",
-        agentAddress: frame.agentAddress,
-        repoId: frame.repoId,
-        transferId: frame.transferId,
-        reason: verdict.reason,
-      });
-    }
   }
 
   function fenceAllocation(

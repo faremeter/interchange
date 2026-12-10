@@ -87,6 +87,26 @@ export function allocatedIdentity(
 }
 
 /**
+ * The allocation this connection hosts whose deployment address is
+ * `address`, whether or not the address is routed.
+ */
+export function deploymentBinding(
+  conn: Connection,
+  address: string,
+): AllocatedIdentity | undefined {
+  return allocationBindings(conn).find(
+    (binding) => binding.workflowRunAddress === address,
+  );
+}
+
+export function allocationBindings(conn: Connection): AllocatedIdentity[] {
+  return [...conn.attachments.values()].flatMap((attachment) => {
+    const identity = allocatedIdentity(attachment);
+    return identity === undefined ? [] : [identity];
+  });
+}
+
+/**
  * The Hub's routing tables for sidecar links: which socket each sidecar is on,
  * which attachment is current for each allocation, and which attachment each
  * address routes to. Every mutation is synchronous, so a caller that awaited
