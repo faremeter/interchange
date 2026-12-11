@@ -1882,31 +1882,37 @@ describe("supervisor recycle: shutdown owns the retiring dispatch loop", () => {
     const inbox = createMemoryInboxPrimitives();
     const consuming = Promise.withResolvers<undefined>();
     const releaseConsumption = Promise.withResolvers<undefined>();
+    const waitingForLoop = Promise.withResolvers<undefined>();
     let consumed = false;
     await seedStepGrants(baseDir, "step-1", [
       { resource: "thing", action: "read" },
     ]);
-    const bindings = await buildBindings({
-      baseDir,
-      spawner: tracker.spawner,
-      mailBus,
-      ipcKeypair,
-      inboxPrimitives: {
-        ...inbox,
-        async markConsumed(store, principal, repoId, args) {
-          const result = await inbox.markConsumed(
-            store,
-            principal,
-            repoId,
-            args,
-          );
-          consuming.resolve(undefined);
-          await releaseConsumption.promise;
-          consumed = true;
-          return result;
+    const bindings: WorkflowSupervisorBindings = {
+      ...(await buildBindings({
+        baseDir,
+        spawner: tracker.spawner,
+        mailBus,
+        ipcKeypair,
+        inboxPrimitives: {
+          ...inbox,
+          async markConsumed(store, principal, repoId, args) {
+            const result = await inbox.markConsumed(
+              store,
+              principal,
+              repoId,
+              args,
+            );
+            consuming.resolve(undefined);
+            await releaseConsumption.promise;
+            consumed = true;
+            return result;
+          },
         },
+      })),
+      onRespawnWait: (waiting) => {
+        if (waiting === "dispatch") waitingForLoop.resolve(undefined);
       },
-    });
+    };
     const supervisor = createWorkflowSupervisor(bindings);
     const spawning = supervisor.spawn({
       definitionHash: TEST_DEFINITION_HASH,
@@ -1935,16 +1941,18 @@ describe("supervisor recycle: shutdown owns the retiring dispatch loop", () => {
       () => null,
       (cause: unknown) => cause,
     );
-    await tracker.awaitChildren(2);
+    await waitingForLoop.promise;
     let shutDown = false;
     const shutdown = supervisor.shutdown().then(() => {
       shutDown = true;
     });
     try {
       // The consumption write is held, so a shutdown that owns the retired
-      // loop cannot finish, whatever this turn runs.
+      // loop cannot finish, whatever this turn runs, and the respawn has not
+      // started the next child.
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(shutDown).toBe(false);
+      expect(tracker.totalSpawns).toBe(1);
     } finally {
       releaseConsumption.resolve(undefined);
       await shutdown;
@@ -8864,111 +8872,6 @@ describe("supervisor standby and wake", () => {
     expect(tracker.totalSpawns).toBe(1);
 
     await supervisor.shutdown();
-  });
-
-  test("a standby attempt waits out the new dispatch loop when the one a recycle retired finishes late", async () => {
-    const memory = createMemoryInboxPrimitives();
-    const consumeHeld = Promise.withResolvers<undefined>();
-    const releaseConsume = Promise.withResolvers<undefined>();
-    let holdConsume = true;
-    let holdDequeue = false;
-    const dequeueHeld = Promise.withResolvers<undefined>();
-    const releaseDequeue = Promise.withResolvers<undefined>();
-    const standbyWaits = Promise.withResolvers<undefined>();
-    let firstIdentity: string | null = null;
-    const { supervisor, firstSender, first, tracker, mailBus, ipcKeypair } =
-      await setup({
-        onStandbyWait: (waiting) => {
-          if (waiting === "standby") standbyWaits.resolve(undefined);
-        },
-        inboxPrimitives: {
-          ...memory,
-          async markConsumed(...args) {
-            if (holdConsume) {
-              holdConsume = false;
-              consumeHeld.resolve(undefined);
-              await releaseConsume.promise;
-            }
-            return memory.markConsumed(...args);
-          },
-          async replayProcessingToInbox(
-            store,
-            principal,
-            repoId,
-            address,
-            opts,
-          ) {
-            // Keeps the mail the run took, as the production scan does.
-            const owned = new Set(opts?.ownedIdentities ?? []);
-            if (firstIdentity !== null) owned.add(firstIdentity);
-            return memory.replayProcessingToInbox(
-              store,
-              principal,
-              repoId,
-              address,
-              { ...opts, ownedIdentities: owned },
-            );
-          },
-          async dequeueToProcessing(...args) {
-            const taken = await memory.dequeueToProcessing(...args);
-            if (holdDequeue && taken !== null) {
-              holdDequeue = false;
-              dequeueHeld.resolve(undefined);
-              await releaseDequeue.promise;
-            }
-            return taken;
-          },
-        },
-      });
-
-    // The first loop's consume is held after its run parks.
-    mailBus.deliver(
-      ADDRESS,
-      inboundDelivery(new TextEncoder().encode("first")),
-    );
-    const fired = await waitForUpstreamPayload(
-      first.supervisorToChild,
-      "trigger.fire",
-    );
-    const taken = fired.data.mailIdentity;
-    firstIdentity =
-      "deliveryKey" in taken ? taken.deliveryKey : taken.messageId;
-    await takeTrigger(first, firstSender);
-    await firstSender.send({
-      type: "park.notify",
-      data: { runId: RUN, correlationId: "corr-1", parkKind: "input" },
-    });
-    await consumeHeld.promise;
-
-    // A recycle retires that loop, and the new loop holds the replayed mail
-    // right after moving it out of the inbox.
-    await mailBus.deliverSettled(
-      ADDRESS,
-      inboundDelivery(new TextEncoder().encode("second")),
-    );
-    holdDequeue = true;
-    const recycled = supervisor.recycle({ reason: "operator" });
-    await tracker.awaitChildren(2);
-    const second = tracker.children[1];
-    if (second === undefined) throw new Error("second child missing");
-    const secondSender = await driveReady(second, ipcKeypair);
-    await answerParkedQuery(second, secondSender, 1);
-    await dequeueHeld.promise;
-    releaseConsume.resolve(undefined);
-    await recycled;
-
-    const inStandby = supervisor.enterStandby();
-    await standbyWaits.promise;
-    releaseDequeue.resolve(undefined);
-    await takeTrigger(second, secondSender);
-    await secondSender.send({
-      type: "park.notify",
-      data: { runId: RUN, correlationId: "corr-2", parkKind: "input" },
-    });
-    await actAsChildEnteringStandby(second, secondSender);
-    await inStandby;
-    await supervisor.shutdown();
-    expect(memory.messageIds(ADDRESS).processing).toEqual([]);
   });
 
   test("a refusal answers the writes a final check held back", async () => {

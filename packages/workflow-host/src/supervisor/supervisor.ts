@@ -1282,8 +1282,7 @@ export function createWorkflowSupervisor(
   } | null = null;
   let waking: Promise<void> | null = null;
   let deliveringSignals = 0;
-  // The cohort whose dispatch loop is delivering mail. A retired loop that
-  // finishes late must not clear the mark of the loop that replaced it.
+  // The cohort whose dispatch loop is delivering mail.
   let dispatching: Child | null = null;
   // The child that last became the `running` cohort, set atomically with
   // each transition to `running` (initial spawn and every respawn's
@@ -2346,8 +2345,8 @@ export function createWorkflowSupervisor(
     return dispatching === null || dispatchWaiting === dispatching;
   }
 
-  // Every dispatch loop still running. A recycle moves `state` to the
-  // replacement cohort while the retired loop finishes its last message.
+  // Every dispatch loop still running. A recycle drops the retired loop from
+  // `state` before that loop has ended.
   const dispatchLoops = new Set<Promise<void>>();
 
   function ownDispatchLoop(loop: Promise<void>): void {
@@ -5024,10 +5023,9 @@ export function createWorkflowSupervisor(
         failed = true;
         dispatched = false;
       } finally {
-        if (dispatching === child) dispatching = null;
+        dispatching = null;
         // Between messages, so a long run of mail does not hold folds back.
-        // A recycle's other loop can still be dispatching.
-        if (dispatching === null) startQueuedFolds();
+        startQueuedFolds();
         // A stopped child leaves its untaken mail for the wake.
         if (!cohortAbort.signal.aborted) {
           untakenMail = null;
@@ -6797,6 +6795,21 @@ export function createWorkflowSupervisor(
             // child is gone: its round-trips end, and the writes it asked for
             // settle before the scan.
             if (cohort !== null) settleChildAwaiters("recycle", cohort.child);
+            // The old dispatch loop's last dequeue or put back would otherwise
+            // move mail under the replay, and its mail state would outlive
+            // the replay's decision on that mail.
+            if (priorDispatchLoop !== null) {
+              bindings.onRespawnWait?.("dispatch");
+              await priorDispatchLoop.catch(() => {
+                /* the loop logs its own failures */
+              });
+            }
+            // The replay puts back every mail no live run took.
+            untakenMail = null;
+            unsettledMail.clear();
+            unansweredMail.clear();
+            dispatchRequestId = null;
+            dispatchAnswer = null;
             while (detachedWrites.size > 0) {
               bindings.onRespawnWait?.("writes");
               await Promise.all([...detachedWrites]);
@@ -6891,12 +6904,6 @@ export function createWorkflowSupervisor(
             // child will re-issue substrate writes through fresh
             // handlers under the new cohort's channel.
             if (cohort !== null) settleChildAwaiters("recycle", cohort.child);
-            // The respawn's replay put back every mail no run took.
-            untakenMail = null;
-            unsettledMail.clear();
-            unansweredMail.clear();
-            dispatchRequestId = null;
-            dispatchAnswer = null;
             // Dispose the prior cohort's broadcaster so any minted
             // iterator still held by the aborted dispatch loop or a
             // stopped accumulator settles with `done: true`. The next
@@ -6993,15 +7000,6 @@ export function createWorkflowSupervisor(
         },
         { origin, reason },
       );
-      // After the recycle, await the previous cohort's dispatch
-      // loop so a teardown coroutine cannot survive past the
-      // recycle's return point.
-      if (priorDispatchLoop !== null) {
-        await priorDispatchLoop.catch(() => {
-          /* swallowed: dispatch-loop failures are surfaced by the
-             loop's own logger. */
-        });
-      }
     } catch (cause) {
       // `triggerRecycle` failed after we transitioned to `recycling`.
       // Leaving the supervisor in `recycling` indefinitely would wedge

@@ -385,10 +385,11 @@ export interface WorkflowSupervisorBindings {
   ) => void;
   /**
    * Test seam, unset in production. Called each time a respawn, before it
-   * scans `runs/`, waits for the boot replay (`replay`) or for repository
-   * writes started off the control pump (`writes`).
+   * scans `runs/`, waits for the boot replay (`replay`), for the old child's
+   * dispatch loop to end (`dispatch`), or for repository writes started off
+   * the control pump (`writes`).
    */
-  onRespawnWait?: (waiting: "replay" | "writes") => void;
+  onRespawnWait?: (waiting: "replay" | "dispatch" | "writes") => void;
   /**
    * Test seam, unset in production. Called when the dispatch holds mail for a
    * live run until the run shows its input, parks or ends.
