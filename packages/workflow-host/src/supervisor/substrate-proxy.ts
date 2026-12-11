@@ -43,7 +43,7 @@ export type ProxyChild = {
  */
 export interface SubstrateProxyHost<Child extends ProxyChild> {
   /** Whether `child` still speaks for its runs. */
-  readonly isCurrentChild: (child: Child) => boolean;
+  readonly acceptsRequestsFrom: (child: Child) => boolean;
   /** A frame-level protocol violation on the child's channel. */
   readonly onChildCrash: (handle: SubprocessHandle, reason: string) => void;
   /** Ask the child for a write's content over its control channel. */
@@ -72,7 +72,7 @@ export function createSubstrateProxy<Child extends ProxyChild>(deps: {
 }) {
   const { bindings, host } = deps;
   const { classifyProxiedWriteLeg, legMarkStart, legMarkEnd } = deps.telemetry;
-  const { isCurrentChild, onChildCrash, roundTrip, isDispatching } = host;
+  const { acceptsRequestsFrom, onChildCrash, roundTrip, isDispatching } = host;
 
   // Repository writes started off the control pump. Each promise settles
   // without rejecting; its handler logs any failure.
@@ -148,7 +148,7 @@ export function createSubstrateProxy<Child extends ProxyChild>(deps: {
     child: Child,
     data: ProxiedWriteRequest,
   ): Promise<void> {
-    if (!isCurrentChild(child)) {
+    if (!acceptsRequestsFrom(child)) {
       // The write must not land for a child that is gone or going.
       logger.warn`substrate.write-delta.request from a child that is no longer active; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
       return;
