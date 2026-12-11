@@ -26,6 +26,7 @@ import {
   encodeToolName,
   type ToolNameLimit,
 } from "../tool-name";
+import { synthesizeCallId } from "./call-id";
 
 // Anthropic's tool-name constraint is `^[a-zA-Z0-9_-]{1,128}$`, which rejects
 // the raw package-qualified names for the same out-of-charset characters as
@@ -785,7 +786,7 @@ function parseResponse(
 
       if (block.type === "tool_use") {
         const { index } = event;
-        const callId = block.id ?? String(index);
+        const callId = block.id ?? synthesizeCallId();
         blockIndexToCallId.set(index, callId);
         const name = decodeToolName(block.name ?? "");
         return [
@@ -1030,10 +1031,10 @@ function parseJSONResponse(
             rawBlock,
           );
         }
-        // callId falls back to the block index exactly as the streaming
+        // callId falls back to a synthesized id exactly as the streaming
         // content_block_start does, so a tool_use block with no id still
         // correlates its start and args delta.
-        const callId = block.id ?? String(index);
+        const callId = block.id ?? synthesizeCallId();
         events.push({
           type: "inference.tool_call.start",
           seq,

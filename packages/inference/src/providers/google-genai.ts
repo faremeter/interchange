@@ -27,6 +27,7 @@ import {
   encodeToolName,
   type ToolNameLimit,
 } from "../tool-name";
+import { synthesizeCallId } from "./call-id";
 
 // Gemini rejects function names with out-of-charset characters and requires a
 // letter/underscore leading character; the raw package-qualified names fail
@@ -1043,11 +1044,11 @@ function emitPart(
     const fc = part.functionCall;
     const index = state.nextBlockIndex++;
     // Synthetic callId: Gemini's `functionCall` has no wire-level id
-    // field. The harness keys on this id end-to-end (start, delta,
-    // round-trip lookup); `String(index)` matches the Anthropic
-    // adapter's fallback when its wire id is absent. Block indices
-    // are unique within a request by construction.
-    const callId = String(index);
+    // field. The harness keys on this id end-to-end (start, delta), and a
+    // later request finds the call's function name by it across the whole
+    // conversation, so it must be unique across requests, not only within
+    // this one.
+    const callId = synthesizeCallId();
 
     out.push({
       type: "inference.tool_call.start",
