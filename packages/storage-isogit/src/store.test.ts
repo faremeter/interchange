@@ -1,4 +1,5 @@
 import { describe, test, expect, afterEach } from "bun:test";
+import { CycleRecord, emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -70,7 +71,6 @@ async function readTurnsAt(
 
 async function writeCycleFiles(store: ContextStore): Promise<void> {
   await store.writeTurns([]);
-  await store.writeManifest([]);
   await store.writeMetadata({ pendingOperations: [], tokenUsage: ZERO_USAGE });
 }
 
@@ -163,7 +163,10 @@ describe("createIsogitStore", () => {
     await store.writeTurns(turns);
     await store.writeBlob("spill", new Uint8Array([1]));
 
-    const checkpoint = await store.commit({ message: "First checkpoint" });
+    const checkpoint = await store.commit({
+      message: "First checkpoint",
+      cycle: emptyCycleRecord(),
+    });
     expect(await readTurnsAt(dir, checkpoint.hash)).toEqual(turns);
     const { blob } = await git.readBlob({
       fs,
@@ -197,13 +200,17 @@ describe("createIsogitStore", () => {
 
       armed = true;
       await expect(
-        store.commit({ message: "First checkpoint" }),
+        store.commit({
+          message: "First checkpoint",
+          cycle: emptyCycleRecord(),
+        }),
       ).rejects.toThrow("injected first checkpoint flush failure");
       expect(armed).toBe(false);
       if (state === "published ref") {
         const head = await git.resolveRef({ fs, dir, ref: "HEAD" });
         expect(await readTurnsAt(dir, head)).toEqual([]);
         expect(await git.listFiles({ fs, dir })).toEqual([
+          "cycle.json",
           "tool-output/spill",
           "turns.jsonl",
         ]);
@@ -216,7 +223,10 @@ describe("createIsogitStore", () => {
         expect(await git.listFiles({ fs, dir })).toEqual([]);
       }
 
-      const retried = await store.commit({ message: "Retry first checkpoint" });
+      const retried = await store.commit({
+        message: "Retry first checkpoint",
+        cycle: emptyCycleRecord(),
+      });
       expect(await readTurnsAt(dir, retried.hash)).toEqual([]);
       const { blob } = await git.readBlob({
         fs,
@@ -250,7 +260,10 @@ describe("save and load round-trip", () => {
 
     await store.writeTurns(messages);
 
-    await store.commit({ message: "first checkpoint" });
+    await store.commit({
+      message: "first checkpoint",
+      cycle: emptyCycleRecord(),
+    });
     const { turns: loaded } = await store.load();
 
     expect(loaded).toEqual(messages);
@@ -279,10 +292,10 @@ describe("save and load round-trip", () => {
 
     await store.writeTurns(first);
 
-    await store.commit({ message: "step 1" });
+    await store.commit({ message: "step 1", cycle: emptyCycleRecord() });
     await store.writeTurns(second);
 
-    await store.commit({ message: "step 2" });
+    await store.commit({ message: "step 2", cycle: emptyCycleRecord() });
 
     const { turns } = await store.load();
     expect(turns).toEqual(second);
@@ -296,7 +309,10 @@ describe("checkpoint creates commit", () => {
 
     await store.writeTurns([]);
 
-    const commitResult = await store.commit({ message: "named checkpoint" });
+    const commitResult = await store.commit({
+      message: "named checkpoint",
+      cycle: emptyCycleRecord(),
+    });
 
     expect(typeof commitResult.hash).toBe("string");
     expect(commitResult.hash.length).toBeGreaterThan(0);
@@ -330,7 +346,7 @@ describe("branch operations", () => {
     ];
     await store.writeTurns(mainTurns);
 
-    await store.commit({ message: "main work" });
+    await store.commit({ message: "main work", cycle: emptyCycleRecord() });
 
     await createAndSwitchBranch(dir, "experiment");
 
@@ -343,7 +359,7 @@ describe("branch operations", () => {
     ];
     await store.writeTurns(branchTurns);
 
-    await store.commit({ message: "branch work" });
+    await store.commit({ message: "branch work", cycle: emptyCycleRecord() });
 
     await switchBranch(dir, "main");
 
@@ -371,10 +387,10 @@ describe("history log", () => {
 
     await store.writeTurns([]);
 
-    await store.commit({ message: "commit one" });
+    await store.commit({ message: "commit one", cycle: emptyCycleRecord() });
     await store.writeTurns([]);
 
-    await store.commit({ message: "commit two" });
+    await store.commit({ message: "commit two", cycle: emptyCycleRecord() });
 
     const entries = await logHistory(dir, 5);
 
@@ -391,10 +407,16 @@ describe("history log", () => {
 
     await store.writeTurns([]);
 
-    const first = await store.commit({ message: "first" });
+    const first = await store.commit({
+      message: "first",
+      cycle: emptyCycleRecord(),
+    });
     await store.writeTurns([]);
 
-    const second = await store.commit({ message: "second" });
+    const second = await store.commit({
+      message: "second",
+      cycle: emptyCycleRecord(),
+    });
 
     expect(second.parentHash).toBe(first.hash);
   });
@@ -893,7 +915,10 @@ describe("audit and error durability retries", () => {
       "injected object flush failure",
     );
     await store.writeTurns([]);
-    const cycle = await store.commit({ message: "Cycle: inference" });
+    const cycle = await store.commit({
+      message: "Cycle: inference",
+      cycle: emptyCycleRecord(),
+    });
 
     await expect(
       git.readBlob({
@@ -929,9 +954,9 @@ describe("audit and error durability retries", () => {
       },
     ]);
     await store.writeBlob("uncommitted", new TextEncoder().encode("spill"));
-    await expect(store.commit({ message: "Cycle: inference" })).rejects.toThrow(
-      "injected cycle object flush failure",
-    );
+    await expect(
+      store.commit({ message: "Cycle: inference", cycle: emptyCycleRecord() }),
+    ).rejects.toThrow("injected cycle object flush failure");
 
     await store.commitErrors([makeErrorRecord()]);
     const head = await git.resolveRef({ fs, dir, ref: "HEAD" });
@@ -955,7 +980,10 @@ describe("audit and error durability retries", () => {
       }),
     ).resolves.toBeTruthy();
 
-    const retried = await store.commit({ message: "Retry cycle" });
+    const retried = await store.commit({
+      message: "Retry cycle",
+      cycle: emptyCycleRecord(),
+    });
     const { blob } = await git.readBlob({
       fs,
       dir,
@@ -1009,7 +1037,12 @@ describe("audit and error durability retries", () => {
         await store.writeBlob(`spill-${String(i)}`, new Uint8Array([i]));
       }
       await writeCycleFiles(store);
-      originalHead = (await store.commit({ message: "Initial outputs" })).hash;
+      originalHead = (
+        await store.commit({
+          message: "Initial outputs",
+          cycle: emptyCycleRecord(),
+        })
+      ).hash;
 
       await store.writeBlob("spill-0", new Uint8Array([42]));
       await store.writeBlob("new-spill", new Uint8Array([43]));
@@ -1024,7 +1057,10 @@ describe("audit and error durability retries", () => {
       indexWrites.writes = 0;
       armed = true;
       await expect(
-        store.commit({ message: "Failed checkpoint" }),
+        store.commit({
+          message: "Failed checkpoint",
+          cycle: emptyCycleRecord(),
+        }),
       ).rejects.toThrow();
       expect(armed).toBe(false);
       expect(indexWrites.writes).toBe(
@@ -1067,7 +1103,10 @@ describe("audit and error durability retries", () => {
         expect(Array.from(added.blob)).toEqual([43]);
       }
 
-      const retry = await store.commit({ message: "Retry checkpoint" });
+      const retry = await store.commit({
+        message: "Retry checkpoint",
+        cycle: emptyCycleRecord(),
+      });
       expect(await readTurnsAt(dir, retry.hash)).toEqual(changedTurns);
       for (const [key, value] of [
         ["spill-0", 42],
@@ -1091,7 +1130,10 @@ describe("audit and error durability retries", () => {
       const dir = await tempDir();
       const store = await createIsogitStore(dir);
       await store.writeBlob("old", new Uint8Array([1]));
-      await store.commit({ message: "Initial output" });
+      await store.commit({
+        message: "Initial output",
+        cycle: emptyCycleRecord(),
+      });
       await store.writeBlob("pending", new Uint8Array([2]));
       await fs.promises.writeFile(path.join(dir, "unrelated.txt"), "unrelated");
       await git.add({
@@ -1128,7 +1170,10 @@ describe("audit and error durability retries", () => {
       const reopened = await storage.createIsogitStore(dir);
       fail = true;
       await expect(
-        reopened.commit({ message: "Failed checkpoint" }),
+        reopened.commit({
+          message: "Failed checkpoint",
+          cycle: emptyCycleRecord(),
+        }),
       ).rejects.toThrow(failureMessage);
       await reopened.commitErrors([makeErrorRecord()]);
       const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
@@ -1149,7 +1194,10 @@ describe("audit and error durability retries", () => {
       expect(new TextDecoder().decode(unrelated.blob)).toBe("unrelated");
 
       fail = false;
-      const retried = await reopened.commit({ message: "Retry checkpoint" });
+      const retried = await reopened.commit({
+        message: "Retry checkpoint",
+        cycle: emptyCycleRecord(),
+      });
       const pending = await git.readBlob({
         fs,
         dir,
@@ -1177,16 +1225,22 @@ describe("audit and error durability retries", () => {
     });
     const store = await storage.createIsogitStore(dir);
     await store.writeBlob("same-key", new Uint8Array([1]));
-    await store.commit({ message: "Original output" });
+    await store.commit({
+      message: "Original output",
+      cycle: emptyCycleRecord(),
+    });
     await store.writeBlob("same-key", new Uint8Array([2]));
     fail = true;
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toThrow("injected checkpoint flush failure");
     expect(
       await git.status({ fs: fsClient, dir, filepath: "tool-output/same-key" }),
     ).toBe("*modified");
-    const retried = await store.commit({ message: "Retry checkpoint" });
+    const retried = await store.commit({
+      message: "Retry checkpoint",
+      cycle: emptyCycleRecord(),
+    });
     const { blob } = await git.readBlob({
       fs,
       dir,
@@ -1227,7 +1281,12 @@ describe("audit and error durability retries", () => {
       await store.writeBlob(`spill-${String(i)}`, new Uint8Array([i]));
     }
     await writeCycleFiles(store);
-    const head = (await store.commit({ message: "Initial outputs" })).hash;
+    const head = (
+      await store.commit({
+        message: "Initial outputs",
+        cycle: emptyCycleRecord(),
+      })
+    ).hash;
     const turns: ConversationTurn[] = [
       { role: "user", content: [{ type: "text", text: "next" }], timestamp: 1 },
     ];
@@ -1237,7 +1296,7 @@ describe("audit and error durability retries", () => {
     indexWrites.writes = 0;
     armed = true;
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toMatchObject({
       message:
         "Could not restore the context index after failure: injected listing failure",
@@ -1255,7 +1314,10 @@ describe("audit and error durability retries", () => {
     expect(staged).toContain("tool-output/spill-31");
     expect(staged).not.toContain("tool-output/new-spill");
 
-    const retried = await store.commit({ message: "Retry checkpoint" });
+    const retried = await store.commit({
+      message: "Retry checkpoint",
+      cycle: emptyCycleRecord(),
+    });
     expect(await readTurnsAt(dir, retried.hash)).toEqual(turns);
     for (const [name, value] of [
       ["spill-31", 31],
@@ -1314,7 +1376,7 @@ describe("audit and error durability retries", () => {
 
     armed = true;
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toMatchObject({
       cause: {
         errors: [
@@ -1372,7 +1434,10 @@ describe("audit and error durability retries", () => {
     ];
     await store.writeTurns(committedTurns);
     await store.writeBlob("committed", new Uint8Array([1]));
-    await store.commit({ message: "Committed output" });
+    await store.commit({
+      message: "Committed output",
+      cycle: emptyCycleRecord(),
+    });
     await store.writeTurns([
       ...committedTurns,
       { role: "user", content: [{ type: "text", text: "next" }], timestamp: 2 },
@@ -1381,7 +1446,7 @@ describe("audit and error durability retries", () => {
 
     armed = true;
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toThrow("injected checkpoint flush failure");
     failRefReads = false;
     await store.commitErrors([makeErrorRecord()]);
@@ -1434,9 +1499,9 @@ describe("audit and error durability retries", () => {
 
       await store.writeTurns([]);
       indexWrites.writes = 0;
-      await expect(store.commit({ message: "Checkpoint" })).rejects.toThrow(
-        "tool-output is not a directory",
-      );
+      await expect(
+        store.commit({ message: "Checkpoint", cycle: emptyCycleRecord() }),
+      ).rejects.toThrow("tool-output is not a directory");
       expect(indexWrites.writes).toBe(0);
       expect(await git.resolveRef({ fs, dir, ref: "HEAD" })).toBe(head);
     },
@@ -1483,7 +1548,10 @@ describe("audit and error durability retries", () => {
     ];
     await store.writeTurns(turns);
     await store.writeBlob("committed", new Uint8Array([1]));
-    await store.commit({ message: "Committed output" });
+    await store.commit({
+      message: "Committed output",
+      cycle: emptyCycleRecord(),
+    });
     await fs.promises.rm(path.join(dir, "tool-output", "committed"));
     const indexBefore = await fs.promises.readFile(
       path.join(dir, ".git", "index"),
@@ -1492,7 +1560,7 @@ describe("audit and error durability retries", () => {
     failRefRead = true;
     failFlush = true;
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toThrow("injected ref read failure");
     failFlush = false;
     expect(await fs.promises.readFile(path.join(dir, ".git", "index"))).toEqual(
@@ -1516,7 +1584,10 @@ describe("audit and error durability retries", () => {
     const refPath = path.join(dir, ".git", "refs", "heads", "main");
     const store = await createIsogitStore(dir);
     await store.writeBlob("committed", new Uint8Array([1]));
-    await store.commit({ message: "Committed output" });
+    await store.commit({
+      message: "Committed output",
+      cycle: emptyCycleRecord(),
+    });
     await store.writeBlob("pending", new Uint8Array([2]));
     const indexBefore = await fs.promises.readFile(
       path.join(dir, ".git", "index"),
@@ -1524,7 +1595,7 @@ describe("audit and error durability retries", () => {
 
     await fs.promises.writeFile(refPath, "");
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toThrow(
       "HEAD's branch refs/heads/main exists but could not be read",
     );
@@ -1561,7 +1632,10 @@ describe("audit and error durability retries", () => {
     });
     const store = await storage.createIsogitStore(dir);
     await store.writeBlob("committed", new Uint8Array([1]));
-    await store.commit({ message: "Committed output" });
+    await store.commit({
+      message: "Committed output",
+      cycle: emptyCycleRecord(),
+    });
     await store.writeBlob("new", new Uint8Array([2]));
     const indexBefore = await fs.promises.readFile(
       path.join(dir, ".git", "index"),
@@ -1570,7 +1644,7 @@ describe("audit and error durability retries", () => {
     indexWrites.writes = 0;
     diskFull = true;
     await expect(
-      store.commit({ message: "Failed checkpoint" }),
+      store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toMatchObject({ code: "ENOSPC" });
     diskFull = false;
     expect(indexWrites.writes).toBe(0);
@@ -1593,7 +1667,7 @@ describe("load reads from the working tree", () => {
       },
     ];
     await store.writeTurns(messages);
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
 
     const { turns: loaded } = await store.load();
     expect(loaded).toEqual(messages);
@@ -1649,7 +1723,7 @@ describe("connector thread state", () => {
       pendingOperations: [],
       tokenUsage: ZERO_USAGE,
     });
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
     const loaded = await store.load();
 
     expect(loaded.connectorState).toEqual(connectorState);
@@ -1672,7 +1746,7 @@ describe("connector thread state", () => {
       pendingOperations: [],
       tokenUsage: ZERO_USAGE,
     });
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
     const loaded = await store.load();
 
     expect(loaded.connectorState).toEqual(connectorState);
@@ -1687,7 +1761,7 @@ describe("connector thread state", () => {
       pendingOperations: [],
       tokenUsage: ZERO_USAGE,
     });
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
     const loaded = await store.load();
 
     expect(loaded.connectorState).toBeNull();
@@ -1707,7 +1781,7 @@ describe("connector thread state", () => {
       pendingOperations: [],
       tokenUsage: ZERO_USAGE,
     });
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
 
     expect((await store.loadMetadata()).parkedReplyTargets).toEqual(targets);
   });
@@ -1755,7 +1829,7 @@ describe("connector thread state", () => {
       pendingOperations: [],
       tokenUsage: ZERO_USAGE,
     });
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
 
     const reopened = await createIsogitStore(dir);
     expect(await reopened.loadTurnReplyTargets()).toEqual(targets);
@@ -1867,7 +1941,7 @@ describe("connector thread state", () => {
       pendingOperations: [pendingOp],
       tokenUsage: ZERO_USAGE,
     });
-    await store.commit({ message: "checkpoint" });
+    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
     const loaded = await store.load();
 
     expect(loaded.pendingOperations).toEqual([pendingOp]);
@@ -2021,27 +2095,29 @@ describe("metadata and turns writes", () => {
     const metadata = { pendingOperations: [], tokenUsage: ZERO_USAGE };
     expect(store.hasFailedCheckpoint()).toBe(false);
 
-    // A directory where the manifest goes fails its write, and the writer
-    // stops before the metadata, as the reactor does.
-    const manifestPath = path.join(dir, "manifest.jsonl");
+    // A directory where the metadata goes fails its write, and the writer
+    // stops before the commit, as the reactor does.
+    const metadataPath = path.join(dir, "metadata.json");
     await store.writeTurns([userTurn("one")]);
-    await fs.promises.mkdir(manifestPath);
-    await expect(store.writeManifest([])).rejects.toThrow();
+    await fs.promises.mkdir(metadataPath);
+    await expect(store.writeMetadata(metadata)).rejects.toThrow();
     expect(store.hasFailedCheckpoint()).toBe(true);
-    await fs.promises.rmdir(manifestPath);
+    await fs.promises.rmdir(metadataPath);
 
     // A metadata save outside a checkpoint does not complete the failed one.
     await store.writeMetadata(metadata);
-    await store.commit({ message: "connector state" });
+    await store.commit({
+      message: "connector state",
+      cycle: emptyCycleRecord(),
+    });
     expect(store.hasFailedCheckpoint()).toBe(true);
 
     // The next checkpoint clears it only once it commits.
     await store.writeTurns([userTurn("one")]);
     expect(store.hasFailedCheckpoint()).toBe(true);
-    await store.writeManifest([]);
     await store.writeMetadata(metadata);
     expect(store.hasFailedCheckpoint()).toBe(true);
-    await store.commit({ message: "turn" });
+    await store.commit({ message: "turn", cycle: emptyCycleRecord() });
     expect(store.hasFailedCheckpoint()).toBe(false);
   });
 });
@@ -2057,7 +2133,7 @@ describe("commit signing", () => {
     const store = new IsogitStore(dir, signer);
     await store.writeTurns([]);
 
-    await store.commit({ message: "signed commit" });
+    await store.commit({ message: "signed commit", cycle: emptyCycleRecord() });
 
     const [entry] = await git.log({ fs, dir, depth: 1 });
     if (!entry) throw new Error("no commit found");
@@ -2073,7 +2149,10 @@ describe("commit signing", () => {
     const store = new IsogitStore(dir);
     await store.writeTurns([]);
 
-    await store.commit({ message: "unsigned commit" });
+    await store.commit({
+      message: "unsigned commit",
+      cycle: emptyCycleRecord(),
+    });
 
     const [entry] = await git.log({ fs, dir, depth: 1 });
     if (!entry) throw new Error("no commit found");
@@ -2248,7 +2327,7 @@ describe("writeBlob / readBlob", () => {
   });
 });
 
-describe("writeTurns / writeManifest", () => {
+describe("writeTurns", () => {
   test("writeTurns writes parseable JSONL to turns.jsonl", async () => {
     const dir = await tempDir();
     const store = await createIsogitStore(dir);
@@ -2291,24 +2370,29 @@ describe("writeTurns / writeManifest", () => {
     expect(raw).toBe("");
   });
 
-  test("writeManifest writes TransformRecord entries in order", async () => {
+  test("commit writes the cycle record to cycle.json in the commit", async () => {
     const dir = await tempDir();
     const store = await createIsogitStore(dir);
 
-    const records = [
-      makeTransformRecord({ strategy: "first", reason: "r1" }),
-      makeTransformRecord({ strategy: "second", reason: "r2" }),
-    ];
-    await store.writeManifest(records);
+    const cycle: CycleRecord = {
+      decisions: [{ callId: "call-1", outcome: "allow", approved: false }],
+      inferences: [],
+      transforms: [
+        makeTransformRecord({ strategy: "first", reason: "r1" }),
+        makeTransformRecord({ strategy: "second", reason: "r2" }),
+      ],
+    };
+    await store.writeTurns([]);
+    const result = await store.commit({ message: "cycle", cycle });
 
-    const raw = await fs.promises.readFile(
-      path.join(dir, "manifest.jsonl"),
-      "utf-8",
-    );
-    const lines = raw.split("\n").filter((l) => l.length > 0);
-    expect(lines.length).toBe(2);
-    expect(JSON.parse(lines[0] ?? "")).toEqual(records[0]);
-    expect(JSON.parse(lines[1] ?? "")).toEqual(records[1]);
+    const { blob } = await git.readBlob({
+      fs,
+      dir,
+      oid: result.hash,
+      filepath: "cycle.json",
+    });
+    const committed: unknown = JSON.parse(new TextDecoder().decode(blob));
+    expect(CycleRecord.assert(committed)).toEqual(cycle);
   });
 });
 
@@ -2325,9 +2409,11 @@ describe("commit({ message }) overload", () => {
       },
     ];
     await store.writeTurns(turns);
-    await store.writeManifest([makeTransformRecord()]);
 
-    const result = await store.commit({ message: "cycle 1" });
+    const result = await store.commit({
+      message: "cycle 1",
+      cycle: emptyCycleRecord(),
+    });
 
     expect(typeof result.hash).toBe("string");
     expect(result.message).toBe("cycle 1");
@@ -2354,7 +2440,10 @@ describe("commit({ message }) overload", () => {
         timestamp: 100,
       },
     ]);
-    const result = await store.commit({ message: "wt only" });
+    const result = await store.commit({
+      message: "wt only",
+      cycle: emptyCycleRecord(),
+    });
 
     const { tree } = await git.readTree({ fs, dir, oid: result.hash });
     const paths = tree.map((entry) => entry.path).sort();
@@ -2375,7 +2464,10 @@ describe("commit({ message }) overload", () => {
         timestamp: 100,
       },
     ]);
-    const c1 = await store.commit({ message: "cycle one" });
+    const c1 = await store.commit({
+      message: "cycle one",
+      cycle: emptyCycleRecord(),
+    });
 
     await store.writeTurns([
       {
@@ -2390,7 +2482,10 @@ describe("commit({ message }) overload", () => {
         timestamp: 200,
       },
     ]);
-    const c2 = await store.commit({ message: "cycle two" });
+    const c2 = await store.commit({
+      message: "cycle two",
+      cycle: emptyCycleRecord(),
+    });
 
     expect(c1.hash).not.toBe(c2.hash);
     expect(c2.parentHash).toBe(c1.hash);
@@ -2420,7 +2515,10 @@ describe("commit({ message }) overload", () => {
       new TextEncoder().encode("big payload"),
       "text/plain",
     );
-    const result = await store.commit({ message: "with spill" });
+    const result = await store.commit({
+      message: "with spill",
+      cycle: emptyCycleRecord(),
+    });
 
     const { blob } = await git.readBlob({
       fs,
@@ -2466,7 +2564,10 @@ describe("commit({ message }) overload", () => {
       await store.writeBlob(`spill-${String(i)}`, new Uint8Array([i]));
     }
     await writeCycleFiles(store);
-    await store.commit({ message: "Initial outputs" });
+    await store.commit({
+      message: "Initial outputs",
+      cycle: emptyCycleRecord(),
+    });
 
     await store.writeBlob("new-spill", new Uint8Array([42]));
     await store.writeTurns([
@@ -2474,7 +2575,10 @@ describe("commit({ message }) overload", () => {
     ]);
     indexWrites.writes = 0;
     peakBlobReads = 0;
-    const checkpoint = await store.commit({ message: "Next cycle" });
+    const checkpoint = await store.commit({
+      message: "Next cycle",
+      cycle: emptyCycleRecord(),
+    });
 
     expect(indexWrites.writes).toBe(1);
     expect(peakBlobReads).toBe(1);
@@ -2514,7 +2618,10 @@ describe("commit({ message }) overload", () => {
     ];
     await store.writeTurns(originalTurns);
     await store.writeBlob("same-key", new TextEncoder().encode("first"));
-    const original = await store.commit({ message: "Original history" });
+    const original = await store.commit({
+      message: "Original history",
+      cycle: emptyCycleRecord(),
+    });
 
     const compacted: ConversationTurn[] = [
       {
@@ -2527,7 +2634,10 @@ describe("commit({ message }) overload", () => {
     await store.writeBlob("same-key", new TextEncoder().encode("other"));
     await store.writeBlob("new-key", new TextEncoder().encode("new"));
     const reopened = await storage.createIsogitStore(dir);
-    const checkpoint = await reopened.commit({ message: "Compacted history" });
+    const checkpoint = await reopened.commit({
+      message: "Compacted history",
+      cycle: emptyCycleRecord(),
+    });
 
     expect(await readTurnsAt(dir, original.hash)).toEqual(originalTurns);
     expect(await readTurnsAt(dir, checkpoint.hash)).toEqual(compacted);
@@ -2572,7 +2682,12 @@ describe("per-directory commit lock", () => {
         path.join(dir, "turns.jsonl"),
         `${JSON.stringify({ role: "user", content: [], timestamp: i })}\n`,
       );
-      commits.push(store.commit({ message: `cycle ${i.toString()}` }));
+      commits.push(
+        store.commit({
+          message: `cycle ${i.toString()}`,
+          cycle: emptyCycleRecord(),
+        }),
+      );
     }
     await Promise.all(commits);
 

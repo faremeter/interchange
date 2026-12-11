@@ -7,7 +7,7 @@
 // URI through its `BlobReader` capability.
 //
 // Within-cap results pass through unchanged (no blob is written) but still
-// produce a `TransformRecord` so the manifest captures every invocation.
+// produce a `TransformRecord` so the cycle record captures every invocation.
 
 import type { ContextStore } from "@intx/types/context-store";
 import type {

@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import type { CycleRecord } from "@intx/types/cycle-record";
 
 import { createReactor } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
@@ -65,9 +66,6 @@ function makeContextStore(turns: ConversationTurn[] = []): ContextStore {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writeManifest() {
-      /* noop */
     },
     async writeTurns() {
       /* noop */
@@ -299,7 +297,7 @@ function truncatingCompactor(name: string): Compactor {
 
 function makeRecordingContextStore(): {
   store: ContextStore;
-  commits: { message: string; turns: ConversationTurn[] }[];
+  commits: { message: string; turns: ConversationTurn[]; cycle: CycleRecord }[];
   manifests: TransformRecord[][];
   metadata: {
     pendingOperations: PersistedPendingOperation[];
@@ -308,7 +306,11 @@ function makeRecordingContextStore(): {
   blobs: { key: string; bytes: Uint8Array; contentType?: string }[];
   lastWrittenTurns: ConversationTurn[];
 } {
-  const commits: { message: string; turns: ConversationTurn[] }[] = [];
+  const commits: {
+    message: string;
+    turns: ConversationTurn[];
+    cycle: CycleRecord;
+  }[] = [];
   const manifests: TransformRecord[][] = [];
   const metadata: {
     pendingOperations: PersistedPendingOperation[];
@@ -333,7 +335,9 @@ function makeRecordingContextStore(): {
       commits.push({
         message: options.message,
         turns: [...lastWrittenTurns],
+        cycle: options.cycle,
       });
+      manifests.push([...options.cycle.transforms]);
       return {
         hash: `c${String(commits.length)}`,
         message: options.message,
@@ -349,9 +353,6 @@ function makeRecordingContextStore(): {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writeManifest(records) {
-      manifests.push([...records]);
     },
     async writeTurns(turns) {
       lastWrittenTurns = [...turns];

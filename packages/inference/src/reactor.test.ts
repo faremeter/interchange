@@ -1,4 +1,6 @@
 import { describe, test, expect } from "bun:test";
+import type { CycleRecord } from "@intx/types/cycle-record";
+import type { ToolAuthorization } from "@intx/types/grants";
 
 import { validateActions } from "./actions";
 import { createAuthzExtension } from "./authz-extension";
@@ -105,9 +107,6 @@ function makeContextStore(turns: ConversationTurn[] = []): ContextStore {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writeManifest() {
-      /* noop */
     },
     async writeTurns() {
       /* noop */
@@ -401,9 +400,6 @@ function failingContextStore(error: Error): ContextStore {
       return fail();
     },
     async readBlob() {
-      return fail();
-    },
-    async writeManifest() {
       return fail();
     },
     async writeTurns() {
@@ -2271,9 +2267,6 @@ describe("createReactor — tool runner failures", () => {
       async readBlob() {
         throw new Error("not implemented");
       },
-      async writeManifest() {
-        /* noop */
-      },
       async writeTurns(turns) {
         committedTurns = [...turns];
       },
@@ -2525,9 +2518,6 @@ describe("createReactor — checkpoint failure", () => {
       },
       async readBlob() {
         throw new Error("not implemented");
-      },
-      async writeManifest() {
-        /* noop */
       },
       async writeTurns() {
         /* noop */
@@ -3888,6 +3878,124 @@ describe("createReactor — beforeToolExtensions", () => {
     expect(blocked.data.result.callId).toBe("call-1");
   });
 
+  test("each tool call's decision and each inference go into the cycle records", async () => {
+    const authorization: ToolAuthorization = {
+      resource: "tool:bash",
+      action: "invoke",
+      effect: "allow",
+      resolvedBy: null,
+      matchingGrants: [],
+    };
+    const allowBash: BeforeToolExtension = {
+      async beforeTool(call) {
+        if (call.name === "bash") return { type: "allow", authorization };
+        return { type: "block", reason: "Denied by policy", authorization };
+      },
+    };
+    const recorded = recordCycles(makeContextStore());
+
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: recorded.store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) => caps.infer(),
+        "inference.done": (_e, _s, caps) =>
+          caps.executeTools(
+            [
+              { id: "call-1", name: "bash", arguments: { cmd: "ls" } },
+              { id: "call-2", name: "rm", arguments: { path: "/" } },
+            ],
+            true,
+          ),
+        "tool.done": (_e, _s, caps) => caps.done(),
+      }),
+      toolRunner: makeToolRunner(async (call) => ({
+        callId: call.id,
+        content: "ok",
+      })),
+      inferenceRunner: inferenceRunnerWithToolCall(),
+      beforeToolExtensions: [allowBash],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage());
+    await waitFor("reactor.done");
+
+    const cycles = recorded.cycles;
+    expect(cycles.flatMap((c) => c.decisions)).toEqual([
+      { callId: "call-1", outcome: "allow", approved: false, authorization },
+      {
+        callId: "call-2",
+        outcome: "block",
+        reason: "Denied by policy",
+        approved: false,
+        authorization,
+      },
+    ]);
+    expect(cycles.flatMap((c) => c.inferences)).toHaveLength(
+      events.filter((e) => e.type === "inference.done").length,
+    );
+  });
+
+  test("a throwing extension blocks the call with a reason that names the throw", async () => {
+    const throwing: BeforeToolExtension = {
+      async beforeTool() {
+        throw new Error("policy store down");
+      },
+    };
+    const recorded = recordCycles(makeContextStore());
+
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: recorded.store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) => caps.infer(),
+        "inference.done": (_e, _s, caps) =>
+          caps.executeTools(
+            [{ id: "call-1", name: "bash", arguments: { cmd: "ls" } }],
+            true,
+          ),
+        "tool.done": (_e, _s, caps) => caps.done(),
+      }),
+      inferenceRunner: inferenceRunnerWithToolCall(),
+      beforeToolExtensions: [throwing],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage());
+    await waitFor("reactor.done");
+
+    const reason = "before-tool extension threw: policy store down";
+    expect(recorded.cycles.flatMap((c) => c.decisions)).toEqual([
+      { callId: "call-1", outcome: "block", reason, approved: false },
+    ]);
+    const done = events.find(
+      (e): e is Extract<ReactorEmittedEvent, { type: "tool.done" }> =>
+        e.type === "tool.done",
+    );
+    expect(done?.data.result.content).toBe(reason);
+  });
+
+  test("two inferences between commits both go into the next record", async () => {
+    let inferences = 0;
+    const recorded = recordCycles(makeContextStore());
+
+    const { reactor, waitFor } = createTestReactor({
+      contextStore: recorded.store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) => caps.infer(),
+        "inference.done": (_e, _s, caps) =>
+          ++inferences < 2 ? caps.infer() : caps.done(),
+      }),
+      inferenceRunner: inferenceRunnerWithToolCall(),
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage());
+    await waitFor("reactor.done");
+
+    expect(recorded.cycles).toHaveLength(1);
+    expect(recorded.cycles[0]?.inferences).toHaveLength(2);
+  });
+
   test("first blocking extension wins and subsequent extensions are not called", async () => {
     const called: string[] = [];
 
@@ -4185,9 +4293,6 @@ function makePersistingContextStore(cell: PersistedCell): ContextStore {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writeManifest() {
-      /* noop */
     },
     async writeTurns(turns) {
       cell.turns = turns;
@@ -5132,6 +5237,77 @@ describe("createReactor — approval resume error result", () => {
     expect(text).toBe("denied by approver: too risky");
   });
 
+  test("a parked call's suspend and its rejection go into the cycle records", async () => {
+    const cell: PersistedCell = {
+      turns: [],
+      pendingOperations: [],
+      tokenUsage: emptyUsage(),
+    };
+    const recorded = recordCycles(makePersistingContextStore(cell));
+
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: recorded.store,
+      director: createDefaultDirector("test agent", []),
+      inferenceRunner: twoPhaseInferenceRunner(),
+      beforeToolExtensions: [askExtension()],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage());
+
+    const blocked = await waitFor("reactor.gate.blocked");
+    if (blocked.type !== "reactor.gate.blocked") throw new Error("unreachable");
+    const correlationId = blocked.data.correlationId;
+    if (correlationId === undefined) throw new Error("expected correlationId");
+
+    reactor.deliver(
+      createInboundMessage({
+        from: "signal@local",
+        to: "agent@example.com",
+        content: JSON.stringify({ outcome: "rejected", message: "too risky" }),
+        correlationId,
+      }),
+    );
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(
+      recorded.cycles
+        .flatMap((c) => c.decisions)
+        .map(({ callId, outcome, reason }) => ({ callId, outcome, reason })),
+    ).toEqual([
+      { callId: "call-ask", outcome: "suspend", reason: undefined },
+      {
+        callId: "call-ask",
+        outcome: "rejected",
+        reason: "denied by approver: too risky",
+      },
+    ]);
+  });
+
+  test("a parked call whose approval times out is recorded as expired", async () => {
+    const cell: PersistedCell = {
+      turns: [],
+      pendingOperations: [],
+      tokenUsage: emptyUsage(),
+    };
+    const recorded = recordCycles(makePersistingContextStore(cell));
+
+    const { reactor, events } = createTestReactor({
+      contextStore: recorded.store,
+      director: createDefaultDirector("test agent", []),
+      inferenceRunner: twoPhaseInferenceRunner(),
+      beforeToolExtensions: [askExtension(80)],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage());
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(
+      recorded.cycles.flatMap((c) => c.decisions).map((d) => d.outcome),
+    ).toEqual(["suspend", "expired"]);
+  });
+
   test("a timed-out parked call answers with an error result and re-infers exactly once", async () => {
     // The double-infer regression guard. A gate timeout on a parked ask call
     // must enqueue resume.tool_result INSTEAD OF reactor.gate.cleared. If the
@@ -5323,7 +5499,7 @@ describe("createReactor — afterCheckpoint", () => {
     const store = makeContextStore();
     const originalCommit = store.commit.bind(store);
     async function wrappedCommit(
-      options: { message: string },
+      options: Parameters<ContextStore["commit"]>[0],
       signal?: AbortSignal,
     ): Promise<ContextCommit> {
       commitCount++;
@@ -5541,7 +5717,7 @@ function truncatingCompactor(name: string): Compactor {
 
 function makeRecordingContextStore(): {
   store: ContextStore;
-  commits: { message: string; turns: ConversationTurn[] }[];
+  commits: { message: string; turns: ConversationTurn[]; cycle: CycleRecord }[];
   manifests: TransformRecord[][];
   metadata: {
     pendingOperations: PersistedPendingOperation[];
@@ -5550,7 +5726,11 @@ function makeRecordingContextStore(): {
   blobs: { key: string; bytes: Uint8Array; contentType?: string }[];
   lastWrittenTurns: ConversationTurn[];
 } {
-  const commits: { message: string; turns: ConversationTurn[] }[] = [];
+  const commits: {
+    message: string;
+    turns: ConversationTurn[];
+    cycle: CycleRecord;
+  }[] = [];
   const manifests: TransformRecord[][] = [];
   const metadata: {
     pendingOperations: PersistedPendingOperation[];
@@ -5575,7 +5755,9 @@ function makeRecordingContextStore(): {
       commits.push({
         message: options.message,
         turns: [...lastWrittenTurns],
+        cycle: options.cycle,
       });
+      manifests.push([...options.cycle.transforms]);
       return {
         hash: `c${String(commits.length)}`,
         message: options.message,
@@ -5591,9 +5773,6 @@ function makeRecordingContextStore(): {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writeManifest(records) {
-      manifests.push([...records]);
     },
     async writeTurns(turns) {
       lastWrittenTurns = [...turns];
@@ -13107,3 +13286,272 @@ describe("createReactor — an approval passed to the re-run", () => {
     await waitFor("reactor.done");
   });
 });
+
+describe("createReactor — cycle record outcomes", () => {
+  function newCell(): PersistedCell {
+    return { turns: [], pendingOperations: [], tokenUsage: emptyUsage() };
+  }
+
+  async function blockedCorrelation(
+    waitFor: TestReactorHandle["waitFor"],
+  ): Promise<string> {
+    const blocked = await waitFor("reactor.gate.blocked");
+    if (blocked.type !== "reactor.gate.blocked") throw new Error("unreachable");
+    const correlationId = blocked.data.correlationId;
+    if (correlationId === undefined) throw new Error("expected correlationId");
+    return correlationId;
+  }
+
+  // The first inference asks for `calls`, every later one answers in text.
+  function callsThenTextRunner(calls: ToolCall[]) {
+    let inferences = 0;
+    return async function* (
+      opts: InferenceHarnessOptions,
+    ): AsyncGenerator<InferenceEvent> {
+      inferences += 1;
+      const turn: AssistantTurn =
+        inferences === 1
+          ? {
+              role: "assistant",
+              content: calls.map((call) => ({ type: "tool_call", ...call })),
+              model: "test-model",
+              timestamp: 1,
+            }
+          : makeAssistantTurn("done");
+      yield {
+        type: "inference.done",
+        seq: opts.nextSeq(),
+        data: { turn, usage: emptyUsage(), source: TEST_SOURCE },
+      };
+    };
+  }
+
+  function decisionsOf(cycles: CycleRecord[]) {
+    return cycles.flatMap((cycle) => cycle.decisions);
+  }
+
+  test("an approved call's run is recorded as allowed and approved", async () => {
+    const recorded = recordCycles(makePersistingContextStore(newCell()));
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: recorded.store,
+      director: turnDirector(),
+      inferenceRunner: turnRunner(),
+      toolRunner: chargeRunner(),
+      beforeToolExtensions: [askExtension()],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("park"), { turnId: "turn-a" });
+    reactor.deliver(
+      makeApprovalMessage(await blockedCorrelation(waitFor), "approved"),
+    );
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(
+      decisionsOf(recorded.cycles).map((d) => [d.outcome, d.approved]),
+    ).toEqual([
+      ["suspend", false],
+      ["allow", true],
+    ]);
+  });
+
+  test("an abandon of a parked call's turn is recorded as abandoned", async () => {
+    const recorded = recordCycles(makePersistingContextStore(newCell()));
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: recorded.store,
+      director: turnDirector(),
+      inferenceRunner: turnRunner(),
+      beforeToolExtensions: [askExtension()],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("park"), { turnId: "turn-a" });
+    await blockedCorrelation(waitFor);
+    reactor.abandonTurn("turn-a");
+    await waitForEvent(
+      events,
+      (e) => e.type === "reactor.turn.ended" && e.data.turnId === "turn-a",
+    );
+
+    expect(
+      decisionsOf(recorded.cycles).map((d) => [d.outcome, d.reason]),
+    ).toEqual([
+      ["suspend", undefined],
+      ["abandoned", "turn abandoned"],
+    ]);
+  });
+
+  test("an abandon while an extension decides is recorded as abandoned", async () => {
+    const entered = Promise.withResolvers<boolean>();
+    const release = Promise.withResolvers<boolean>();
+    const recorded = recordCycles(makePersistingContextStore(newCell()));
+    const { reactor, events } = createTestReactor({
+      contextStore: recorded.store,
+      director: turnDirector(),
+      inferenceRunner: turnRunner(),
+      toolRunner: chargeRunner(),
+      beforeToolExtensions: [
+        {
+          async beforeTool() {
+            entered.resolve(true);
+            await release.promise;
+            return { type: "allow" };
+          },
+        },
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("park"), { turnId: "turn-a" });
+    await entered.promise;
+    reactor.abandonTurn("turn-a");
+    release.resolve(true);
+    await waitForEvent(
+      events,
+      (e) => e.type === "reactor.turn.ended" && e.data.turnId === "turn-a",
+    );
+
+    expect(decisionsOf(recorded.cycles)).toEqual([
+      {
+        callId: "call-ask",
+        outcome: "abandoned",
+        reason: "turn abandoned",
+        approved: false,
+      },
+    ]);
+  });
+
+  test("a second suspend in one batch is recorded as refused", async () => {
+    const recorded = recordCycles(makePersistingContextStore(newCell()));
+    const { reactor, events } = createTestReactor({
+      contextStore: recorded.store,
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-a", name: "charge_card", arguments: {} },
+        { id: "call-b", name: "charge_card", arguments: {} },
+      ]),
+      beforeToolExtensions: [askExtension()],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(
+      decisionsOf(recorded.cycles)
+        .filter((d) => d.callId === "call-b")
+        .map((d) => d.outcome),
+    ).toEqual(["suspend", "refused"]);
+  });
+
+  test("the first authorization an extension supplies is the call's", async () => {
+    const first: ToolAuthorization = {
+      resource: "tool:first",
+      action: "invoke",
+      effect: "allow",
+      resolvedBy: null,
+      matchingGrants: [],
+    };
+    const second: ToolAuthorization = { ...first, resource: "tool:second" };
+    const recorded = recordCycles(makeContextStore());
+    const { reactor, events } = createTestReactor({
+      contextStore: recorded.store,
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-1", name: "bash", arguments: {} },
+      ]),
+      toolRunner: chargeRunner(),
+      beforeToolExtensions: [
+        { beforeTool: async () => ({ type: "allow" }) },
+        { beforeTool: async () => ({ type: "allow", authorization: first }) },
+        { beforeTool: async () => ({ type: "allow", authorization: second }) },
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(decisionsOf(recorded.cycles)).toEqual([
+      {
+        callId: "call-1",
+        outcome: "allow",
+        approved: false,
+        authorization: first,
+      },
+    ]);
+  });
+
+  test("a decision made while a commit writes goes into the next record", async () => {
+    // The suspend's commit is held until the sibling call's tool runs, which
+    // is after the sibling's allow decision.
+    const commitEntered = Promise.withResolvers<boolean>();
+    const releaseCommit = Promise.withResolvers<boolean>();
+    const base = makePersistingContextStore(newCell());
+    let held = false;
+    const recorded = recordCycles({
+      ...base,
+      async commit(options, signal) {
+        if (!held) {
+          held = true;
+          commitEntered.resolve(true);
+          await releaseCommit.promise;
+        }
+        return base.commit(options, signal);
+      },
+    });
+    const ask = askExtension();
+    const { reactor, events } = createTestReactor({
+      contextStore: recorded.store,
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-ask", name: "charge_card", arguments: {} },
+        { id: "call-2", name: "bash", arguments: {} },
+      ]),
+      toolRunner: makeToolRunner(async (call) => {
+        releaseCommit.resolve(true);
+        return { callId: call.id, content: "ran" };
+      }),
+      beforeToolExtensions: [
+        {
+          async beforeTool(call, state, signal, ctx) {
+            if (call.name === "charge_card") {
+              return ask.beforeTool(call, state, signal, ctx);
+            }
+            await commitEntered.promise;
+            return { type: "allow" };
+          },
+        },
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "reactor.gate.blocked");
+    await waitUntil(() => recorded.cycles.length >= 2);
+
+    const perCommit = recorded.cycles.map((cycle) =>
+      cycle.decisions.map((d) => `${d.callId}:${d.outcome}`),
+    );
+    expect(perCommit[0]).toEqual(["call-ask:suspend"]);
+    expect(perCommit.slice(1).flat()).toContain("call-2:allow");
+  });
+});
+
+// Capture the cycle record of every commit a store makes.
+function recordCycles(store: ContextStore): {
+  store: ContextStore;
+  cycles: CycleRecord[];
+} {
+  const cycles: CycleRecord[] = [];
+  return {
+    store: {
+      ...store,
+      async commit(options, signal) {
+        cycles.push(options.cycle);
+        return store.commit(options, signal);
+      },
+    },
+    cycles,
+  };
+}

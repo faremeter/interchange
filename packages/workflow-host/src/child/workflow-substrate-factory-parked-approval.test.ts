@@ -9,6 +9,7 @@
 // committed is read from its local per-attempt store instead.
 
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -519,7 +520,7 @@ describe("readParkedPendingOperations", () => {
       pendingOperations,
       tokenUsage: EMPTY_USAGE,
     });
-    await store.storage.commit({ message: "turn" });
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     if (outcome === "mirrored") await store.mirrorToSubstrate();
   }
 

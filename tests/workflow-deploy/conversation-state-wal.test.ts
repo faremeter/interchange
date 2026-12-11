@@ -16,6 +16,7 @@
 // are all exercised end to end -- not mocked.
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -232,7 +233,7 @@ async function pushAndMirror(
     pendingOperations: [],
     tokenUsage: tokenUsage(meta.tokenUsageInput),
   });
-  await store.storage.commit({ message: "turn" });
+  await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
   await store.mirrorToSubstrate();
   return all;
 }
@@ -293,7 +294,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
         pendingOperations: [],
         tokenUsage: tokenUsage(i),
       });
-      await store.storage.commit({ message: "turn" });
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
       await store.mirrorToSubstrate();
 
       // The WAL entry just written for boundary i carries exactly that
@@ -342,7 +346,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(10),
     });
-    await store.storage.commit({ message: "turn" });
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     await store.mirrorToSubstrate();
 
     // Boundary 2: NO new turns, but metadata advances (tokenUsage.input
@@ -360,7 +364,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [pendingOp],
       tokenUsage: tokenUsage(99),
     });
-    await store.storage.commit({ message: "metadata-only" });
+    await store.storage.commit({
+      message: "metadata-only",
+      cycle: emptyCycleRecord(),
+    });
     await store.mirrorToSubstrate();
 
     // Two WAL entries exist: boundary 0 (one turn) and boundary 1 (zero
@@ -401,14 +408,17 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     };
     const second = [...first, userTurn("two")];
 
-    // A directory where the manifest goes fails its write, so the checkpoint
-    // stops before the metadata that carries the pending approval, as the
-    // reactor's does.
-    const manifestPath = path.join(localDir, "manifest.jsonl");
+    // A directory where the cycle record goes fails the commit, so the
+    // checkpoint that carries the pending approval does not complete.
+    const cyclePath = path.join(localDir, "cycle.json");
     await store.storage.writeTurns(second);
-    await fs.promises.mkdir(manifestPath);
-    await expect(store.storage.writeManifest([])).rejects.toThrow();
-    await fs.promises.rmdir(manifestPath);
+    await store.storage.writeMetadata(metadata);
+    await fs.promises.rm(cyclePath);
+    await fs.promises.mkdir(cyclePath);
+    await expect(
+      store.storage.commit({ message: "turn", cycle: emptyCycleRecord() }),
+    ).rejects.toThrow();
+    await fs.promises.rmdir(cyclePath);
 
     await expect(store.mirrorToSubstrate()).rejects.toThrow(
       /failed its last checkpoint/,
@@ -423,15 +433,17 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(1),
     });
-    await store.storage.commit({ message: "connector state" });
+    await store.storage.commit({
+      message: "connector state",
+      cycle: emptyCycleRecord(),
+    });
     await expect(store.mirrorToSubstrate()).rejects.toThrow(
       /failed its last checkpoint/,
     );
 
     await store.storage.writeTurns(second);
-    await store.storage.writeManifest([]);
     await store.storage.writeMetadata(metadata);
-    await store.storage.commit({ message: "turn" });
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     await store.mirrorToSubstrate();
     const mirrored = await readCommitted(h);
     expect(mirrored?.turns).toEqual(second);
@@ -450,7 +462,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
         pendingOperations: [],
         tokenUsage: tokenUsage(i),
       });
-      await store.storage.commit({ message: "turn" });
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
       await store.mirrorToSubstrate();
 
       const totalCommitted = i + 1;
@@ -555,7 +570,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       expect(countWalEntries(h.stateDir)).toBe(limit);
 
       await store.storage.writeTurns([...turns, userTurn("last")]);
-      await store.storage.commit({ message: "turn" });
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
       await expect(store.mirrorToSubstrate()).rejects.toThrow(
         `failed with ${String(limit)} WAL entries uncompacted`,
       );
@@ -618,7 +636,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
         pendingOperations: [],
         tokenUsage: tokenUsage(i),
       });
-      await store.storage.commit({ message: "turn" });
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
       await store.mirrorToSubstrate();
     }
 
@@ -686,7 +707,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
         pendingOperations: [],
         tokenUsage: tokenUsage(i),
       });
-      await store.storage.commit({ message: "turn" });
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
       await store.mirrorToSubstrate();
     }
     // Drop the middle WAL entry from the committed tree to simulate a lost
@@ -805,7 +829,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(0),
     });
-    await store.storage.commit({ message: "turn-a" });
+    await store.storage.commit({
+      message: "turn-a",
+      cycle: emptyCycleRecord(),
+    });
     await store.mirrorToSubstrate();
     expect(injected).toBe(true);
 
@@ -819,7 +846,10 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(1),
     });
-    await store.storage.commit({ message: "turn-b" });
+    await store.storage.commit({
+      message: "turn-b",
+      cycle: emptyCycleRecord(),
+    });
     await store.mirrorToSubstrate();
 
     const entry = WalEntryShape(readWalEntry(h.stateDir, 1));
@@ -898,7 +928,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(0),
     });
-    await store.storage.commit({ message: "ab" });
+    await store.storage.commit({ message: "ab", cycle: emptyCycleRecord() });
 
     const both = Promise.all([
       store.mirrorToSubstrate(),
@@ -927,7 +957,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(1),
     });
-    await store.storage.commit({ message: "abc" });
+    await store.storage.commit({ message: "abc", cycle: emptyCycleRecord() });
     await store.mirrorToSubstrate();
 
     const reconstructed = await readCommitted(h);
@@ -967,7 +997,10 @@ describe("durable conversation store attempt-scoped local store", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(2),
     });
-    await crashed.storage.commit({ message: "turn" });
+    await crashed.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
 
     const resumed = await makeStore(h, localDir, attemptOne);
     expect(await resumed.restoreFromSubstrate()).toBe(true);
@@ -1027,7 +1060,10 @@ describe("durable conversation store attempt-scoped local store", () => {
     );
     const leftBehind = await makeStore(h, localDir, attemptOne);
     await leftBehind.storage.writeTurns([userTurn("left behind")]);
-    await leftBehind.storage.commit({ message: "turn" });
+    await leftBehind.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
 
     const resumed = await makeStore(h, localDir, attemptOne);
     await resumed.restoreFromSubstrate();
@@ -1068,7 +1104,10 @@ describe("durable conversation store attempt-scoped local store", () => {
       pendingOperations: [parked],
       tokenUsage: tokenUsage(12),
     });
-    await crashed.storage.commit({ message: "suspend" });
+    await crashed.storage.commit({
+      message: "suspend",
+      cycle: emptyCycleRecord(),
+    });
     expect(await readCommitted(h)).toBeNull();
 
     const resumed = await makeStore(h, localDir, attemptOne);
@@ -1104,7 +1143,10 @@ describe("durable conversation store attempt-scoped local store", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(12),
     });
-    await crashed.storage.commit({ message: "turn" });
+    await crashed.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
     expect(await readCommitted(h)).toBeNull();
 
     const resumed = await makeStore(h, localDir, attemptOne);
@@ -1234,7 +1276,7 @@ describe("durable conversation store with a seed", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(12),
     });
-    await store.storage.commit({ message: "turn" });
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     await expect(store.mirrorToSubstrate()).rejects.toThrow(/fold refused/);
     expect(await readCommitted(h)).toBeNull();
 
@@ -1464,7 +1506,7 @@ describe("durable conversation store across invocations of one key", () => {
       pendingOperations: turn.pendingOperations,
       tokenUsage: tokenUsage(prior.length + 1),
     });
-    await store.storage.commit({ message: "turn" });
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     if (turn.parkOn !== undefined) await store.parkTurn(turn.parkOn);
     if (turn.outcome !== "crashed") await store.mirrorToSubstrate();
     return store;
@@ -1656,7 +1698,7 @@ describe("durable conversation store across invocations of one key", () => {
       pendingOperations: [gate("c1")],
       tokenUsage: tokenUsage(CHECKPOINT_INTERVAL),
     });
-    await store.storage.commit({ message: "park" });
+    await store.storage.commit({ message: "park", cycle: emptyCycleRecord() });
     await store.mirrorToSubstrate();
 
     // The park's boundary reached the interval, so the WAL folded.
@@ -1876,7 +1918,10 @@ describe("durable conversation store over a gate park with no recorded turn star
       ],
       tokenUsage: tokenUsage(2),
     });
-    await own.storage.commit({ message: "resume parks again" });
+    await own.storage.commit({
+      message: "resume parks again",
+      cycle: emptyCycleRecord(),
+    });
     await own.mirrorToSubstrate();
     expect((await readCommitted(h))?.parkedTurnStart).toBeUndefined();
 
@@ -2103,7 +2148,7 @@ describe("an invocation's reply by mail", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(1),
     });
-    await store.storage.commit({ message: "reply" });
+    await store.storage.commit({ message: "reply", cycle: emptyCycleRecord() });
     const parts = store.composeReply();
     if (parts === null) throw new Error("expected a reply address");
     return { turns, references: parts.references ?? [] };
@@ -2162,7 +2207,7 @@ describe("an invocation's reply by mail", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(2),
     });
-    await again.storage.commit({ message: "next" });
+    await again.storage.commit({ message: "next", cycle: emptyCycleRecord() });
     await again.mirrorToSubstrate();
     expect((await readCommitted(h))?.connectorState?.lastMessageId).toBe(
       "<a@example.com>",
@@ -2210,9 +2255,9 @@ describe("an invocation's reply by mail", () => {
     // agent's state.
     localCommitsFail = true;
     await store.storage.writeTurns([userTurn("more")]);
-    await expect(store.storage.commit({ message: "turn" })).rejects.toThrow(
-      /local disk is full/,
-    );
+    await expect(
+      store.storage.commit({ message: "turn", cycle: emptyCycleRecord() }),
+    ).rejects.toThrow(/local disk is full/);
     localCommitsFail = false;
 
     await store.onReplySent(

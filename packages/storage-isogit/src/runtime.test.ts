@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -420,7 +421,10 @@ test("flushes commit objects and the published branch ref exactly once", async (
       timestamp: 1,
     },
   ]);
-  const committed = await store.commit({ message: "durable commit" });
+  const committed = await store.commit({
+    message: "durable commit",
+    cycle: emptyCycleRecord(),
+  });
 
   expect(observedRefs).toEqual([initialRef, committed.hash]);
 });
@@ -475,7 +479,12 @@ test.each(["add", "commit"] as const)(
     });
     const store = await createIsogitStorage(runtime).createIsogitStore(dir);
     await store.writeBlob("output", new Uint8Array([1]));
-    const head = (await store.commit({ message: "Committed output" })).hash;
+    const head = (
+      await store.commit({
+        message: "Committed output",
+        cycle: emptyCycleRecord(),
+      })
+    ).hash;
     await fs.promises.writeFile(path.join(dir, "turns.jsonl"), "");
     const indexBefore = await fs.promises.readFile(indexPath);
     const gitFs = normalizeRuntime(runtime).fs.git;
@@ -510,17 +519,24 @@ test("checkpoints and their rollback run through a callback filesystem client", 
   });
   const store = await storage.createIsogitStore(dir);
   await store.writeBlob("first", new Uint8Array([1]));
-  const first = await store.commit({ message: "First checkpoint" });
+  const first = await store.commit({
+    message: "First checkpoint",
+    cycle: emptyCycleRecord(),
+  });
   await store.writeBlob("second", new Uint8Array([2]));
 
   fail = true;
-  await expect(store.commit({ message: "Failed checkpoint" })).rejects.toThrow(
-    "injected checkpoint flush failure",
-  );
-  const retried = await store.commit({ message: "Retry checkpoint" });
+  await expect(
+    store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
+  ).rejects.toThrow("injected checkpoint flush failure");
+  const retried = await store.commit({
+    message: "Retry checkpoint",
+    cycle: emptyCycleRecord(),
+  });
   expect(retried.parentHash).toBe(first.hash);
   expect(await git.listFiles({ fs, dir, ref: retried.hash })).toEqual([
     ".gitignore",
+    "cycle.json",
     "tool-output/first",
     "tool-output/second",
   ]);

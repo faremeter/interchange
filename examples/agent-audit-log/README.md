@@ -20,9 +20,14 @@ self-contained.
 - Each commit's tree contains a fixed set of files:
   - `turns.jsonl` — the durable conversation history (one
     `ConversationTurn` per line).
-  - `manifest.jsonl` — one `TransformRecord` per transform invocation
-    (`size-cap`, `context-transform`, etc.) so the cycle's transform
-    pipeline is fully reconstructible.
+  - `cycle.json` — the cycle record: what the reactor learned since its
+    previous commit. It holds a decision for each tool call, each
+    inference with its source and token usage, and one
+    `TransformRecord` per transform invocation (`size-cap`,
+    `context-transform`, etc.), so the cycle's transform pipeline is
+    fully reconstructible.
+  - `metadata.json` — pending operations, cumulative token usage and
+    connector thread state.
   - `tool-output/` — blob spill directory (only populated when the
     size-cap transform fires; see
     [`agent-blob-spill`](../agent-blob-spill/README.md)).
@@ -48,19 +53,19 @@ assistant: 100°C at standard atmospheric pressure.
 assistant: Roughly 3°C lower per 1000 m of elevation.
 
 audit log (3 commit(s), newest first):
-  3f4a2b1c  2026-05-18T05:55:01.234Z  reactor cycle
-    files: manifest.jsonl, turns.jsonl
+  3f4a2b1c  2026-05-18T05:55:01.234Z  checkpoint: inference-done
+    files: .gitignore, cycle.json, metadata.json, turns.jsonl
     transforms: size-cap
-  82a3df11  2026-05-18T05:54:58.100Z  reactor cycle
-    files: manifest.jsonl, turns.jsonl
+  82a3df11  2026-05-18T05:54:58.100Z  checkpoint: inference-done
+    files: .gitignore, cycle.json, metadata.json, turns.jsonl
     transforms: size-cap
   19c0b7e0  2026-05-18T05:54:55.000Z  initial
-    files:
+    files: .gitignore
 
 To inspect further, run plain git inside <repo>/tmp/agent-audit-log/context:
   git log --oneline
   git show <hash> -- turns.jsonl
-  git show <hash> -- manifest.jsonl
+  git show <hash> -- cycle.json
 ```
 
 To start over:
@@ -82,15 +87,15 @@ rm -rf ../../tmp/agent-audit-log
    `contextDir` is fully quiesced. `summarizeAuditLog(contextDir)` in
    [`src/inspect.ts`](./src/inspect.ts) uses `isomorphic-git`'s
    `git.log` and `git.readTree` to enumerate commits and pull the
-   file listing per commit, then reads `manifest.jsonl` to extract
-   the strategy names recorded for that cycle.
+   file listing per commit, then reads `cycle.json` to extract the
+   transform strategy names recorded for that cycle.
 
 You can do exactly the same walk with system git:
 
 ```bash
 cd <repo>/tmp/agent-audit-log/context
 git log --oneline
-git show HEAD -- manifest.jsonl
+git show HEAD -- cycle.json
 git diff <oldhash> <newhash> -- turns.jsonl
 ```
 
@@ -109,9 +114,9 @@ git diff <oldhash> <newhash> -- turns.jsonl
 
 ## Inspecting transforms
 
-`manifest.jsonl` is the file to look at when you want to know what
-happened to a cycle's data on the way through the reactor. Each line
-is a `TransformRecord`:
+The `transforms` list in `cycle.json` is the place to look when you
+want to know what happened to a cycle's data on the way through the
+reactor. Each entry is a `TransformRecord`:
 
 ```json
 {

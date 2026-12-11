@@ -1,5 +1,5 @@
 import { type } from "arktype";
-import type { TransformRecord } from "./context-strategy";
+import type { CycleRecord } from "./cycle-record";
 import type { ConversationTurn, TokenUsage } from "./conversation";
 import type { PersistedPendingOperation } from "./reactor";
 
@@ -176,21 +176,21 @@ export interface ContextStore {
   setConnectorState(state: ConnectorThreadState | null): void;
 
   /**
-   * Commit whatever currently lives in the working tree, using the supplied
+   * Commit whatever currently lives in the working tree with `cycle`, the
+   * facts the reactor learned since its previous commit, using the supplied
    * commit message. The reactor's per-cycle checkpoint routes through this
-   * overload after writing the per-cycle files via `writeTurns`,
-   * `writeManifest`, `writeMetadata`, and any `writeBlob` calls produced by
-   * transforms.
+   * after writing the per-cycle files via `writeTurns`, `writeMetadata`, and
+   * any `writeBlob` calls produced by transforms.
    */
   commit(
-    options: { message: string },
+    options: { message: string; cycle: CycleRecord },
     signal?: AbortSignal,
   ): Promise<ContextCommit>;
 
   /**
    * Write an opaque blob to the working tree under `tool-output/`. Used by
    * `ToolResultTransform`s that spill oversized payloads out of the inline
-   * conversation. The file is staged at the next `commit({ message })`.
+   * conversation. The file is staged at the next `commit`.
    *
    * `key` is sanitized for filesystem safety; callers should pass the tool
    * call id. `contentType` selects a file extension when known.
@@ -209,18 +209,8 @@ export interface ContextStore {
   readBlob(key: string, signal?: AbortSignal): Promise<Uint8Array>;
 
   /**
-   * Overwrite `manifest.jsonl` with the ordered transform records produced
-   * for the current cycle. One `TransformRecord` per line. Staged at the
-   * next `commit({ message })`.
-   */
-  writeManifest(
-    records: TransformRecord[],
-    signal?: AbortSignal,
-  ): Promise<void>;
-
-  /**
    * Overwrite `turns.jsonl` with the durable conversation history. One
-   * `ConversationTurn` per line. Staged at the next `commit({ message })`.
+   * `ConversationTurn` per line. Staged at the next `commit`.
    */
   writeTurns(turns: ConversationTurn[], signal?: AbortSignal): Promise<void>;
 

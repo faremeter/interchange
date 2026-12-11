@@ -1,4 +1,5 @@
 import type { AuditRecord } from "@intx/types/audit";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import type { ConversationTurn } from "@intx/types/conversation";
 import { createBrowserIsogitStorage } from "@intx/storage-isogit/browser";
 
@@ -53,7 +54,10 @@ async function writeAndFlush(databaseName: string): Promise<WriteResult> {
   const source = await storage.createIsogitStore("source");
 
   await source.writeTurns(turns);
-  const committed = await source.commit({ message: "browser checkpoint" });
+  const committed = await source.commit({
+    message: "browser checkpoint",
+    cycle: emptyCycleRecord(),
+  });
   await source.commitAudit([auditRecord]);
 
   const { pack, commitSha } = await storage.createDeployPack(

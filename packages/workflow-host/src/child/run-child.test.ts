@@ -1,4 +1,5 @@
 import { afterAll, describe, test, expect } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -3907,7 +3908,10 @@ function buildTurnSpy(): {
         };
         turns.push(turn);
         await env.storage.writeTurns(turns);
-        await env.storage.commit({ message: "spy turn" });
+        await env.storage.commit({
+          message: "spy turn",
+          cycle: emptyCycleRecord(),
+        });
         spy.replies.push(reply);
         spy.changed.notify();
         return { type: "reply", turnId: "turn-test", reply, turn };

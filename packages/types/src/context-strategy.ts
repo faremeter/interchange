@@ -10,13 +10,13 @@ import type { ToolCall, ToolResult } from "./tool-execution";
 
 /**
  * Durable description of a single strategy invocation. Written to the
- * per-cycle manifest in the context store so that future operators can
- * reconstruct exactly which strategy made which change, with what
- * parameters, and why.
+ * cycle record of the commit that holds the change, so that future
+ * operators can reconstruct exactly which strategy made which change, with
+ * what parameters, and why.
  *
  * - `strategy` is the implementation name (e.g. `"size-cap"`).
  * - `version` is the implementation version. Changes to the strategy's
- *   behavior bump the version so old manifest entries remain unambiguous.
+ *   behavior bump the version so old cycle records remain unambiguous.
  * - `parameters` records the configuration the strategy ran with.
  * - `reason` is a short machine-readable cause label
  *   (e.g. `"exceeded-cap"`, `"overflow-recovery"`).
@@ -72,7 +72,7 @@ export interface StrategyResult<O> {
  *
  * Strategies are pure with respect to the context store: they describe what
  * should change via their return value. The reactor decides where to write
- * the result (history, prompt, manifest) and which blobs to persist.
+ * the result (history, cycle record) and which blobs to persist.
  */
 export interface ContextStrategy<I, O> {
   readonly name: string;
@@ -105,6 +105,6 @@ export type ContextTransform = ContextStrategy<
 /**
  * Named compaction strategy. Registered in a registry on the reactor and
  * invoked explicitly via the director's `compact` action. Output overwrites
- * `turns.jsonl`; a `TransformRecord` is appended to the manifest.
+ * `turns.jsonl`; a `TransformRecord` goes into the commit's cycle record.
  */
 export type Compactor = ContextStrategy<ConversationTurn[], ConversationTurn[]>;

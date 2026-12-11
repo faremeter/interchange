@@ -13,7 +13,7 @@ import {
   type TurnReplyTargetStore,
 } from "@intx/types/context-store";
 import { PersistedPendingOperation } from "@intx/types/reactor";
-import type { TransformRecord as TransformRecordType } from "@intx/types/context-strategy";
+import type { CycleRecord } from "@intx/types/cycle-record";
 import {
   type AuditStore,
   AuditRecord,
@@ -41,7 +41,7 @@ import { hasCode } from "@intx/types/has-code";
 import { hexEncode } from "@intx/types/hex";
 
 const TURNS_FILE = "turns.jsonl";
-const MANIFEST_FILE = "manifest.jsonl";
+const CYCLE_FILE = "cycle.json";
 const METADATA_FILE = "metadata.json";
 const TOOL_OUTPUT_DIR = "tool-output";
 
@@ -212,8 +212,8 @@ function parseTurns(text: string): ConversationTurn[] {
 /**
  * isomorphic-git-backed implementation of ContextStore and AuditStore.
  *
- * Conversation state lives in `turns.jsonl`; the per-cycle transform manifest
- * lives in `manifest.jsonl`. Pending operations, token usage, connector state,
+ * Conversation state lives in `turns.jsonl`; the cycle record of each commit
+ * lives in `cycle.json`. Pending operations, token usage, connector state,
  * and parked and turn reply targets are serialized into `metadata.json`. Audit records are written as individual JSON files under
  * `state/audit/{sessionId}/`. All files are tracked by the git repository at
  * `dir`. The caller is responsible for calling `initAgentRepo(dir)` before
@@ -456,11 +456,15 @@ export class IsogitStore
   }
 
   async commit(
-    options: { message: string },
+    options: { message: string; cycle: CycleRecord },
     _signal?: AbortSignal,
   ): Promise<ContextCommit> {
     const committed = withRepoDirLock(this.runtime, this.dir, async () => {
-      const tracked = [TURNS_FILE, MANIFEST_FILE, METADATA_FILE];
+      await this.writeFileAtomically(
+        CYCLE_FILE,
+        JSON.stringify(options.cycle, null, 2),
+      );
+      const tracked = [TURNS_FILE, CYCLE_FILE, METADATA_FILE];
       const stagedFilepaths: string[] = [];
       for (const filepath of tracked) {
         const fullPath = this.runtime.path.join(this.dir, filepath);
@@ -580,18 +584,6 @@ export class IsogitStore
       throw new Error(`Blob not found for key: ${JSON.stringify(key)}`);
     }
     return this.runtime.fs.readFile(this.runtime.path.join(dirPath, match));
-  }
-
-  async writeManifest(
-    records: TransformRecordType[],
-    _signal?: AbortSignal,
-  ): Promise<void> {
-    await this.checkpointStep(
-      this.runtime.fs.writeFile(
-        this.runtime.path.join(this.dir, MANIFEST_FILE),
-        encodeJsonlLines(records),
-      ),
-    );
   }
 
   async writeTurns(

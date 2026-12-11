@@ -72,15 +72,15 @@ export async function main(
     const ts = new Date(c.timestamp).toISOString();
     stdout(`  ${c.hash.slice(0, 8)}  ${ts}  ${c.message}\n`);
     stdout(`    files: ${c.files.join(", ")}\n`);
-    if (c.manifestStrategies.length > 0) {
-      stdout(`    transforms: ${c.manifestStrategies.join(", ")}\n`);
+    if (c.transformStrategies.length > 0) {
+      stdout(`    transforms: ${c.transformStrategies.join(", ")}\n`);
     }
   }
   stdout("\n");
   stdout(`To inspect further, run plain git inside ${contextDir}:\n`);
   stdout("  git log --oneline\n");
   stdout("  git show <hash> -- turns.jsonl\n");
-  stdout("  git show <hash> -- manifest.jsonl\n");
+  stdout("  git show <hash> -- cycle.json\n");
   return 0;
 }
 

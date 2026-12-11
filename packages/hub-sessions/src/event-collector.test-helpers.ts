@@ -33,7 +33,6 @@ export function emptyStore(): ContextStore {
     async readBlob() {
       throw new Error("not implemented");
     },
-    writeManifest: noop,
     writeTurns: noop,
     writeMetadata: noop,
   };
