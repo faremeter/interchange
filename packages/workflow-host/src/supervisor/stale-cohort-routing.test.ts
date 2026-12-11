@@ -1220,3 +1220,80 @@ async function answerQuiet(
   });
   return query.data;
 }
+
+describe("a respawn's replay of the old child's mail", () => {
+  const probeMail = () =>
+    inboundDelivery(
+      new TextEncoder().encode(
+        "Message-ID: <replay-probe@example.com>\r\n\r\nbody",
+      ),
+      "sender@example.test",
+    );
+
+  test("a respawn replays only once the old dispatch loop has put its mail back", async () => {
+    const inbox = createMemoryInbox();
+    const bus = createMockMailBus();
+    const order: string[] = [];
+    let recording = false;
+    const putBackHeld = Promise.withResolvers<undefined>();
+    const releasePutBack = Promise.withResolvers<undefined>();
+    const idles = createChangeNotifier();
+    let idleCount = 0;
+    const harness = await spawnChildToReplace({
+      prefix: "replay-after-put-back-",
+      bindings: () => ({
+        mailBus: bus,
+        dispatchWaitBackstopMs: 1,
+        dispatchRetryBackoffMs: 0,
+        onDispatchIdle: () => {
+          idleCount += 1;
+          idles.notify();
+        },
+        // The recycle waits for the old loop here; without that wait the
+        // replay itself lets the put back finish, after it.
+        onRespawnWait: (waiting) => {
+          if (waiting === "dispatch") releasePutBack.resolve(undefined);
+        },
+        inboxPrimitives: {
+          ...inbox,
+          replayProcessingToInbox: async (...args) => {
+            if (!recording) return inbox.replayProcessingToInbox(...args);
+            if (args[4]?.onlyIdentities === undefined) {
+              order.push("replay");
+              releasePutBack.resolve(undefined);
+              return inbox.replayProcessingToInbox(...args);
+            }
+            order.push("put back");
+            putBackHeld.resolve(undefined);
+            await releasePutBack.promise;
+            const putBack = await inbox.replayProcessingToInbox(...args);
+            order.push("put back done");
+            return putBack;
+          },
+        },
+      }),
+    });
+    recording = true;
+    bus.deliver("run_deployment-x@example.com", probeMail());
+    const fired = await waitForUpstreamPayload(
+      harness.childA.s2c,
+      "trigger.fire",
+    );
+    const { requestId } = fired.data;
+    if (requestId === undefined)
+      throw new Error("the trigger has no requestId");
+    // The dispatch gives up on the run, and the child then declines the mail,
+    // so the dispatch loop puts it back.
+    const idleBefore = idleCount;
+    await idles.until(() => idleCount > idleBefore);
+    await harness.senderA.send({
+      type: "input.taken",
+      data: { requestId, committed: false },
+    });
+    await putBackHeld.promise;
+
+    await replaceChild(harness);
+    expect(order).toEqual(["put back", "put back done", "replay"]);
+    await stopHarness(harness);
+  });
+});
