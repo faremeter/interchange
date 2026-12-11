@@ -229,14 +229,8 @@ export function createCredentialsBackedAuthorize(
  * throws and the authorization fails closed.
  */
 export function createGrantEvaluator(): GrantEvaluator {
-  return async ({ resource, action, grants }) => {
-    const result = await evaluateGrants([...grants], resource, action, {
+  return async ({ resource, action, grants }) =>
+    evaluateGrants([...grants], resource, action, {
       conditions: RUN_CHILD_CONDITION_REGISTRY,
     });
-    return {
-      effect: result.effect,
-      matchingGrants: [],
-      resolvedBy: null,
-    };
-  };
 }

@@ -256,15 +256,26 @@ describe("createGrantEvaluator", () => {
     grants,
   });
 
-  test("evaluates the snapshot grants", async () => {
+  test.each([
+    { effect: "allow" as const, broad: "deny" as const },
+    { effect: "deny" as const, broad: "allow" as const },
+  ])(
+    "reports the grants that matched and the most specific one, which decides $effect",
+    async ({ effect, broad }) => {
+      const evaluate = createGrantEvaluator();
+      const result = await evaluate(
+        input("work", [rule("tool:*", broad), rule("tool:fetch", effect)]),
+      );
+      expect(result.effect).toBe(effect);
+      expect(result.resolvedBy?.id).toBe(`grant:tool:fetch:${effect}`);
+      expect(result.matchingGrants.map((grant) => grant.id).sort()).toEqual(
+        [`grant:tool:*:${broad}`, `grant:tool:fetch:${effect}`].sort(),
+      );
+    },
+  );
+
+  test("reports no grant when none matched", async () => {
     const evaluate = createGrantEvaluator();
-    await expect(
-      evaluate(input("work", [rule("tool:fetch", "allow")])),
-    ).resolves.toEqual({
-      effect: "allow",
-      matchingGrants: [],
-      resolvedBy: null,
-    });
     await expect(evaluate(input("work", []))).resolves.toEqual({
       effect: null,
       matchingGrants: [],
