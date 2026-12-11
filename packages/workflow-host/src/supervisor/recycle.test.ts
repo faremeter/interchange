@@ -5540,6 +5540,10 @@ describe("supervisor standby and wake", () => {
       inboxPrimitives?: InboxPrimitives;
       onSuspensionRegister?: WorkflowSupervisorBindings["onSuspensionRegister"];
       onDispatchAnswerWait?: WorkflowSupervisorBindings["onDispatchAnswerWait"];
+      timers?: Pick<
+        WorkflowSupervisorBindings,
+        "setTimer" | "clearTimer" | "now"
+      >;
       respawnBackoffInitialMs?: number;
       dispatchRetryBackoffMs?: number;
       dispatchWaitBackstopMs?: number;
@@ -5872,6 +5876,97 @@ describe("supervisor standby and wake", () => {
     );
     expect(deliveries[1]?.data.signalName).toBe(signalName("corr-next"));
     expect(deliveries[1]?.data.signalId).not.toBe(turnOne.data.signalId);
+
+    await supervisor.shutdown();
+  });
+
+  test("mail the run took before its dispatch gave up is consumed at the run's next park", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    const consumed: string[] = [];
+    const consumedOne = Promise.withResolvers<undefined>();
+    let arrivals = 0;
+    // The dispatch backstops run on this test's clock, so the dispatch gives
+    // up exactly when the test says, after the child's answer has landed.
+    const backstopMs = 987_654;
+    const backstops = new Map<unknown, () => void>();
+    const otherTimers = new Map<unknown, () => void>();
+    const { supervisor, firstSender, first, mailBus, waits } =
+      await setupLiveRun({
+        inboxPrimitives: {
+          ...inbox,
+          enqueueInbox: (store, principal, repoId, args) =>
+            inbox.enqueueInbox(store, principal, repoId, {
+              ...args,
+              receivedAt: (arrivals += 1),
+            }),
+          markConsumed: async (...args) => {
+            const result = await inbox.markConsumed(...args);
+            consumed.push(args[3].identity);
+            consumedOne.resolve(undefined);
+            return result;
+          },
+        },
+        dispatchRetryBackoffMs: 0,
+        dispatchWaitBackstopMs: backstopMs,
+        timers: {
+          setTimer: (cb, ms) => {
+            const handle = {};
+            if (ms === backstopMs) {
+              backstops.set(handle, cb);
+            } else {
+              const timeout = setTimeout(cb, ms);
+              otherTimers.set(handle, () => clearTimeout(timeout));
+            }
+            return handle;
+          },
+          clearTimer: (handle) => {
+            backstops.delete(handle);
+            otherTimers.get(handle)?.();
+            otherTimers.delete(handle);
+          },
+        },
+      });
+    await answerParkedQuery(first, firstSender, 1, [
+      { runId: RUN, correlationId: "corr-taken", parkKind: "input" },
+    ]);
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("turn one")),
+    );
+    const turnOne = await waitForUpstreamPayload(
+      first.supervisorToChild,
+      "signal.deliver",
+    );
+    await confirmDelivery(first, firstSender, 1, true);
+    // Frames are handled in order, so once this call is answered the child's
+    // answer above has been too.
+    await firstSender.send({
+      type: "mailbox.call.request",
+      data: { requestId: "after-answer", runId: RUN, op: "listMailboxes" },
+    });
+    await waitForUpstreamPayload(
+      first.supervisorToChild,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "after-answer",
+    );
+    // Turn two waits for an input channel only once turn one's dispatch has
+    // given up on the park.
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("turn two")),
+    );
+    expect(backstops.size).toBe(1);
+    for (const fire of backstops.values()) fire();
+    await waits.nth(1);
+    expect(consumed).toEqual([]);
+
+    // The run took turn one, and its next park says it is past it.
+    await firstSender.send({
+      type: "park.notify",
+      data: { runId: RUN, correlationId: "corr-next", parkKind: "input" },
+    });
+    await consumedOne.promise;
+    expect(consumed).toEqual([turnOne.data.signalId]);
 
     await supervisor.shutdown();
   });
