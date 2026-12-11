@@ -73,7 +73,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 function createStubRepoStore(
   baseDir: string,
   onWrite?: (
-    opts: Parameters<RepoStore["writeTreePreservingPrefix"]>[3],
+    opts: Parameters<RepoStore["writeTreeDelta"]>[3],
   ) => void | Promise<void>,
 ): RepoStore {
   const stub: Partial<RepoStore> = {
@@ -81,11 +81,11 @@ function createStubRepoStore(
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
     },
-    async writeTreePreservingPrefix(_principal, _repoId, _ref, opts) {
-      await onWrite?.(opts);
+    async writeTreePreservingPrefix() {
       return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
     },
-    async writeTreeDelta() {
+    async writeTreeDelta(_principal, _repoId, _ref, opts) {
+      await onWrite?.(opts);
       return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
     },
     // Its writes land nowhere, so it holds no history.
@@ -578,12 +578,12 @@ async function stopHarness(harness: ChildToReplace): Promise<void> {
 
 function lateWriteRequest(requestId: string) {
   return {
-    type: "substrate.write.request" as const,
+    type: "substrate.write-delta.request" as const,
     data: {
       requestId,
       repoId: { kind: "workflow-run" as const, id: "run_deployment-x" },
       ref: "refs/heads/main",
-      preservePrefix: "runs/run_deployment-x/events/",
+      changedPathPrefixes: ["runs/run_deployment-x/events/"],
       message: "late write",
     },
   };
@@ -747,13 +747,17 @@ describe("a replaced child's late frames", () => {
     expect(writes).toBe(writesBefore);
   });
 
-  test("a merge answer from a replaced child does not answer the new child's merge", async () => {
-    const merged: string[][] = [];
+  test("a delta answer from a replaced child does not answer the new child's delta", async () => {
+    const puts: string[][] = [];
     const harness = await spawnChildToReplace({
-      prefix: "replaced-merge-answer-",
+      prefix: "replaced-delta-answer-",
       bindings: (baseDir) => ({
         repoStore: createStubRepoStore(baseDir, async (opts) => {
-          merged.push(Object.keys(await opts.merge(new Map())));
+          const delta = await opts.computeDelta("0".repeat(40), {
+            listDirOids: () => Promise.reject(new Error("stub: no prior")),
+            readBlobByOid: () => Promise.reject(new Error("stub: no prior")),
+          });
+          puts.push(Object.keys(delta.puts));
         }),
       }),
     });
@@ -762,13 +766,17 @@ describe("a replaced child's late frames", () => {
     await senderB.send(lateWriteRequest("sw-1"));
     const sentToB = (type: string) =>
       childB.s2c.flushed().some((f) => f.includes(type));
-    while (!sentToB("substrate.merge.request")) await childB.s2c.nextWrite();
+    while (!sentToB("substrate.delta.request")) await childB.s2c.nextWrite();
 
     const answer = (path: string, contentBase64: string) => ({
-      type: "substrate.merge.response" as const,
+      type: "substrate.delta.response" as const,
       data: {
         requestId: "sw-1",
-        result: { ok: true as const, files: [{ path, contentBase64 }] },
+        result: {
+          ok: true as const,
+          puts: [{ path, contentBase64 }],
+          deletes: [],
+        },
       },
     });
     await sendFromOldChild(
@@ -779,7 +787,7 @@ describe("a replaced child's late frames", () => {
     while (!sentToB("substrate.write.response")) await childB.s2c.nextWrite();
     await stopHarness(harness);
 
-    expect(merged).toEqual([["runs/run_deployment-x/events/from-b"]]);
+    expect(puts).toEqual([["runs/run_deployment-x/events/from-b"]]);
   });
 
   test("mail a replaced child asks to send late does not go out", async () => {

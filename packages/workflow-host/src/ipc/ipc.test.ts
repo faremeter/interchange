@@ -1841,15 +1841,15 @@ describe("parked-correlations frames", () => {
   });
 });
 
-describe("substrate.write.request payload validation", () => {
-  test("accepts a well-formed substrate.write.request", () => {
+describe("substrate.write-delta.request payload validation", () => {
+  test("accepts a well-formed substrate.write-delta.request", () => {
     const payload = {
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId: "sw-1-abc",
         repoId: { kind: "workflow-run", id: "dep-1" },
         ref: "refs/heads/main",
-        preservePrefix: "runs/run-1/events/",
+        changedPathPrefixes: ["runs/run-1/events/"],
         message: "append event",
       },
     };
@@ -1857,13 +1857,28 @@ describe("substrate.write.request payload validation", () => {
     expect(validated instanceof type.errors).toBe(false);
   });
 
-  test("rejects a substrate.write.request missing requestId", () => {
+  test("accepts null changedPathPrefixes", () => {
     const payload = {
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
+      data: {
+        requestId: "sw-1-abc",
+        repoId: { kind: "workflow-run", id: "dep-1" },
+        ref: "refs/heads/main",
+        changedPathPrefixes: null,
+        message: "append event",
+      },
+    };
+    const validated = ControlPayload(payload);
+    expect(validated instanceof type.errors).toBe(false);
+  });
+
+  test("rejects a substrate.write-delta.request missing requestId", () => {
+    const payload = {
+      type: "substrate.write-delta.request",
       data: {
         repoId: { kind: "workflow-run", id: "dep-1" },
         ref: "refs/heads/main",
-        preservePrefix: "runs/run-1/events/",
+        changedPathPrefixes: ["runs/run-1/events/"],
         message: "append event",
       },
     };
@@ -1871,14 +1886,14 @@ describe("substrate.write.request payload validation", () => {
     expect(validated instanceof type.errors).toBe(true);
   });
 
-  test("rejects a substrate.write.request with a malformed repoId", () => {
+  test("rejects a substrate.write-delta.request with a malformed repoId", () => {
     const payload = {
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId: "sw-1",
         repoId: { kind: "workflow-run" },
         ref: "refs/heads/main",
-        preservePrefix: "runs/run-1/events/",
+        changedPathPrefixes: ["runs/run-1/events/"],
         message: "append event",
       },
     };
@@ -1887,48 +1902,41 @@ describe("substrate.write.request payload validation", () => {
   });
 });
 
-describe("substrate.merge.request payload validation", () => {
-  test("accepts a well-formed substrate.merge.request", () => {
+describe("substrate.delta.request payload validation", () => {
+  test("accepts a well-formed substrate.delta.request", () => {
     const payload = {
-      type: "substrate.merge.request",
-      data: {
-        requestId: "sw-1-abc",
-        existing: [
-          {
-            path: "runs/run-1/events/1.json",
-            contentBase64: "eyJzZXEiOjF9",
-          },
-        ],
-      },
+      type: "substrate.delta.request",
+      data: { requestId: "sw-1-abc", parentCommitSha: "deadbeef" },
     };
     const validated = ControlPayload(payload);
     expect(validated instanceof type.errors).toBe(false);
   });
 
-  test("accepts an empty existing array", () => {
+  test("accepts a null parentCommitSha", () => {
     const payload = {
-      type: "substrate.merge.request",
-      data: { requestId: "sw-1-abc", existing: [] },
+      type: "substrate.delta.request",
+      data: { requestId: "sw-1-abc", parentCommitSha: null },
     };
     const validated = ControlPayload(payload);
     expect(validated instanceof type.errors).toBe(false);
   });
 });
 
-describe("substrate.merge.response payload validation", () => {
-  test("accepts ok=true response with files", () => {
+describe("substrate.delta.response payload validation", () => {
+  test("accepts ok=true response with puts and deletes", () => {
     const payload = {
-      type: "substrate.merge.response",
+      type: "substrate.delta.response",
       data: {
         requestId: "sw-1-abc",
         result: {
           ok: true,
-          files: [
+          puts: [
             {
               path: "runs/run-1/events/1.json",
               contentBase64: "eyJzZXEiOjF9",
             },
           ],
+          deletes: ["runs/run-1/wal/0.json"],
         },
       },
     };
@@ -1938,10 +1946,10 @@ describe("substrate.merge.response payload validation", () => {
 
   test("accepts ok=false response with reason", () => {
     const payload = {
-      type: "substrate.merge.response",
+      type: "substrate.delta.response",
       data: {
         requestId: "sw-1-abc",
-        result: { ok: false, reason: "merge failed" },
+        result: { ok: false, reason: "delta failed" },
       },
     };
     const validated = ControlPayload(payload);

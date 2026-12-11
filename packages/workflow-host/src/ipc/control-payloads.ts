@@ -733,83 +733,17 @@ const controlPayloadFactories = defineControlPayloadFactories({
         reason: "string",
       },
     }),
-  "substrate.write.request": () =>
-    type({
-      // Child-initiated `writeTreePreservingPrefix` request. The child
-      // does not hold a substrate write authority for the workflow-run
-      // repo (single-writer at the ref tip belongs to the supervisor);
-      // its workflow-run substrate proxy forwards every write through
-      // this frame. The supervisor receives the request, runs its own
-      // wrapped `writeTreePreservingPrefix`, and reaches back to the
-      // child for the merge bytes via `substrate.merge.request` so the
-      // child's merge closure (which knows about seq computation,
-      // duplicate detection, etc.) keeps producing the prospective tree.
-      // The supervisor resolves the child's awaiter with
-      // `substrate.write.response`.
-      type: "'substrate.write.request'",
-      data: {
-        requestId: "string > 0",
-        repoId: {
-          kind: "string",
-          id: "string > 0",
-        },
-        ref: "string > 0",
-        preservePrefix: "string > 0",
-        message: "string > 0",
-      },
-    }),
-  "substrate.merge.request": () =>
-    type({
-      // Supervisor-initiated request for the child's merge bytes. Fired
-      // from inside the supervisor's `writeTreePreservingPrefix` merge
-      // callback while the per-repo lock is held; the child receives the
-      // existing prefix entries (base64-encoded bytes), invokes its merge
-      // closure, and replies with the prospective tree on
-      // `substrate.merge.response`. Carrying the entries inline preserves
-      // the lock window: the supervisor blocks inside the merge callback
-      // until the response lands.
-      type: "'substrate.merge.request'",
-      data: {
-        requestId: "string > 0",
-        existing: type({
-          path: "string > 0",
-          contentBase64: "string",
-        }).array(),
-      },
-    }),
-  "substrate.merge.response": () =>
-    type({
-      // Child's merge result. `requestId` correlates with the
-      // `substrate.write.request` that started the write; the supervisor
-      // resumes its merge callback with the supplied entries (or
-      // propagates the structured failure).
-      type: "'substrate.merge.response'",
-      data: {
-        requestId: "string > 0",
-        result: type(
-          {
-            ok: "true",
-            files: type({
-              path: "string > 0",
-              contentBase64: "string",
-            }).array(),
-          },
-          "|",
-          {
-            ok: "false",
-            reason: "string > 0",
-          },
-        ),
-      },
-    }),
   "substrate.write-delta.request": () =>
     type({
-      // Child-initiated `writeTreeDelta` request, the delta-shaped
-      // sibling of `substrate.write.request`. The supervisor runs its own
-      // `writeTreeDelta` and asks the child for the delta with
-      // `substrate.delta.request`. `changedPathPrefixes` is the write's
-      // validation scope; null validates the whole tree. The supervisor
-      // resolves the child's awaiter with `substrate.write.response`.
+      // Child-initiated `writeTreeDelta` request. The child does not
+      // hold a substrate write authority for the workflow-run repo
+      // (single-writer at the ref tip belongs to the supervisor); its
+      // workflow-run substrate proxy forwards every write through this
+      // frame. The supervisor runs its own `writeTreeDelta` and asks the
+      // child for the delta with `substrate.delta.request`.
+      // `changedPathPrefixes` is the write's validation scope; null
+      // validates the whole tree. The supervisor resolves the child's
+      // awaiter with `substrate.write.response`.
       type: "'substrate.write-delta.request'",
       data: {
         requestId: "string > 0",
@@ -861,7 +795,8 @@ const controlPayloadFactories = defineControlPayloadFactories({
     }),
   "substrate.write.response": () =>
     type({
-      // Supervisor's terminal reply to a child's `substrate.write.request`.
+      // Supervisor's terminal reply to a child's
+      // `substrate.write-delta.request`.
       // The `requestId` echoes the child's allocated correlation id so
       // the child's pending-id map resolves the awaiter. A successful
       // write surfaces `commitSha`; the child's proxy returns that to its
@@ -1060,7 +995,7 @@ const controlPayloadFactories = defineControlPayloadFactories({
       // re-establishment (child respawn, or hub-link reconnect fanned out to
       // this deployment) so it can re-register at the hub every correlation
       // whose original `park.notify`-driven register may have been lost while
-      // the hub was down. Modeled on `substrate.merge.request`: a
+      // the hub was down. Modeled on `substrate.delta.request`: a
       // supervisor->child request the child answers on `parked-correlations.
       // response`, correlated by `requestId`. Carries no filter -- one child
       // owns one deployment, so the child enumerates everything parked and the

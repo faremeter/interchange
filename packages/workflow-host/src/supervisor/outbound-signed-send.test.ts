@@ -59,8 +59,8 @@ const COHOSTED_ADDRESS = "run_cohosted-agent@integration.example";
  * No-op inbox primitives. This test exercises only the OUTBOUND path,
  * which never touches the inbox claim-check; injecting these keeps the
  * spawn-time replay and dispatch loop off the stub `RepoStore`'s
- * unimplemented `writeTreePreservingPrefix` so a crash there cannot tear
- * the control channel down before the outbound round-trip completes.
+ * unimplemented writes so a crash there cannot tear the control channel
+ * down before the outbound round-trip completes.
  */
 function createNoopInboxPrimitives(): InboxPrimitives {
   return {

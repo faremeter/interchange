@@ -86,19 +86,6 @@ async function childWithScheduler(
   const proxy = createProxyWorkflowRunRepoStore({
     bareStore: bare,
     bridge: {
-      async submit(req) {
-        const result = await bare.writeTreePreservingPrefix(
-          principal,
-          repoId,
-          req.ref,
-          {
-            preservePrefix: req.preservePrefix,
-            message: req.message,
-            merge: req.merge,
-          },
-        );
-        return { commitSha: result.commitSha };
-      },
       async submitDelta(req) {
         const result = await bare.writeTreeDelta(principal, repoId, req.ref, {
           changedPathPrefixes: req.changedPathPrefixes,
@@ -107,7 +94,6 @@ async function childWithScheduler(
         });
         return { commitSha: result.commitSha };
       },
-      handleMergeRequest: () => undefined,
       handleDeltaRequest: () => undefined,
       handleWriteResponse: () => undefined,
       cancelAll: () => undefined,

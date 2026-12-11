@@ -195,49 +195,11 @@ async function writeFixtureClosure(
 // Minimal in-memory IPC + substrate harness (mirrors run-child.test.ts).
 // ---------------------------------------------------------------------------
 
-async function readPrefixEntries(
-  repoDir: string,
-  prefix: string,
-): Promise<Map<string, Uint8Array>> {
-  const entries = new Map<string, Uint8Array>();
-  const prefixDir = path.join(repoDir, prefix);
-  let names: string[];
-  try {
-    names = await fsp.readdir(prefixDir);
-  } catch (cause) {
-    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
-      return entries;
-    }
-    throw cause;
-  }
-  for (const name of names) {
-    const full = path.join(prefixDir, name);
-    if (!(await fsp.stat(full)).isFile()) continue;
-    entries.set(`${prefix}${name}`, await fsp.readFile(full));
-  }
-  return entries;
-}
-
 function createStubRepoStore(baseDir: string): RepoStore {
   const stub: Partial<RepoStore> = {
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
-    },
-    async writeTreePreservingPrefix(_principal, repoId, _ref, args) {
-      const repoDir = path.join(baseDir, repoId.kind, repoId.id);
-      const existing = await readPrefixEntries(repoDir, args.preservePrefix);
-      const merged = await args.merge(existing);
-      await fsp.rm(path.join(repoDir, args.preservePrefix), {
-        recursive: true,
-        force: true,
-      });
-      for (const [relPath, content] of Object.entries(merged)) {
-        const full = path.join(repoDir, relPath);
-        await fsp.mkdir(path.dirname(full), { recursive: true });
-        await fsp.writeFile(full, content);
-      }
-      return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
     },
     async writeTreeDelta(_principal, repoId, _ref, args) {
       // Back the delta's parent reads with the working tree, a blob's
@@ -923,12 +885,12 @@ describe("source-ref run child", () => {
     const booting = bootWorkflowChild(
       ({ substrateWriteBridge }) => {
         pendingWrite = substrateWriteBridge
-          .submit({
+          .submitDelta({
             repoId: { kind: "workflow-run", id: "deployment-x" },
             ref: REF,
-            preservePrefix: "",
+            changedPathPrefixes: undefined,
             message: "a due timer's write",
-            merge: async () => ({}),
+            computeDelta: async () => ({ puts: {}, deletes: [] }),
           })
           .catch((cause: unknown) => cause);
         return Promise.resolve({
@@ -980,12 +942,12 @@ describe("source-ref run child", () => {
       bootWorkflowChild(
         ({ substrateWriteBridge }) => {
           pendingWrite = substrateWriteBridge
-            .submit({
+            .submitDelta({
               repoId: { kind: "workflow-run", id: "deployment-x" },
               ref: REF,
-              preservePrefix: "",
+              changedPathPrefixes: undefined,
               message: "a due timer's write",
-              merge: async () => ({}),
+              computeDelta: async () => ({ puts: {}, deletes: [] }),
             })
             .catch((cause: unknown) => cause);
           throw new Error("the factory failed after its scheduler wrote");
@@ -1357,7 +1319,6 @@ describe("source-ref run child", () => {
               stopScheduler: () => stopScheduler(steps),
             },
             substrateWriteBridge: {
-              handleMergeRequest: () => undefined,
               handleDeltaRequest: () => undefined,
               handleWriteResponse: () => undefined,
               cancelAll: () => {

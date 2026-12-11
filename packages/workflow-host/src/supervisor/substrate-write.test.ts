@@ -28,7 +28,7 @@
 //      be rejected at the handler boundary. Pin that here.
 //
 //   4. The supervisor's crash handler must interpolate the crash reason
-//      into its log record. A malformed substrate.write.request reaches
+//      into its log record. A malformed substrate.write-delta.request reaches
 //      the crash handler on the live cohort; a non-JSON line during the
 //      pre-ready handshake reaches it in a non-running phase. Both log
 //      the reason, and both are pinned here because this file already
@@ -87,14 +87,6 @@ async function makeTempDir(prefix: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
-type WriteCapture = {
-  principal: { kind: string; anchorRunId?: string };
-  repoId: RepoId;
-  ref: string;
-  preservePrefix: string;
-  message: string;
-};
-
 type DeltaCapture = {
   principal: { kind: string; anchorRunId?: string };
   changedPathPrefixes: ReadonlySet<string> | undefined;
@@ -106,16 +98,16 @@ type DeltaCapture = {
 const STUB_PARENT_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
 // Mirror the workflow-run kind handler's terminal detection for the stub
-// substrate: a run is newly terminal when the merge produced a terminal
-// event blob under its `events/` prefix. The real handler scopes this to
-// events newly added against the prior tree; the stub's merge always runs
-// against an empty prior, so every terminal event it emits is new.
+// substrate: a run is newly terminal when the delta put a terminal event
+// blob under its `events/` prefix. The real handler scopes this to events
+// newly added against the prior tree; the stub's delta always runs against
+// an empty prior, so every terminal event it puts is new.
 const STUB_RUN_EVENT_PATH_RE = /^runs\/([^/]+)\/events\/[0-9]+\.json$/;
 function deriveNewlyTerminalRuns(
-  merged: Record<string, string | Uint8Array>,
+  puts: Record<string, string | Uint8Array>,
 ): NewlyTerminalRun[] {
   const out: NewlyTerminalRun[] = [];
-  for (const [blobPath, content] of Object.entries(merged)) {
+  for (const [blobPath, content] of Object.entries(puts)) {
     const match = STUB_RUN_EVENT_PATH_RE.exec(blobPath);
     if (match === null || match[1] === undefined) continue;
     const json =
@@ -146,21 +138,12 @@ function deriveNewlyTerminalRuns(
 function createStubRepoStore(opts: {
   baseDir: string;
   /**
-   * When supplied, every write invokes this callback with the principal
-   * and routing the supervisor presented to the substrate. The test
-   * captures the principal here so it can pin the override behaviour.
+   * Runs after the delta and before the write resolves, standing in for
+   * the commit.
    */
-  onWriteAttempt?: (cap: WriteCapture) => void;
-  /**
-   * When true the merge callback is invoked synchronously with an empty
-   * `existing` map; on supervisor-side writes that need to round-trip
-   * the child the supervisor's merge callback drives the IPC and the
-   * substrate's per-repo lock is held until the response arrives.
-   * Default is true (single-shot merge).
-   */
-  invokeMerge?: boolean;
-  /** Runs after the merge and before the write resolves, standing in for the commit. */
   commit?: () => Promise<void>;
+  /** Runs when a delta write reaches the substrate, before its delta. */
+  onDeltaAttempt?: () => void;
   /** Receives each delta write's computed delta and scope. */
   onDelta?: (cap: DeltaCapture) => void;
 }): RepoStore {
@@ -169,26 +152,8 @@ function createStubRepoStore(opts: {
     getRepoDir(repoId: RepoId): string {
       return path.join(opts.baseDir, repoId.kind, repoId.id);
     },
-    async writeTreePreservingPrefix(principal, repoId, ref, args) {
-      opts.onWriteAttempt?.({
-        principal: principal as { kind: string; anchorRunId?: string },
-        repoId,
-        ref,
-        preservePrefix: args.preservePrefix,
-        message: args.message,
-      });
-      let newlyTerminalRuns: NewlyTerminalRun[] = [];
-      if (opts.invokeMerge !== false) {
-        const merged = await args.merge(new Map());
-        // Stand in for the real workflow-run kind handler's terminal
-        // detection: surface any run whose terminal event the merge
-        // produced, the way the handler's validation walk would.
-        newlyTerminalRuns = deriveNewlyTerminalRuns(merged);
-      }
-      await opts.commit?.();
-      return { commitSha: "deadbeefcafef00d", newlyTerminalRuns };
-    },
     async writeTreeDelta(principal, _repoId, _ref, args) {
+      opts.onDeltaAttempt?.();
       const delta = await args.computeDelta(STUB_PARENT_COMMIT, {
         listDirOids: async () => [],
         readBlobByOid: async (oid) => {
@@ -393,15 +358,8 @@ type SupervisorHarness = {
 type BootSupervisorOpts = {
   prefix: string;
   inboxOpts?: Parameters<typeof createMemoryInboxPrimitives>[0];
-  onWriteAttempt?: (cap: WriteCapture) => void;
-  /**
-   * The merge callback the substrate runs is the supervisor's
-   * IPC-bridging closure; set this to `false` so the stub does not
-   * pre-invoke the merge callback synchronously with an empty existing
-   * map. Tests that exercise the merge round-trip set this to true.
-   */
-  invokeMerge?: boolean;
   commit?: () => Promise<void>;
+  onDeltaAttempt?: () => void;
   onDelta?: (cap: DeltaCapture) => void;
   onSelfTerminate?: (info: {
     phase: "stopped" | "crash-looping";
@@ -464,13 +422,10 @@ async function bootSupervisorToReady(
   const inboxPrimitives = createMemoryInboxPrimitives(opts.inboxOpts ?? {});
   const repoStore = createStubRepoStore({
     baseDir,
-    ...(opts.onWriteAttempt !== undefined
-      ? { onWriteAttempt: opts.onWriteAttempt }
-      : {}),
-    ...(opts.invokeMerge !== undefined
-      ? { invokeMerge: opts.invokeMerge }
-      : {}),
     ...(opts.commit !== undefined ? { commit: opts.commit } : {}),
+    ...(opts.onDeltaAttempt !== undefined
+      ? { onDeltaAttempt: opts.onDeltaAttempt }
+      : {}),
     ...(opts.onDelta !== undefined ? { onDelta: opts.onDelta } : {}),
   });
 
@@ -560,119 +515,36 @@ async function bootSupervisor(
   };
 }
 
-describe("substrate-write authz: supervisor overrides the child's claim", () => {
-  test("the supervisor presents its bindings-pinned workflow-process principal regardless of what the child claims", async () => {
-    // The substrate.write.request wire frame does not carry a
-    // principal field (the supervisor's handler constructs the
-    // workflow-process principal from `bindings.anchorRunId` at write
-    // time). Pin that override here by observing the principal the
-    // supervisor presents to the substrate's writeTreePreservingPrefix.
-    const writes: WriteCapture[] = [];
-    // The capture callback is the signal that a write reached the substrate;
-    // the test previously inferred it by re-reading `writes.length` on a
-    // timer until a deadline expired.
-    const firstWrite = Promise.withResolvers<boolean>();
+describe("substrate-write authz: supervisor rejects a non-workflow-run repo", () => {
+  test("a substrate.write-delta.request with a non-workflow-run repoId.kind is rejected", async () => {
+    let attempted = false;
     const harness = await bootSupervisor({
-      prefix: "authz-override-",
-      onWriteAttempt: (cap) => {
-        writes.push(cap);
-        firstWrite.resolve(true);
-      },
-      invokeMerge: true,
-    });
-
-    const requestId = "authz-req-1";
-    await harness.childSender.send({
-      type: "substrate.write.request",
-      data: {
-        requestId,
-        repoId: { kind: "workflow-run", id: "deployment-x" },
-        ref: "refs/heads/main",
-        preservePrefix: "state/some-step/",
-        message: "child write",
+      prefix: "authz-kind-reject-delta-",
+      onDeltaAttempt: () => {
+        attempted = true;
       },
     });
-    // Wait for the supervisor's substrate write attempt to land on
-    // the stub. The substrate's per-repo lock window is held inside
-    // the merge round-trip; with `invokeMerge: true` the stub
-    // synchronously drives the supervisor's merge closure with an
-    // empty existing map, which forwards a `substrate.merge.request`
-    // upstream. We satisfy it immediately with an empty file set so
-    // the substrate's writeTreePreservingPrefix resolves and the
-    // captured principal is observable.
-    await waitForUpstreamPayload(
-      harness.supervisorToChild,
-      "substrate.merge.request",
-      (m) => m.data.requestId === requestId,
-    );
+
+    const requestId = "authz-delta-req-2";
     await harness.childSender.send({
-      type: "substrate.merge.response",
-      data: {
-        requestId,
-        result: { ok: true, files: [] },
-      },
-    });
-    await firstWrite.promise;
-    expect(writes.length).toBeGreaterThanOrEqual(1);
-    const first = writes[0];
-    if (first === undefined) throw new Error("no write captured");
-    // The supervisor's handler constructs the principal as
-    // `{ kind: "workflow-process", anchorRunId: bindings.anchorRunId }`.
-    // The on-disk audit subject is therefore pinned to the deployment
-    // the supervisor was bound to at construction; the child has no
-    // way to influence it through the IPC.
-    expect(first.principal.kind).toBe("workflow-process");
-    expect(first.principal.anchorRunId).toBe("deployment-x");
-
-    await harness.supervisor.shutdown();
-  });
-
-  test("a substrate.write.request with a non-workflow-run repoId.kind is rejected", async () => {
-    // The supervisor's handler explicitly rejects any write whose
-    // repoId.kind is not `workflow-run` -- the only kind the child's
-    // proxy is supposed to forward through this IPC. A child that
-    // smuggled a `kind: "skill"` request through would be
-    // attempting to write outside the supervisor's audit boundary;
-    // the handler responds with `{ ok: false }` and never reaches the
-    // underlying substrate.
-    const writes: WriteCapture[] = [];
-    const harness = await bootSupervisor({
-      prefix: "authz-kind-reject-",
-      onWriteAttempt: (cap) => writes.push(cap),
-      invokeMerge: false,
-    });
-
-    const requestId = "authz-req-2";
-    await harness.childSender.send({
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId,
         repoId: { kind: "skill", id: "deployment-x" },
         ref: "refs/heads/main",
-        preservePrefix: "state/x/",
-        message: "wrong-kind write",
+        changedPathPrefixes: ["state/x/"],
+        message: "wrong-kind delta write",
       },
     });
-    const matchedRejection = await waitForUpstreamPayload(
+    const rejection = await waitForUpstreamPayload(
       harness.supervisorToChild,
       "substrate.write.response",
       (r) => r.data.requestId === requestId,
     );
-    const rejection: {
-      requestId: string;
-      result: { ok: boolean; reason?: string };
-    } = {
-      requestId: matchedRejection.data.requestId,
-      result: matchedRejection.data.result,
-    };
-    if (rejection === null) {
-      throw new Error(
-        "supervisor did not surface a rejection response in time",
-      );
-    }
-    expect(rejection.result.ok).toBe(false);
-    expect(rejection.result.reason).toMatch(/workflow-run/);
-    expect(writes.length).toBe(0);
+    expect(rejection.data.result.ok).toBe(false);
+    if (rejection.data.result.ok) throw new Error("unreachable");
+    expect(rejection.data.result.reason).toMatch(/workflow-run/);
+    expect(attempted).toBe(false);
 
     await harness.supervisor.shutdown();
   });
@@ -882,57 +754,34 @@ describe("substrate-write with a ref that cannot be synced", () => {
 });
 
 describe("substrate-write cohort abort cleanup", () => {
-  test("a substrate.write.request mid-merge is rejected with cohort abort reason when the supervisor shuts down", async () => {
-    // The HIGH cleanup the supervisor commits when a cohort tears down:
-    // every pending merge round-trip registered against the dying cohort
-    // must resolve with a failure so handler closures awaiting them do
-    // not leak past the shutdown. Pin the observable result here by
-    // driving a substrate.write.request to mid-merge, then issuing
-    // shutdown without sending the matching substrate.merge.response.
-    // The supervisor's `substrate.write.response` to the child must
-    // surface the abort reason rather than sit forever on the merge
-    // resolver the dying control channel will never invoke.
+  test("a substrate.write-delta.request waiting on its delta is rejected with cohort abort reason when the supervisor shuts down", async () => {
+    // Every pending delta round-trip registered against the dying cohort
+    // must resolve with a failure so handler closures awaiting them do not
+    // leak past the shutdown. The supervisor's `substrate.write.response`
+    // to the child must surface the abort reason rather than sit forever
+    // on the resolver the dying control channel will never invoke.
     const harness = await bootSupervisor({
-      prefix: "supv-cohort-abort-",
-      invokeMerge: true,
+      prefix: "supv-cohort-abort-delta-",
     });
 
-    const requestId = "cohort-abort-req-1";
+    const requestId = "cohort-abort-delta-req-1";
     await harness.childSender.send({
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId,
         repoId: { kind: "workflow-run", id: "deployment-x" },
         ref: "refs/heads/main",
-        preservePrefix: `runs/some-run/events/`,
-        message: "test write that will be aborted",
+        changedPathPrefixes: ["runs/some-run/events/"],
+        message: "test delta write that will be aborted",
       },
     });
-
-    // Wait for the supervisor's substrate.merge.request to land in the
-    // supervisor-to-child stream, then trigger shutdown without
-    // sending the matching response. The merge waiter is what the
-    // HIGH cleanup must settle through `settleChildAwaiters`.
-    // Reaching the next line is the merge request having arrived, so
-    // the flag and its assertion have nothing left to add.
     await waitForUpstreamPayload(
       harness.supervisorToChild,
-      "substrate.merge.request",
+      "substrate.delta.request",
       (m) => m.data.requestId === requestId,
     );
 
-    // Issue shutdown. The HIGH cleanup runs inside `shutdownInternal`
-    // after the cohort abort; it settles the child's `pendingMerges`,
-    // resolving each entry with `{ ok: false, reason: "cohort aborted: ..." }`.
-    // The handler's `await result` returns the failure, the
-    // try/catch's `cause` path runs, and the substrate.write.response
-    // lands on the supervisor-to-child stream with the abort reason.
     const shutdownPromise = harness.supervisor.shutdown();
-
-    // Waiting for the response rather than for five seconds to pass. The
-    // explicit null check this replaces was the one deadline in the file that
-    // failed loudly, but "in time" was still the thing it measured; a
-    // response that never comes now ends the run at the lane timeout.
     const abortResponse = await waitForUpstreamPayload(
       harness.supervisorToChild,
       "substrate.write.response",
@@ -940,7 +789,7 @@ describe("substrate-write cohort abort cleanup", () => {
     );
     const abortResult = abortResponse.data.result;
     if (abortResult.ok) {
-      throw new Error("expected the cohort-aborted write to fail");
+      throw new Error("expected the cohort-aborted delta write to fail");
     }
     expect(abortResult.reason).toMatch(/cohort aborted/);
 
@@ -949,16 +798,15 @@ describe("substrate-write cohort abort cleanup", () => {
 });
 
 describe("substrate-write shutdown ownership", () => {
-  test("shutdown waits for a write that already has its merge to commit", async () => {
-    // Shutdown rejects merges still waiting on the child, but a write past
-    // its merge commits regardless. The host reads the deployment's history
+  test("shutdown waits for a write that already has its delta to commit", async () => {
+    // Shutdown rejects deltas still waiting on the child, but a write past
+    // its delta commits regardless. The host reads the deployment's history
     // once shutdown resolves, so that commit must land first.
     const committing = Promise.withResolvers<undefined>();
     const releaseCommit = Promise.withResolvers<undefined>();
     let committed = false;
     const harness = await bootSupervisor({
-      prefix: "supv-shutdown-owns-write-",
-      invokeMerge: true,
+      prefix: "supv-shutdown-owns-delta-write-",
       commit: async () => {
         committing.resolve(undefined);
         await releaseCommit.promise;
@@ -966,25 +814,25 @@ describe("substrate-write shutdown ownership", () => {
       },
     });
 
-    const requestId = "shutdown-owned-req-1";
+    const requestId = "shutdown-owned-delta-req-1";
     await harness.childSender.send({
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId,
         repoId: { kind: "workflow-run", id: "deployment-x" },
         ref: "refs/heads/main",
-        preservePrefix: "runs/some-run/events/",
-        message: "write that commits during shutdown",
+        changedPathPrefixes: ["runs/some-run/events/"],
+        message: "delta write that commits during shutdown",
       },
     });
     await waitForUpstreamPayload(
       harness.supervisorToChild,
-      "substrate.merge.request",
+      "substrate.delta.request",
       (m) => m.data.requestId === requestId,
     );
     await harness.childSender.send({
-      type: "substrate.merge.response",
-      data: { requestId, result: { ok: true, files: [] } },
+      type: "substrate.delta.response",
+      data: { requestId, result: { ok: true, puts: [], deletes: [] } },
     });
     await committing.promise;
 
@@ -1001,119 +849,86 @@ describe("substrate-write shutdown ownership", () => {
   });
 });
 
-describe("substrate-write malformed merge response", () => {
-  test("a malformed contentBase64 fails the pending merge without tearing down the upstream pump", async () => {
-    // The supervisor decodes the child's `substrate.merge.response`
+describe("substrate-write malformed delta response", () => {
+  test("a malformed contentBase64 fails the pending delta without tearing down the upstream pump", async () => {
+    // The supervisor decodes the child's `substrate.delta.response`
     // `contentBase64` from inside `pumpUpstreamControl`'s `for await`.
     // A malformed value makes the decoder throw; that throw must be
-    // caught and surfaced as a FAILED merge (a structured
+    // caught and surfaced as a FAILED delta (a structured
     // substrate.write.response) instead of escaping the loop and
     // stopping the supervisor from draining every other upstream
     // control frame for the cohort.
-    const harness = await bootSupervisor({
-      prefix: "supv-merge-decode-",
-      invokeMerge: true,
-    });
+    const harness = await bootSupervisor({ prefix: "supv-delta-decode-" });
 
-    // First write: drive its merge round-trip, then answer with a
-    // malformed contentBase64.
-    const badRequestId = "merge-decode-bad-1";
+    const badRequestId = "delta-decode-bad-1";
     await harness.childSender.send({
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId: badRequestId,
         repoId: { kind: "workflow-run", id: "deployment-x" },
         ref: "refs/heads/main",
-        preservePrefix: "state/some-step/",
-        message: "write whose merge response carries malformed base64",
+        changedPathPrefixes: ["state/some-step/"],
+        message: "delta write whose response carries malformed base64",
       },
     });
-    // Reaching the next line is the merge request having arrived, so
-    // the flag and its assertion have nothing left to add.
     await waitForUpstreamPayload(
       harness.supervisorToChild,
-      "substrate.merge.request",
+      "substrate.delta.request",
       (m) => m.data.requestId === badRequestId,
     );
     await harness.childSender.send({
-      type: "substrate.merge.response",
+      type: "substrate.delta.response",
       data: {
         requestId: badRequestId,
         result: {
           ok: true,
-          files: [
+          puts: [
             { path: "state/some-step/x", contentBase64: "@@@not-valid@@@" },
           ],
+          deletes: [],
         },
       },
     });
-
-    const matchedBadResponse = await waitForUpstreamPayload(
+    const badResponse = await waitForUpstreamPayload(
       harness.supervisorToChild,
       "substrate.write.response",
       (r) => r.data.requestId === badRequestId,
     );
-    const badResponse: {
-      requestId: string;
-      result: { ok: boolean; reason?: string };
-    } = {
-      requestId: matchedBadResponse.data.requestId,
-      result: matchedBadResponse.data.result,
-    };
-    if (badResponse === null) {
-      throw new Error(
-        "supervisor did not surface a substrate.write.response for the malformed merge in time",
-      );
-    }
-    expect(badResponse.result.ok).toBe(false);
-    expect(badResponse.result.reason).toMatch(/decode failed/);
+    expect(badResponse.data.result.ok).toBe(false);
+    if (badResponse.data.result.ok) throw new Error("unreachable");
+    expect(badResponse.data.result.reason).toMatch(/decode failed/);
 
-    // Liveness: a SUBSEQUENT upstream frame must still be processed. If
-    // the malformed decode had escaped the `for await`, the pump would
-    // be dead and this second write would never receive a merge.request.
-    const goodRequestId = "merge-decode-good-1";
+    // Liveness: had the malformed decode escaped the pump, this second
+    // write would never receive a delta request.
+    const goodRequestId = "delta-decode-good-1";
     await harness.childSender.send({
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
         requestId: goodRequestId,
         repoId: { kind: "workflow-run", id: "deployment-x" },
         ref: "refs/heads/main",
-        preservePrefix: "state/other-step/",
-        message: "subsequent write proving the pump survived",
+        changedPathPrefixes: ["state/other-step/"],
+        message: "subsequent delta write proving the pump survived",
       },
     });
-    // Reaching the next line is the merge request having arrived, so
-    // the flag and its assertion have nothing left to add.
     await waitForUpstreamPayload(
       harness.supervisorToChild,
-      "substrate.merge.request",
+      "substrate.delta.request",
       (m) => m.data.requestId === goodRequestId,
     );
     await harness.childSender.send({
-      type: "substrate.merge.response",
+      type: "substrate.delta.response",
       data: {
         requestId: goodRequestId,
-        result: { ok: true, files: [] },
+        result: { ok: true, puts: [], deletes: [] },
       },
     });
-    const matchedGoodResponse = await waitForUpstreamPayload(
+    const goodResponse = await waitForUpstreamPayload(
       harness.supervisorToChild,
       "substrate.write.response",
       (r) => r.data.requestId === goodRequestId,
     );
-    const goodResponse: {
-      requestId: string;
-      result: { ok: boolean; reason?: string };
-    } = {
-      requestId: matchedGoodResponse.data.requestId,
-      result: matchedGoodResponse.data.result,
-    };
-    if (goodResponse === null) {
-      throw new Error(
-        "upstream pump did not process the subsequent write; it appears to have torn down",
-      );
-    }
-    expect(goodResponse.result.ok).toBe(true);
+    expect(goodResponse.data.result.ok).toBe(true);
 
     await harness.supervisor.shutdown();
   });
@@ -1139,25 +954,26 @@ beforeEach(() => {
 });
 
 describe("onChildCrash logs the interpolated crash reason", () => {
-  test("running-phase crash logs the reason, not a literal placeholder", async () => {
-    const harness = await bootSupervisor({ prefix: "crash-running-" });
+  test("running-phase crash on a delta write logs the reason, not a literal placeholder", async () => {
+    const harness = await bootSupervisor({ prefix: "crash-running-delta-" });
 
     // A repoId whose kind is outside RepoKind passes the permissive wire
     // schema (kind: string) but fails the handler's RepoId() domain check,
     // driving the direct onChildCrash call on the live cohort.
+
     await harness.childSender.send({
-      type: "substrate.write.request",
+      type: "substrate.write-delta.request",
       data: {
-        requestId: "crash-req-1",
+        requestId: "crash-delta-req-1",
         repoId: { kind: "bogus-kind", id: "deployment-x" },
         ref: "refs/heads/main",
-        preservePrefix: "state/x/",
+        changedPathPrefixes: ["state/x/"],
         message: "malformed repoId",
       },
     });
 
     await logs.waitForError(
-      "forcing child down to respawn: substrate.write.request repoId failed validation",
+      "forcing child down to respawn: substrate.write-delta.request repoId failed validation",
     );
     expect(logs.errors().some((m) => m.includes("{reason}"))).toBe(false);
 

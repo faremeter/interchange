@@ -769,9 +769,9 @@ export function createWorkflowSupervisor(
    */
   const terminalRunIds = new Set<string>();
   // Measurement only: the message the dispatch loop is servicing. Dispatch is
-  // serial, so a child-proxied `substrate.write.request` belongs to it; the
-  // step-state and run-event legs take their per-message key from here
-  // because their paths do not name the message.
+  // serial, so a child-proxied `substrate.write-delta.request` belongs to
+  // it; the step-state and run-event legs take their per-message key from
+  // here because their paths do not name the message.
   let currentDispatchMessageId: string | null = null;
   /** Armed by `drain()`; held so `shutdown()` stops them before they fire on a disposed supervisor. */
   const drainAccumulators = new Map<string, DrainTimeoutAccumulator>();
@@ -1634,38 +1634,16 @@ export function createWorkflowSupervisor(
         });
         return;
       }
-      if (payload.type === "substrate.write.request") {
-        child.writes += 1;
-        if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
-          standbyAttempt.fence.push({ kind: "prefix", data: payload.data });
-          continue;
-        }
-        // Not awaited: the write waits on a `substrate.merge.response` this
-        // loop must still drain, or it deadlocks.
-        ownDetachedWrite(
-          handleSubstrateWriteRequest(child, {
-            kind: "prefix",
-            data: payload.data,
-          }).catch((cause) => {
-            const message =
-              cause instanceof Error ? cause.message : String(cause);
-            logger.error`substrate.write.request handler crashed: ${message}`;
-          }),
-        );
-        continue;
-      }
       if (payload.type === "substrate.write-delta.request") {
         child.writes += 1;
         if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
-          standbyAttempt.fence.push({ kind: "delta", data: payload.data });
+          standbyAttempt.fence.push(payload.data);
           continue;
         }
-        // Not awaited: the delta response must still drain.
+        // Not awaited: the write waits on a `substrate.delta.response` this
+        // loop must still drain, or it deadlocks.
         ownDetachedWrite(
-          handleSubstrateWriteRequest(child, {
-            kind: "delta",
-            data: payload.data,
-          }).catch((cause) => {
+          handleSubstrateWriteRequest(child, payload.data).catch((cause) => {
             const message =
               cause instanceof Error ? cause.message : String(cause);
             logger.error`substrate.write-delta.request handler crashed: ${message}`;
@@ -1673,10 +1651,7 @@ export function createWorkflowSupervisor(
         );
         continue;
       }
-      if (
-        payload.type === "substrate.merge.response" ||
-        payload.type === "substrate.delta.response"
-      ) {
+      if (payload.type === "substrate.delta.response") {
         resolveChildWriteResponse(child, payload);
         continue;
       }
@@ -1919,9 +1894,9 @@ export function createWorkflowSupervisor(
     for (const input of child.inputCommits.values())
       if (input !== null) releaseTakenInput(input);
     child.inputCommits.clear();
-    for (const entry of child.pendingMerges.values())
+    for (const entry of child.pendingChildDeltas.values())
       entry.resolve({ ok: false, reason: aborted });
-    child.pendingMerges.clear();
+    child.pendingChildDeltas.clear();
     for (const entry of child.pendingParkedQueries.values()) entry.settle(null);
     child.pendingParkedQueries.clear();
     for (const settle of child.pendingQuietQueries.values()) settle(null);
@@ -1933,29 +1908,23 @@ export function createWorkflowSupervisor(
 
   function resolveChildWriteResponse(
     child: Child,
-    payload: Extract<
-      ControlPayload,
-      { type: "substrate.merge.response" | "substrate.delta.response" }
-    >,
+    payload: Extract<ControlPayload, { type: "substrate.delta.response" }>,
   ): void {
     const { data } = payload;
-    const entry = child.pendingMerges.get(data.requestId);
+    const entry = child.pendingChildDeltas.get(data.requestId);
     if (entry === undefined) {
       logger.warn`${payload.type} landed with no pending entry; requestId=${data.requestId} dropped`;
       return;
     }
-    child.pendingMerges.delete(data.requestId);
+    child.pendingChildDeltas.delete(data.requestId);
     if (!data.result.ok) {
       entry.resolve({ ok: false, reason: data.result.reason });
       return;
     }
-    const wireFiles =
-      "files" in data.result ? data.result.files : data.result.puts;
-    const deletes = "deletes" in data.result ? data.result.deletes : [];
-    const files: Record<string, string | Uint8Array> = {};
+    const puts: Record<string, string | Uint8Array> = {};
     try {
-      for (const file of wireFiles) {
-        files[file.path] = base64ToBytes(file.contentBase64);
+      for (const file of data.result.puts) {
+        puts[file.path] = base64ToBytes(file.contentBase64);
       }
     } catch (cause) {
       // Runs inside the pump's loop, so a throw would stop the pump. Fail the
@@ -1967,7 +1936,7 @@ export function createWorkflowSupervisor(
       });
       return;
     }
-    entry.resolve({ ok: true, files, deletes });
+    entry.resolve({ ok: true, puts, deletes: data.result.deletes });
   }
 
   // Stamp the deployment identity onto a child's park and hand it to the
@@ -2601,21 +2570,10 @@ export function createWorkflowSupervisor(
     }
   }
 
-  type ProxiedWriteRequest =
-    | {
-        kind: "prefix";
-        data: Extract<
-          ControlPayload,
-          { type: "substrate.write.request" }
-        >["data"];
-      }
-    | {
-        kind: "delta";
-        data: Extract<
-          ControlPayload,
-          { type: "substrate.write-delta.request" }
-        >["data"];
-      };
+  type ProxiedWriteRequest = Extract<
+    ControlPayload,
+    { type: "substrate.write-delta.request" }
+  >["data"];
 
   // Only the child that asked for the write can answer, and a send to a dead
   // child's pipe succeeds with no answer coming. The wait holds the repo lock,
@@ -2624,13 +2582,13 @@ export function createWorkflowSupervisor(
     child: Child,
     requestId: string,
     frame: ControlPayload,
-  ): Promise<ChildWriteContent> {
+  ): Promise<ChildDelta> {
     const childGone = `supervisor ${frame.type}: the workflow child that asked for this write is gone`;
     if (!isCurrentChild(child)) throw new Error(childGone);
     const answered = new Promise<
-      ({ ok: true } & ChildWriteContent) | { ok: false; reason: string }
+      ({ ok: true } & ChildDelta) | { ok: false; reason: string }
     >((resolve) => {
-      child.pendingMerges.set(requestId, { resolve });
+      child.pendingChildDeltas.set(requestId, { resolve });
       void child.controlSender.send(frame).catch((cause) => {
         const reason = cause instanceof Error ? cause.message : String(cause);
         resolve({
@@ -2643,7 +2601,7 @@ export function createWorkflowSupervisor(
     try {
       result = await raceAbort(child.exitSignal, answered);
     } finally {
-      child.pendingMerges.delete(requestId);
+      child.pendingChildDeltas.delete(requestId);
     }
     if (result === undefined) throw new Error(childGone);
     if (!result.ok) {
@@ -2651,21 +2609,16 @@ export function createWorkflowSupervisor(
         `supervisor ${frame.type}: child failed: ${result.reason}`,
       );
     }
-    return { files: result.files, deletes: result.deletes };
+    return { puts: result.puts, deletes: result.deletes };
   }
 
   async function handleSubstrateWriteRequest(
     child: Child,
-    request: ProxiedWriteRequest,
+    data: ProxiedWriteRequest,
   ): Promise<void> {
-    const { data } = request;
-    const frameType =
-      request.kind === "prefix"
-        ? "substrate.write.request"
-        : "substrate.write-delta.request";
     if (!isCurrentChild(child)) {
       // The write must not land for a child that is gone or going.
-      logger.warn`${frameType} from a child that is no longer active; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
+      logger.warn`substrate.write-delta.request from a child that is no longer active; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
       return;
     }
     const controlSender = child.controlSender;
@@ -2673,7 +2626,7 @@ export function createWorkflowSupervisor(
     if (validatedRepoId instanceof type.errors) {
       onChildCrash(
         child.handle,
-        `${frameType} repoId failed validation: ${validatedRepoId.summary}`,
+        `substrate.write-delta.request repoId failed validation: ${validatedRepoId.summary}`,
       );
       return;
     }
@@ -2684,7 +2637,7 @@ export function createWorkflowSupervisor(
           requestId: data.requestId,
           result: {
             ok: false,
-            reason: `supervisor ${frameType}: repoId.kind must be "workflow-run", got ${JSON.stringify(validatedRepoId.kind)}`,
+            reason: `supervisor substrate.write-delta.request: repoId.kind must be "workflow-run", got ${JSON.stringify(validatedRepoId.kind)}`,
           },
         },
       });
@@ -2697,9 +2650,7 @@ export function createWorkflowSupervisor(
       anchorRunId: bindings.anchorRunId,
     };
     const legClassification = classifyProxiedWriteLeg(
-      request.kind === "prefix"
-        ? [request.data.preservePrefix]
-        : (request.data.changedPathPrefixes ?? []),
+      data.changedPathPrefixes ?? [],
     );
     if (legClassification !== null) {
       legMarkStart(legClassification.messageId, legClassification.leg);
@@ -2721,63 +2672,23 @@ export function createWorkflowSupervisor(
     };
     try {
       const { commitSha, newlyTerminalRuns } =
-        request.kind === "prefix"
-          ? await bindings.repoStore.writeTreePreservingPrefix(
-              writePrincipal,
-              validatedRepoId,
-              request.data.ref,
-              {
-                preservePrefix: request.data.preservePrefix,
-                message: request.data.message,
-                merge: async (existing) => {
-                  const wireExisting: {
-                    path: string;
-                    contentBase64: string;
-                  }[] = [];
-                  for (const [path, bytes] of existing) {
-                    wireExisting.push({
-                      path,
-                      contentBase64: bytesToBase64(bytes),
-                    });
-                  }
-                  const { files } = await childRoundTrip(
-                    child,
-                    data.requestId,
-                    {
-                      type: "substrate.merge.request",
-                      data: {
-                        requestId: data.requestId,
-                        existing: wireExisting,
-                      },
-                    },
-                  );
-                  return files;
-                },
-              },
-            )
-          : await bindings.repoStore.writeTreeDelta(
-              writePrincipal,
-              validatedRepoId,
-              request.data.ref,
-              {
-                changedPathPrefixes:
-                  request.data.changedPathPrefixes === null
-                    ? undefined
-                    : new Set(request.data.changedPathPrefixes),
-                message: request.data.message,
-                computeDelta: async (parentCommitSha) => {
-                  const { files, deletes } = await childRoundTrip(
-                    child,
-                    data.requestId,
-                    {
-                      type: "substrate.delta.request",
-                      data: { requestId: data.requestId, parentCommitSha },
-                    },
-                  );
-                  return { puts: files, deletes };
-                },
-              },
-            );
+        await bindings.repoStore.writeTreeDelta(
+          writePrincipal,
+          validatedRepoId,
+          data.ref,
+          {
+            changedPathPrefixes:
+              data.changedPathPrefixes === null
+                ? undefined
+                : new Set(data.changedPathPrefixes),
+            message: data.message,
+            computeDelta: (parentCommitSha) =>
+              childRoundTrip(child, data.requestId, {
+                type: "substrate.delta.request",
+                data: { requestId: data.requestId, parentCommitSha },
+              }),
+          },
+        );
       // Before the response, so the leg excludes the dispatch's markConsumed.
       if (legClassification !== null) {
         legMarkEnd(legClassification.messageId, legClassification.leg);
@@ -4672,9 +4583,9 @@ export function createWorkflowSupervisor(
         await Promise.allSettled([...respawnReplays]);
       }
       // Own the detached writes last, so every write lands before shutdown
-      // resolves: the child's, and the consumes the waits above can start. New
-      // merges fail once stopping, so what remains is local I/O. A finishing
-      // write can start a fold.
+      // resolves: the child's, and the consumes the waits above can start.
+      // New delta round-trips fail once stopping, so what remains is local
+      // I/O. A finishing write can start a fold.
       while (detachedWrites.size > 0) {
         bindings.onShutdownWait?.("writes");
         await Promise.all([...detachedWrites]);
@@ -5439,7 +5350,7 @@ export function createWorkflowSupervisor(
         handleSubstrateWriteRequest(attempt.child, request).catch((cause) => {
           const message =
             cause instanceof Error ? cause.message : String(cause);
-          logger.error`handler of a ${request.kind} write the standby fence held crashed: ${message}`;
+          logger.error`handler of a write the standby fence held crashed: ${message}`;
         }),
       );
     }
@@ -6361,14 +6272,14 @@ type RestoredState = {
   sweepDone: Promise<void>;
 };
 
-type ChildWriteContent = {
-  files: Record<string, string | Uint8Array>;
+type ChildDelta = {
+  puts: Record<string, string | Uint8Array>;
   deletes: readonly string[];
 };
 
-type PendingMerge = {
+type PendingChildDelta = {
   resolve: (
-    result: ({ ok: true } & ChildWriteContent) | { ok: false; reason: string },
+    result: ({ ok: true } & ChildDelta) | { ok: false; reason: string },
   ) => void;
 };
 
@@ -6436,11 +6347,11 @@ type Child = ChildWiring & {
    */
   readonly runs: Map<string, ChildRun>;
   /**
-   * This child's merge and delta round-trips inside a proxied write, by the
-   * child's `requestId`. One entry lives across one round-trip; the substrate
-   * may call the merge more than once per write when it retries its lock.
+   * This child's delta round-trips inside a proxied write, by the child's
+   * `requestId`. One entry lives across one round-trip; the substrate may
+   * call the delta more than once per write when it retries its lock.
    */
-  readonly pendingMerges: Map<string, PendingMerge>;
+  readonly pendingChildDeltas: Map<string, PendingChildDelta>;
   readonly pendingParkedQueries: Map<string, PendingParkedQuery>;
   readonly pendingQuietQueries: Map<
     string,
@@ -6505,7 +6416,7 @@ function createChild(wiring: ChildWiring): Child {
     composing: false,
     exitSignal: exit.signal,
     runs: new Map(),
-    pendingMerges: new Map(),
+    pendingChildDeltas: new Map(),
     pendingParkedQueries: new Map(),
     pendingQuietQueries: new Map(),
     pendingCancellations: new Map(),

@@ -15,12 +15,11 @@
 // one writer at a time -- the supervisor. The child opens a bare
 // `createWorkflowRunLocalRepoStore` against the data dir in the injected
 // runtime for read-only operations (`getRepoDir`, `subscribe`, `resolveRef`,
-// etc.) and exposes a proxy `RepoStore` whose
-// `writeTreePreservingPrefix` and `writeTreeDelta` forward every write
-// over the control IPC into the supervisor's substrate. The supervisor's
-// substrate is wrapped with the pack-pushing store, so the hub
-// push fires as part of the supervisor's normal write path -- the child
-// does not open its own pack-push pipeline.
+// etc.) and exposes a proxy `RepoStore` whose `writeTreeDelta` forwards
+// every write over the control IPC into the supervisor's substrate. The
+// supervisor's substrate is wrapped with the pack-pushing store, so the
+// hub push fires as part of the supervisor's normal write path -- the
+// child does not open its own pack-push pipeline.
 
 import { type } from "arktype";
 
@@ -200,8 +199,7 @@ const logger = getLogger(["workflow-host", "child"]);
 // its own. The supervisor owns the workflow-run repo's write
 // contract; the supervisor's substrate is wrapped with the pack-pushing
 // store so any successful workflow-run write fires the hub push
-// automatically. The child's proxy
-// `RepoStore` forwards `writeTreePreservingPrefix` and `writeTreeDelta`
+// automatically. The child's proxy `RepoStore` forwards `writeTreeDelta`
 // over IPC into the supervisor's wrapped substrate.
 
 const SubstrateConfig = type({
@@ -2414,12 +2412,8 @@ export function createDeploymentHostScheduler(args: {
  *      child's read-only operations against the workflow-run repo;
  *      the injected runtime reaches the repositories the supervisor's
  *      substrate writes, so reads see whatever it has committed.
- *   3. Construct a proxy `RepoStore` whose `writeTreePreservingPrefix`
- *      and `writeTreeDelta` forward over the upstream control channel
- *      via the substrate-write bridge. The supervisor's handler runs
- *      the same write on its own substrate (wrapped with the pack-pushing
- *      store) under the per-repo lock and replies
- *      with the resulting `commitSha`.
+ *   3. Construct a proxy `RepoStore` whose `writeTreeDelta` forwards
+ *      over the upstream control channel via the substrate-write bridge.
  *   4. Create the host-process scheduler singleton against the proxy
  *      substrate, then adapt it to the runtime's `Scheduler` shape.
  *   5. Construct the production `invokeStep` and `spawnChild`

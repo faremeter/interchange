@@ -8,7 +8,7 @@
 // awaiter when the supervisor's matching response frame lands. The
 // bridges differ only in the request payload they send, the value they
 // resolve, the label their error messages carry, and (for the
-// substrate-write bridge) an intermediate merge round-trip that must peek
+// substrate-write bridge) an intermediate delta round-trip that must peek
 // at the pending entry without settling it.
 //
 // This core owns that lifecycle in one place so the per-bridge files
@@ -26,8 +26,8 @@ type PendingEntry<Value, Meta> = {
 /**
  * A live pending entry as returned by {@link PendingRequestCore.get} and
  * {@link PendingRequestCore.settle}. `meta` is the per-bridge payload the
- * entry was registered with (e.g. the substrate-write request whose merge
- * closure the merge round-trip invokes).
+ * entry was registered with (e.g. the substrate-write request whose
+ * delta closure the delta round-trip invokes).
  */
 export type PendingEntryHandle<Value, Meta> = {
   meta: Meta;
@@ -73,8 +73,8 @@ export type PendingRequestCore<Value, Meta = undefined> = {
   discard(requestId: string): void;
   /**
    * Look up a pending entry WITHOUT removing it. Used by the
-   * substrate-write bridge's merge round-trip, which must reach the
-   * entry's merge closure while the entry stays alive for the terminal
+   * substrate-write bridge's delta round-trip, which must reach the
+   * entry's delta closure while the entry stays alive for the terminal
    * write response.
    */
   get(requestId: string): PendingEntryHandle<Value, Meta> | undefined;
@@ -95,7 +95,7 @@ export type PendingRequestCore<Value, Meta = undefined> = {
   sendFailedError(requestId: string, cause: unknown): Error;
   /** `<label> (requestId=<id>) rejected by supervisor: <reason>`. */
   rejectedError(requestId: string, reason: string): Error;
-  /** `<label>: no pending entry for requestId <id>` (substrate merge failure reply). */
+  /** `<label>: no pending entry for requestId <id>` (substrate delta failure reply). */
   noPendingError(requestId: string): Error;
 };
 

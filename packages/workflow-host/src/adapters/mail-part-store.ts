@@ -223,7 +223,7 @@ export type MailPartStoreOpts = {
 
 /**
  * Commit a decoded message's parts and assemble the JSON-safe `Mail`. Every
- * part's bytes are written in ONE prefix-preserving commit under the directory
+ * part's bytes are written in ONE delta commit under the directory
  * named by the message's claim-check `identity` (write-once, atomic), and
  * each part becomes a `MailPart` descriptor carrying its metadata, an opaque
  * `ref`, and -- for a small UTF-8 text part -- its decoded `text` inline.

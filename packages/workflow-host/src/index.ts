@@ -193,7 +193,6 @@ export {
   type StepGrantsResolver,
   type SubstrateFactory,
   type SubstrateFactoryEnv,
-  type SubstrateWriteRequest,
   type SubstrateWriteResponseSink,
   type SupervisorBackedTransportInbound,
 } from "./child/index";

@@ -261,9 +261,9 @@ const sidecarSigningKey = await loadOrMintSidecarKeypair(
 
 // Construct the substrate-backed RepoStore at the boot edge. The
 // supervisor consumes this through the deploy router; the supervisor's
-// conversation-state writes reach `writeTreePreservingPrefix` on this
-// store. The workflow runtime the orchestrator builds wraps the store so
-// a successful workflow-run write fires the pack push hook before its
+// conversation-state writes reach `writeTreeDelta` on this store. The
+// workflow runtime the orchestrator builds wraps the store so a
+// successful workflow-run write fires the pack push hook before its
 // Promise resolves.
 const workflowRunRepoStore = createWorkflowRunLocalRepoStore({
   runtime: storageRuntime,
