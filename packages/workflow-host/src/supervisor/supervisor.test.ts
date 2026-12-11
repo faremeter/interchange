@@ -4129,11 +4129,13 @@ describe("createWorkflowSupervisor", () => {
     ).toBeGreaterThanOrEqual(1);
 
     await supervisor.drain({ deadlineMs: 1_000 });
-    expect(timers.size).toBe(1);
+    // The dispatch's backstop shares the timer host; only the accumulator's
+    // timer runs for the drain's deadline.
+    const due = [...timers].filter((t) => t.ms === 1_000);
+    expect(due.length).toBe(1);
     // Advance the fake clock past the timeout and fire the
     // accumulator's pending timer.
     fakeNow += 1_000;
-    const due = [...timers];
     for (const t of due) {
       if (t.cancelled) continue;
       timers.delete(t);

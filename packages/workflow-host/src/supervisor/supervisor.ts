@@ -2538,10 +2538,9 @@ export function createWorkflowSupervisor(
     // cohort-abort settle would never fire and this await would hang the
     // re-establishment caller. On expiry, drop the pending entry and return;
     // the next re-establishment re-drives (the hub co-write is idempotent).
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    let timeoutHandle: unknown;
     const watchdog = new Promise<"timeout">((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        timeoutHandle = null;
+      timeoutHandle = readySetTimer(() => {
         if (child.pendingParkedQueries.delete(requestId)) {
           logger.warn`reEmitParkedCorrelations: requestId=${requestId} did not respond within ${String(parkedQueryWatchdogMs)}ms; re-registration retries on the next re-establishment`;
         }
@@ -2564,12 +2563,12 @@ export function createWorkflowSupervisor(
       // The downstream send failed (a closing pipe). Best-effort: drop the
       // pending entry, log, and return; the next re-establishment re-drives.
       child.pendingParkedQueries.delete(requestId);
-      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+      readyClearTimer(timeoutHandle);
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`reEmitParkedCorrelations query failed: ${message}; re-registration retries on the next re-establishment`;
       return "unreachable";
     }
-    if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    readyClearTimer(timeoutHandle);
     return outcome ?? "unreachable";
   }
 
@@ -4849,9 +4848,9 @@ export function createWorkflowSupervisor(
       child.parkNotifyWaiters.set(runId, parkResolve);
     });
 
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let timeoutHandle: unknown;
     const timeoutPromise = new Promise<{ source: "timeout" }>((resolve) => {
-      timeoutHandle = setTimeout(
+      timeoutHandle = readySetTimer(
         () => resolve({ source: "timeout" }),
         dispatchWaitBackstopMs,
       );
@@ -4892,7 +4891,7 @@ export function createWorkflowSupervisor(
       return "terminal";
     } finally {
       if (timeoutHandle !== undefined) {
-        clearTimeout(timeoutHandle);
+        readyClearTimer(timeoutHandle);
       }
       if (parkResolve !== null) {
         child.parkNotifyWaiters.delete(runId);
@@ -4929,9 +4928,9 @@ export function createWorkflowSupervisor(
     answered: Promise<boolean>,
     runId: string,
   ): Promise<boolean | undefined> {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let timeoutHandle: unknown;
     const backstop = new Promise<"timeout">((resolve) => {
-      timeoutHandle = setTimeout(
+      timeoutHandle = readySetTimer(
         () => resolve("timeout"),
         dispatchWaitBackstopMs,
       );
@@ -4949,7 +4948,7 @@ export function createWorkflowSupervisor(
       }
       return answer;
     } finally {
-      clearTimeout(timeoutHandle);
+      readyClearTimer(timeoutHandle);
     }
   }
 

@@ -510,8 +510,9 @@ export interface WorkflowSupervisorBindings {
   /**
    * General scheduling primitive the supervisor threads into its timed
    * waits: the drainTimeout accumulator, the spawn ready-handshake
-   * timeout and its SIGTERM->SIGKILL kill escalation, and standby's wake
-   * timer, quiet-check watchdog and stop deadline.
+   * timeout and its SIGTERM->SIGKILL kill escalation, standby's wake
+   * timer, quiet-check watchdog and stop deadline, a dispatch's wait
+   * backstops, and the parked-correlations query watchdog.
    * Production wires `(cb, ms) => setTimeout(cb, ms)`; tests inject a
    * deterministic timer host. Defaults to `setTimeout` when omitted.
    */
