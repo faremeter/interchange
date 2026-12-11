@@ -19,7 +19,7 @@ import {
   StaleInboxEnqueueError,
   WriteNotDurableError,
 } from "@intx/hub-sessions/substrate";
-import { base64Decode, base64Encode } from "@intx/types/base64";
+import { base64Encode } from "@intx/types/base64";
 import {
   deriveDeliveryKey,
   deriveMessageId,
@@ -35,18 +35,18 @@ import type { TerminalRunEvent } from "@intx/workflow/state-machine";
 
 import type { ControlChannelSender } from "../ipc/control-sender";
 import type { EventPayload } from "../ipc/event-channel";
-import type {
-  ControlPayload,
-  UpstreamControlPayload,
-} from "../ipc/control-payloads";
+import type { ControlPayload } from "../ipc/control-payloads";
 
 import { toCredentialsSnapshotPayload } from "./credentials";
 import { waitForReady } from "./child-handshake";
+import { type LaunchedChild, launchChild } from "./child-launch";
 import {
-  type ChildWiring,
-  type LaunchedChild,
-  launchChild,
-} from "./child-launch";
+  createChild,
+  createChildRoundTrips,
+  pumpUpstreamControl,
+  type Child,
+  type PumpedFrameHandlers,
+} from "./child-connection";
 import { commitCancelRequested } from "./cancel-signing";
 import { commitRunFailed } from "./terminal-commit";
 import { recoverInterruptedCompactions } from "./run-event-recovery";
@@ -65,10 +65,7 @@ import type {
   TerminalEventSource,
   WorkflowSupervisorBindings,
 } from "./types";
-import {
-  createTerminalBroadcaster,
-  type TerminalBroadcaster,
-} from "./terminal-broadcaster";
+import type { TerminalBroadcaster } from "./terminal-broadcaster";
 import {
   createAuthority,
   type DeliverCredentialsOpts,
@@ -77,12 +74,7 @@ import {
 import { createCrashPolicy } from "./crash-policy";
 import { createDispatchTelemetry } from "./dispatch-telemetry";
 import { createMailLedger, type LedgerMail } from "./mail-ledger";
-import {
-  createMailDispatcher,
-  trackRun,
-  type ChildRun,
-  type RunInput,
-} from "./mail-dispatcher";
+import { createMailDispatcher, trackRun } from "./mail-dispatcher";
 import {
   createMailboxService,
   type MailboxCallRequest,
@@ -95,12 +87,10 @@ import {
 import { createOutboundMail } from "./outbound-mail";
 import {
   createSubstrateProxy,
-  type ChildWriteContent,
-  type ChildWriteResult,
   type ProxiedWriteRequest,
 } from "./substrate-proxy";
-import { createPendingTable, type PendingTable } from "./pending-table";
 import { raceAbort } from "./race-abort";
+import type { ParkedCorrelations } from "./standby";
 import { resolveSupervisorConfig } from "./supervisor-config";
 
 const logger = getLogger(["workflow-host", "supervisor"]);
@@ -402,7 +392,6 @@ export function createWorkflowSupervisor(
     drainSetTimer,
     drainClearTimer,
     drainTimeoutMs,
-    parkedQueryWatchdogMs,
     inboxPrimitives,
     supervisorPrincipal,
     inboxWritePrincipal,
@@ -850,21 +839,6 @@ export function createWorkflowSupervisor(
     return inInbox;
   }
 
-  /** Handle the child's upstream control frames after `ready`. */
-  async function pumpUpstreamControl(
-    iter: AsyncGenerator<ControlPayload, void, void>,
-    child: Child,
-  ): Promise<void> {
-    const handlers = upstreamHandlers(child);
-    for await (const payload of iter) {
-      if (!isPumpedFrame(handlers, payload)) {
-        logger.warn`workflow-process upstream control payload ignored: type=${payload.type}`;
-        continue;
-      }
-      if (handlePumpedFrame(handlers, payload.type, payload) === "stop") return;
-    }
-  }
-
   function handleChildWrite(child: Child, request: ProxiedWriteRequest): void {
     child.writes += 1;
     if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
@@ -878,6 +852,7 @@ export function createWorkflowSupervisor(
   // async work detached.
   function upstreamHandlers(child: Child): PumpedFrameHandlers {
     return {
+      ...replyHandlers(child),
       "input.taken": (payload): undefined => {
         const input = child.inputCommits.get(payload.data.requestId);
         child.inputCommits.delete(payload.data.requestId);
@@ -896,12 +871,6 @@ export function createWorkflowSupervisor(
           wakeDispatch();
         }
         noteStandbyProgress();
-      },
-      "cancel.prepared": (payload): undefined => {
-        child.pendingCancellations.answer(
-          payload.data.requestId,
-          payload.data.error,
-        );
       },
       "recycle.request": (payload) => {
         if (!isCurrentChild(child)) {
@@ -928,12 +897,6 @@ export function createWorkflowSupervisor(
       },
       "substrate.write-delta.request": (payload): undefined => {
         handleChildWrite(child, { kind: "delta", data: payload.data });
-      },
-      "substrate.merge.response": (payload): undefined => {
-        resolveChildWriteResponse(child, payload);
-      },
-      "substrate.delta.response": (payload): undefined => {
-        resolveChildWriteResponse(child, payload);
       },
       "outbound.message": (payload): undefined => {
         // The supervisor owns mail and does the signed send. Not awaited, so
@@ -1044,17 +1007,6 @@ export function createWorkflowSupervisor(
         resolveParkNotifyWaiter(child, payload.data.runId);
         consumeOwnedMessages(payload.data.runId);
       },
-      "quiet.response": (payload): undefined => {
-        // A response for a query the standby attempt already gave up on is
-        // dropped.
-        child.pendingQuietQueries.answer(payload.data.requestId, {
-          ...payload.data,
-          writes: child.writes,
-        });
-      },
-      "parked-correlations.response": (payload): undefined => {
-        resolveParkedResponse(child, payload.data);
-      },
       "resumed.runs": (payload): undefined => {
         // Runs the child found after a reconnect or recycle, which this
         // supervisor did not fire.
@@ -1085,6 +1037,19 @@ export function createWorkflowSupervisor(
   let bootReplay: Promise<boolean> | null = null;
   // A respawn's replay of `processing/`, which shutdown waits for.
   const respawnReplays = new Set<Promise<void>>();
+  const {
+    replyHandlers,
+    settleChildAwaiters,
+    queryParkedCorrelations,
+    childRoundTrip,
+  } = createChildRoundTrips({
+    config,
+    host: {
+      isCurrentChild,
+      releaseTakenInput: (input) => releaseTakenInput(input),
+      noteStandbyProgress,
+    },
+  });
   const proxy = createSubstrateProxy<Child>({
     bindings,
     telemetry: dispatchTelemetry,
@@ -1142,65 +1107,6 @@ export function createWorkflowSupervisor(
     void loop.then(release, release);
   }
 
-  /** Settle everything waiting on `child`, whose dying channel will never answer. */
-  function settleChildAwaiters(reason: string, child: Child): void {
-    const aborted = `cohort aborted: ${reason}`;
-    child.pendingCancellations.settleAll(aborted);
-    // A replaced child commits nothing more, and the next one reports a run
-    // input it did not commit as one the run still waits on.
-    for (const input of child.inputCommits.values())
-      if (input !== null) releaseTakenInput(input);
-    child.inputCommits.clear();
-    child.pendingMerges.settleAll({ ok: false, reason: aborted });
-    child.pendingParkedQueries.settleAll(null);
-    child.pendingQuietQueries.settleAll(null);
-    for (const resolve of child.parkNotifyWaiters.values()) resolve();
-    child.parkNotifyWaiters.clear();
-    noteStandbyProgress();
-  }
-
-  function resolveChildWriteResponse(
-    child: Child,
-    payload: Extract<
-      ControlPayload,
-      { type: "substrate.merge.response" | "substrate.delta.response" }
-    >,
-  ): void {
-    const { data } = payload;
-    if (!child.pendingMerges.has(data.requestId)) {
-      logger.warn`${payload.type} landed with no pending entry; requestId=${data.requestId} dropped`;
-      return;
-    }
-    child.pendingMerges.answer(data.requestId, decodeChildWrite(payload));
-  }
-
-  function decodeChildWrite(
-    payload: Extract<
-      ControlPayload,
-      { type: "substrate.merge.response" | "substrate.delta.response" }
-    >,
-  ): ChildWriteResult {
-    const { result } = payload.data;
-    if (!result.ok) return { ok: false, reason: result.reason };
-    const wireFiles = "files" in result ? result.files : result.puts;
-    const deletes = "deletes" in result ? result.deletes : [];
-    const files: Record<string, string | Uint8Array> = {};
-    try {
-      for (const file of wireFiles) {
-        files[file.path] = base64ToBytes(file.contentBase64);
-      }
-    } catch (cause) {
-      // Runs inside the pump's loop, so a throw would stop the pump. Fail the
-      // round-trip instead.
-      const reason = cause instanceof Error ? cause.message : String(cause);
-      return {
-        ok: false,
-        reason: `supervisor ${payload.type}: decode failed: ${reason}`,
-      };
-    }
-    return { ok: true, files, deletes };
-  }
-
   // Stamp the deployment identity onto a child's park and hand it to the
   // host's sink. A throwing sink is logged, not rethrown, so it cannot stop
   // the pump or abort a re-emit partway through.
@@ -1245,20 +1151,7 @@ export function createWorkflowSupervisor(
     }
   }
 
-  let parkedQuerySeq = 0;
   let quietQuerySeq = 0;
-
-  function resolveParkedResponse(
-    child: Child,
-    data: Extract<
-      ControlPayload,
-      { type: "parked-correlations.response" }
-    >["data"],
-  ): void {
-    if (!child.pendingParkedQueries.answer(data.requestId, data.parked)) {
-      logger.warn`parked-correlations.response landed with no pending entry; requestId=${data.requestId} dropped`;
-    }
-  }
 
   async function reEmitParkedCorrelations(): Promise<void> {
     // A child in standby, or one being stopped for it, cannot be asked;
@@ -1280,50 +1173,6 @@ export function createWorkflowSupervisor(
     // then finds these registers to cancel. A failed query is re-driven by
     // the next re-establishment.
     await queryParkedCorrelations(state.child, registerParkedCorrelations);
-  }
-
-  // `unreachable` when the send fails or the cohort is torn down first.
-  async function queryParkedCorrelations(
-    child: Child,
-    onParked?: (parked: ParkedCorrelations) => void,
-  ): Promise<ParkedCorrelations | "timeout" | "unreachable"> {
-    const requestId = `pc-${String((parkedQuerySeq += 1))}`;
-    const responded = child.pendingParkedQueries.open(
-      requestId,
-      onParked,
-    ).promise;
-    // A wedged-but-alive child never tears its cohort down, so the abort
-    // settle would never fire.
-    let timeoutHandle: unknown;
-    const watchdog = new Promise<"timeout">((resolve) => {
-      timeoutHandle = readySetTimer(() => {
-        if (child.pendingParkedQueries.drop(requestId)) {
-          logger.warn`reEmitParkedCorrelations: requestId=${requestId} did not respond within ${String(parkedQueryWatchdogMs)}ms; re-registration retries on the next re-establishment`;
-        }
-        resolve("timeout");
-      }, parkedQueryWatchdogMs);
-    });
-    let outcome: ParkedCorrelations | null | "timeout";
-    try {
-      // A wedged child can block the send too, so the watchdog bounds it.
-      outcome = await Promise.race([
-        child.controlSender
-          .send({
-            type: "parked-correlations.request",
-            data: { requestId },
-          })
-          .then(() => responded),
-        watchdog,
-      ]);
-    } catch (cause) {
-      child.pendingParkedQueries.drop(requestId);
-      readyClearTimer(timeoutHandle);
-      const message = cause instanceof Error ? cause.message : String(cause);
-      logger.warn`reEmitParkedCorrelations query failed: ${message}; re-registration retries on the next re-establishment`;
-      return "unreachable";
-    }
-    readyClearTimer(timeoutHandle);
-    return outcome ?? "unreachable";
   }
 
   function registerParkedCorrelations(outcome: ParkedCorrelations): void {
@@ -1396,39 +1245,6 @@ export function createWorkflowSupervisor(
       return Promise.resolve();
     }
     return callMailbox(child.controlSender, data, () => isCurrentChild(child));
-  }
-
-  // Only the child that asked for the write can answer, and a send to a dead
-  // child's pipe succeeds with no answer coming. The wait holds the repo lock,
-  // so it also ends when the child exits.
-  async function childRoundTrip(
-    child: Child,
-    requestId: string,
-    frame: ControlPayload,
-  ): Promise<ChildWriteContent> {
-    const childGone = `supervisor ${frame.type}: the workflow child that asked for this write is gone`;
-    if (!isCurrentChild(child)) throw new Error(childGone);
-    const answered = child.pendingMerges.open(requestId);
-    void child.controlSender.send(frame).catch((cause) => {
-      const reason = cause instanceof Error ? cause.message : String(cause);
-      answered.settle({
-        ok: false,
-        reason: `supervisor ${frame.type} send failed: ${reason}`,
-      });
-    });
-    let result: ChildWriteResult | undefined;
-    try {
-      result = await raceAbort(child.exitSignal, answered.promise);
-    } finally {
-      child.pendingMerges.drop(requestId);
-    }
-    if (result === undefined) throw new Error(childGone);
-    if (!result.ok) {
-      throw new Error(
-        `supervisor ${frame.type}: child failed: ${result.reason}`,
-      );
-    }
-    return { files: result.files, deletes: result.deletes };
   }
 
   // The child the state holds, whether it is starting, running, recycling, or
@@ -1691,10 +1507,13 @@ export function createWorkflowSupervisor(
         spawnedAt: recyclePolicyNow(),
       };
 
-      void pumpUpstreamControl(controlIncoming, child).catch((cause) => {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        logger.error`upstream control pump failed: ${message}`;
-      });
+      void pumpUpstreamControl(controlIncoming, upstreamHandlers(child)).catch(
+        (cause) => {
+          const message =
+            cause instanceof Error ? cause.message : String(cause);
+          logger.error`upstream control pump failed: ${message}`;
+        },
+      );
 
       // A resumed parked run re-parks without a `park.notify`, and the hub may
       // have missed the original one while down. After the pump starts, which
@@ -3669,13 +3488,14 @@ export function createWorkflowSupervisor(
               spawnedAt: recyclePolicyNow(),
             };
             armRecyclePolicy(spawnContext.spawnedAt);
-            void pumpUpstreamControl(controlIncoming, newChild).catch(
-              (cause) => {
-                const message =
-                  cause instanceof Error ? cause.message : String(cause);
-                logger.error`upstream control pump (post-recycle) failed: ${message}`;
-              },
-            );
+            void pumpUpstreamControl(
+              controlIncoming,
+              upstreamHandlers(newChild),
+            ).catch((cause) => {
+              const message =
+                cause instanceof Error ? cause.message : String(cause);
+              logger.error`upstream control pump (post-recycle) failed: ${message}`;
+            });
             // Picks up what the replay just moved back.
             wakeDispatch();
 
@@ -3878,147 +3698,6 @@ type RestoredState = {
   sweepDone: Promise<void>;
 };
 
-type ParkedCorrelations = Extract<
-  ControlPayload,
-  { type: "parked-correlations.response" }
->["data"]["parked"];
-
-// A child's quiet answer, with how many writes it had asked for when the
-// answer arrived: a later write means it is working again.
-type QuietAnswer = Extract<
-  ControlPayload,
-  { type: "quiet.response" }
->["data"] & { writes: number };
-
-/**
- * One spawned workflow-process child and what lives exactly as long as it. A
- * child is never reused: a respawn gets a new one, so code that awaited holds
- * the child it started with and compares it with the current one.
- */
-type Child = ChildWiring & {
-  /**
-   * Aborts the child's terminal-event watchers and its dispatch loop when the
-   * child is stopped: on shutdown, recycle, and standby.
-   */
-  readonly cohortAbort: AbortController;
-  /**
-   * Fans the child's `terminal.event` frames out to its dispatch loop and to
-   * any drainTimeout accumulator. Disposed on shutdown and when the child is
-   * replaced, so every minted iterator settles with `done: true`.
-   */
-  readonly broadcaster: TerminalBroadcaster;
-  /**
-   * Set when the child exits while it is the current one. `exitSignal` fires
-   * on any exit, current or not.
-   */
-  exited: boolean;
-  /**
-   * Repository writes the child has asked for, so a standby attempt can tell
-   * that it wrote after it reported quiet.
-   */
-  writes: number;
-  /**
-   * Set while a mail compose runs for the child. One at a time bounds the
-   * memory held for attachments and the signed message.
-   */
-  composing: boolean;
-  /**
-   * Aborted once the child exits, so a wait on it ends without each one
-   * subscribing to `exited` and staying subscribed after it is answered.
-   */
-  readonly exitSignal: AbortSignal;
-  /**
-   * Every run this child drives, dispatched or self-discovered, by run id.
-   * `drain()` arms one drainTimeout accumulator per run that is not parked on
-   * input.
-   */
-  readonly runs: Map<string, ChildRun>;
-  /**
-   * This child's merge and delta round-trips inside a proxied write, by the
-   * child's `requestId`. One entry lives across one round-trip; the substrate
-   * may call the merge more than once per write when it retries its lock.
-   */
-  readonly pendingMerges: PendingTable<ChildWriteResult>;
-  // Settled with `null` when the child goes away before it answers: a
-  // teardown racing an in-flight re-emit is an ordinary outcome, and a
-  // rejection there would surface as an unhandled one.
-  readonly pendingParkedQueries: PendingTable<ParkedCorrelations, null>;
-  readonly pendingQuietQueries: PendingTable<QuietAnswer, null>;
-  readonly pendingCancellations: PendingTable<string | undefined, string>;
-  /**
-   * Inputs sent to this child that it has not committed yet, by request, with
-   * the run input a mail delivery went to. Its writes are dropped when a
-   * standby attempt stops it, so a standby attempt waits for these.
-   */
-  readonly inputCommits: Map<string, RunInput | null>;
-  /** Dispatch loops waiting for one of this child's runs to park, by run. */
-  readonly parkNotifyWaiters: Map<string, () => void>;
-  /**
-   * How many parks of any kind this child reported, by run. The dispatch wait
-   * keys on this edge rather than the input channel (see
-   * `waitForRunTerminalOrPark`).
-   */
-  readonly parkGenerations: Map<string, number>;
-};
-
-// The upstream frames the pump reads once the handshake has read
-// `definition` and `ready`.
-type PumpedFrameType = Exclude<
-  UpstreamControlPayload["type"],
-  "definition" | "ready"
->;
-type PumpedFrame<K extends PumpedFrameType = PumpedFrameType> = Extract<
-  UpstreamControlPayload,
-  { type: K }
->;
-// "stop" ends the pump: the child is about to be recycled.
-type PumpedFrameHandlers = {
-  [K in PumpedFrameType]: (payload: PumpedFrame<K>) => undefined | "stop";
-};
-
-function isPumpedFrame(
-  handlers: PumpedFrameHandlers,
-  payload: ControlPayload,
-): payload is PumpedFrame {
-  return Object.hasOwn(handlers, payload.type);
-}
-
-// Generic in the frame type, so each frame reaches its own handler typed.
-function handlePumpedFrame<K extends PumpedFrameType>(
-  handlers: PumpedFrameHandlers,
-  type: K,
-  payload: PumpedFrame<K>,
-): undefined | "stop" {
-  return handlers[type](payload);
-}
-
-function createChild(wiring: ChildWiring): Child {
-  const exit = new AbortController();
-  const abortExit = (): void => {
-    exit.abort();
-  };
-  void wiring.handle.exited.then(abortExit, abortExit);
-  return {
-    ...wiring,
-    cohortAbort: new AbortController(),
-    broadcaster: createTerminalBroadcaster(),
-    exited: false,
-    writes: 0,
-    composing: false,
-    exitSignal: exit.signal,
-    runs: new Map(),
-    pendingMerges: createPendingTable({ keepAnswered: false }),
-    pendingParkedQueries: createPendingTable({ keepAnswered: false }),
-    pendingQuietQueries: createPendingTable({ keepAnswered: false }),
-    // A cancellation counts as in flight until `requestCancel` is done with
-    // the answer, which the standby quiet check reads.
-    pendingCancellations: createPendingTable({ keepAnswered: true }),
-    inputCommits: new Map(),
-    parkNotifyWaiters: new Map(),
-    parkGenerations: new Map(),
-  };
-}
-
 type ActiveState = {
   child: Child;
   onInferenceEvent: (event: EventPayload) => void;
@@ -4070,8 +3749,4 @@ function terminalEventFromPayload(
     at: data.at,
     error: { message: data.error.message },
   };
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  return base64Decode(value);
 }
