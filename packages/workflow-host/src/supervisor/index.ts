@@ -1,21 +1,24 @@
 export {
   createWorkflowSupervisor,
-  StandbyAbandonedError,
-  StandbyDeferredError,
-  StandbyNotIdleError,
-  StandbyRefusedError,
   type CancelCommitInfo,
   type CancelRequestOpts,
-  type DeliverCredentialsOpts,
   type DeliverSignalOpts,
   type DrainOpts,
-  type StandbyOutcome,
   type StandbyRestore,
   type RecycleOpts,
   type SpawnOpts,
   type SpawnResult,
   type WorkflowSupervisor,
 } from "./supervisor";
+export { type DeliverCredentialsOpts } from "./authority";
+
+export {
+  StandbyAbandonedError,
+  StandbyDeferredError,
+  StandbyNotIdleError,
+  StandbyRefusedError,
+  type StandbyOutcome,
+} from "./standby";
 
 export {
   isErrnoNotFound,
@@ -41,12 +44,13 @@ export {
 
 export { DEFAULT_KILL_TIMEOUT_MS } from "./child-termination";
 
+export type { ChildWiring } from "./child-launch";
+
 export {
   createRecyclePolicy,
   triggerRecycle,
   DEFAULT_POLICY_INTERVAL_MS,
   MAX_BUFFERED_MAIL,
-  type ChildWiring,
   type RecycleAttempt,
   type RecycleContext,
   type RecycleOrigin,

@@ -1265,6 +1265,64 @@ export type AuthoritySetData = Extract<
   { type: "authority.set" }
 >["data"];
 
+type UpstreamFrameType =
+  | "definition"
+  | "ready"
+  | "input.taken"
+  | "cancel.prepared"
+  | "recycle.request"
+  | "substrate.write.request"
+  | "substrate.merge.response"
+  | "substrate.write-delta.request"
+  | "substrate.delta.response"
+  | "outbound.message"
+  | "mail.compose.request"
+  | "terminal.event"
+  | "park.notify"
+  | "park.release"
+  | "parked-correlations.response"
+  | "quiet.response"
+  | "resumed.runs"
+  | "mailbox.mutate.request"
+  | "mailbox.call.request";
+
+type DownstreamFrameType =
+  | "trigger.fire"
+  | "signal.deliver"
+  | "drain"
+  | "shutdown"
+  | "cancel.prepare"
+  | "cancel.committed"
+  | "grants-updated"
+  | "credentials-updated"
+  | "authority.set"
+  | "substrate.merge.request"
+  | "substrate.delta.request"
+  | "substrate.write.response"
+  | "outbound.result"
+  | "mail.compose.response"
+  | "parked-correlations.request"
+  | "quiet.request"
+  | "mailbox.notify"
+  | "mailbox.mutate.response"
+  | "mailbox.call.response";
+
+/** A frame the workflow child sends its supervisor. */
+export type UpstreamControlPayload = Extract<
+  ControlPayload,
+  { type: UpstreamFrameType }
+>;
+
+// Every frame goes one way: a new frame fails the build until it is given a
+// direction, and no frame is given both.
+const _framesHaveOneDirection: AssertEqual<
+  [
+    UpstreamFrameType | DownstreamFrameType,
+    UpstreamFrameType & DownstreamFrameType,
+  ],
+  [ControlPayload["type"], never]
+> = true;
+
 const factories = new Map<string, ControlPayloadFactory>(
   Object.entries(controlPayloadFactories),
 );

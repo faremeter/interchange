@@ -770,7 +770,7 @@ export type DispatchDiagnostics = {
  *                      window). One message may produce several; each is
  *                      stamped and the D2 post-processing sums them and
  *                      counts them per message.
- *   - `markconsumed` — `markConsumed` at the tail of `dispatchOne`, AFTER
+ *   - `markconsumed` — `markConsumed` when a dispatch consumes its mail, AFTER
  *                      `reply-produced` (paid OUTSIDE the window).
  *   - `wal`          — the D1 conversation WAL append / checkpoint
  *                      (`runs/<runId>/steps/...`), arriving as a
