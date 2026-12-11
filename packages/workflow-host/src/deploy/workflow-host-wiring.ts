@@ -67,14 +67,16 @@ import {
 } from "../supervisor/credentials";
 import {
   createWorkflowSupervisor,
+  type SpawnOpts,
+  type WorkflowSupervisor,
+} from "../supervisor/supervisor";
+import {
   StandbyAbandonedError,
   StandbyDeferredError,
   StandbyNotIdleError,
   StandbyRefusedError,
   type StandbyOutcome,
-  type SpawnOpts,
-  type WorkflowSupervisor,
-} from "../supervisor/supervisor";
+} from "../supervisor/standby";
 import type {
   DispatchDiagnostics,
   DispatchLegMark,
