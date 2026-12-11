@@ -1,44 +1,15 @@
-// Per-deployment supervisor.
+// Per-deployment supervisor: the in-host object that owns one
+// workflow-process child for the lifetime of an active deployment.
 //
-// The supervisor is the host-side object that owns one workflow-process
-// child for the lifetime of an active deployment: an in-host object,
-// not a separate OS process. The host process holds one supervisor
-// instance per deployment.
+// The child starts only through the injected `bindings.subprocessSpawner`,
+// so a host chooses how (a process, an isolate) and tests stub it. Its
+// spawn env carries the channel id, the event-channel HMAC key and the
+// control-channel IPC public key -- never a private key and never the
+// principal-signing key.
 //
-// Spawn lifecycle:
-//   1. Mint a fresh `channelId` (16 bytes hex).
-//   2. Mint a fresh 32-byte HMAC key for the event channel.
-//   3. Mint a fresh Ed25519 keypair for the control channel (the
-//      "IPC signing key" -- orthogonal to the supervisor's principal-
-//      signing key the host's `signAsPrincipal` callback wraps).
-//   4. Build a spawn-time env carrying only:
-//        - `IPC_CHANNEL_ID`
-//        - `IPC_HMAC_KEY` (hex)
-//        - `HOST_PUBKEY` (the IPC keypair's 32-byte public key, hex;
-//          NEVER the private key, NEVER the principal-signing key)
-//      plus the substrate-config keys the host injected.
-//   5. Invoke `bindings.subprocessSpawner` with the env. The spawner
-//      returns a handle exposing the control channel writer/reader
-//      and the event channel reader.
-//   6. Wire the control-channel sender (Ed25519-signed by the IPC
-//      private key) and the event-channel receiver (HMAC-verified).
-//   7. Wait for the child's `ready` frame on the control channel;
-//      hold any inbound mail in the supervisor's buffer until then.
-//   8. Register the deployment's mail address via the mail bus.
-//   9. Forward inbound mail to the child via `trigger.fire` frames.
-//
-// The supervisor starts the child only through the injected
-// `bindings.subprocessSpawner`, so a host chooses how (a process, an
-// isolate) and tests stub it. It does not depend on the
-// `runWorkflowChild` body.
-//
-// CancelRequested signing:
-//   Every CancelRequested origin -- `self`, `supervisor-drain`,
-//   `supervisor-operator`, `hub-admin` -- flows through the same
-//   supervisor-signed path via `commitCancelRequested`. The `self`-
-//   origin case is the workflow-process forwarding its stated reason
-//   over the control IPC; the supervisor wraps it into a signed
-//   event without consulting the child for the signature.
+// Every CancelRequested origin, `self` included, is signed by the
+// supervisor via `commitCancelRequested`; the child only forwards its
+// reason over the control IPC.
 
 import { type } from "arktype";
 
@@ -183,70 +154,42 @@ const logger = getLogger(["workflow-host", "supervisor"]);
 
 /** IMAP system flag marking a dispatched mailbox entry as read. */
 const MAILBOX_FLAG_SEEN = "\\Seen";
-/**
- * Interchange keyword flag marking a mailbox entry the supervisor has dispatched
- * as a workflow turn (a `trigger.fire` or `signal.deliver`).
- */
+/** Keyword flag marking a mailbox entry dispatched as a workflow turn. */
 const MAILBOX_FLAG_PROCESSED = "$Processed";
-/**
- * IMAP system flag marking a mailbox entry for expunge. A step agent sets it
- * (via `mail_flag`) to consume a processed message; a subsequent `expunge`
- * sweeps every entry carrying it out of the live INBOX.
- */
+/** IMAP flag a step agent sets via `mail_flag` to have `expunge` remove the entry. */
 const MAILBOX_FLAG_DELETED = "\\Deleted";
 
 /**
  * The longest composed message, in base64 characters, that run code can post.
- * The hub caps a mail request body at the outbound mail limit, and the body
- * carries the base64 message inside a small JSON object; the margin is room
- * for that object.
+ * The margin leaves room for the JSON wrapper inside the hub's body cap.
  */
 const MAX_COMPOSED_MAIL_BASE64_LENGTH = MAX_MAIL_OUTBOUND_BODY_BYTES - 1024;
 
-/**
- * Default crash-loop bound: the supervisor stops respawning and latches
- * the deployment once the workflow-process child exits unexpectedly this
- * many times within `DEFAULT_CRASH_LOOP_WINDOW_MS`. Overridable via
- * `WorkflowSupervisorBindings.crashLoopMaxCount`.
- */
+/** Unexpected child exits within the crash-loop window that latch the deployment. */
 export const DEFAULT_CRASH_LOOP_MAX_COUNT = 3;
 
-/**
- * Default sliding window (ms) over which `DEFAULT_CRASH_LOOP_MAX_COUNT`
- * unexpected exits latch the deployment. Overridable via
- * `WorkflowSupervisorBindings.crashLoopWindowMs`.
- */
+/** Sliding window (ms) for `DEFAULT_CRASH_LOOP_MAX_COUNT`. */
 export const DEFAULT_CRASH_LOOP_WINDOW_MS = 60_000;
 
 /**
- * Default stable-run duration (ms): once a respawned child stays up this
- * long, the crash counter resets so flapping followed by stability does
- * not permanently latch. Overridable via
- * `WorkflowSupervisorBindings.crashLoopStableResetMs`.
+ * How long (ms) a child that a crash respawn or a wake started must stay up
+ * before the crash counter and the backoff reset, so flapping followed by
+ * stability does not latch for good.
  */
 export const DEFAULT_CRASH_LOOP_STABLE_RESET_MS = 60_000;
 
-/**
- * Default initial respawn backoff (ms): the wait before the first respawn
- * after an unexpected exit. Overridable via
- * `WorkflowSupervisorBindings.respawnBackoffInitialMs`.
- */
+/** Wait (ms) before the first respawn after an unexpected exit. */
 export const DEFAULT_RESPAWN_BACKOFF_INITIAL_MS = 1_000;
 
 /**
- * Default cap (ms) on the exponential respawn backoff. Kept below
- * `DEFAULT_CRASH_LOOP_WINDOW_MS` so a slow flapper's crashes still fall
- * within the window and latch the guard. Overridable via
- * `WorkflowSupervisorBindings.respawnBackoffMaxMs`.
+ * Cap (ms) on the respawn backoff. Below the crash-loop window so a slow
+ * flapper's crashes still land inside it and latch.
  */
 export const DEFAULT_RESPAWN_BACKOFF_MAX_MS = 30_000;
 
 /**
- * Default watchdog for `reEmitParkedCorrelations`' wait on the child's
- * `parked-correlations.response`. 30s is generous enough for a healthy child
- * to enumerate its in-flight runs and load each parked snapshot, tight
- * enough that a wedged-but-alive child does not hang the reconnect caller
- * until some coarser timeout intervenes.
+ * Watchdog for `reEmitParkedCorrelations`' wait on the child, so a
+ * wedged-but-alive child cannot hang the reconnect caller.
  */
 export const DEFAULT_PARKED_QUERY_WATCHDOG_MS = 30_000;
 
@@ -267,16 +210,10 @@ const WAKES_A_PAUSED_CHILD: ReadonlySet<string> = new Set([
 const QUIET_CHECK_WATCHDOG_MS = 30_000;
 
 /**
- * Backstop for `waitForRunTerminalOrPark`. A dispatch waits here for the child
- * to park or terminate the run before releasing `markConsumed`; a lost park
- * wake or a wedged child would otherwise hang the deployment's dispatch loop
- * forever. Five minutes is far beyond any healthy per-message dispatch (which
- * settles in well under a second), so this never fires on a legitimately long
- * run without also being a genuine fault -- and when it does fire it is logged
- * loudly and fails the dispatch (the mail is left reclaimable, never consumed
- * on the assumption the run made progress), not silently swallowed.
- * Overridable per supervisor via
- * `WorkflowSupervisorBindings.dispatchWaitBackstopMs`.
+ * Backstop for `waitForRunTerminalOrPark`: a lost park wake or a wedged child
+ * would otherwise hang the dispatch loop forever. Far beyond any healthy
+ * dispatch; when it fires the dispatch fails loudly and the mail stays
+ * reclaimable, never consumed.
  */
 export const TERMINAL_OR_PARK_BACKSTOP_MS = 300_000;
 
@@ -287,11 +224,7 @@ const OWNED_CONSUME_BACKOFF_MS = 1_000;
 // and is tried again, this many times in all, before it is rejected. The wait
 // before each new try is four times the one before it.
 const DISPATCH_ATTEMPTS = 5;
-/**
- * Default wait (ms) before the first new try of a mail whose dispatch failed.
- * Overridable per supervisor via
- * `WorkflowSupervisorBindings.dispatchRetryBackoffMs`.
- */
+/** Wait (ms) before the first new try of a mail whose dispatch failed. */
 export const DEFAULT_DISPATCH_RETRY_BACKOFF_MS = 1_000;
 // The longest wait before a failed write that puts mail back or rejects it is
 // tried again.
@@ -301,18 +234,12 @@ const DISPATCH_SETTLE_BACKOFF_MAX_MS = 30_000;
 // of tries alone could stop it within seconds of a passing fault.
 const DEQUEUE_FAILURE_LIMIT_MS = 120_000;
 
-/**
- * Public surface returned by `createWorkflowSupervisor`. Each method
- * advances the supervisor through one lifecycle transition; the
- * supervisor's internal state is encapsulated.
- */
+/** Public surface returned by `createWorkflowSupervisor`. */
 export interface WorkflowSupervisor {
   /**
-   * Spawn the workflow-process child, complete the IPC handshake,
-   * read the run's authority, register the deployment's mail
-   * address, and begin forwarding inbound mail. Resolves once the
-   * child's `ready` frame has been received and credentials have
-   * been pushed.
+   * Spawn the child, complete the IPC handshake, register the mail address
+   * and start forwarding mail. Resolves once the child is ready and its
+   * credentials are pushed.
    */
   spawn(opts: SpawnOpts): Promise<SpawnResult>;
   /**
@@ -326,12 +253,9 @@ export interface WorkflowSupervisor {
     standby: RecordedStandby,
   ): Promise<StandbyRestore>;
   /**
-   * Sign and commit a CancelRequested event under the named origin.
-   * Used by the host directly for `supervisor-operator` and `hub-
-   * admin` origins; the `self` origin is invoked indirectly by the
-   * supervisor when the child requests cancellation over the
-   * control IPC. An active child's runtime writer is flushed and paused before
-   * the signed append. The caller owns the deadline for an unresponsive child.
+   * Sign and commit a CancelRequested event under the named origin. An active
+   * child's runtime writer is flushed and paused before the signed append. The
+   * caller owns the deadline for an unresponsive child.
    */
   requestCancel(opts: CancelRequestOpts): Promise<CancelCommitInfo>;
   /**
@@ -340,77 +264,48 @@ export interface WorkflowSupervisor {
    */
   shutdown(): Promise<void>;
   /**
-   * Send the supervisor's `drain` control mail to the child and arm
-   * a drainTimeout accumulator against every in-flight run. The
-   * child's `DrainController` flips its signal on receipt and the
-   * runtime body picks the change up at the four observation
-   * points; cancel-mode steps abort locally, wait-mode steps continue
-   * running. On accumulator expiry, the supervisor commits a signed
-   * `CancelRequested{origin: "supervisor-drain"}` per run via the
-   * accumulator's existing path. The promise resolves once the
-   * `drain` mail has been forwarded; the accumulators tick in the
-   * background and stop on shutdown or terminal-phase reach. The
-   * recycle path reuses this primitive verbatim for its drain step.
+   * Send `drain` to the child and arm a drainTimeout accumulator for every
+   * in-flight run; on expiry the supervisor commits a signed
+   * `CancelRequested{origin: "supervisor-drain"}` per run. Resolves once the
+   * drain mail is forwarded; the accumulators stop on shutdown or a terminal
+   * phase.
    */
   drain(opts: DrainOpts): Promise<void>;
-  /**
-   * Recycle the child: drain -> kill -> respawn with a fresh
-   * channelId. Funnels every recycle origin (operator command,
-   * supervisor policy, child self-initiated) through the same
-   * `triggerRecycle` code path.
-   */
+  /** Recycle the child: drain, kill, respawn with a fresh channelId. */
   recycle(opts: RecycleOpts): Promise<RecycleAttempt>;
   /**
-   * Deliver a workflow-run signal to the child by sending a
-   * `signal.deliver` control IPC frame. The child commits the
-   * resulting `SignalReceived` event through its own substrate, which
-   * keeps the workflow-run repo's single-writer invariant intact -- the
-   * child is the only writer of `runs/<runId>/events/` on the sidecar
-   * side, and the pack-push pipeline propagates the commit to the hub
-   * without racing against a concurrent host-side write.
+   * Deliver a signal to the child as a `signal.deliver` frame. The child
+   * commits `SignalReceived` itself so it stays the only writer of the run's
+   * events.
    *
-   * Throws when the supervisor is not in a phase where it can address
-   * the child (idle / stopping / stopped); the caller is responsible
-   * for serializing delivery against `spawn` completion. A standby attempt past
-   * its final check settles first, and a child in standby is respawned and the
-   * signal delivered to the new one.
+   * Throws when the child is not addressable (idle / stopping / stopped); the
+   * caller serializes delivery against `spawn`. A standby attempt past its
+   * final check settles first, and a child in standby is respawned for it.
    */
   deliverSignal(opts: DeliverSignalOpts): Promise<void>;
   /**
-   * Push refreshed credential material to the child's in-memory cell. Mirrors
-   * `deliverSignal`: the supervisor is the single producer of
-   * `credentials-updated` control frames, phase-guarded to starting/running so
-   * a frame is never written into a recycling child's closing pipe. A revoked
-   * credential is delivered by omitting its material so the child evicts it.
+   * Push refreshed credential material to the child. Phase-guarded to
+   * starting/running so a frame is never written into a recycling child's
+   * closing pipe. A revoked credential is sent without material so the child
+   * evicts it.
    */
   deliverCredentials(opts: DeliverCredentialsOpts): Promise<void>;
   /**
-   * Refresh a live run's grant floor mid-run by re-reading its durable
-   * `runs/<runId>/grants.json` and pushing it as a `grants-updated` frame. The
-   * enforcement path for a standing (`scope: "always"`) approval that lowers a
-   * tool's `ask` to `allow` in that file. Unlike `deliverSignal`, a refresh
-   * for a non-live child is normal, so this
-   * NO-OPS (`skipped`) instead of throwing, and a send failure to a live child
-   * is logged loudly but stays non-fatal -- the durable file governs the next
-   * barrier/respawn. It pushes only that file's contents, never caller-supplied
-   * grants, so it can only tighten or refresh a floor. Returns whether a live
-   * push happened.
+   * Re-read a live run's `runs/<runId>/grants.json` and push it as
+   * `grants-updated`, so a standing approval takes effect mid-run. A non-live
+   * child is normal here, so this returns `skipped` instead of throwing; a send
+   * failure is logged but non-fatal since the durable file governs the next
+   * barrier or respawn. Only that file is pushed, never caller grants.
    */
   deliverGrants(runId: string): Promise<"pushed" | "skipped">;
   /**
-   * Re-register every correlation the child is currently parked on by
-   * querying it for its parked correlations and re-emitting each through
-   * `onSuspensionRegister`. Recovers a `park.notify` register the hub may have
-   * missed while it was down at suspend time. While in standby it re-sends the
-   * correlations the stopped child was parked on.
+   * Re-emit every correlation the child is parked on through
+   * `onSuspensionRegister`, recovering a `park.notify` the hub missed while it
+   * was down. In standby it re-sends the stopped child's parks.
    *
-   * Best-effort and safe to call at any time, including concurrently. Unlike
-   * `deliverSignal`, which throws when the child is not addressable, this
-   * NO-OPS on a non-addressable phase (idle / stopping /
-   * stopped / recycling): a re-establishment landing mid-recycle must not
-   * crash, and the next spawn re-drives it. A query that fails or times out is
-   * logged and dropped; the hub co-write is idempotent, so the next
-   * re-establishment re-drives it. The caller need not guard the call site.
+   * Safe to call at any time: a non-addressable phase is a no-op (the next
+   * spawn re-drives it), and a failed or timed-out query is logged and dropped
+   * because the hub co-write is idempotent.
    */
   reEmitParkedCorrelations(): Promise<void>;
   /**
@@ -421,34 +316,27 @@ export interface WorkflowSupervisor {
    */
   credentialDelivery(): CredentialDelivery | null;
   /**
-   * Stop the child once every run only waits on input from outside, keeping
-   * the deployment's mail subscription and address registration. With
-   * `minQuietMs`, refuse immediately with `StandbyNotIdleError` unless every
-   * run has already been quiet for at least that long and no timer is due
-   * within it (or the child is already in standby), without waiting for work
-   * in progress to finish. Otherwise the child reports when it is quiet;
-   * dispatch and signals go on meanwhile. Then the supervisor stops handing it
-   * input, asks again, and holds the child's writes until the child is
-   * stopped. A held write means the child is working again: before the stop
-   * begins an explicit attempt waits for quiet once more (and a conditional
-   * attempt refuses with `StandbyNotIdleError`), and after it the child is
-   * woken for that work. Resolves when the child is stopped. Rejects with
-   * `StandbyAbandonedError` when `wake`, `abandonStandby`, a cancellation, a
-   * shutdown or, for a conditional attempt, an explicit `enterStandby` calls
+   * Stop the child once every run only waits on outside input, keeping the
+   * mail subscription and address registration. With `minQuietMs`, refuse at
+   * once with `StandbyNotIdleError` unless every run has been quiet that long
+   * with no timer due within it (or the child is already in standby).
+   * Otherwise wait for the child to report quiet, then stop handing it input,
+   * ask again, and hold its writes until it stops. A held write means it is
+   * working again: before the stop an explicit attempt waits again (a
+   * conditional one refuses), after it the child is woken. Rejects with
+   * `StandbyAbandonedError` when `wake`, `abandonStandby`, a cancellation,
+   * shutdown or (for a conditional attempt) an explicit `enterStandby` calls
    * it off, and with `StandbyRefusedError` when the child restarts, the run
    * ends, or mail waits in the inbox.
    *
-   * A supervisor in standby respawns its child for mail, a signal, a
-   * cancellation, its earliest pending timer, or `wake`.
+   * A child in standby is respawned for mail, a signal, a cancellation, its
+   * earliest timer, or `wake`.
    *
-   * With `pause`, the stop records the standby paused, as `holdStandby` marks
-   * one: mail waiting in the inbox, or taken by the dispatch and not yet
-   * handed to the child, stays for the wake rather than refusing the attempt
-   * or waking the child. Mail a failed dispatch has not settled yet rejects
-   * with `StandbyDeferredError`, and so does work the child began after it
-   * went quiet, which the child runs again for. A pause that joins once the
-   * stop has recorded the standby leaves the mark to `holdStandby`, which a
-   * pause calls next; the stop still keeps the inbox mail for it.
+   * With `pause`, the standby is recorded paused: inbox mail and mail taken
+   * but not yet handed to the child stay for the wake. Unsettled
+   * failed-dispatch mail, and work begun after quiet, reject with
+   * `StandbyDeferredError`. A pause joining after the stop recorded the
+   * standby leaves the mark to `holdStandby`.
    */
   enterStandby(opts?: {
     minQuietMs?: number;
@@ -562,11 +450,7 @@ export type SpawnOpts = {
    * child's reported definition against it too.
    */
   definitionHash: string;
-  /**
-   * Callback the supervisor invokes for each verified InferenceEvent
-   * the child publishes. Mirrors the existing `agent.event` event
-   * sink the host exposes; the supervisor is the in-host translator.
-   */
+  /** Called for each verified InferenceEvent the child publishes. */
   onInferenceEvent: (event: EventPayload) => void;
 };
 
@@ -592,12 +476,8 @@ export type CancelCommitInfo = {
 
 export type DrainOpts = {
   /**
-   * Wire `deadlineMs` carried on the `drain` control frame so the
-   * child can echo the policy in its logs. The supervisor-side
-   * `drainTimeout` accumulator is driven by
-   * `WorkflowSupervisorBindings.drainTimeoutMs`, not by this value:
-   * the timeout policy is a per-deployment operator setting baked
-   * into the supervisor's bindings, not a per-call argument.
+   * Sent on the `drain` frame for the child's logs only. The supervisor's
+   * drain timeout is `WorkflowSupervisorBindings.drainTimeoutMs`.
    */
   deadlineMs: number;
 };
@@ -607,11 +487,7 @@ export type DeliverSignalOpts = {
   runId: string;
   /** Signal name the run's `awaitSignal` step matches against. */
   signalName: string;
-  /**
-   * Producer-supplied dedup id. The workflow-run state machine
-   * rejects duplicate deliveries via `observedSignalIds`; callers
-   * mint a fresh value per call.
-   */
+  /** Dedup id; the run rejects a repeat, so mint a fresh one per call. */
   signalId: string;
   /** Opaque signal payload the awaiter resolves with. */
   payload: unknown;
@@ -640,10 +516,8 @@ export type DeliverCredentialsOpts = {
 export type RecycleOpts = {
   reason: string;
   /**
-   * Origin of the recycle request. Defaults to `"operator"` when the
-   * supervisor's caller-facing API is invoked directly; the policy
-   * timer wires `"policy"` and the child-side `recycle.request`
-   * upstream frame wires `"self"`.
+   * Defaults to `"operator"`; the policy timer passes `"policy"` and the
+   * child's `recycle.request` frame passes `"self"`.
    */
   origin?: RecycleOrigin;
 };
@@ -666,9 +540,8 @@ function missingMailbox(name: string): string {
 
 /**
  * The supervisor's mailbox policy. A refusal is the whole answer: the caller
- * does not open the store. A name other than INBOX is not uniformly
- * NONEXISTENT — creating a mailbox is CANNOT for every name, and deleting
- * INBOX is CANNOT while deleting any other name is NONEXISTENT.
+ * does not open the store. Creating any mailbox and deleting INBOX are
+ * CANNOT; other names are NONEXISTENT.
  */
 function refuseMailboxCall(
   data: MailboxCallRequest,
@@ -792,10 +665,9 @@ function projectFetchedMessage(
 }
 
 /**
- * The store reports one delta of new arrivals and flag changes together, and
- * its flags are a `Set` (which JSON would encode as `{}`). Split on the
- * caller's `uidNext` and copy the flags out as arrays. The caller receives
- * the finished sync result.
+ * The store reports arrivals and flag changes as one delta: split it on the
+ * caller's `uidNext`, and copy flags out of their `Set`, which JSON would
+ * encode as `{}`.
  */
 function syncResultForCaller(
   mailbox: string,
@@ -855,11 +727,10 @@ type ReadAuthority = {
 };
 
 /**
- * A spawn that has not yet published `state`. A shutdown in that window
- * marks it cancelled and waits for `done`; the spawn then stops instead of
- * publishing, and kills its child if it already started one. `cancel`
- * resolves with the mark, so a wait on the child ends at the shutdown rather
- * than at its own deadline.
+ * A spawn that has not yet published `state`. A shutdown in that window marks
+ * it cancelled and waits for `done`; the spawn then kills any child it started
+ * instead of publishing. `cancel` resolves with the mark so a wait on the
+ * child ends at the shutdown, not at its own deadline.
  */
 type PendingSpawn = {
   cancelled: boolean;
@@ -867,11 +738,7 @@ type PendingSpawn = {
   done: PromiseWithResolvers<undefined>;
 };
 
-/**
- * Construct a per-deployment supervisor. All host-specific
- * dependencies are pulled in via `bindings`; nothing in the
- * supervisor reaches into `process.env` or a singleton.
- */
+/** Construct a per-deployment supervisor; every host dependency comes through `bindings`. */
 export function createWorkflowSupervisor(
   bindings: WorkflowSupervisorBindings,
 ): WorkflowSupervisor {
@@ -880,16 +747,11 @@ export function createWorkflowSupervisor(
   // Replacement processes belong to shutdown before their ready handshake
   // transfers ownership to the active state.
   const uninstalledChildren = new Set<SubprocessHandle>();
-  // The live credential delivery to seed the child on every spawn and every
-  // pre-trigger barrier. Initialized from the deploy-time delivery and MUTATED
-  // by `deliverCredentials` on every runtime update, so a mid-life revocation or
-  // rotation is durable: the re-assertion sites read THIS mirror, not the frozen
-  // `bindings.credentialDelivery`. Reading the frozen delivery would re-add an
-  // evicted credential, and lose every runtime update, on the next spawn,
-  // recycle or barrier. Normalized on
-  // init via the same merge the child applies, so the mirror matches the child's
-  // deduped cell from step zero. Lives outside `state` because `state` is a
-  // phase union replaced on every transition; this must survive them.
+  // Seeds every spawn and pre-trigger barrier. `deliverCredentials` mutates it,
+  // so re-assertion must read this and not the frozen
+  // `bindings.credentialDelivery`, which would re-add evicted credentials and
+  // drop runtime updates. Normalized with the child's merge so it matches the
+  // child's cell. Outside `state` so it survives phase transitions.
   let currentCredentialDelivery: CredentialDelivery | null =
     bindings.credentialDelivery !== undefined
       ? mergeCredentialDelivery(null, bindings.credentialDelivery, undefined)
@@ -901,29 +763,17 @@ export function createWorkflowSupervisor(
   let authorityRevision = 0;
   let pendingSpawn: PendingSpawn | null = null;
   /**
-   * Runs observed terminal in this supervisor process. The terminal control
-   * frame follows the durable event commit, but retaining the observation
-   * closes the short visibility window before the working tree reflects that
-   * commit. Terminal membership is permanent for a deployment: the stable
-   * top-level run is never cleared and fired again.
+   * Runs observed terminal in this process. Holding the observation covers the
+   * window before the working tree shows the terminal commit. Membership is
+   * permanent: the top-level run is never fired again.
    */
   const terminalRunIds = new Set<string>();
-  // D2 attribution (measurement-only): the messageId the dispatch loop is
-  // currently servicing. Set at `dispatch-start`, cleared after
-  // `reply-produced`. The dispatch loop is strictly serial (one message
-  // in flight at a time -- the sustained interactive case the bench
-  // drives), so a child-proxied `substrate.write.request` is unambiguously
-  // attributable to this message. Both the WAL leg (whose
-  // `runs/<runId>/steps/...` prefix names a step, not the message) and the
-  // run-event leg (whose `runs/<runId>/events/` prefix names only the stable
-  // per-deployment run id) take their per-message key from here.
+  // Measurement only: the message the dispatch loop is servicing. Dispatch is
+  // serial, so a child-proxied `substrate.write.request` belongs to it; the
+  // WAL and run-event legs take their per-message key from here because their
+  // paths do not name the message.
   let currentDispatchMessageId: string | null = null;
-  /**
-   * Per-run drainTimeout accumulators armed by `drain()`. Held so
-   * `shutdown()` can stop every accumulator cleanly before tearing
-   * the deployment down (an accumulator left running would otherwise
-   * fire `setTimeout` after the supervisor has been disposed).
-   */
+  /** Armed by `drain()`; held so `shutdown()` stops them before they fire on a disposed supervisor. */
   const drainAccumulators = new Map<string, DrainTimeoutAccumulator>();
   // Each stop is guarded, so one that throws does not leave the rest armed.
   function stopDrainAccumulators(during: string): void {
@@ -945,12 +795,7 @@ export function createWorkflowSupervisor(
   const drainClearTimer =
     bindings.clearTimer ??
     ((h: unknown) => {
-      // The production `drainSetTimer` returns the value of
-      // `setTimeout`, so the only handles flowing through
-      // `drainClearTimer` are `Timeout` objects. `clearTimeout`
-      // accepts `Timeout | undefined` -- the `undefined` branch is
-      // a no-op which is the right behaviour for the defensive
-      // path here.
+      // The default `drainSetTimer` hands out `setTimeout` handles.
       if (h !== null && typeof h === "object") {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- handle round-trip: the matching `drainSetTimer` returns `ReturnType<typeof setTimeout>`; the accumulator preserves opaqueness, which forces a re-assertion here
         clearTimeout(h as ReturnType<typeof setTimeout>);
@@ -960,10 +805,8 @@ export function createWorkflowSupervisor(
   const parkedQueryWatchdogMs =
     bindings.parkedQueryWatchdogMs ?? DEFAULT_PARKED_QUERY_WATCHDOG_MS;
 
-  // Pure observability: invoke the dispatch-timing hook (when wired) at
-  // the two per-message boundaries the 4.7 latency gate brackets. A
-  // throwing observer is swallowed and logged so a benchmark hook bug
-  // cannot wedge the dispatch loop.
+  // A throwing observer is logged and swallowed so a benchmark hook cannot
+  // wedge dispatch.
   function emitDispatchTiming(
     messageId: string,
     marker: "dispatch-start" | "reply-produced",
@@ -979,15 +822,10 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // D2 per-leg attribution (measurement-only). Emits a paired
-  // start/end mark around one of the five substrate legs so each leg's
-  // per-message slope/floor can be fit independently. The `end` mark
-  // carries the structural counters sampled at commit time (runs/ and
-  // consumed/ fan-out, loose-object count, .git byte size) so the slope
-  // can be correlated with the grower that explains it. Pure
-  // observability: a throwing observer is swallowed + logged so a
-  // benchmark hook bug cannot wedge dispatch, and no clock or directory
-  // is sampled when the leg observer is unwired.
+  // Measurement only: start/end marks around one substrate leg. `end` carries
+  // the structural counters so a leg's per-message cost can be tied to what
+  // grows. A throwing observer is logged and swallowed, and nothing is
+  // sampled when the observer is unwired.
   function legMarkStart(messageId: string, leg: DispatchSubstrateLeg): number {
     if (bindings.onDispatchLegTiming === undefined) return 0;
     const atMs = performance.now();
@@ -1015,9 +853,7 @@ export function createWorkflowSupervisor(
         bindings.repoStore.getRepoDir(bindings.workflowRunRepoId),
       );
     } catch (cause) {
-      // A counter read that throws must not perturb the measured leg;
-      // surface it on the log and emit the end mark without counters so
-      // the timing slope is still recoverable.
+      // A failed counter read must not lose the leg's timing.
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.warn`structural-counter sample failed for ${messageId} (${leg}): ${message}`;
     }
@@ -1035,13 +871,9 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // §10c forced-repack A/B (measurement-only). Absent toggle => never
-  // repacks; the dispatch path forks no `git gc`. When wired, the
-  // dispatch loop calls `maybeRepack` once per dispatched message after
-  // `markConsumed`, and every `repackEveryMessages`-th message forces a repack
-  // of the workflow-run repo under the single-writer discipline (the
-  // dispatch loop is the sole writer and blocks on the synchronous gc, so
-  // no commit can interleave).
+  // Measurement only: every `repackEveryMessages`-th dispatched message forces
+  // a repack after `markConsumed`. The dispatch loop is the only writer and
+  // blocks on the gc, so no commit interleaves.
   const diagnostics = bindings.dispatchDiagnostics;
   const repackEvery = diagnostics?.repackEveryMessages;
   if (
@@ -1064,29 +896,17 @@ export function createWorkflowSupervisor(
       logger.warn`forced repack failed after ${runId}: ${result.detail}`;
       return;
     }
-    // The repack itself is not a per-message leg: the A/B compares the
-    // per-leg slopes of a whole WITH-repack run against a whole
-    // WITHOUT-repack run. Logged (not emitted on the leg channel) so the
-    // repack cadence + duration are visible in the supervisor log without
-    // contaminating any leg's per-message series. The structural counters
-    // sampled right after confirm loose-object count collapsed -- the
-    // direct evidence the gc ran.
+    // Logged, not emitted as a leg, so it does not pollute any leg's
+    // per-message series.
     const after = diagnostics.sampleStructuralCounters(repoDir);
     logger.info`forced repack after ${runId}: ${result.durationMs.toFixed(1)}ms; looseObjects now ${String(after.looseObjects)}, gitBytes now ${String(after.gitBytes)}`;
   }
 
   /**
-   * Classify a child-proxied write into the D2 leg it represents, by the
-   * prefixes it changes, plus the messageId the per-message OLS fit groups
-   * on.
-   * `runs/<runId>/events/` is the run-event bracket commit and
-   * `runs/<runId>/steps/...` is the D1 conversation WAL append; neither
-   * prefix carries the message identity (the run-event prefix names only the
-   * stable per-deployment run id), so both are attributed to the dispatch
-   * loop's current serial message. Any other prefix is an unmarked proxied
-   * write. Returns `null` when no leg observer is wired (so the supervisor
-   * samples nothing), when the prefix is not an attributed leg, or when no
-   * message is in flight to attribute it to.
+   * Classify a child-proxied write as a measured leg by the prefixes it
+   * changes. Neither the run-event nor the step WAL prefix names the message,
+   * so both go to the dispatch loop's current message. `null` when no leg
+   * observer is wired, no message is in flight, or no prefix is a leg.
    */
   function classifyProxiedWriteLeg(
     changedPrefixes: readonly string[],
@@ -1104,12 +924,9 @@ export function createWorkflowSupervisor(
     return null;
   }
 
-  // Avoid sampling the clock when no observer is wired (the hot path in
-  // production). When an observer is present, the dispatch loop samples
-  // `performance.now()` BEFORE `dequeueToProcessing` so the claim-check
-  // READ falls inside the measured per-message interval, and stamps the
-  // `dispatch-start` mark and the dequeue leg's start mark with that
-  // pre-dequeue sample once the runId is known.
+  // Skip the clock when no observer is wired. Otherwise dispatch samples it
+  // before `dequeueToProcessing` so the claim-check read is inside the
+  // measured interval.
   function dispatchTimingEnabled(): boolean {
     return (
       bindings.onDispatchTiming !== undefined ||
@@ -1129,25 +946,11 @@ export function createWorkflowSupervisor(
   };
   const inboxWritePrincipal: Principal =
     bindings.inboxWritePrincipal ?? supervisorPrincipal;
-  // Resolve the consumed-dedup retention horizon once at the bindings
-  // edge (the layer that owns the operator config); every markConsumed
-  // is threaded the concrete value. See `WorkflowSupervisorBindings.
-  // consumedRetentionMs` for the operator-owned invariant.
   const consumedRetentionMs =
     bindings.consumedRetentionMs ?? DEFAULT_CONSUMED_RETENTION_MS;
-  // Resolve the spawn ready-handshake timeout and its timers once at the
-  // bindings edge. The timers reuse the same injectable pair the drain
-  // path resolves (`bindings.setTimer`/`clearTimer`); the ready-timeout
-  // race and its kill-escalation drive them, and tests substitute a
-  // deterministic timer through the same bindings.
   const readyTimeoutMs = bindings.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const readySetTimer = bindings.setTimer ?? defaultSetTimer;
   const readyClearTimer = bindings.clearTimer ?? defaultClearTimer;
-  // Resolve the crash-loop guard bounds once at the bindings edge (the
-  // layer that owns the operator config). The stable-run reset timer
-  // reuses the same injectable `setTimer`/`clearTimer` pair as the ready
-  // handshake, and the wall clock reuses the recycle-policy `now` seam, so
-  // tests drive the whole guard deterministically through existing knobs.
   const crashLoopMaxCount =
     bindings.crashLoopMaxCount ?? DEFAULT_CRASH_LOOP_MAX_COUNT;
   const crashLoopWindowMs =
@@ -1164,11 +967,8 @@ export function createWorkflowSupervisor(
     bindings.respawnBackoffMaxMs ?? DEFAULT_RESPAWN_BACKOFF_MAX_MS;
   const crashNow = bindings.recyclePolicyNow ?? defaultNow;
   /**
-   * Resolved on every successful `enqueueInbox`; the dispatch loop
-   * awaits this promise after a null dequeue so it returns to
-   * dequeueing the moment a fresh entry lands. Replaced with a fresh
-   * promise on every wake so the loop's next iteration starts from a
-   * clean signal.
+   * Resolved on every `enqueueInbox` so an idle dispatch loop resumes the
+   * moment an entry lands; replaced on every wake.
    */
   let dispatchWake: { promise: Promise<void>; resolve: () => void } =
     makeDispatchWake();
@@ -1188,18 +988,13 @@ export function createWorkflowSupervisor(
     prev.resolve();
   }
   /**
-   * Cached per-spawn context the recycle path needs to respawn the
-   * child against the same definition. Populated on `spawn(opts)`;
-   * cleared on `shutdown`. The recycle path never mutates the
-   * `definitionHash`: a deployment keeps it for its life, and a
-   * different definition means a new deployment with its own supervisor.
+   * What a respawn reuses. `definitionHash` never changes: a different
+   * definition is a new deployment with its own supervisor.
    */
   let spawnContext: SpawnContext | null = null;
   /**
-   * The step ids the host derived from the first child's verified
-   * definition. Set once, while `spawn` is still starting that child or
-   * `restoreInStandby` restores its standby, and kept for the deployment's
-   * life: every later child reports a definition with the same approved hash.
+   * Step ids from the first child's verified definition, kept for the
+   * deployment's life: every later child reports the same approved hash.
    */
   let stepIds: readonly string[] | null = null;
   // Recorded with a standby, so a restart can lay the steps out without a
@@ -1214,10 +1009,9 @@ export function createWorkflowSupervisor(
     return stepIds;
   }
   let recyclePolicy: RecyclePolicy | null = null;
-  // Mutual-exclusion latch shared by every respawn path (operator/policy/
-  // self recycle and crash-respawn). `runRespawn` owns the set/clear; each
-  // caller owns the contention read because the two paths diverge on
-  // contention (recycle throws, crash-respawn declines silently).
+  // Shared by every respawn path. `runRespawn` sets and clears it; callers
+  // check it themselves because recycle throws on contention and crash-respawn
+  // declines.
   let respawnInProgress = false;
   // A standby attempt in progress. Dispatch and signals go on until the child
   // reports it is quiet; `frozen` then holds them back for the final check,
@@ -1270,85 +1064,30 @@ export function createWorkflowSupervisor(
   let deliveringSignals = 0;
   // The cohort whose dispatch loop is delivering mail.
   let dispatching: Child | null = null;
-  // The child that last became the `running` cohort, set atomically with
-  // each transition to `running` (initial spawn and every respawn's
-  // `installNewChild`). An exit watcher whose child is no longer current is
-  // stale and ignored. The current child, the phase guard, and
-  // `respawnInProgress` together classify every child exit as planned or
-  // unexpected. It stays set through standby.
+  // The child that last became `running`, set with that transition and kept
+  // through standby. An exit watcher whose child is no longer current is stale.
   let currentChild: Child | null = null;
-  // An unexpected child exit that could not be handled the instant it was
-  // observed (a respawn was already in flight). Drained by
-  // `maybeHandleChildExit` once `runRespawn` clears the latch; a pending exit
-  // of a child that is no longer current is dropped as stale.
+  // An exit seen while a respawn was in flight, handled once `runRespawn`
+  // clears the latch.
   let pendingChildExit: { child: Child; reason: string } | null = null;
-  // Monotonic timestamps (ms, from `crashNow`) of recent unexpected exits,
-  // pruned to `crashLoopWindowMs`. The crash-loop guard latches when the
-  // count within the window reaches `crashLoopMaxCount`.
+  // Recent unexpected exits (ms, from `crashNow`), pruned to the window.
   const crashTimestamps: number[] = [];
-  // Handle for the armed stable-run reset timer (or null). Cleared and
-  // re-armed on every transition to `running`; cleared on teardown.
+  // Armed after a crash respawn, or a wake while the backoff is raised.
   let stableRunResetTimer: unknown = null;
-  // Current exponential respawn backoff (ms). Advances by doubling on each
-  // respawn (capped at `respawnBackoffMaxMs`) and resets to the initial
-  // value when a respawned child runs stably. See `waitRespawnBackoff`.
+  // Doubles per crash respawn up to the cap; resets when the child a crash
+  // respawn or a wake started stays up.
   let respawnBackoffMs = respawnBackoffInitialMs;
-  // Every armed backoff wait: the injected timer handle plus the promise
-  // resolver, so a shutdown can cancel all of them and unblock the parked
-  // respawn coroutines (each then bails at its phase/child re-check).
-  // A SET, not a single slot: more than one coroutine can be parked at once
-  // -- a recycle can install a fresh, live child DURING one crash's backoff
-  // wait, and that child crashing parks a second coroutine. A single slot
-  // would drop the earlier one's timer and leak it past shutdown.
+  // Every armed backoff wait, so shutdown can cancel them all. A set: a
+  // recycle can install a live child during one crash's backoff, and that
+  // child crashing parks a second wait.
   const respawnBackoffWaits = new Set<{
     timer: unknown;
     resolve: () => void;
   }>();
 
-  // =====================================================================
-  // CRASH-RESPAWN -- auto-recovery from an unexpected workflow-process exit
-  // =====================================================================
-  //
-  // An UNEXPECTED child exit (crash, OOM, panic, signal -- not a
-  // supervisor-initiated shutdown, drain, or recycle) is detected by
-  // watching `handle.exited`, the only universal death signal: a clean
-  // process death ends the IPC channel readers without a protocol-level
-  // crash callback (see `onChildCrash`). `armChildForRunning` arms that
-  // watcher and makes the child current on every transition to `running`;
-  // an exit is classified as unexpected iff its child is still current AND
-  // the phase is still `running` (a planned kill is observed in a
-  // non-running phase, or against a superseded child).
-  //
-  // On an unexpected exit `handleUnexpectedChildExit` runs: it records the
-  // crash against the crash-loop guard and either
-  //   - RESPAWNS -- after an exponential backoff (`waitRespawnBackoff`,
-  //     1s doubling to a 30s cap), it reuses the recycle path's
-  //     `runRespawn` with a no-op drain (the child is already dead) so the
-  //     stranded-mail replay and fresh-child spawn happen exactly as a
-  //     recycle's do; or
-  //   - LATCHES -- once the guard trips (`crashLoopMaxCount` exits within
-  //     `crashLoopWindowMs`), it tears down to the terminal `crash-looping`
-  //     phase and commits a `RunFailed` for the deployment's run so the
-  //     crash-loop is durably observable as a failed run status.
-  //
-  // A respawned child that survives `crashLoopStableResetMs`
-  // (`armStableRunResetTimer`) resets both the crash counter and the
-  // backoff. The backoff wait sits OUTSIDE the `respawnInProgress` latch,
-  // so the child re-check after the wait is what stops a recycle that
-  // installed a fresh cohort mid-wait from being respawned a second time.
-  // Full policy: `packages/workflow-host/README.md` "Respawn policy".
-
-  // A protocol violation on a live cohort's control or event channel. The
-  // channel receiver ends its iterator and invokes this; a clean process
-  // death does NOT (it just ends the reader with no crash callback), so
-  // the exit-watcher on `handle.exited` is the universal death signal and
-  // this path only covers the frame-level violations the receiver detects.
-  // On the live (`running`) cohort, force the child down so its `exited`
-  // fires the exit-watcher and the crash flows through the SAME
-  // respawn/crash-loop path a clean death takes -- a violation that emits a
-  // garbage frame just before dying must not divert to `stopped` while a
-  // clean SIGKILL respawns. In any other phase the owning lifecycle path
-  // (spawn handshake, recycle reap, standby, shutdown) owns teardown.
+  // A frame-level protocol violation on a channel. On the live cohort, kill
+  // the child so the crash takes the same respawn/crash-loop path as a clean
+  // death; in any other phase the owning lifecycle path tears down.
   function onChildCrash(reason: string): void {
     if (state.phase === "standby" && !respawning()) {
       logger.info`workflow-process channel ended after the child was put in standby: ${reason}`;
@@ -1369,7 +1108,6 @@ export function createWorkflowSupervisor(
     void shutdownInternal({ reason, selfTerminated });
   }
 
-  // Prune crash timestamps older than the sliding window relative to `nowMs`.
   function pruneCrashTimestamps(nowMs: number): void {
     const cutoff = nowMs - crashLoopWindowMs;
     while (true) {
@@ -1386,12 +1124,8 @@ export function createWorkflowSupervisor(
     }
   }
 
-  // Arm (or re-arm) the stable-run reset for the cohort that just reached
-  // `running`. If that same cohort is still live, or stopped for standby, when
-  // the timer fires, the run has been stable for `crashLoopStableResetMs` and
-  // the crash counter is cleared so a flap-then-stabilize sequence does not
-  // latch. A crash before the timer fires re-arms it for the next cohort;
-  // teardown clears it.
+  // Reset the crash counter and backoff once the current cohort stays live
+  // (or in standby) for `crashLoopStableResetMs`.
   function armStableRunResetTimer(): void {
     clearStableRunResetTimer();
     const child = currentChild;
@@ -1401,20 +1135,14 @@ export function createWorkflowSupervisor(
         child === currentChild &&
         (state.phase === "running" || state.phase === "standby")
       ) {
-        // The cohort ran stably: reset both the crash counter and the
-        // exponential backoff so a flap followed by stability starts over.
         crashTimestamps.length = 0;
         respawnBackoffMs = respawnBackoffInitialMs;
       }
     }, crashLoopStableResetMs);
   }
 
-  // Wait the current respawn backoff before a respawn. The wait uses the
-  // injected timer so tests drive it deterministically, and is cancellable:
-  // `cancelRespawnBackoffWaits` (called on shutdown) clears the timer and
-  // resolves the promise early so the parked respawn coroutine unblocks and
-  // bails at its phase/child re-check rather than sleeping out a full
-  // 30s backoff against a torn-down supervisor.
+  // Cancellable so shutdown unblocks the parked respawn instead of letting it
+  // sleep out the backoff against a torn-down supervisor.
   function waitRespawnBackoff(ms: number): Promise<void> {
     return new Promise<void>((resolve) => {
       const entry: { timer: unknown; resolve: () => void } = {
@@ -1429,8 +1157,6 @@ export function createWorkflowSupervisor(
     });
   }
 
-  // Cancel every armed backoff wait. Idempotent: an empty set is a no-op,
-  // and each entry's own fire path has already removed it.
   function cancelRespawnBackoffWaits(): void {
     for (const entry of respawnBackoffWaits) {
       readyClearTimer(entry.timer);
@@ -1439,13 +1165,8 @@ export function createWorkflowSupervisor(
     respawnBackoffWaits.clear();
   }
 
-  // Make the child current and arm its `handle.exited` watcher as it
-  // becomes the `running` cohort. Called atomically with the
-  // state swap to `running` (no await between the swap and this call).
-  // `exited` resolving OR rejecting both mean the process is gone. The
-  // stable-run reset timer is NOT armed here: on the pristine first spawn
-  // there is no crash counter to reset, so it is armed only after a
-  // respawn (see `handleUnexpectedChildExit`).
+  // Called with no await after the swap to `running`. Only a crash respawn and
+  // a wake arm the stable-run timer, after they swap a child in.
   function armChildForRunning(child: Child): void {
     currentChild = child;
     void child.handle.exited
@@ -1460,8 +1181,6 @@ export function createWorkflowSupervisor(
       });
   }
 
-  // Record a child exit and try to act on it. Stale exits (a newer cohort
-  // already installed) are dropped.
   function onChildExited(child: Child, reason: string): void {
     if (child !== currentChild) return;
     child.exited = true;
@@ -1470,12 +1189,9 @@ export function createWorkflowSupervisor(
     maybeHandleChildExit();
   }
 
-  // Drain a recorded child exit if the supervisor is in a state to act on
-  // it. Declines (leaving the exit pending) while a respawn is in flight;
-  // `runRespawn`'s `finally` re-invokes this after clearing the latch so
-  // an exit observed during the respawn is not lost. A pending exit of a
-  // superseded child, or one observed after the deployment left the
-  // `running` phase (shutdown/recycle owns that teardown), is dropped.
+  // Declines while a respawn is in flight; `runRespawn`'s `finally` calls this
+  // again so the exit is not lost. Outside `running`, shutdown or recycle owns
+  // the teardown.
   function maybeHandleChildExit(): void {
     if (respawnInProgress) return;
     const pending = pendingChildExit;
@@ -1488,10 +1204,7 @@ export function createWorkflowSupervisor(
     pendingChildExit = null;
     void handleUnexpectedChildExit(pending.child, pending.reason).catch(
       (cause) => {
-        // Fire-and-forget context (the exit-watcher has no caller to catch
-        // this). `runRespawn` already ran its own failure teardown to a
-        // terminal state before rethrowing, so the deployment is not wedged;
-        // surface the failure and stop.
+        // `runRespawn` already tore down to a terminal state before rethrowing.
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`crash-respawn handling failed; deployment torn down: ${message}`;
       },
@@ -1503,16 +1216,9 @@ export function createWorkflowSupervisor(
     atMs: number,
     message: string,
   ): Promise<void> {
-    // `anchorRunId` and the tombstone's `runId` are DISTINCT ids and must not
-    // be conflated. `bindings.anchorRunId` is the workflow-run repo slug
-    // (`workflowRunRepoIdForAddress`), which the supervisor principal's authz
-    // check keys on (`repoId.id === anchorRunId`). The RunFailed must land on
-    // the deployment's ONE top-level run, whose id is the local part of the
-    // deployment's mail address (`deriveWorkflowRunId`) -- the same id the
-    // dispatch loop writes every run event under. For a domain like
-    // `integration.interchange` the two ids differ (the repo slug carries a
-    // domain suffix), so writing the tombstone under the repo slug would
-    // strand it in a run subtree no reader consults.
+    // Not `anchorRunId`: that is the repo slug the principal's authz keys on,
+    // which can carry a domain suffix. The tombstone belongs on the top-level
+    // run the dispatch loop writes under, or no reader finds it.
     const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
     // The supervisor writes this end itself, so it releases the run's
     // registers as the child does before a write that ends a run.
@@ -1528,40 +1234,30 @@ export function createWorkflowSupervisor(
     });
   }
 
-  // Handle one unexpected child exit: record it against the crash-loop
-  // guard and either latch the deployment (guard tripped) or respawn.
+  // Reached through `handle.exited`, the only universal death signal: a clean
+  // process death ends the channel readers without a crash callback.
+  // Policy: `packages/workflow-host/README.md` "Respawn policy".
   async function handleUnexpectedChildExit(
     child: Child,
     reason: string,
   ): Promise<void> {
     if (state.phase !== "running" || spawnContext === null) {
-      // Raced a shutdown/recycle between the drain check and here; the
-      // owning lifecycle path handles teardown.
+      // Raced a shutdown or recycle, which owns teardown.
       return;
     }
-    // A cohort that just crashed did not earn a stability reward: disarm its
-    // stable-run reset timer up front so it cannot fire during the backoff
-    // wait below (where the phase is still `running` and the current child
-    // is still this dead one -- exactly the state the timer's own guard
-    // reads as "alive and stable") and wrongly clear the crash counter.
+    // During the backoff below the phase is still `running` with this dead
+    // child current, which the timer would read as stable.
     clearStableRunResetTimer();
     const nowMs = crashNow();
     crashTimestamps.push(nowMs);
     pruneCrashTimestamps(nowMs);
     if (crashTimestamps.length >= crashLoopMaxCount) {
-      // Crash-loop latch. The deployment stops respawning and tears down
-      // to the terminal `crash-looping` state so a rapidly-flapping child
-      // cannot saturate the host.
       const crashCount = crashTimestamps.length;
       logger.error`workflow-process crash-looped: ${String(crashCount)} unexpected exits within ${String(crashLoopWindowMs)}ms; stopping the deployment (${reason})`;
-      // The RunFailed tombstone is the SOLE durable, externally-queryable
-      // signal of the crash-loop (the `crash-looping` phase is in-memory
-      // only). Shutdown commits it once teardown has quiesced the drain
-      // accumulators, so no escalation commit races this write, and before
-      // it resolves or reports the self-termination, so a host that then
-      // reads the deployment's history finds it. Best-effort: the deployment
-      // is already terminal, so the write not landing costs observability,
-      // not correctness.
+      // The tombstone is the only durable signal of the crash-loop. Shutdown
+      // commits it after quiescing the drain accumulators, so no escalation
+      // races it, and before reporting the self-termination, so the host
+      // finds it in the history.
       await shutdownInternal({
         reason: `crash-loop: ${reason}`,
         terminalPhase: "crash-looping",
@@ -1577,69 +1273,48 @@ export function createWorkflowSupervisor(
     const thisBackoffMs = respawnBackoffMs;
     logger.warn`workflow-process exited unexpectedly; respawning after ${String(thisBackoffMs)}ms backoff (${reason})`;
     await waitRespawnBackoff(thisBackoffMs);
-    // A recycle/policy respawn, or a shutdown, may have run during the
-    // backoff wait. Bail unless THIS dead cohort is still the current
-    // running one: the child guard prevents respawning a healthy
-    // cohort a recycle just installed, and the phase guard prevents acting
-    // after teardown. No await separates this re-check from `runRespawn`'s
-    // synchronous `respawnInProgress` set, so nothing can interleave.
+    // A recycle or shutdown may have run during the backoff. No await
+    // separates this re-check from `runRespawn`'s synchronous
+    // `respawnInProgress` set, so nothing can interleave.
     if (
       currentChild !== child ||
       state.phase !== "running" ||
       spawnContext === null
     ) {
-      // The backoff above announced a respawn before parking. Report the bail
-      // too, so a deployment that stops respawning does not leave an operator
-      // with a promised respawn and no record of what happened to it.
+      // The backoff log promised a respawn; say why none came.
       logger.info`respawn backoff elapsed but the crashed cohort is no longer the running one; skipping respawn (phase=${state.phase}, crashed pid ${String(child.handle.pid)}, current pid ${String(currentChild?.handle.pid)}): ${reason}`;
       return;
     }
     const priorRunning = state;
     const priorContext = spawnContext;
-    // Advance the backoff only now that a respawn is actually happening, so
-    // a bail above does not inflate the wait for a respawn that never ran.
+    // Only now, so a bail above does not inflate the next wait.
     respawnBackoffMs = Math.min(respawnBackoffMs * 2, respawnBackoffMaxMs);
     await runRespawn({
       origin: "crash",
       reason,
       prior: priorRunning,
       priorContext,
-      // The child is already dead: there is nothing to drain, and
-      // `runRespawn`'s kill step is a no-op on a dead handle. The replay
-      // step still runs, moving mail stranded mid-flight that no live run
-      // took back to the inbox tail before dispatch resumes.
+      // The child is already dead. The replay step still moves mail stranded
+      // mid-flight back to the inbox tail.
       drain: async () => undefined,
     });
-    // The respawned child is now the running cohort. Arm the stable-run
-    // reset against it: if it survives `crashLoopStableResetMs`
-    // the crash counter and backoff reset, so a flap followed by stability
-    // does not latch on a later, unrelated crash.
     armStableRunResetTimer();
   }
 
-  // Eager per-run mailbox (§3b inbound). On arrival the supervisor commits each
-  // fresh inbound message into the deployment's substrate-backed INBOX and fires
-  // a one-way `mailbox.notify` to the child, so a step agent's `watch` /
-  // `mail_wait` observes the arrival mid-turn -- decoupled from the FIFO claim-
-  // check dispatch that resolves a run's step input. The supervisor is the sole
-  // mailbox writer; the store is its long-lived in-memory mirror over the
-  // committed `mailbox/INBOX/` subtree, constructed lazily on the first arrival.
+  // Each arrival is committed to the run's INBOX and announced with
+  // `mailbox.notify`, so a step agent's `mail_wait` sees it mid-turn,
+  // independent of the claim-check dispatch. The supervisor is the only
+  // mailbox writer; the store is its lazily built in-memory mirror.
   const mailboxWritePrincipal: WorkflowRunSupervisorPrincipal = {
     kind: "supervisor",
     anchorRunId: bindings.anchorRunId,
   };
   let mailboxStore: SubstrateMailboxStore | null = null;
-  // Claim-check identity -> assigned mailbox uid, so a message dispatched as a
-  // turn can be flagged \Seen/$Processed by uid. In-memory only: a missing entry
-  // (a restart, an arrival whose eager commit failed, or an already-processed
-  // message whose entry was pruned) skips the flag mark, which is a cosmetic
-  // IMAP flag, never a delivery guarantee. `markMailboxProcessed` prunes an
-  // entry once its mark completes, so the map holds only messages awaiting the
-  // flag mark rather than growing for the deployment's life.
+  // Claim-check identity -> mailbox uid, for the \Seen/$Processed mark on
+  // dispatch. In-memory only: a missing entry skips the mark, which is
+  // cosmetic, never a delivery guarantee.
   const mailboxUidByIdentity = new Map<string, number>();
-  // Serializes every mailbox mutation (lazy construction, the arrival
-  // append+flush, the dispatch flag mark) so concurrent arrivals and a fire-and-
-  // forget flag mark never interleave against the shared in-memory mirror.
+  // Serializes every mutation of the shared in-memory mirror.
   let mailboxTail: Promise<void> = Promise.resolve();
   function runMailboxExclusive<T>(fn: () => Promise<T>): Promise<T> {
     const run = mailboxTail.then(fn, fn);
@@ -1661,11 +1336,8 @@ export function createWorkflowSupervisor(
     return mailboxStore;
   }
 
-  // The long-lived mirror drops a message's raw bytes on flush and cannot
-  // read them back: its committed-read snapshot was pinned when the mirror
-  // opened. A fetch or a search opens a fresh
-  // snapshot, which resolves the committed `<uid>.eml`. Pending mirror writes
-  // are flushed first so that snapshot includes them.
+  // The mirror drops raw bytes on flush and its read snapshot is pinned at
+  // open, so reads need a fresh store. Flush first so it sees pending writes.
   async function openCommittedMailbox(): Promise<SubstrateMailboxStore> {
     const writer = await getMailboxStore();
     if (writer.pendingWrites) await writer.flush();
@@ -1690,9 +1362,8 @@ export function createWorkflowSupervisor(
         ? undefined
         : parsed;
     return {
-      // The header's own id, so this envelope's id and the
-      // `inReplyTo`/`references` below come from one parser -- a second
-      // reader here would split a parent from its reply.
+      // The header's own id, so it and `inReplyTo`/`references` come from
+      // one parser; a second parser could split a parent from its reply.
       messageId: headers.messageId ?? messageId,
       from: headers.from,
       to: headers.to,
@@ -1706,14 +1377,10 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Eager-commit one freshly-arrived inbound message into the deployment's
-   * substrate mailbox, then notify the child. Runs on the mail-arrival path,
-   * before and independent of FIFO dispatch, so a step agent's `mail_wait`
-   * observes the message mid-turn. Best-effort: the claim-check inbox is the
-   * durable delivery contract, so a decode or substrate fault here is logged
-   * loudly and never withholds the mail's ack -- the message still reaches the
-   * agent as its turn's step input via `trigger.fire`. The `mailbox.notify` is
-   * sent only AFTER the append is flushed, so the child reads committed state.
+   * Commit a fresh arrival to the mailbox, then notify the child. Best-effort:
+   * the claim-check inbox is the delivery contract, so a fault here is logged
+   * and never withholds the ack. Notify follows the flush so the child reads
+   * committed state.
    */
   async function commitInboundToMailbox(
     identity: string,
@@ -1722,9 +1389,7 @@ export function createWorkflowSupervisor(
   ): Promise<void> {
     try {
       await runMailboxExclusive(async () => {
-        // The caller gates on a fresh `enqueued` outcome, so a redelivery never
-        // reaches here; this guard is belt-and-suspenders against a double
-        // append of the same message.
+        // Callers commit only a fresh entry; this still refuses a double append.
         if (mailboxUidByIdentity.has(identity)) return;
         let decoded: ReturnType<typeof decodeMail>;
         try {
@@ -1774,10 +1439,8 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Flag a dispatched message's mailbox entry \Seen/$Processed. Fire-and-forget
-   * off the dispatch critical path: the flag is a cosmetic IMAP marker, so a
-   * missing uid (no eager mailbox entry) or a substrate fault is logged and
-   * dropped, never failing the turn.
+   * Flag a dispatched message \Seen/$Processed. Not awaited: the flag is
+   * cosmetic, so a fault is logged and never fails the turn.
    */
   function markMailboxProcessed(identity: string): void {
     const uid = mailboxUidByIdentity.get(identity);
@@ -1789,11 +1452,7 @@ export function createWorkflowSupervisor(
         store.addFlags(uid, [MAILBOX_FLAG_SEEN, MAILBOX_FLAG_PROCESSED]);
         await store.flush();
       } finally {
-        // The id->uid mapping exists only to flag this message once. After the
-        // mark runs (or the message is already gone), the entry is dead weight,
-        // so drop it to bound the map over a long-lived conversational mailbox.
-        // Redelivery dedup is owned by the durable inbox index, not this map.
-        // The delete runs inside the exclusive section so it never interleaves
+        // Bounds the map; inside the exclusive section so it never interleaves
         // with the arrival path's `has(identity)` check.
         mailboxUidByIdentity.delete(identity);
       }
@@ -1803,34 +1462,17 @@ export function createWorkflowSupervisor(
     });
   }
 
-  // Resolves once the inbound mail is durably accepted (its inbox write landed
-  // or the message was already durably present); rejects when it was not (a
-  // phase where the deployment is not accepting mail, a transient enqueue
-  // failure, or a stale refusal). The host propagates that settlement to the
-  // wire, so resolution is the durable-receipt ACK signal and rejection is the
-  // WITHHOLD signal -- a withheld message is redelivered by the hub.
+  // Resolves once the mail is durably accepted and rejects otherwise. The host
+  // acks on resolve and withholds on reject, so the hub redelivers.
   async function onMailMessage(delivery: InboundDelivery): Promise<void> {
-    // Every inbound mail flows through the FIFO inbox claim-check
-    // queue, regardless of the supervisor's current phase. The
-    // dispatch loop (started by `spawn()` and restarted by the
-    // recycle path's `installNewChild`) drains the inbox in arrival
-    // order and forwards each entry to the child as a `trigger.fire`.
-    //
-    // The substrate's per-repo lock serializes concurrent enqueues
-    // against drains and replays; arrival ordering is preserved by
-    // the envelope's `receivedAt` prefix on the inbox filename.
     if (
       state.phase === "idle" ||
       state.phase === "stopping" ||
       state.phase === "stopped" ||
       state.phase === "crash-looping"
     ) {
-      // The host's higher-level lifecycle is already tearing the deployment
-      // down; nothing is enqueued. Reject rather than silently drop so the
-      // ack is WITHHELD and the hub redelivers -- a later generation (or a
-      // recycle-installed dispatch loop) may accept it, and a permanently
-      // torn-down address exhausts the hub's bounded retry budget instead of
-      // losing a message a transiently-idle deployment would have taken.
+      // Reject rather than drop so the hub redelivers to the next child; a
+      // torn-down address exhausts the hub's bounded retries instead.
       throw new Error(
         `inbound mail not accepted: supervisor phase is "${state.phase}"`,
       );
@@ -1839,10 +1481,7 @@ export function createWorkflowSupervisor(
     try {
       waiting = await enqueueInboundMail(delivery);
     } catch (cause) {
-      // Both branches WITHHOLD (rethrow); the split only sets log severity so
-      // a stale refusal surfaces as its own loud signal rather than blending
-      // into ordinary enqueue-failure noise. The ack/withhold decision is the
-      // rethrow itself, never this classification.
+      // Both withhold; the split only gives a stale refusal its own log line.
       if (cause instanceof StaleInboxEnqueueError) {
         logger.error`inbound mail refused as stale, withholding ack (hub will redeliver): ${cause.message}`;
       } else {
@@ -1866,18 +1505,11 @@ export function createWorkflowSupervisor(
   ): Promise<boolean> {
     const messageId = await deriveMessageId(delivery.rawMessage);
     const receivedAt = Date.now();
-    // Inline the raw mail bytes on the claim-check envelope so the
-    // workflow-process child can recover its step input at
-    // `trigger.fired` time. The supervisor is the sole mail owner (§3a)
-    // and has no separate durable byte store the child reads; the bytes
-    // survive the inbox->processing transition verbatim and are dropped
-    // when `markConsumed` writes the dedup index.
+    // The envelope carries the raw bytes because the child has no other
+    // durable store to read its step input from; `markConsumed` drops them.
     const rawMessageBase64 = base64Encode(delivery.rawMessage);
-    // D2 leg: `enqueueInbox` runs in `onMailMessage` BEFORE dispatch, so
-    // it is paid OUTSIDE the dispatch-start..reply-produced window -- its
-    // growth is invisible to the 4.7 bracket. This leg mark is keyed by the
-    // messageId, the same per-message key every in-window leg uses, so the
-    // D2 per-message OLS fit groups the enqueue leg with the rest.
+    // Enqueue runs outside the dispatch timing window, so it gets its own
+    // leg keyed by the same messageId.
     legMarkStart(messageId, "enqueue");
     const outcome = await inboxPrimitives
       .enqueueInbox(
@@ -1909,10 +1541,8 @@ export function createWorkflowSupervisor(
     legMarkEnd(messageId, "enqueue");
     // Both outcomes mean the bytes are durably accounted for, so both ack.
     if (outcome.outcome === "enqueued") {
-      // Eager-commit the fresh message into the per-run mailbox and notify the
-      // child BEFORE waking dispatch, so a step agent's mail_wait can observe
-      // it committed. Non-fatal by contract: the enqueue above already secured
-      // the durable delivery, so this never withholds the ack.
+      // Before waking dispatch, so `mail_wait` sees it committed. Never
+      // withholds the ack: the enqueue already made the delivery durable.
       await commitInboundToMailbox(
         claimCheckIdentity(outcome.envelope),
         messageId,
@@ -1921,9 +1551,6 @@ export function createWorkflowSupervisor(
       wakeDispatch();
       return true;
     }
-    // A redelivery of a message already durably present acks without a new
-    // entry. Surface it so an at-least-once redelivery being made
-    // effectively-once is observable.
     logger.info`inbound mail ${messageId} already durably present (${outcome.reason}); acknowledging without enqueuing it again`;
     const inInbox =
       outcome.reason === "duplicate" || outcome.reason === "already_inbox";
@@ -1933,16 +1560,7 @@ export function createWorkflowSupervisor(
     return inInbox;
   }
 
-  /**
-   * Pump child-initiated upstream control frames after `ready` has
-   * landed. The supervisor's primary `waitForReady` consumed the
-   * `ready` frame and returned; this generator continues the iterator
-   * and recognises the upstream variants the protocol allows from the
-   * child (today: `recycle.request`). Any frame the supervisor does
-   * not recognise on the upstream side is dropped after a logged
-   * warning -- the receiver iterator already validated the envelope
-   * and signature.
-   */
+  /** Handle the child's upstream control frames after `ready`. */
   async function pumpUpstreamControl(
     iter: AsyncGenerator<ControlPayload, void, void>,
     child: Child,
@@ -1981,10 +1599,9 @@ export function createWorkflowSupervisor(
           continue;
         }
         logger.info`workflow-process self-initiated recycle.request: ${payload.data.reason}`;
-        // Run the recycle off the iterator's loop so the iterator can
-        // continue draining frames the supervisor's drain step will
-        // produce. The recycle path tears the iterator down via the
-        // existing kill of the child handle.
+        // The pump reads nothing more from this child. The recycle kills it,
+        // and the respawn's replay settles the runs whose later frames,
+        // terminal events included, go unread.
         void recycle({
           reason: `self-initiated: ${payload.data.reason}`,
           origin: "self",
@@ -2001,12 +1618,8 @@ export function createWorkflowSupervisor(
           standbyAttempt.fence.push({ kind: "prefix", data: payload.data });
           continue;
         }
-        // Run the write off the iterator's loop so the iterator can
-        // continue draining other upstream frames (notably the
-        // substrate.merge.response that resolves the merge round-trip
-        // for this very write -- if the loop were blocked here, the
-        // merge response could not be consumed and the write would
-        // deadlock).
+        // Not awaited: the write waits on a `substrate.merge.response` this
+        // loop must still drain, or it deadlocks.
         ownDetachedWrite(
           handleSubstrateWriteRequest(child, {
             kind: "prefix",
@@ -2025,8 +1638,7 @@ export function createWorkflowSupervisor(
           standbyAttempt.fence.push({ kind: "delta", data: payload.data });
           continue;
         }
-        // Off the iterator's loop for the same reason as
-        // `substrate.write.request`: the delta response must still drain.
+        // Not awaited: the delta response must still drain.
         ownDetachedWrite(
           handleSubstrateWriteRequest(child, {
             kind: "delta",
@@ -2043,20 +1655,12 @@ export function createWorkflowSupervisor(
         payload.type === "substrate.merge.response" ||
         payload.type === "substrate.delta.response"
       ) {
-        // Resume the pending round-trip with the child's response. The
-        // handler resolves a per-write awaiter inside the substrate write
-        // handler's merge or delta callback.
         resolveChildWriteResponse(child, payload);
         continue;
       }
       if (payload.type === "outbound.message") {
-        // OUTBOUND half of mailbox ownership (§3a). The child produced a
-        // reply or invoked a mail-send tool; the supervisor is the sole
-        // mail owner and performs the actual signed send through the
-        // host's real transport. Run it off the iterator's loop so the
-        // iterator keeps draining other upstream frames while the host
-        // transport assembles and signs the mail; the handler owns the
-        // `outbound.result` reply that resolves the child's awaiter.
+        // The supervisor owns mail and does the signed send. Not awaited, so
+        // the pump keeps draining; the handler sends `outbound.result`.
         void handleOutboundMessage(child, payload.data).catch((cause) => {
           const message =
             cause instanceof Error ? cause.message : String(cause);
@@ -2065,9 +1669,8 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "mail.compose.request") {
-        // Run code asked for a signed message to post to the hub itself.
-        // Run it off the iterator's loop like a send; the handler owns the
-        // `mail.compose.response` reply.
+        // Run code asked for a signed message to post to the hub itself. Not
+        // awaited; the handler sends `mail.compose.response`.
         void handleMailCompose(child, payload.data).catch((cause) => {
           const message =
             cause instanceof Error ? cause.message : String(cause);
@@ -2076,11 +1679,8 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "mailbox.mutate.request") {
-        // INBOUND half of mailbox ownership (§3b). The child asked the
-        // supervisor -- the sole mailbox writer -- to apply a flag write or
-        // expunge. Run it off the iterator's loop so the iterator keeps
-        // draining while the store flushes; the handler owns the
-        // `mailbox.mutate.response` reply that resolves the child's awaiter.
+        // The supervisor is the only mailbox writer. Not awaited, so the pump
+        // keeps draining; the handler sends `mailbox.mutate.response`.
         ownDetachedWrite(
           handleMailboxMutation(child, payload.data).catch((cause) => {
             const message =
@@ -2091,9 +1691,7 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "mailbox.call.request") {
-        // A mailbox read, append, or refusal. Run it off the iterator so
-        // the pump keeps draining; the handler owns the
-        // `mailbox.call.response` that answers the request.
+        // Not awaited; the handler sends `mailbox.call.response`.
         const handled = handleMailboxCall(child, payload.data).catch(
           (cause) => {
             const message =
@@ -2106,22 +1704,10 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "terminal.event") {
-        // The workflow-process child mirrors every terminal-run commit
-        // over the control IPC. Fan it out to the COHORT'S broadcaster
-        // -- captured at pump-start time, not resolved dynamically
-        // against the supervisor's current `state`. The pump is one-
-        // to-one with its cohort's `controlIncoming` iterator: a
-        // buffered `terminal.event` the OLD child emitted before kill
-        // landed must NEVER route to the NEW cohort's broadcaster.
-        // Every run shares the stable runId (the deployment mail
-        // address), so an OLD-cohort frame and a NEW-cohort run collide
-        // on that id by construction (the recycle/replay case); without
-        // this binding the stale frame would falsely settle the NEW
-        // cohort's `waitForRunTerminalOrPark` and commit `markConsumed`
-        // on a run still in flight. The broadcaster's own `dispose()`
-        // on cohort teardown turns post-dispose notify into a no-op,
-        // so a stale frame dequeued after the cohort was torn down
-        // drops cleanly without leaking into any successor cohort.
+        // This pump's own cohort's broadcaster, never `state`'s: old and new
+        // cohorts share the stable runId, so a stale frame from a killed
+        // child would settle the new cohort's wait and consume mail for a
+        // run still in flight.
         const event = terminalEventFromPayload(payload.data);
         child.broadcaster.notify(payload.data.runId, event);
         terminalRunIds.add(payload.data.runId);
@@ -2153,26 +1739,18 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "park.notify") {
-        // The workflow-process child reported a control-plane suspension: an
-        // agent step parked on a reserved `signalName(correlationId)` channel.
         if (payload.data.parkKind === "input") {
-          // Input parks are owned by the supervisor, not the hub. Cache the
-          // correlationId so the dispatch loop can fire signal.deliver on
-          // subsequent mail without a substrate round-trip.
+          // Input parks are the supervisor's, not the hub's. Cached so
+          // dispatch can deliver later mail without a substrate round-trip.
           trackRun(child, payload.data.runId).inputCorrelationId =
             payload.data.correlationId;
-          // Stop any drain accumulator for a run that has parked. Input parks
-          // own this because a drain arms no accumulator for a run that already
-          // holds an input channel; an approval park never carries one, so its
-          // drain interaction is a separate concern and stays out of this arm.
+          // A drain arms no accumulator for a run that holds an input channel.
           const accumulator = drainAccumulators.get(payload.data.runId);
           if (accumulator !== undefined) {
             accumulator.stop();
             drainAccumulators.delete(payload.data.runId);
           }
         } else if (payload.data.parkKind === "approval") {
-          // Approval parks are hub-registered through the shared
-          // `registerSuspension` transform.
           registerSuspension({
             runId: payload.data.runId,
             correlationId: payload.data.correlationId,
@@ -2182,26 +1760,18 @@ export function createWorkflowSupervisor(
               : {}),
           });
         } else {
-          // A `signal-relay` park is relayed down into the body child by the
-          // section runtime and is never hub-registered, so it does not ride
-          // `park.notify`. One arriving here is a protocol violation; log and
-          // drop rather than mis-registering it as an approval.
+          // A `signal-relay` park never rides `park.notify`; drop rather than
+          // register it as an approval.
           logger.error`park.notify for run ${payload.data.runId} carried parkKind=${payload.data.parkKind}, which is not a hub-registered kind; dropping`;
         }
-        // A park of ANY kind suspends the run, so a dispatch loop waiting on
-        // `waitForRunTerminalOrPark` after firing the trigger (or delivering
-        // the last signal) must be released here regardless of park kind. An
-        // approval park that only registered its suspension would leave that
-        // loop hanging to the terminal-or-park backstop. Bump the park
-        // generation BEFORE resolving the waiter: a dispatch loop that captured
-        // `sinceGen` for this run must see the newer generation both when its
-        // armed waiter fires here and when it re-reads the generation after
-        // arming (the check-after-register).
+        // A park of any kind releases a dispatch waiting on the run. The count
+        // goes up before the waiter resolves, so the dispatch sees the park
+        // whether the waiter wakes it or its own check after registering the
+        // waiter finds it.
         child.parkGenerations.set(
           payload.data.runId,
           (child.parkGenerations.get(payload.data.runId) ?? 0) + 1,
         );
-        // Wake any dispatch loop waiting for this run to park.
         resolveParkNotifyWaiter(child, payload.data.runId);
         consumeOwnedMessages(payload.data.runId);
         continue;
@@ -2215,17 +1785,12 @@ export function createWorkflowSupervisor(
         continue;
       }
       if (payload.type === "parked-correlations.response") {
-        // The child answered a `reEmitParkedCorrelations` query. Resolve the
-        // awaiting driver; a response with no pending entry (the query already
-        // timed out and dropped it) is logged and dropped, never thrown, so it
-        // cannot tear the pump down.
         resolveParkedResponse(child, payload.data);
         continue;
       }
       if (payload.type === "resumed.runs") {
-        // The child self-discovered runs from the substrate after reconnect
-        // or recycle. Track them so drain accumulators and dispatch
-        // routing account for runs the supervisor did not personally fire.
+        // Runs the child found after a reconnect or recycle, which this
+        // supervisor did not fire.
         for (const runId of payload.data.runIds) trackRun(child, runId);
         continue;
       }
@@ -2246,18 +1811,15 @@ export function createWorkflowSupervisor(
   // inbox after a standby attempt stopped the child would reach no child.
   let processingReplayPending = false;
   let inputSeq = 0;
-  // Every mail the supervisor holds in processing/, or remembers failed
-  // dispatches of. A standby attempt is refused while a dispatch holds mail the
-  // child has not committed, or a failed dispatch left mail that is not back in
-  // the inbox or with its run: the stop reads only the inbox, so nothing would
-  // wake the child for it. A pause keeps it, since the respawn of its wake puts
-  // it back in the inbox.
+  // Every mail held in processing/, or whose dispatch failed. A standby
+  // attempt is refused while any of it is neither committed by the child nor
+  // back in the inbox: the stop reads only the inbox, so nothing would wake
+  // the child for it. A pause keeps it; its wake's respawn requeues it.
   const mailLedger = createMailLedger();
   let settleWriteFailures = 0;
-  // A failed boot or respawn replay can leave mail in processing/ until the
-  // next respawn's replay puts it back. A standby stop would end the recycles
-  // that respawn the child, so a standby attempt is refused until then. A
-  // pause keeps it, since its wake is such a respawn.
+  // A failed replay can leave mail in processing/ until the next respawn. A
+  // standby stop would end those respawns, so standby is refused until then;
+  // a pause is allowed since its wake is such a respawn.
   let replayLeftMail = false;
   // The cohort whose dispatch is waiting on its run or on a standby attempt,
   // neither of which a standby attempt has to wait out.
@@ -2285,16 +1847,11 @@ export function createWorkflowSupervisor(
     });
   }
 
-  // Folds of runs that ended while a message was in dispatch. A fold is a
-  // commit under the repository lock, so one started then would delay the
-  // dispatch's own writes, such as the park of the run it waits on. They
-  // start once no dispatch is in flight. A standby attempt starts them in
-  // its final check, once the child reports every run quiet, and waits for
-  // them, so its recorded tip holds them. An idle check, and a conditional
-  // attempt before its final check, refuse while one waits. Shutdown starts
-  // those its ending dispatch loops leave and waits for them; a fold queued
-  // after the writes close is left to the boot sweep, which seals any run
-  // whose fold did not land.
+  // Folds of ended runs. A fold commits under the repository lock, so one that
+  // arrives while a dispatch is in flight waits for it rather than delay the
+  // dispatch's own writes. A standby attempt runs them in its final check so
+  // its recorded tip holds them. One queued after the writes close is left to
+  // the boot sweep.
   const queuedFolds: Parameters<typeof compactRunEvents>[0][] = [];
 
   function foldEndedRun(fold: Parameters<typeof compactRunEvents>[0]): void {
@@ -2330,11 +1887,7 @@ export function createWorkflowSupervisor(
     void loop.then(release, release);
   }
 
-  /**
-   * Settle everything still waiting on an answer from `child`. Invoked when
-   * the child is shut down, stopped for standby or replaced, since its dying
-   * control channel will never answer.
-   */
+  /** Settle everything waiting on `child`, whose dying channel will never answer. */
   function settleChildAwaiters(reason: string, child: Child): void {
     const aborted = `cohort aborted: ${reason}`;
     for (const resolve of child.pendingCancellations.values()) resolve(aborted);
@@ -2383,13 +1936,8 @@ export function createWorkflowSupervisor(
         files[file.path] = base64ToBytes(file.contentBase64);
       }
     } catch (cause) {
-      // `base64ToBytes` throws loudly on malformed child-supplied
-      // content. This runs synchronously from `pumpUpstreamControl`'s
-      // `for await`, so an escaping throw would tear the pump down and
-      // stop draining every other upstream control frame for the
-      // cohort. Mirror the child-side `decodeMergeRequest` hardening:
-      // resolve the pending round-trip as a failure so the write handler
-      // surfaces it as a structured substrate.write.response.
+      // Runs inside the pump's loop, so a throw would stop the pump. Fail the
+      // round-trip instead.
       const reason = cause instanceof Error ? cause.message : String(cause);
       entry.resolve({
         ok: false,
@@ -2400,14 +1948,9 @@ export function createWorkflowSupervisor(
     entry.resolve({ ok: true, files, deletes });
   }
 
-  // Stamp the deployment identity the supervisor owns onto a child-supplied
-  // park and hand it to the host's suspension-register sink. Shared by the
-  // `park.notify` arm (the happy-path emit) and `reEmitParkedCorrelations`
-  // (the re-establishment re-emit). Best-effort: a throwing sink is logged,
-  // not rethrown, so it cannot tear the upstream pump down or abort a re-emit
-  // partway through the parked set. The sink (production: the sidecar) turns
-  // the stamped registration into a `signal.correlation.register` frame the
-  // hub co-writes the run's routing + approval rows from.
+  // Stamp the deployment identity onto a child's park and hand it to the
+  // host's sink. A throwing sink is logged, not rethrown, so it cannot stop
+  // the pump or abort a re-emit partway through.
   function registerSuspension(park: {
     runId: string;
     correlationId: string;
@@ -2478,12 +2021,8 @@ export function createWorkflowSupervisor(
         registerParkedCorrelations(parked);
       return;
     }
-    // No-op (NOT throw) when the child is not addressable. `deliverSignal`
-    // throws on non-running/starting (including recycling) because it points a
-    // write at the dying child's closing pipe and wants the caller to retry;
-    // this driver's contract is the opposite -- the next re-establishment
-    // re-drives it -- so skipping recycling and letting the next spawn's
-    // re-emit cover it is correct here, not a missed guard.
+    // Unlike `deliverSignal`, skip rather than throw: the next spawn's
+    // re-emit covers it.
     if (state.phase !== "running" && state.phase !== "starting") {
       logger.info`reEmitParkedCorrelations: child not addressable (phase=${state.phase}); skipping`;
       return;
@@ -2495,9 +2034,7 @@ export function createWorkflowSupervisor(
     await queryParkedCorrelations(state.child, registerParkedCorrelations);
   }
 
-  // Ask the child which correlations its runs are parked on: `timeout` when it
-  // does not answer in time, `unreachable` when the send fails or the cohort
-  // is torn down before it answers.
+  // `unreachable` when the send fails or the cohort is torn down first.
   async function queryParkedCorrelations(
     child: Child,
     onParked?: (parked: ParkedCorrelations) => void,
@@ -2506,10 +2043,8 @@ export function createWorkflowSupervisor(
     const responded = new Promise<ParkedCorrelations | null>((resolve) => {
       child.pendingParkedQueries.set(requestId, { settle: resolve, onParked });
     });
-    // Watchdog: a wedged-but-alive child never tears its cohort down, so the
-    // cohort-abort settle would never fire and this await would hang the
-    // re-establishment caller. On expiry, drop the pending entry and return;
-    // the next re-establishment re-drives (the hub co-write is idempotent).
+    // A wedged-but-alive child never tears its cohort down, so the abort
+    // settle would never fire.
     let timeoutHandle: unknown;
     const watchdog = new Promise<"timeout">((resolve) => {
       timeoutHandle = readySetTimer(() => {
@@ -2532,8 +2067,6 @@ export function createWorkflowSupervisor(
         watchdog,
       ]);
     } catch (cause) {
-      // The downstream send failed (a closing pipe). Best-effort: drop the
-      // pending entry, log, and return; the next re-establishment re-drives.
       child.pendingParkedQueries.delete(requestId);
       readyClearTimer(timeoutHandle);
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -2574,23 +2107,12 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * OUTBOUND half of mailbox ownership (§3a). The workflow-process child
-   * never holds the agent's signing key; it forwards the structured
-   * outbound message plus the sender (agent) address up over the control
-   * channel and the supervisor performs the actual signed send through
-   * the host's real transport (`bindings.mailBus.sendOutbound`). The
-   * host transport signs with the sender's `CryptoProvider` -- the same
-   * `executeSend` path the in-process agent uses -- so the outbound mail
-   * carries the AGENT's signature with full parity to the pre-supervisor
-   * path. A send failure (unregistered sender, signing failure,
-   * transport rejection) surfaces back to the child as a structured
-   * `{ ok: false, reason }` so the agent's mail-tool call fails loudly
-   * rather than silently dropping the send.
+   * Send the child's outbound mail through the host transport, which signs
+   * as the agent; the child never holds the signing key. A failure goes back
+   * as `{ ok: false, reason }` so the mail tool fails loudly.
    *
-   * The child sends only as its deployment's mail address. The host
-   * transport can hold signing keys for other deployments on the same
-   * host, so a child naming any other sender is refused here, before the
-   * transport would sign as that deployment.
+   * The transport may hold keys for other deployments on this host, so any
+   * sender but this deployment's address is refused before it signs.
    */
   async function handleOutboundMessage(
     child: Child,
@@ -2638,11 +2160,9 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Sign a conversation message for the child without sending it. The
-   * signer is always the deployment's mail address, and the attachments
-   * pass the same checks as the hub's REST mail route. The message must also
-   * fit a REST mail request, which carries it base64-encoded: a larger one is
-   * refused here rather than by the hub after it is signed.
+   * Sign a conversation message for the child without sending it, as the
+   * deployment's address and with the hub's attachment checks. A message too
+   * big for a REST mail request is refused here, not by the hub after signing.
    */
   async function handleMailCompose(
     child: Child,
@@ -2741,17 +2261,8 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Apply a child-requested mailbox mutation to the owned store (INBOUND
-   * half of mailbox ownership, §3b). The supervisor is the sole writer to
-   * the workflow-run mailbox; the child never flushes it. A flag write
-   * (`addFlags` / `removeFlags`) targets one uid; an `expunge` sweeps every
-   * `\Deleted` message out of the live INBOX. The mutation is applied under
-   * `runMailboxExclusive` and flushed before the reply, so the child's next
-   * committed read observes it -- the flush-before-signal ordering
-   * `commitInboundToMailbox` uses. A failure (unknown uid, wrong mailbox,
-   * substrate fault) surfaces back as a structured `{ ok: false, reason }`
-   * so the agent's mail-tool call fails loudly rather than dropping the
-   * mutation silently.
+   * Apply a child's flag write or expunge to the mailbox the supervisor alone
+   * writes. Flushed before the reply so the child's next read sees it.
    */
   async function handleMailboxMutation(
     child: Child,
@@ -2763,11 +2274,7 @@ export function createWorkflowSupervisor(
       return;
     }
     const { controlSender } = child;
-    // The supervisor owns exactly one mailbox, the substrate INBOX. Reject a
-    // request for any other name rather than silently mutate INBOX under it,
-    // which would be a wrong-target durable write reported as success. The
-    // frame carries an unconstrained mailbox string, so this is validated
-    // here at the owning layer, not trusted from the child transport.
+    // Any other name would otherwise mutate INBOX and report success.
     if (data.mailbox !== WORKFLOW_RUN_MAILBOX_INBOX_DIR) {
       await controlSender.send({
         type: "mailbox.mutate.response",
@@ -2788,19 +2295,13 @@ export function createWorkflowSupervisor(
         if (!isCurrentChild(child)) return null;
         const store = await getMailboxStore();
         if (data.op === "expunge") {
-          // Snapshot the \Deleted uids before removing: `store.messages` is
-          // the live array, so `.filter().map()` materializes the targets
-          // before any `remove` splices it. The whole sweep runs
-          // synchronously under the lock, so no snapshotted uid can vanish
-          // before its `remove`.
+          // Copy the uids first: `remove` splices the live array.
           const uids = store.messages
             .filter((m) => m.flags.has(MAILBOX_FLAG_DELETED))
             .map((m) => m.uid);
           for (const uid of uids) {
             store.remove(uid);
-            // Bound the id->uid map: drop any entry now pointing at a removed
-            // uid. Not load-bearing -- `markMailboxProcessed` guards with
-            // `find` -- but keeps the map from retaining dead uids.
+            // Only bounds the map; `markMailboxProcessed` checks `find`.
             for (const [identity, mappedUid] of mailboxUidByIdentity) {
               if (mappedUid === uid) mailboxUidByIdentity.delete(identity);
             }
@@ -2831,13 +2332,9 @@ export function createWorkflowSupervisor(
         },
       });
     } catch (cause) {
-      // Reply on the same captured sender. If this send itself throws (a
-      // broken pipe), it propagates to the pump's `.catch`, and the child's
-      // awaiter is rejected by the control loop's `cancelAll` -- the backstop
-      // `handleOutboundMessage` also relies on. Accepted window: a mutation
-      // can flush durably while its reply is undeliverable, so the agent tool
-      // errors on a mutation that landed. This is inherent to apply-then-reply
-      // across a teardown boundary and identical to `handleOutboundMessage`.
+      // Also reached when the mutation landed but its reply failed to send, so
+      // the child can see an error for a mutation that landed. Applying before
+      // replying allows that.
       const reason = cause instanceof Error ? cause.message : String(cause);
       await controlSender.send({
         type: "mailbox.mutate.response",
@@ -2850,13 +2347,9 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Answer one mailbox operation for the child that asked.
-   * Refusals are decided here and do not open the store. Reads, sync, status,
-   * and append run under `runMailboxExclusive`. `readMailPart` reads committed part blobs
-   * through the same principal and ref that wrote them, and does not take the
-   * mailbox lock. `fetchFull` verifies with no key, so the signature status
-   * stays `unknown`. `append` stores the shared text/plain encoding and does
-   * not notify.
+   * Answer one mailbox operation for the child that asked. `fetchFull`
+   * verifies with no key, so the signature status stays `unknown`. `append`
+   * does not notify.
    */
   async function handleMailboxCall(
     child: Child,
@@ -3056,10 +2549,8 @@ export function createWorkflowSupervisor(
         if (data.content !== undefined) appended.content = data.content;
         if (data.payload !== undefined) appended.payload = data.payload;
         const flags = data.flags === undefined ? [] : data.flags;
-        // Encode before the lock. A missing Message-ID, or a missing or
-        // unparseable Date, throws here, so the message never enters the
-        // mirror. An Invalid Date that reached append would survive a failed
-        // flush and wedge every later write.
+        // Encode before the lock so a bad Message-ID or Date throws before
+        // the mirror: an Invalid Date there would wedge every later write.
         const stored = inboundMessageToRaw(appended);
         return runMailboxExclusive(async () => {
           // The lock can be held long enough for the child to be replaced.
@@ -3084,8 +2575,6 @@ export function createWorkflowSupervisor(
       case "listMembers":
       case "subscribe":
       case "unsubscribe":
-        // Refusals are sent before this switch. Reaching one means the
-        // refusal table and this switch disagree.
         throw new Error(`mailbox call ${data.op} has no answer`);
     }
   }
@@ -3106,13 +2595,9 @@ export function createWorkflowSupervisor(
         >["data"];
       };
 
-  // One round-trip to the child inside a proxied write: send `frame` and
-  // wait for the child's matching merge or delta response.
-  //
-  // Only the child that asked for the write can answer. One cut off from its
-  // cohort may already be dead, and a send to a dead child's pipe succeeds
-  // without an answer ever coming. The wait holds the repo lock, so it also
-  // ends when the child exits.
+  // Only the child that asked for the write can answer, and a send to a dead
+  // child's pipe succeeds with no answer coming. The wait holds the repo lock,
+  // so it also ends when the child exits.
   async function childRoundTrip(
     child: Child,
     requestId: string,
@@ -3157,9 +2642,7 @@ export function createWorkflowSupervisor(
         ? "substrate.write.request"
         : "substrate.write-delta.request";
     if (!isCurrentChild(child)) {
-      // The child that sent it is gone or going: the supervisor is stopping,
-      // in standby, or has replaced it. Its pending waiter fails when its
-      // pipe closes, and the write must not land on its behalf.
+      // The write must not land for a child that is gone or going.
       logger.warn`${frameType} from a child that is no longer active; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
       return;
     }
@@ -3171,9 +2654,6 @@ export function createWorkflowSupervisor(
       );
       return;
     }
-    // The child proxies workflow-run writes; an inbound request for a
-    // different repo kind is a protocol violation. The supervisor owns
-    // the write contract for the workflow-run repo specifically.
     if (validatedRepoId.kind !== "workflow-run") {
       await controlSender.send({
         type: "substrate.write.response",
@@ -3187,45 +2667,12 @@ export function createWorkflowSupervisor(
       });
       return;
     }
-    // The substrate principal authoring the proxied write is the
-    // `workflow-process` principal scoped to this supervisor's
-    // deployment. The child has no write authority of its own (it
-    // holds no private key on the host process), but the workflow-run
-    // kind handler is the authority that accepts the
-    // `workflow-process` principal for `runs/<runId>/` writes
-    // (including the origin-specific CancelRequested checks that pin
-    // `self` to `workflow-process`). Authoring proxied writes under
-    // this kind preserves the on-disk audit semantics the original
-    // child-direct-write path produced; the only architectural change
-    // is which process owns the substrate write contract.
+    // The workflow-run kind handler authorizes `runs/<runId>/` writes, and
+    // pins a `self` CancelRequested, to the `workflow-process` principal.
     const writePrincipal: WorkflowRunWorkflowProcessPrincipal = {
       kind: "workflow-process",
       anchorRunId: bindings.anchorRunId,
     };
-    // The commit's terminal detection comes from the kind handler's
-    // typed `newlyTerminalRuns` signal (returned below), not a sniff of
-    // the merged files: the handler authoritatively determines, during
-    // validation, which runs reached a terminal event in this commit.
-    // Holding the substrate.write.response on that signal gates the
-    // child's runtime-body progress on the inbox transition landing,
-    // closing the window where a downstream consumer observes
-    // RunCompleted ahead of the matching consumed/ entry on this
-    // supervisor (the cross-process hub-pack ordering is still racy, but
-    // the local supervisor's state is self-consistent at the response
-    // boundary).
-    // D2 leg classification (measurement-only). The child proxies two
-    // distinct substrate commits through this one handler, discriminated
-    // by the prefix the write changes:
-    //   - `runs/<runId>/events/`   -> the run-event bracket commit
-    //     (RunStarted/StepStarted/StepCompleted/RunCompleted; one message
-    //     may produce several, each a separate write -- the D2
-    //     post-processing sums and counts them per message).
-    //   - `runs/<runId>/steps/...` -> the D1 conversation WAL append /
-    //     checkpoint (the control leg). Attributed to the dispatch loop's
-    //     current serial message.
-    // Any other prefix is a non-attributed proxied write (cancel/drain
-    // audit) and is left unmarked. The runId join key matches the leg the
-    // benchmark's per-message OLS fit groups on.
     const legClassification = classifyProxiedWriteLeg(
       request.kind === "prefix"
         ? [request.data.preservePrefix]
@@ -3234,13 +2681,10 @@ export function createWorkflowSupervisor(
     if (legClassification !== null) {
       legMarkStart(legClassification.messageId, legClassification.leg);
     }
-    // Seal each run that reached a terminal event in the commit: fold its
-    // per-event files into one combined events.jsonl. Off the hot path, and
-    // the fold waits for the dispatch to end (`foldEndedRun`), so a failure
-    // is logged and does not block dispatch; the run is left in per-event
-    // form, which readers handle. A run whose fold a crash or a shutdown cut
-    // off is sealed by the boot sweep (`recoverAtBoot`). The fold commit adds
-    // no terminal event, so it does not seal again.
+    // Fold each run the commit ended into one events.jsonl. A failed fold
+    // leaves the per-event form, which readers handle, and the boot sweep
+    // seals a run whose fold was cut off. The fold adds no terminal event, so
+    // it does not seal again.
     const sealTerminalRuns = (runs: readonly { runId: string }[]): void => {
       for (const { runId } of runs) {
         foldEndedRun({
@@ -3311,11 +2755,7 @@ export function createWorkflowSupervisor(
                 },
               },
             );
-      // D2 leg end: the substrate commit (hash objects, write tree,
-      // advance ref under the per-repo lock) just resolved. Stamped here,
-      // before the response, so the run-event/wal leg measures only its own
-      // commit and not the dispatch loop's markConsumed (which the
-      // `markconsumed` leg owns).
+      // Before the response, so the leg excludes the dispatch's markConsumed.
       if (legClassification !== null) {
         legMarkEnd(legClassification.messageId, legClassification.leg);
       }
@@ -3419,10 +2859,6 @@ export function createWorkflowSupervisor(
       hmacKey: args.hmacKey,
       channelId: args.channelId,
       reader: args.handle.eventReader,
-      // Route event-channel crashes through the same funnel as
-      // control-channel crashes so both drive the respawn/crash-loop path
-      // uniformly on the live cohort (and defer to the owning lifecycle
-      // path in every other phase).
       onCrash: onChildCrash,
     });
     const eventPump = pumpEvents(eventIter, args.onInferenceEvent);
@@ -3505,11 +2941,8 @@ export function createWorkflowSupervisor(
         onInferenceEvent: opts.onInferenceEvent,
       });
     } catch (cause) {
-      // wireChild threw before any state record owns the handle, so
-      // shutdownInternal -- which reaches the handle through the
-      // active-state record -- would early-return on the "idle" phase
-      // without killing it. Kill the freshly-spawned child directly to
-      // avoid orphaning the OS process.
+      // No state record owns the handle yet, so shutdownInternal would not
+      // kill it.
       await killChildHandle(handle, DEFAULT_KILL_TIMEOUT_MS, {
         setTimer: readySetTimer,
         clearTimer: readyClearTimer,
@@ -3519,13 +2952,8 @@ export function createWorkflowSupervisor(
       throw cause;
     }
 
-    // The handshakes below fold `wired.definitionPromise` and
-    // `wired.readyPromise` into outcome values, handling their rejections.
-    // But a startup teardown that fires BEFORE a handshake -- a throw during
-    // credentials assembly or mail registration -- kills the child, and that
-    // kill rejects both (the control channel ends). Attach benign handlers
-    // now so the rejections are never unhandled on that path; the
-    // handshakes' own folds still observe the outcomes when they run.
+    // A teardown before a handshake kills the child, which rejects both
+    // promises; keep those rejections from going unhandled.
     void wired.definitionPromise.catch(() => {
       /* handled by the definition-handshake fold below */
     });
@@ -3533,13 +2961,11 @@ export function createWorkflowSupervisor(
       /* handled by the ready-handshake fold when the handshake runs */
     });
 
-    // Learn the child's definition, then read the run's authority before the
-    // new child becomes the live target. The `authority.set` frame below must
-    // be the first frame the child receives, and once `state` names this
-    // child, `deliverGrants` and `deliverCredentials` send to it. The child
-    // has no state record yet, so a failure here kills it, as the wireChild
-    // failure above does. The cancel check below runs with no await before
-    // the publish.
+    // Read the definition and authority before the child becomes the live
+    // target: `authority.set` must be its first frame, and once `state` names
+    // it, `deliverGrants` and `deliverCredentials` send to it. With no state
+    // record yet, a failure here kills it. No await separates the cancel check
+    // below from the publish.
     const killUnpublishedChild = () =>
       killChildHandle(handle, DEFAULT_KILL_TIMEOUT_MS, {
         setTimer: readySetTimer,
@@ -3550,11 +2976,8 @@ export function createWorkflowSupervisor(
     let authority: ReadAuthority;
     try {
       try {
-        // Bound the definition handshake like the ready handshake below:
-        // evaluating the closure is the slow part of a child's startup, and a
-        // child that neither reports nor exits must not park the spawn, nor a
-        // shutdown waiting on it. The deadline is resolve-only and cleared on
-        // every path.
+        // Bounded: a child that neither reports nor exits must not park the
+        // spawn, or a shutdown waiting on it.
         const definitionOutcome = wired.definitionPromise.then(
           (report) => ({ kind: "reported" as const, report }),
           (err: unknown) => ({ kind: "failed" as const, err }),
@@ -3595,15 +3018,6 @@ export function createWorkflowSupervisor(
       settlePending();
     }
 
-    // Cohort abort controller covers terminal-event watcher
-    // lifetime AND dispatch-loop lifetime; the abort fires on
-    // shutdown and on every recycle's `installNewChild`. The
-    // controller is minted unconditionally so the dispatch loop
-    // always has a cancellation source. The cohort broadcaster
-    // matches the same lifetime: the supervisor's pumpUpstreamControl
-    // fans `terminal.event` upstream frames into it, and consumers
-    // (dispatch loop, drain accumulators) subscribe through its
-    // `source` accessor.
     const child = createChild(wired.wiring);
     state = {
       phase: "starting",
@@ -3633,21 +3047,13 @@ export function createWorkflowSupervisor(
       });
     }
 
-    // Everything from here to the successful `return` runs with the state
-    // record in "starting" (then "running"). A throw at any of these
-    // steps -- mail registration, the ready handshake with its
-    // `authority.set` send, the dispatch-loop start -- routes
-    // through shutdownInternal, the single owner of starting/running
-    // teardown: it kills the handle and releases the mail subscription
-    // and address registration installed below.
+    // A throw from here on goes through shutdownInternal, which owns
+    // starting/running teardown: it kills the handle and releases the mail
+    // subscription and address registration.
     try {
       const { replayed, sweepDone } = recoverAtBoot({ childRunning: true });
       const replayDone = replayed.then(() => undefined);
-      // Hold the replay promise on the active-state record so
-      // `shutdownInternal` awaits its settlement before tearing the
-      // bindings down. A shutdown that lands while the replay is in
-      // flight would otherwise leave the substrate write pending past
-      // the supervisor's exit.
+      // So shutdown waits for the replay's write before tearing down.
       state.replayDone = replayDone;
       state.sweepDone = sweepDone;
 
@@ -3658,17 +3064,9 @@ export function createWorkflowSupervisor(
       );
       state.mailUnsubscribe = mailUnsubscribe;
 
-      // Bound the `ready` handshake. `wired.readyPromise` resolves on `ready`
-      // and rejects when the control channel ends (the child exited); a child
-      // that neither readies nor exits would block here forever. Fold all three
-      // outcomes into values so the single `readyClearTimer` below runs on every
-      // path -- ready, child-exit failure, and timeout -- before we act on the
-      // result. A `Promise.race` that could reject would skip the clear on the
-      // child-exit path and leak an armed deadline that keeps the event loop
-      // alive for up to `readyTimeoutMs`. The deadline is resolve-only, so it
-      // contributes no rejection of its own. Kill on timeout uses the
-      // SIGTERM->SIGKILL escalation because a wedged child may ignore SIGTERM;
-      // SIGKILL guarantees `exited` settles.
+      // Bounded: a child that neither readies nor exits would block forever.
+      // Outcomes are folded into values so the timer is cleared on every path;
+      // a race that could reject would leak the deadline on child exit.
       const readyOutcome = Promise.all([
         wired.readyPromise,
         authoritySent,
@@ -3688,11 +3086,8 @@ export function createWorkflowSupervisor(
           clearTimer: readyClearTimer,
           logger,
         });
-        // The SIGTERM->SIGKILL escalation above is deliberate: a wedged
-        // child may ignore the plain kill shutdownInternal issues. The
-        // outer catch then runs shutdownInternal for the "starting"-phase
-        // teardown (subscription + address release); its kill against the
-        // already-killed handle is idempotent.
+        // Escalates to SIGKILL, since a wedged child may ignore the plain
+        // kill shutdownInternal sends.
         throw new Error(
           `workflow-host supervisor: child did not emit ready within ${readyTimeoutMs}ms; killed`,
         );
@@ -3703,17 +3098,9 @@ export function createWorkflowSupervisor(
         throw readyRace.err;
       }
 
-      // Transition to running. The dispatch loop (started below)
-      // picks up any pre-ready buffered mail through the FIFO inbox
-      // queue rather than through an in-memory buffer; arrival order
-      // is preserved by the envelope's `receivedAt` prefix on the
-      // inbox filename.
       const dispatchLoop = runDispatchLoop(child, replayDone);
       ownDispatchLoop(dispatchLoop);
-      // Surface dispatch-loop failures via the logger; the loop's own
-      // catch already swallows per-iteration faults, but a structural
-      // failure (e.g. the cohort abort handler itself throws) lands
-      // here.
+      // The loop catches per-iteration faults; only a structural one lands here.
       void dispatchLoop.catch((cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`dispatch loop terminated with error: ${message}`;
@@ -3727,20 +3114,11 @@ export function createWorkflowSupervisor(
         replayDone,
         sweepDone,
       };
-      // Make the child current and arm its exit-watcher atomically with the
-      // running transition (no await between the swap above and this call)
-      // so an unexpected exit of this child is classified against it.
+      // No await since the swap above, so an exit is classified against it.
       armChildForRunning(child);
-      // Kick the dispatch loop in case mail landed in the inbox
-      // before the loop's first `await dispatchWake`. A wake against a
-      // freshly-minted promise is a no-op; the dispatch loop's first
-      // dequeue happens unconditionally.
+      // Mail may have landed before the loop first waits.
       wakeDispatch();
 
-      // Cache the spawn context for the recycle path. The recycle path
-      // reuses the same definitionHash/onInferenceEvent on
-      // every respawn -- a deployment keeps them for its life, and the
-      // supervisor never mutates them.
       const now = bindings.recyclePolicyNow ?? defaultNow;
       spawnContext = {
         definitionHash: opts.definitionHash,
@@ -3748,28 +3126,14 @@ export function createWorkflowSupervisor(
         spawnedAt: now(),
       };
 
-      // Start the upstream control pump so the supervisor sees the
-      // child's `recycle.request` (and any future upstream variant) as
-      // it arrives. The pump exits when the iterator ends, which
-      // happens when the child closes its end of the control channel
-      // -- either on shutdown or on recycle's `kill` step. The pump
-      // closes over the cohort's broadcaster captured at pump-start
-      // time so a `terminal.event` frame the iterator dequeues after a
-      // recycle has minted a new cohort routes to THIS cohort's (now
-      // disposed) broadcaster, not the successor's.
       void pumpUpstreamControl(wired.controlIncoming, child).catch((cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`upstream control pump failed: ${message}`;
       });
 
-      // Trigger A: re-register every correlation the freshly-ready child is
-      // parked on. A `park.notify` register can be lost while the hub is down
-      // at the original suspend; a child that resumes such a parked run (a
-      // sidecar restart re-spawning this deployment, or a recycle -- see the
-      // matching call in `installNewChild`) re-parks without re-emitting, so
-      // the supervisor re-drives it from every re-establishment. Fire-and-
-      // forget after the pump is armed to route the response: best-effort,
-      // watchdog-bounded, and an empty round-trip when nothing is parked.
+      // A resumed parked run re-parks without a `park.notify`, and the hub may
+      // have missed the original one while down. After the pump starts, which
+      // routes the answer.
       void reEmitParkedCorrelations().catch((cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.warn`re-emit of parked correlations on re-establishment failed: ${message}`;
@@ -3782,12 +3146,7 @@ export function createWorkflowSupervisor(
       };
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      // Defense-in-depth for a distinct invariant: the original spawn
-      // `cause` must survive the unwind. `shutdownInternal` is designed to
-      // be total and should not throw, but if it ever regresses this guard
-      // logs the secondary teardown error rather than letting it replace
-      // `cause` and hide the real startup failure. Mirrors the
-      // recycle-failure catch, which preserves its cause the same way.
+      // Keep the startup `cause` if teardown throws too.
       await shutdownInternal({
         reason: `spawn failed during startup: ${message}`,
       }).catch((shutdownCause) => {
@@ -3990,11 +3349,9 @@ export function createWorkflowSupervisor(
         return true;
       })
       .catch((cause: unknown) => {
-        // Best-effort: entries a failed replay leaves in `processing/` lose
-        // their place to newer mail. Making this fatal crashed first spawns
-        // with no `processing/` directory; that needs a replay that allows
-        // one, or a periodic sweep for orphans. A stopped child would leave
-        // them with nothing to bring them back, so standby waits for a respawn.
+        // Not fatal: a first spawn has no `processing/` directory, which fails
+        // the replay. Entries left there lose their place to newer mail, and
+        // only a respawn brings them back, so standby waits for one.
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.warn`boot recovery scan or processing replay failed: ${message}`;
         replayLeftMail = true;
@@ -4036,10 +3393,7 @@ export function createWorkflowSupervisor(
     return { replayed, sweepDone };
   }
 
-  // Arm the recycle policy for the child that just started at `spawnedAt`,
-  // replacing the previous child's, so its bounds measure the running child.
-  // The policy is a no-op when all bounds are `undefined`; bounds resolution
-  // lives inside `createRecyclePolicy`.
+  // Replaces the previous child's policy so its bounds measure this child.
   function armRecyclePolicy(spawnedAt: number): void {
     stopRecyclePolicy();
     if (bindings.recyclePolicy === undefined) return;
@@ -4069,12 +3423,8 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Project the active cohort's terminal broadcaster as a
-   * `TerminalEventSource` the drainTimeout accumulator factory accepts.
-   * Wraps the broadcaster's `source` so the iterator settles with
-   * `done: true` on cohort abort -- without the abort wrap an
-   * accumulator armed mid-cohort would block on the broadcaster even
-   * after the supervisor has aborted the cohort.
+   * The cohort's broadcaster as a `TerminalEventSource` whose iterators end on
+   * cohort abort, so an accumulator does not block on an aborted cohort.
    */
   function perCohortTerminalSource(
     cohortAbort: AbortController | null,
@@ -4142,16 +3492,7 @@ export function createWorkflowSupervisor(
     });
   }
 
-  /**
-   * Forward one dequeued inbox entry to the child as `trigger.fire`
-   * and record its runId as in-flight. The runId is the local part of the
-   * deployment's mail address (see `deriveWorkflowRunId`), identifying its one
-   * top-level run. The resolved `Mail` (headers plus committed part references)
-   * rides in the frame as the run's trigger payload; the entry's claim-check
-   * identity accompanies it, and the run records that identity on its
-   * `RunStarted`. The runId is the same value the
-   * dispatch loop waits on via `terminalEventSource`.
-   */
+  /** Forward one dequeued entry to the child as `trigger.fire` and track the run. */
   async function forwardDispatchedEntry(
     child: Child,
     mailIdentity: ConsumedMailIdentity,
@@ -4184,20 +3525,13 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Resolve a dequeued inbound mail to the run's input: a decoded `Mail`
-   * (headers plus part descriptors that reference the part bytes committed to
-   * the workflow-run substrate). The supervisor is the sole mail owner and
-   * commits the parts here (a direct workflow-run write; the workflow child's
-   * control loop cannot do a synchronous proxied write without deadlock), so
-   * both turns share this one preparation site.
+   * Decode a dequeued mail and commit its parts, giving the run's `Mail`
+   * input. The supervisor writes here directly: the child's control loop
+   * cannot do a synchronous proxied write without deadlock.
    *
-   * The two failure modes are deliberately distinct:
-   *   - A DETERMINISTIC input rejection -- missing bytes, unparseable MIME, or
-   *     an identity that cannot form a path segment -- returns `{ ok: false }`
-   *     so the caller drops the mail. Replaying it would fail identically.
-   *   - A TRANSIENT substrate write failure propagates (thrown), so the caller
-   *     treats it as a dispatch fault and leaves the mail reclaimable rather
-   *     than silently discarding it on an infrastructure hiccup.
+   * A bad input returns `{ ok: false }` so the caller drops the mail, since a
+   * replay would fail the same way. A substrate write failure throws so the
+   * mail stays reclaimable.
    */
   async function prepareMail(
     envelope: ClaimCheckEnvelope,
@@ -4267,18 +3601,10 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Push the run's grants snapshot to the child ahead of its
-   * `trigger.fire`. Returns `true` if the barrier FAILED (the caller must
-   * skip the fire; the run has already been settled as `RunFailed`) and
-   * `false` if the barrier passed.
-   *
-   * The sink is a request/response contract: the supervisor awaits the
-   * returned snapshot and awaits the `grants-updated` send so both land on
-   * the child's control channel before the trigger. A throw from either --
-   * the sink itself or the control send -- is surfaced as a synthesized
-   * `RunFailed` fanned out to this run's broadcaster watcher, never
-   * swallowed, so the run fails deterministically instead of the child
-   * authorizing against a stale or absent snapshot.
+   * Push the run's grants and credentials to the child before its
+   * `trigger.fire`. Returns `true` if this failed; the run is then settled as
+   * `RunFailed` rather than letting the child authorize against a stale or
+   * missing snapshot.
    */
   async function pushRunGrants(
     sender: ControlChannelSender,
@@ -4300,12 +3626,6 @@ export function createWorkflowSupervisor(
         type: "grants-updated",
         data: { snapshot: toCredentialsSnapshotPayload(snapshot) },
       });
-      // Deliver the deployment's credential material on the same pre-trigger
-      // barrier, so a tool that resolves a credential on the first step has it
-      // in the child's cell. Reads the live mirror, not the frozen deploy
-      // delivery, so a rotation or revocation delivered earlier via
-      // `deliverCredentials` is reflected here. Absent when the deployment binds
-      // none.
       if (currentCredentialDelivery !== null) {
         await sender.send({
           type: "credentials-updated",
@@ -4329,15 +3649,10 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * One iteration of the dispatch loop: dequeue the FIFO-first inbox
-   * entry, decide whether to `signal.deliver` or `trigger.fire` (or wait
-   * if the run is in-flight but not yet parked), then `markConsumed`
-   * once the child has taken up the message -- for a `trigger.fire` that
-   * means after the run reaches a terminal event or parks, so the
-   * claim-check entry the child still needs to read is not deleted out
-   * from under it. Returns `true` if a dispatch landed (caller should
-   * loop immediately) and `false` if the inbox was empty (caller should
-   * await the next wake).
+   * Dequeue the oldest inbox entry, deliver it as a signal or a trigger, and
+   * `markConsumed` once the child has taken it up -- for a trigger, once the
+   * run ends or parks, since the child reads the claim-check entry until
+   * then. Returns `false` when the inbox was empty.
    */
   async function dispatchOne(child: Child): Promise<boolean> {
     const { controlSender: sender, cohortAbort, broadcaster } = child;
@@ -4379,13 +3694,8 @@ export function createWorkflowSupervisor(
     };
     currentDispatchMessageId = messageId;
     emitDispatchTiming(messageId, "dispatch-start", beforeDequeueMs);
-    // D2 leg: the claim-check dequeue READ. `dispatch-start` is sampled
-    // BEFORE the dequeue (so the roundtrip bracket includes the read);
-    // the dequeue leg's own start mark is that same pre-dequeue sample
-    // re-stamped under the leg channel, and its end is now (the read just
-    // completed). Emitting the start retroactively here -- rather than
-    // before the await -- keeps the leg keyed by the messageId, which is
-    // only known after the dequeue resolves.
+    // The dequeue leg starts at the pre-dequeue sample, emitted only now
+    // because the messageId is known only after the dequeue.
     if (bindings.onDispatchLegTiming !== undefined) {
       try {
         bindings.onDispatchLegTiming({
@@ -4400,14 +3710,10 @@ export function createWorkflowSupervisor(
       }
     }
     legMarkEnd(messageId, "dequeue");
-    // The child's in-memory runs are deliberately not the lifecycle
-    // authority: it is empty for a new run, after a terminal frame, and while
-    // a child is rediscovering a live run after restart. Consult the durable
-    // log before deciding that "not tracked" means "fire". A live log is
-    // tracked again so the existing terminal/park wait handles the
-    // recovery window; a terminal log is rejected permanently. The log is the
-    // committed one, which boot recovery and the child read too: a failed
-    // write can leave a run's start in the checkout alone.
+    // The child's in-memory runs are not the lifecycle authority: they are
+    // empty for a new run, after a terminal frame, and while a restarted child
+    // rediscovers a live run. Read the committed log, as boot recovery and the
+    // child do; a failed write can leave a run's start in the checkout alone.
     if (!child.runs.has(runId)) {
       const lifecycle = terminalRunIds.has(runId)
         ? "terminal"
@@ -4423,14 +3729,7 @@ export function createWorkflowSupervisor(
       // Subscribe to the terminal broadcaster BEFORE the grants barrier so
       // a synthetic `RunFailed` from a barrier failure can be captured.
       const preIter = broadcaster.source(runId)[Symbol.asyncIterator]();
-      // Per-run grants barrier. Push this run's
-      // grants snapshot BEFORE the trigger/signal so the child's authorize
-      // closure binds to it rather than throwing on a null snapshot. The push
-      // and the fire share the child's control channel, so a `grants-updated`
-      // awaited here is observed by the child ahead of the trigger. A barrier
-      // failure (the sink throws, or the push fails) fails the run loudly --
-      // a synthesized `RunFailed` fanned out to this run's watcher -- and the
-      // trigger is NOT fired, so no step ever runs against absent grants.
+      // Same channel as the trigger, so the child has the grants first.
       const barrierFailed = await pushRunGrants(sender, runId, broadcaster);
       if (barrierFailed) {
         // Wait for the synthetic RunFailed before consuming the message.
@@ -4440,50 +3739,32 @@ export function createWorkflowSupervisor(
         child.runs.delete(runId);
         takenInputs.delete(runId);
       } else {
-        // Dispose the pre-created iterator; the normal path creates fresh
-        // iterators inside the dispatch-decision loop when waiting.
         if (typeof preIter.return === "function") {
           await preIter.return();
         }
-        // Unified dispatch: park → signal.deliver; no live run → trigger.fire;
-        // in-flight but undecided → wait for terminal or park, then re-evaluate.
+        // A parked run gets the mail as a signal, a missing run is started with
+        // it, and a run still working is waited on until it parks or ends.
         while (!cohortAbort.signal.aborted) {
           if (terminalRunIds.has(runId)) {
             rejectTerminalRun();
             break;
           }
-          // Capture the park generation BEFORE this iteration's pre-wait awaits
-          // so `waitForRunTerminalOrPark` can accept a strictly-newer park that
-          // fires during them (see the latch there). Re-captured each iteration
-          // so a wait that returned "parked" is not re-counted next time around.
+          // Captured before this iteration's awaits so the wait accepts a newer
+          // park that lands during them; re-captured each iteration so a
+          // "parked" result is not counted twice.
           const sinceGen = child.parkGenerations.get(runId) ?? 0;
           const inputCorrelationId =
             child.runs.get(runId)?.inputCorrelationId ?? null;
           if (inputCorrelationId !== null) {
-            // Resolve the inbound mail to the run's input HERE, the single site
-            // that knows this payload's provenance is mail, applying the SAME
-            // preparation the turn-1 trigger does. The signal.deliver frame's
-            // payload is the resume decision in FINAL form -- a Mail (headers plus committed part references); deliverSignal's structured signals ship their own
-            // payload unchanged. Done BEFORE minting the terminal watcher so a
-            // failure here cannot leak an un-finalized iterator.
+            // Before minting the terminal watcher, so a failure cannot leak an
+            // un-finalized iterator.
             const prepared = await prepareMail(envelope, runId);
             if (!prepared.ok) {
-              // A DETERMINISTICALLY malformed turn-2 mail cannot resume the
-              // parked agent. DROP it: log loudly and consume it (break to the
-              // post-loop markConsumed) rather than throwing -- replay would
-              // re-deliver the same poison mail forever. The run stays parked
-              // on its current correlation, ready for the next valid mail; one
-              // bad mail must not tear down a long-lived conversation. A
-              // TRANSIENT write failure is NOT caught here: `prepareMail`
-              // throws it, so it propagates as a dispatch fault and the mail
-              // stays reclaimable for retry.
+              // Consume rather than throw, or replay would redeliver the poison
+              // mail forever. The run stays parked for the next valid mail.
               logger.error`signal.deliver for run ${runId}: dropping malformed inbound mail ${envelope.messageId}: ${prepared.rejection.message}`;
               break;
             }
-            // Mint the terminal watcher only now, after the payload resolved, so
-            // a terminal the resumed run reaches right after applying the signal
-            // is not missed; the park watcher is armed inside
-            // waitForRunTerminalOrPark.
             if (!(await deliveryAllowed(child))) break;
             // Mail can be owed a way back while this dispatch waited on the
             // run, as when the child declines mail after its dispatch gave up
@@ -4494,6 +3775,8 @@ export function createWorkflowSupervisor(
               gaveWay = true;
               break;
             }
+            // Minted before the send, so a terminal right after the signal is
+            // not missed.
             const iter = broadcaster.source(runId)[Symbol.asyncIterator]();
             let waitEntered = false;
             try {
@@ -4524,31 +3807,17 @@ export function createWorkflowSupervisor(
                   releaseTakenInput(input);
                   throw cause;
                 });
-              // Invalidate the cached input channel: its correlation is now
-              // consumed by this delivery, so the NEXT mail must not reuse it.
-              // The resumed run re-parks on a FRESH correlation (a new
-              // park.notify sets a new channel); a mail arriving before
-              // that re-park waits via the in-flight branch rather than
-              // delivering onto the stale channel. Routing hygiene only -- the
-              // wait keys on the park-generation edge, not this level state.
+              // This delivery used the correlation; the run re-parks on a fresh
+              // one, and mail arriving before that waits in the in-flight branch.
               forgetInputChannel(child, runId);
-              // The message was dispatched as a turn: mark its eager mailbox
-              // entry \Seen/$Processed. Fire-and-forget off the dispatch path.
               markMailboxProcessed(claimCheckIdentity(envelope));
-              // Durable-consume contract, mirroring the trigger.fire path: hold
-              // markConsumed until the child has committed the signal and the
-              // run parks or reaches a terminal event. Another step's park ends
-              // this wait too, and a run that ends may never have taken the
-              // signal, so only the child's answer says who holds the mail. A
-              // signal it declined fails the dispatch, which puts the mail back
-              // in the inbox, or is rejected if the run ended. A crash
-              // before the child commits the signal leaves the claim-check entry
-              // in processing/ for replayProcessingToInbox to re-deliver; after
-              // it, the resumed run owns the mail and the supervisor consumes it
-              // once the run next parks or ends. On cohort abort the wait returns
-              // and the post-loop guard skips markConsumed. A standby attempt
-              // does not wait out this wait, for the same reason: once the
-              // child has committed the signal, the run owns the mail.
+              // Durable consume: hold markConsumed until the child committed
+              // the signal and the run parks or ends. Another step's park or a
+              // run end can also end the wait, so only the child's answer says
+              // who holds the mail; a declined signal fails the dispatch, or is
+              // rejected if the run ended. A crash before the commit leaves the
+              // entry in processing/ for replay; after it the run owns the
+              // mail, which is also why a standby attempt does not wait this out.
               waitEntered = true;
               const declined = new AbortController();
               void answer.promise.then((committed) => {
@@ -4584,9 +3853,8 @@ export function createWorkflowSupervisor(
                 rejectTerminalRun();
               }
             } finally {
-              // waitForRunTerminalOrPark finalizes the iterator it consumes; the
-              // only leak is when `sender.send` throws before the wait is
-              // entered, so finalize only in that case.
+              // The wait finalizes the iterator; only a send that throws first
+              // leaves it to us.
               if (!waitEntered && typeof iter.return === "function") {
                 await iter.return(undefined).catch(() => {
                   /* best-effort finalisation of the watcher iterator. */
@@ -4596,27 +3864,18 @@ export function createWorkflowSupervisor(
             break;
           }
           if (!child.runs.has(runId)) {
-            // Resolve the inbound mail to the run's input before firing. A
-            // DETERMINISTICALLY malformed first trigger cannot start the run:
-            // record the rejection on the consumed entry and drop it (break to
-            // the post-loop markConsumed), since replay would fail identically.
-            // A TRANSIENT write failure instead propagates from
-            // `prepareMail` as a dispatch fault, leaving the mail
-            // reclaimable. Unlike a turn-2 parse failure (which leaves a live
-            // run parked), a malformed first trigger produces no run at all --
-            // the rejection surfaces on the consumed entry, not as a RunFailed
-            // terminal event.
+            // A malformed first trigger starts no run: the rejection is
+            // recorded on the consumed entry, since replay would fail the same
+            // way.
             const prepared = await prepareMail(envelope, runId);
             if (!prepared.ok) {
               if (rejection === undefined) rejection = prepared.rejection;
               logger.error`trigger.fire for run ${runId}: rejecting malformed inbound mail ${envelope.messageId}: ${prepared.rejection.message}`;
               break;
             }
-            // Subscribe the terminal watcher BEFORE the trigger fires. The
-            // broadcaster drops a notify that has no listener (its subscribe-
-            // before-fire contract), so a terminal that lands while
-            // forwardDispatchedEntry is in flight would be lost and the wait
-            // would hang to the backstop.
+            // Subscribe before the trigger fires: the broadcaster drops a
+            // notify with no listener, so a terminal during the forward would
+            // be lost and the wait would hang to the backstop.
             if (!(await deliveryAllowed(child))) break;
             const iter = broadcaster.source(runId)[Symbol.asyncIterator]();
             let waitEntered = false;
@@ -4630,21 +3889,12 @@ export function createWorkflowSupervisor(
                 runId,
                 prepared.mail,
               );
-              // The message was dispatched as a turn: mark its eager mailbox
-              // entry \Seen/$Processed. Fire-and-forget off the dispatch path.
               markMailboxProcessed(claimCheckIdentity(envelope));
 
-              // Wait for the child to durably take up this trigger (RunStarted
-              // committed, then the run parks or terminates) before allowing
-              // `markConsumed` to move the claim-check entry out of
-              // `processing/`. The payload now rides the frame, so the child no
-              // longer reads it from the entry -- but the durable-consume
-              // contract still holds markConsumed until the run's uptake is
-              // committed, so a crash before RunStarted leaves the entry in
-              // processing/ for replayProcessingToInbox to re-deliver. On cohort
-              // abort the wait returns and the post-loop guard skips
-              // markConsumed. As on the signal path, a standby attempt does not
-              // wait this out once the child has committed `RunStarted`.
+              // Durable consume: hold markConsumed until RunStarted is committed
+              // and the run parks or ends, so a crash before RunStarted leaves
+              // the entry in processing/ for replay. As on the signal path, a
+              // standby attempt does not wait this out.
               waitEntered = true;
               await whileDispatchWaits(
                 child,
@@ -4657,9 +3907,8 @@ export function createWorkflowSupervisor(
                 ),
               );
             } finally {
-              // waitForRunTerminalOrPark finalizes the iterator it consumes; the
-              // only leak is when forward throws before the wait is
-              // entered, so finalize only in that case.
+              // The wait finalizes the iterator; only a forward that throws
+              // first leaves it to us.
               if (!waitEntered && typeof iter.return === "function") {
                 await iter.return(undefined).catch(() => {
                   /* best-effort finalisation of the watcher iterator. */
@@ -4697,13 +3946,12 @@ export function createWorkflowSupervisor(
             break;
           }
           if (outcome === "terminal") {
-            // This message was waiting for an already-live run to expose its
-            // next input correlation. The run terminated first, so the mail
-            // was never delivered and must not fall through to trigger.fire.
+            // The run ended before showing its next input, so the mail was
+            // never delivered and must not fall through to trigger.fire.
             rejectTerminalRun();
             break;
           }
-          // Continue loop: re-evaluate the run's input channel
+          // The run parked, so the loop delivers on the channel it shows now.
         }
       }
     }
@@ -4712,9 +3960,7 @@ export function createWorkflowSupervisor(
       return false;
     }
     emitDispatchTiming(messageId, "reply-produced", performance.now());
-    // D2 leg: `markConsumed` is paid AFTER `reply-produced`, so its growth
-    // is invisible to the 4.7 round-trip bracket -- the leg mark makes the
-    // out-of-window cost visible.
+    // Outside the timing window, so it gets its own leg.
     legMarkStart(messageId, "markconsumed");
     try {
       await inboxPrimitives.markConsumed(
@@ -4751,11 +3997,8 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Wait until the run's terminal event lands on the cohort
-   * broadcaster's iterator or the cohort aborts. The caller is
-   * responsible for minting the iterator before forwarding the
-   * `trigger.fire` so the listener is already armed when the child's
-   * upstream `terminal.event` frame arrives.
+   * Wait for the run's terminal event or cohort abort. The caller mints the
+   * iterator before the trigger so the listener is armed when it lands.
    */
   async function waitForRunTerminal(
     iter: AsyncIterator<TerminalRunEvent>,
@@ -4775,7 +4018,6 @@ export function createWorkflowSupervisor(
         if (abortSignal.aborted) return;
         const result = await Promise.race([iter.next(), abortPromise]);
         if (result.done === true) return;
-        // A terminal event for this runId arrived; stop waiting.
         return;
       }
     } finally {
@@ -4791,19 +4033,12 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Wait until the run's terminal event lands on the cohort
-   * broadcaster's iterator, the child parks the run (bumping the park
-   * generation past `sinceGen`), or the cohort aborts. Returns `"terminal"`
-   * when a terminal event arrived, `"parked"` when the run parked,
-   * and `"aborted"` when the cohort tore down. Throws when the backstop
-   * fires (see `TERMINAL_OR_PARK_BACKSTOP_MS`).
+   * Wait for the run's terminal event, a park newer than `sinceGen`, or cohort
+   * abort. Throws when the backstop fires.
    *
-   * `sinceGen` is the park generation the CALLER captured before its pre-wait
-   * awaits; the wait accepts only a STRICTLY NEWER park (`generation >
-   * sinceGen`). Keying on that edge -- not the run's input channel, a level --
-   * makes the wait's correctness local: a park during the pre-wait awaits is
-   * observed even though its `resolveParkNotifyWaiter` no-op'd, and a stale
-   * channel entry from a prior run or incarnation cannot false-positive.
+   * The caller captures `sinceGen` before its own awaits. Keying on that edge
+   * rather than the input channel catches a park that landed during them, and
+   * a stale channel entry cannot false-positive.
    */
   async function waitForRunTerminalOrPark(
     child: Child,
@@ -4838,13 +4073,9 @@ export function createWorkflowSupervisor(
 
     try {
       if (abortSignal.aborted) return "aborted";
-      // Check-after-register: read the generation now that the waiter above is
-      // armed, SYNCHRONOUSLY (no await between arming and this read, so no
-      // `park.notify` can interleave). A generation past `sinceGen` means the
-      // run already parked -- during the caller's pre-wait awaits, before the
-      // waiter armed, so `resolveParkNotifyWaiter` no-op'd and the armed
-      // parkPromise would never fire -- and this catches it rather than hanging
-      // to the backstop.
+      // Check-after-register, with no await since arming: a park during the
+      // caller's awaits found no waiter, so it would otherwise hang to the
+      // backstop.
       if ((child.parkGenerations.get(runId) ?? 0) > sinceGen) return "parked";
       const result = await Promise.race([
         iter.next().then((r) => ({ source: "iter" as const, r })),
@@ -4855,19 +4086,14 @@ export function createWorkflowSupervisor(
       if (result.source === "abort") return "aborted";
       if (result.source === "park") return "parked";
       if (result.source === "timeout") {
-        // Backstop against a lost wake or a wedged child: the run neither
-        // parked, terminated, nor aborted within a generous window. Surface it
-        // LOUDLY and throw so the dispatch fails -- the caller does not
-        // markConsumed on a throw, so the mail is never consumed on the
-        // assumption the run progressed. The dispatch loop puts mail no run
-        // took back in the inbox.
+        // A lost wake or a wedged child. Throw so the mail is never consumed
+        // on the assumption the run progressed.
         logger.error`waitForRunTerminalOrPark backstop fired for run ${runId} after ${String(dispatchWaitBackstopMs)}ms; failing the dispatch so the mail stays reclaimable`;
         throw new DispatchWaitTimeoutError(
           `waitForRunTerminalOrPark backstop: run ${runId} did not park or terminate within ${String(dispatchWaitBackstopMs)}ms`,
         );
       }
       if (result.r.done === true) return "aborted";
-      // A terminal event for this runId arrived; stop waiting.
       return "terminal";
     } finally {
       if (timeoutHandle !== undefined) {
@@ -4933,19 +4159,10 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * The dispatch loop body. Runs until the cohort aborts; each
-   * iteration drains one inbox entry through the FIFO claim-check
-   * pipeline. The loop is restarted by `installNewChild` after a
-   * recycle and torn down by `shutdownInternal` and on cohort abort.
-   *
-   * `replayGate` is the promise the spawn-time
-   * `replayProcessingToInbox` settles on. The loop awaits it before
-   * its first `dequeueToProcessing`: a fresh `mail.inbound` that
-   * enqueues during the replay window must not ship ahead of an
-   * orphaned `processing/` entry the replay is still moving back to
-   * `inbox/`. The gate is `null` for the recycle path's restart,
-   * where `triggerRecycle` already awaited its own replay before
-   * calling `installNewChild`.
+   * Dispatch inbox entries until the cohort aborts. `replayGate` holds the
+   * first dequeue until the boot replay has moved orphaned `processing/`
+   * entries back, so new mail cannot overtake them; it is `null` after a
+   * recycle, whose own replay already ran.
    */
   async function runDispatchLoop(
     child: Child,
@@ -4961,12 +4178,9 @@ export function createWorkflowSupervisor(
     let loopFailures = 0;
     let dequeueFailingSince: number | null = null;
     while (!cohortAbort.signal.aborted) {
-      // Capture the wake BEFORE the dispatch iteration (capture-before-check,
-      // same discipline as the park-generation latch). `wakeDispatch` resolves
-      // the CURRENT promise and swaps in a fresh one, so a mail that enqueues
-      // DURING dispatchOne resolves THIS captured promise; capturing it after
-      // dispatchOne would await the fresh, unresolved promise and strand that
-      // mail until some later wake.
+      // Capture before dispatching: `wakeDispatch` resolves the current
+      // promise and swaps in a fresh one, so mail enqueued during dispatchOne
+      // resolves this one. Capturing after would strand that mail.
       const wake = dispatchWake.promise;
       const frozen = standbyAttempt === null ? null : standbyAttempt.frozen;
       if (frozen !== null) {
@@ -5003,11 +4217,8 @@ export function createWorkflowSupervisor(
           if (left?.kind === "owed" && cause instanceof MailDeclinedError)
             askParkedAfterDecline(left.mail);
         }
-        // A failure deep inside the substrate is one the operator
-        // must see. The loop continues -- a transient failure should
-        // not wedge the deployment -- and tries again after a growing
-        // wait, so mail a failed dequeue left in the inbox is not stranded
-        // and a persistent fault is not busy-spun against.
+        // Go on after a growing wait, so a transient fault does not wedge the
+        // deployment and a persistent one is not busy-spun.
         failed = true;
         dispatched = false;
       } finally {
@@ -5281,15 +4492,11 @@ export function createWorkflowSupervisor(
 
   type ShutdownOptions = {
     reason: string;
-    // Terminal phase the teardown lands in. Defaults to `stopped` (a clean
-    // shutdown); the crash-loop latch passes `crash-looping` so the terminal
-    // state records why the deployment is down.
+    // Defaults to `stopped`; the crash-loop latch passes `crash-looping`.
     terminalPhase?: "stopped" | "crash-looping";
-    // True when the supervisor is driving ITSELF to a terminal phase (the
-    // crash-loop latch, a channel crash off `running`, a recycle failure) as
-    // opposed to the host requesting `shutdown()`. Gates the `onSelfTerminate`
-    // fire below. The terminal phase alone cannot carry this: a self-terminated
-    // and a host-requested teardown both land in `stopped`.
+    // The supervisor stopping itself rather than the host calling
+    // `shutdown()`. Gates `onSelfTerminate`; both can land in `stopped`, so
+    // the phase cannot say.
     selfTerminated?: boolean;
     // A durable record of the teardown, written once the child has exited and
     // the writers shutdown owns have settled, and before shutdown resolves or
@@ -5352,21 +4559,10 @@ export function createWorkflowSupervisor(
     }
     for (const retry of ownedConsumeRetries) readyClearTimer(retry);
     ownedConsumeRetries.clear();
-    // shutdownInternal is designed to be TOTAL: when a child is up it must
-    // always kill it and always reach `stopped`, no matter which teardown
-    // step throws. Rather than depend on every step being individually
-    // non-throwing (an approach that has already leaked an escape hatch),
-    // the whole teardown body runs inside one `try`. It requests the child
-    // kill before waiting for teardown; `finally` requests it if that point
-    // was never reached and always completes the terminal transition.
-    // This is the documented shutdown carve-out to the
-    // fail-loud rule: leaking the child or wedging the supervisor in
-    // `stopping` is strictly worse than logging and continuing, so the
-    // steps that can throw surface at `logger.warn` and execution proceeds.
-    // (`cohortAbort.abort`, `settleChildAwaiters`, and
-    // `wakeDispatch` cannot throw, and the broadcaster's `dispose` is total
-    // by construction; they sit inside the `try` regardless so the
-    // invariant survives if that ever changes.)
+    // Teardown is total: with a child up it always kills it and reaches the
+    // terminal phase, whichever step throws. The body runs in one `try`, and
+    // `finally` requests the kill if the body never did. Steps that throw log
+    // and go on: leaking the child or wedging in `stopping` is worse.
     const accumulatorsToDispose = [...drainAccumulators.values()];
     const childrenToStop = new Set(uninstalledChildren);
     if (cohort !== null) childrenToStop.add(cohort.child.handle);
@@ -5392,29 +4588,13 @@ export function createWorkflowSupervisor(
       }
     }
     try {
-      // Stop every armed drainTimeout accumulator before tearing the child
-      // down. An accumulator left running would otherwise fire its
-      // `setTimeout` callback (or its terminal-event watcher's settle hook)
-      // against a shutdown-mid-flight supervisor.
       stopDrainAccumulators("shutdown");
       if (cohort !== null) {
         cohort.child.cohortAbort.abort();
-        // Reject every pending merge round-trip and park-notify waiter
-        // so handler closures awaiting them (including fire-and-forget
-        // `handleSubstrateWriteRequest` instances) cannot outlive the
-        // dying cohort. Without this, the `await new Promise` inside
-        // each handler would sit forever on a resolver the dying control
-        // channel will never invoke.
         settleChildAwaiters("shutdown", cohort.child);
-        // Dispose the cohort broadcaster so any minted iterator settles
-        // with `done: true` -- the dispatch loop's `waitForRunTerminal`
-        // and any drainTimeout watcher unblock through the same shutdown
-        // path the cohort abort drives.
+        // Ends every minted iterator, unblocking the dispatch and drain waits.
         cohort.child.broadcaster.dispose();
-        // Wake the dispatch loop so its `dispatchWake` await settles
-        // and the loop notices the cohort abort. Without the wake, the
-        // loop's `Promise.race` would sit on the wake promise until
-        // some other actor woke it.
+        // So an idle loop wakes and sees the abort.
         wakeDispatch();
       }
       // A dispatch may be blocked writing to an unresponsive child. Killing
@@ -5423,9 +4603,7 @@ export function createWorkflowSupervisor(
       // An already-started signed append may finish after the child exits.
       // Own that write through teardown before the host releases its bindings.
       await Promise.allSettled([...cancellationCommits]);
-      // Await every accumulator's `disposed()` so a pending escalation
-      // commit or terminal-event watcher coroutine cannot outlive the
-      // supervisor and fire against torn-down bindings.
+      // So a pending escalation commit cannot fire against torn-down bindings.
       await Promise.all(
         accumulatorsToDispose.map((a) =>
           a.disposed().catch(() => {
@@ -5442,28 +4620,15 @@ export function createWorkflowSupervisor(
       // logger surfaces its failure.
       await Promise.allSettled([...dispatchLoops]);
       if (held !== null && held.replayDone !== null) {
-        // Await the spawn-time replayProcessingToInbox before tearing
-        // the bindings down. The replay's substrate write
-        // (`processing/` -> `inbox/` rename via a tree commit) must
-        // settle before the supervisor's exit; without the await the
-        // substrate I/O outlives the supervisor and a subsequent boot
-        // can observe a partially-applied replay.
+        // Otherwise a later boot can see a half-applied replay.
         await held.replayDone.catch(() => {
-          /* swallowed: the replay's own catch already surfaces the
-             failure to the supervisor's warn channel; the shutdown
-             path only waits for the substrate write to settle. */
+          /* the replay logs its own failure */
         });
       }
       if (held !== null && held.sweepDone !== null) {
-        // Await the spawn-time compaction sweep before teardown so an
-        // in-flight fold's substrate commit does not outlive the supervisor
-        // and interleave with the next incarnation's boot. Teardown latency
-        // is bounded by the recovery backlog (see the `sweepDone` field
-        // docstring); a normal boot has zero or one pending fold.
+        // Otherwise a fold commit can interleave with the next boot.
         await held.sweepDone.catch(() => {
-          /* swallowed: the sweep's own catch already surfaces failures to
-             the supervisor's warn channel; the shutdown path only waits for
-             the in-flight fold's substrate commit to settle. */
+          /* the sweep logs its own failures */
         });
       }
       if (abandonedAttempt !== null) {
@@ -5498,23 +4663,11 @@ export function createWorkflowSupervisor(
         }
         recyclePolicy = null;
       }
-      // Disarm the crash-loop stable-run reset timer so it cannot fire
-      // against a torn-down supervisor. Also drop any pending child exit
-      // that `maybeHandleChildExit` recorded but declined to act on -- it
-      // leaves one pending when a respawn was in flight, or when the phase
-      // had already left `running`. (The crash-loop latch path does NOT
-      // leave one pending: `maybeHandleChildExit` nulls `pendingChildExit`
-      // before invoking the handler that latches.) A shutdown-initiated
-      // kill of a live child in the `finally` below resolves its
-      // `handle.exited`, so the watcher may re-record a pending exit AFTER
-      // this clear -- harmless: the phase is terminal, so
-      // `maybeHandleChildExit` no-ops on it, and `spawn()` requires `idle`,
-      // so the stale slot is never re-examined.
       clearStableRunResetTimer();
-      // Cancel every armed respawn backoff wait. The phase was flipped to
-      // `stopping` synchronously above, so each parked respawn coroutine
-      // this unblocks re-checks the phase and bails without respawning.
+      // Each unblocked respawn re-checks the phase, already `stopping`.
       cancelRespawnBackoffWaits();
+      // The kill in `finally` may record another pending exit; harmless, as
+      // the phase is terminal and `spawn()` needs `idle`.
       pendingChildExit = null;
       spawnContext = null;
       if (held !== null) {
@@ -5536,10 +4689,8 @@ export function createWorkflowSupervisor(
         }
       }
     } finally {
-      // Load-bearing: the child kill and the `stopped` transition run
-      // whatever happened above, so a throwing teardown step can neither
-      // leak the child nor wedge the supervisor in `stopping`. The kill is
-      // itself guarded so a throw here cannot re-escape the `finally`.
+      // Runs whatever happened above, so a throwing step can neither leak
+      // the child nor wedge the supervisor in `stopping`.
       killChildren();
       await Promise.all(childTerminations);
       await Promise.all(
@@ -5564,9 +4715,7 @@ export function createWorkflowSupervisor(
         logger.error`terminal commit failed; the deployment has no durable record of why it stopped (${opts.reason}): ${message}`;
       }
     }
-    // Surface a self-termination to the host after the terminal transition is
-    // committed. Concurrent shutdown callers share this teardown. Catch sink
-    // failures so they cannot escape a completed shutdown.
+    // A throwing sink must not escape a completed shutdown.
     if (opts.selfTerminated === true) {
       try {
         bindings.onSelfTerminate?.({
@@ -5586,34 +4735,15 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Internal drain implementation. The `fromRecycle` flag admits the
-   * `recycling` phase for the recycle path's drain step (which runs
-   * BEFORE `abortPriorCohort` and `kill`, against the still-live
-   * controlSender). External callers leave it `false`, so a stray
-   * drain that lands during the kill/respawn gap is dropped silently
-   * at the public surface rather than writing into a controlSender
-   * that `triggerRecycle` is about to tear down.
-   *
-   * The asymmetry with `deliverSignal`, which throws on `recycling`,
-   * is intentional: `drain()` is documented as best-effort no-op for
-   * `idle`/`stopping`/`stopped` so the host shutdown sequence can
-   * call it unconditionally without sniffing the phase; tightening
-   * `recycling` to a throw would break that contract for callers
-   * that interleave drain and shutdown. The dropped frame surfaces
-   * in operator logs only; callers that need a guaranteed-delivered
-   * drain should consult the supervisor's phase first.
+   * `fromRecycle` admits `recycling` for the recycle's drain step, which runs
+   * against the still-live control sender before the kill. Otherwise a drain
+   * outside starting/running is a no-op rather than a throw, unlike
+   * `deliverSignal`, so the host can call it unconditionally during shutdown.
    */
   async function drainImpl(
     opts: DrainOpts,
     ctx: { fromRecycle: boolean },
   ): Promise<void> {
-    // Drain is meaningful only when a workflow-process child is up;
-    // calling it from any non-active phase (`idle`/`stopping`/`stopped`/
-    // `crash-looping`) is a no-op so the higher-level host shutdown
-    // sequence can call drain unconditionally without sniffing the phase.
-    // The recycle path calls drain via `drainImpl({}, { fromRecycle: true })`
-    // and admits `recycling` because the drain step runs against a
-    // still-live controlSender before the kill lands.
     if (
       state.phase !== "running" &&
       state.phase !== "starting" &&
@@ -5621,12 +4751,7 @@ export function createWorkflowSupervisor(
     ) {
       return;
     }
-    // Forward the `drain` control mail to the child. The child's
-    // `DrainController` flips its signal on receipt; the runtime
-    // body's four observation points read the change on the next
-    // tick. The supervisor never blocks on the child's acknowledgement
-    // -- the accumulator below is the deadline-keeper, not the round
-    // trip.
+    // No acknowledgement: the accumulators below keep the deadline.
     const child = state.child;
     await child.controlSender.send({
       type: "drain",
@@ -5635,24 +4760,13 @@ export function createWorkflowSupervisor(
     // A standby stop or a respawn during the send already dropped the drain
     // deadlines, and the child they were for is gone.
     if (activeCohort()?.child !== child) return;
-    // Arm one accumulator per in-flight run. Each accumulator's
-    // `escalate` path commits a signed `CancelRequested{origin:
-    // "supervisor-drain"}` against the workflow-run repo via the
-    // existing `commitCancelRequested` substrate path, so the runtime
-    // body's cancellation cascade tears the run down without the
-    // supervisor having to thread any per-run wiring beyond what the
-    // accumulator already encapsulates.
-    //
-    // Runs that are already parked do not need drain escalation; the
-    // runtime parks the run and the supervisor simply stops delivering
-    // new mail. The cohort abort on shutdown/recycle will eventually
-    // tear the run down.
     const cohortSource = perCohortTerminalSource(
       child.cohortAbort,
       child.broadcaster,
     );
     for (const [runId, run] of child.runs) {
       if (drainAccumulators.has(runId)) continue;
+      // A run parked on input is not working, so it has no deadline to keep.
       if (run.inputCorrelationId !== null) continue;
       const accumulator = accumulatorFactory({
         runId,
@@ -5682,23 +4796,14 @@ export function createWorkflowSupervisor(
         "supervisor: recycle called without a spawn context; spawn() must complete first",
       );
     }
-    // The contention read (`respawnInProgress`) stays here in the caller's
-    // precondition zone rather than inside `runRespawn`: an operator double-
-    // recycle is an error and must throw. `runRespawn` sets the latch
-    // synchronously at entry, so this read and that set are never separated
-    // by an await, and no second respawn can interleave between them.
+    // Checked here, not in `runRespawn`, because a double recycle must throw.
+    // `runRespawn` sets the latch with no await after this check.
     return runRespawn({
       origin: opts.origin ?? "operator",
       reason: opts.reason,
       prior: state,
       priorContext: spawnContext,
       drain: async (deadlineMs) => {
-        // The recycle path's drain step shares the drain primitive but
-        // bypasses the public surface's `recycling` silent-no-op so the
-        // still-live controlSender (this step runs BEFORE abortPriorCohort
-        // + kill) receives the frame. The public `drain()` silently no-ops
-        // on `recycling` for external callers because the kill/respawn gap
-        // can leave the controlSender dying.
         await drainImpl({ deadlineMs }, { fromRecycle: true });
       },
     });
@@ -6630,15 +5735,11 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Shared kill/replay/respawn/install driver. The caller has already
-   * snapshotted the supervisor's active state and spawn context as
-   * `prior`/`priorContext`; this function transitions to `recycling`, runs the
-   * six-step `triggerRecycle` sequence with the caller-supplied `drain` step,
-   * and swaps in the new cohort via the inline `installNewChild` callback. A
-   * recycle, a crash respawn, and the wake of a child in standby call it; the
-   * last two pass a no-op drain, since their child is already dead. A restored
-   * standby has no cohort: it stays in `standby` until its first child is
-   * installed, and replays only mail a failed boot replay left behind.
+   * The drain/kill/replay/respawn/install driver for a recycle, a crash
+   * respawn and a standby wake; the last two pass a no-op drain since their
+   * child is already dead. A restored standby has no cohort: it stays in
+   * `standby` until its first child is installed, and replays only mail a
+   * failed boot replay left.
    */
   async function runRespawn(args: {
     origin: RecycleOrigin;
@@ -6647,27 +5748,15 @@ export function createWorkflowSupervisor(
     priorContext: SpawnContext;
     drain: (deadlineMs: number) => Promise<void>;
   }): Promise<RecycleAttempt> {
-    // Set synchronously at entry (before any await) so the caller's
-    // contention read and this set cannot be separated by an event-loop
-    // turn; two respawns can never interleave.
+    // Before any await, so the caller's check and this set cannot be split.
     respawnInProgress = true;
     const { origin, reason, prior, priorContext, drain } = args;
     const cohort = prior.phase === "standby" && prior.restored ? null : prior;
-    // The cohort abort no longer fires up-front. triggerRecycle drives
-    // the drain step against a LIVE cohort first, then invokes
-    // `abortPriorCohort` (the callback below) between the drain and the
-    // kill, and replays the processing mail after the kill. Aborting
-    // up-front would starve drain accumulators of live terminal events;
-    // aborting after the kill would race the dispatch loop's next
-    // iteration against the controlSender that's about to disappear.
+    // The prior cohort is aborted between drain and kill
+    // (`abortPriorCohort`): earlier would starve drain accumulators of
+    // terminal events, later would race the dispatch loop against a sender
+    // about to disappear.
     const priorDispatchLoop = cohort === null ? null : cohort.dispatchLoop;
-    // Transition to `recycling`. Inbound mail continues to flow through
-    // `enqueueInbox` unchanged; the prior dispatch loop is still alive
-    // for the drain window and keeps forwarding to the dying child.
-    // After triggerRecycle's `abortPriorCohort` callback fires, the
-    // loop notices the abort and exits before the kill lands. The new
-    // dispatch loop picks up the inbox once `installNewChild` swaps
-    // the wiring.
     if (cohort !== null) {
       state = {
         phase: "recycling",
@@ -6768,18 +5857,9 @@ export function createWorkflowSupervisor(
             }
           },
           abortPriorCohort: () => {
-            // Fired by triggerRecycle between the drain and the kill.
-            // The prior dispatch loop notices the abort on its next
-            // wake and exits before the kill drops the child.
             cohort?.child.cohortAbort.abort();
             wakeDispatch();
           },
-          // Kept inline rather than extracted: this cohort-swap closes over
-          // the supervisor's full mutable cohort state (drainAccumulators,
-          // settleChildAwaiters, spawnContext, plus `prior`/`priorContext`).
-          // A standalone helper would take all of it as parameters for zero
-          // reuse -- the crash-respawn path reaches this callback transitively
-          // through `runRespawn`, so it needs no separate extraction.
           buildAuthority: async () => {
             const read = await readAuthority();
             return {
@@ -6808,28 +5888,12 @@ export function createWorkflowSupervisor(
               });
               return;
             }
-            // The previous cohort was aborted inside triggerRecycle
-            // by the `abortPriorCohort` callback (after drain, before
-            // kill) so the prior dispatch loop did not
-            // race the kill/respawn gap. Stop every armed accumulator
-            // (they were tracking runs that lived inside the killed
-            // child); the resumed child re-discovers any survivors
-            // and the next `drain()` mints fresh accumulators
-            // against the new cohort.
+            // The new child rediscovers surviving runs, and the next `drain()`
+            // arms fresh accumulators.
             stopDrainAccumulators("recycle");
-            // Reject every pending merge round-trip and park-notify
-            // waiter registered against the dying cohort so handler
-            // closures cannot survive the kill/respawn gap. The new
-            // child will re-issue substrate writes through fresh
-            // handlers under the new cohort's channel.
             if (cohort !== null) settleChildAwaiters("recycle", cohort.child);
-            // Dispose the prior cohort's broadcaster so any minted
-            // iterator still held by the aborted dispatch loop or a
-            // stopped accumulator settles with `done: true`. The next
-            // cohort gets a fresh broadcaster wired below.
+            // Ends iterators the aborted loop or stopped accumulators hold.
             cohort?.child.broadcaster.dispose();
-            // The new child brings a fresh cohort abort and broadcaster; start
-            // a new dispatch loop against it.
             const newChild = createChild(wiring);
             const newDispatchLoop = runDispatchLoop(newChild, null);
             ownDispatchLoop(newDispatchLoop);
@@ -6838,8 +5902,7 @@ export function createWorkflowSupervisor(
                 cause instanceof Error ? cause.message : String(cause);
               logger.error`dispatch loop (post-recycle) terminated with error: ${message}`;
             });
-            // Transition back to running with the new wiring; the
-            // mail subscription and registration are unchanged.
+            // The mail subscription and registration carry over.
             state = {
               phase: "running",
               child: newChild,
@@ -6850,10 +5913,8 @@ export function createWorkflowSupervisor(
               sweepDone: prior.sweepDone,
             };
             uninstalledChildren.delete(wiring.handle);
-            // Make the respawned child current and arm its exit-watcher
-            // atomically with this running transition, so the predecessor's
-            // watcher (no longer current) never drives a spurious respawn
-            // and a crash of THIS child is classified against it.
+            // No await since the swap, so the predecessor's watcher cannot
+            // drive a spurious respawn.
             armChildForRunning(newChild);
             const now = bindings.recyclePolicyNow ?? defaultNow;
             spawnContext = {
@@ -6862,15 +5923,6 @@ export function createWorkflowSupervisor(
               spawnedAt: now(),
             };
             armRecyclePolicy(spawnContext.spawnedAt);
-            // Re-arm the upstream control pump on the new wiring's
-            // iterator. The old wiring's iterator ended when the
-            // recycle path killed the predecessor handle. The new
-            // pump closes over the NEW cohort's broadcaster so a
-            // `terminal.event` arriving on the new iterator routes
-            // to the new cohort's listeners; the prior cohort's pump
-            // (still draining its own iterator) closed over the
-            // prior cohort's broadcaster and is unaffected by this
-            // wiring swap.
             void pumpUpstreamControl(controlIncoming, newChild).catch(
               (cause) => {
                 const message =
@@ -6878,17 +5930,11 @@ export function createWorkflowSupervisor(
                 logger.error`upstream control pump (post-recycle) failed: ${message}`;
               },
             );
-            // Kick the new dispatch loop so it picks up any inbox
-            // entries the previous cohort's replayProcessingToInbox
-            // just moved back.
+            // Picks up what the replay just moved back.
             wakeDispatch();
 
-            // Trigger A on the recycle seam: the respawned child re-parks any
-            // surviving parked run without re-emitting, and a recycle leaves
-            // the hub link untouched so the reconnect trigger never fires --
-            // so re-drive the re-registration here too. Same fire-and-forget
-            // contract as the spawn seam; the fresh cohort's controlSender is
-            // in `state` now, and its pump (armed above) routes the response.
+            // The respawned child re-parks without a `park.notify`, and a
+            // recycle leaves the hub link up, so no reconnect re-registers.
             void reEmitParkedCorrelations().catch((cause) => {
               const message =
                 cause instanceof Error ? cause.message : String(cause);
@@ -6907,8 +5953,6 @@ export function createWorkflowSupervisor(
             }
           },
           onCrash: onChildCrash,
-          // Edge-resolved once at the supervisor factory; recycle bounds
-          // the respawn handshake with the same value the spawn path uses.
           readyTimeoutMs,
           ...(bindings.recyclePolicySetTimer !== undefined
             ? { setTimer: bindings.recyclePolicySetTimer }
@@ -6920,24 +5964,10 @@ export function createWorkflowSupervisor(
         { origin, reason },
       );
     } catch (cause) {
-      // `triggerRecycle` failed after we transitioned to `recycling`.
-      // Leaving the supervisor in `recycling` indefinitely would wedge
-      // every subsequent operation; the only recovery would be a host-
-      // level shutdown. Tear the prior cohort down through the same
-      // path a real shutdown uses so the supervisor reaches a clean
-      // `stopped` state, then re-throw so the operator sees the
-      // failure and can redeploy.
-      //
-      // This teardown-to-`stopped` is shared by both callers, and that is
-      // deliberate. A crash-origin respawn whose spawn/wire/handshake fails
-      // is a broken deploy (a bad binary, unreadable credentials), NOT a
-      // flapping child, so it does NOT feed the crash-loop exit counter and
-      // does NOT reach `crash-looping`; conflating a mechanism failure with
-      // a flap would muddy what that counter means. It reaches `stopped`,
-      // the same terminal a failed operator recycle reaches. (Consequence:
-      // this path leaves no `RunFailed` tombstone, unlike the exit-count
-      // latch; the crash-respawn happy path -- a clean child death whose
-      // respawn succeeds -- is what the crash-loop guard bounds.)
+      // Left in `recycling`, every later operation would wedge. A crash
+      // respawn that fails here is a broken deploy, not a flapping child, so
+      // it lands in `stopped` without counting toward the crash loop and
+      // leaves no `RunFailed` tombstone.
       const message = cause instanceof Error ? cause.message : String(cause);
       logger.error`recycle failed; tearing supervisor down: ${message}`;
       await shutdownInternal({
@@ -6953,10 +5983,7 @@ export function createWorkflowSupervisor(
       throw cause;
     } finally {
       respawnInProgress = false;
-      // Drain any child exit observed during the respawn. A crash of the
-      // freshly-installed child that raced this respawn's completion was
-      // deferred (respawnInProgress was set); handle it now that the latch
-      // is clear. A pending exit of a superseded child drops as stale.
+      // An exit during the respawn was deferred by the latch.
       maybeHandleChildExit();
     }
     return attempt;
@@ -6991,41 +6018,18 @@ export function createWorkflowSupervisor(
   }
 
   async function deliverSignalToChild(opts: DeliverSignalOpts): Promise<void> {
-    // The supervisor is the single producer of `signal.deliver` control
-    // IPC frames. Routing every signal delivery through the same child
-    // makes the workflow-process the single writer of `runs/<runId>/events/`
-    // on the sidecar side; the pack-push pipeline that propagates the
-    // commit to the hub never observes a concurrent writer at the
-    // same ref.
-    //
-    // `recycling` is rejected: during recycle, `state.controlSender`
-    // still points at the dying child's sender, so a `signal.deliver`
-    // either buffers behind the SIGTERM (best case) or writes into a
-    // closed pipe and is silently lost (worst case). Rejecting here
-    // surfaces the race to the caller so they can retry after the
-    // recycle completes.
+    // `recycling` is rejected: the sender is the dying child's, so the
+    // signal could be lost in a closed pipe. The caller retries after.
     if (state.phase !== "running" && state.phase !== "starting") {
       throw new Error(
         `supervisor: deliverSignal called in phase ${state.phase}; expected starting/running`,
       );
     }
-    // Refresh the run's grant floor on the SAME control channel immediately
-    // before the signal, so a standing ("always") approval resolved for a
-    // parked run lowers the floor for the resumed run's later calls. Ordering
-    // is structural: both frames ride this single seq-ordered FIFO, so the
-    // `grants-updated` is observed by the child ahead of the `signal.deliver`
-    // -- no dependence on hub-side dispatch timing. Best-effort by design; a
-    // failed refresh is non-fatal (the durable file still governs the next
-    // barrier), and it only re-reads that file, so a signal with no standing
-    // approval just re-pushes the unchanged floor.
+    // On the same ordered channel just before the signal, so a standing
+    // approval resolved for a parked run applies to the resumed run.
     await deliverGrants(opts.runId);
-    // `deliverGrants` awaits a substrate read, yielding the event loop. A
-    // crash/recycle can land in that window and swap `state` (its
-    // `controlSender` then points at the dying child). Re-assert the phase the
-    // pre-await guard checked, so the signal is never written into a recycling
-    // child's closing pipe; the caller retries once the recycle completes. The
-    // phase is read through the full union type because the pre-await guard
-    // control-flow-narrowed `state`, which the yield may have invalidated.
+    // A recycle can land during `deliverGrants`' read. Read through the full
+    // union, since the narrowing above may no longer hold.
     const phaseAfterRefresh: SupervisorState["phase"] = state.phase;
     if (phaseAfterRefresh !== "running" && phaseAfterRefresh !== "starting") {
       throw new Error(
@@ -7163,33 +6167,20 @@ export function createWorkflowSupervisor(
   async function deliverCredentials(
     opts: DeliverCredentialsOpts,
   ): Promise<void> {
-    // Compute the next mirror first. It must advance regardless of phase so the
-    // NEXT spawn/barrier re-asserts this update: a credential revoked while the
-    // supervisor holds no live child (a crash-loop retry, a recycle transient)
-    // must still be gone when the child (re)starts, not resurrected from the
-    // frozen deploy delivery. This is what makes an offline-revoke reconcile
-    // durable even when it arrives at a supervisor without a running child.
+    // Advanced in every phase, so a credential revoked while no child is live
+    // stays gone when the next one starts.
     const next = mergeCredentialDelivery(
       currentCredentialDelivery,
       opts.delivery,
       opts.revoke,
     );
-    // Advance the mirror and the authority revision BEFORE the send. An
-    // `authority.set` resend builds its frame from the mirror when it sends,
-    // and it re-reads when the revision moved during its grants read. So a
-    // resend either queues its frame ahead of this update's, or carries this
-    // update itself; it never replaces the child's cell with an older mirror
-    // after this frame. A whole-object swap via the same merge the child
-    // applies, so a concurrent reader sees a coherent object. If the send
-    // below throws, the mirror is ahead of a child that is already gone; the
-    // next child gets the mirror in its `authority.set`.
+    // Before the send: an `authority.set` resend builds its frame from the
+    // mirror and re-reads if the revision moved, so it never replaces the
+    // child's cell with an older mirror after this frame.
     currentCredentialDelivery = next;
     authorityRevision += 1;
-    // Send to the live child ONLY in starting/running. Outside those the control
-    // sender points at a dying/absent child, so a frame would buffer behind a
-    // SIGTERM or write into a closed pipe; the mirror advance above is the sole
-    // effect, and the child that eventually spawns is seeded from it. The
-    // supervisor is the single producer of `credentials-updated` frames.
+    // Any other phase has a dying or absent child; the next one is seeded from
+    // the mirror.
     if (state.phase === "running" || state.phase === "starting") {
       await state.child.controlSender.send({
         type: "credentials-updated",
@@ -7263,23 +6254,8 @@ export function createWorkflowSupervisor(
   }
 
   /**
-   * Refresh a live run's grant floor mid-run: re-read this run's durable
-   * `runs/<runId>/grants.json` (via `onRunStart`, the same read the pre-trigger
-   * barrier uses) and push it to the child as a `grants-updated` frame. The
-   * enforcement path for a standing (`scope: "always"`) approval, which lowers
-   * a tool's `ask` to `allow` in that file: the barrier only runs before a
-   * trigger/signal dispatch, so a run already executing (or being resumed
-   * without a fresh barrier) needs this to observe the change now.
-   *
-   * Distinct from `pushRunGrants` on two axes, both deliberate:
-   * - It NEVER synthesizes a `RunFailed`. A refresh for a run whose child is
-   *   not live is normal (the durable file already carries the change and the
-   *   next barrier or respawn re-reads it), so it no-ops (`skipped`) rather
-   *   than failing the run, and a send failure to a live child is logged
-   *   loudly but stays non-fatal (the file still wins at the next barrier).
-   * - It only ever pushes the durable file's contents through `onRunStart`; it
-   *   accepts no caller-supplied grants, so it can only tighten or refresh a
-   *   floor, never inject one a deploy did not approve.
+   * Unlike `pushRunGrants` this never fails the run: the durable file already
+   * holds the change and governs the next barrier or respawn.
    */
   async function deliverGrants(runId: string): Promise<"pushed" | "skipped"> {
     authorityRevision += 1;
@@ -7336,11 +6312,8 @@ type SupervisorState =
   | { phase: "idle" }
   | { phase: "stopping" }
   | { phase: "stopped" }
-  // Terminal: the crash-loop guard latched after too many unexpected child
-  // exits. Distinct from `stopped` (a clean shutdown) so the supervisor
-  // does not respawn and a re-entrant `shutdown()` is idempotent. The
-  // durable external signal is the run's `RunFailed` status, not this
-  // in-memory phase.
+  // Terminal: the crash-loop guard latched. The durable signal is the run's
+  // `RunFailed`, not this in-memory phase.
   | { phase: "crash-looping" }
   | ({ phase: "starting" } & ActiveState)
   | ({ phase: "running" } & ActiveState)
@@ -7459,11 +6432,9 @@ type Child = ChildWiring & {
   /** Dispatch loops waiting for one of this child's runs to park, by run. */
   readonly parkNotifyWaiters: Map<string, () => void>;
   /**
-   * How many parks of any kind this child reported, by run.
-   * `waitForRunTerminalOrPark` captures it before its caller's pre-wait
-   * awaits and returns `"parked"` once it grows, so the wait keys on the park
-   * EDGE rather than the run's input channel, a LEVEL: a park during those
-   * awaits is still observed, and a stale channel cannot false-positive.
+   * How many parks of any kind this child reported, by run. The dispatch wait
+   * keys on this edge rather than the input channel (see
+   * `waitForRunTerminalOrPark`).
    */
   readonly parkGenerations: Map<string, number>;
 };
@@ -7522,45 +6493,19 @@ type ActiveState = {
   onInferenceEvent: (event: EventPayload) => void;
   mailUnsubscribe: (() => void) | null;
   /**
-   * Promise the dispatch loop's body resolves with on exit. The
-   * `starting`-phase ActiveState carries `null` because the loop is
-   * not started until the child emits `ready`; once `spawn()`
-   * transitions to `running` the field carries the live loop
-   * promise. The recycle that replaces this cohort awaits it.
-   * `shutdownInternal` waits on every running loop through the
-   * supervisor's `dispatchLoops`, including one a recycle has already
-   * cleared from this field, so an iteration that is mid-await settles
-   * before the supervisor tears the bindings down.
+   * The cohort's dispatch loop, `null` while starting or recycling. The
+   * recycle that replaces this cohort awaits it.
    */
   dispatchLoop: Promise<void> | null;
   /**
-   * Settles when the spawn-time `replayProcessingToInbox` resolves
-   * (or rejects, swallowed via the supervisor's warn log). Tracked
-   * on the active-state record so `shutdownInternal` awaits the
-   * replay's substrate write before tearing the bindings down. The
-   * dispatch loop borrows the same promise as its first-iteration
-   * gate, so any inbound mail that enqueues during the replay
-   * window cannot dispatch ahead of an orphaned `processing/`
-   * entry. The recycle-path ActiveState carries `null` because
-   * `triggerRecycle` awaits its own replay inline before
-   * `installNewChild` transitions back to `running`.
+   * The spawn's boot replay, which shutdown and the first dequeue wait for.
+   * `null` after a recycle, which awaited its own replay.
    */
   replayDone: Promise<void> | null;
   /**
-   * Settles when the spawn-time compaction recovery sweep resolves (or
-   * rejects, swallowed via the supervisor's warn log). Tracked on the
-   * active-state record so `shutdownInternal` awaits its settlement before
-   * tearing the bindings down. Unlike `replayDone`, the dispatch loop does
-   * NOT borrow this promise: re-sealing interrupted folds is housekeeping and
-   * must not gate the first dequeue. The recycle-path ActiveState carries
-   * `prior.sweepDone` forward -- the sweep runs only at spawn, never on
-   * recycle -- so the last incarnation still awaits the original sweep.
-   *
-   * Awaiting full settlement couples teardown latency to the recovery
-   * backlog: the sweep is O(pending) serial substrate commits. This is
-   * acceptable because each fold is an idempotent atomic commit, so a fold
-   * abandoned at shutdown is simply re-proposed on the next boot; a normal
-   * boot has zero or one pending run.
+   * The spawn's compaction sweep. Shutdown waits for it; dispatch does not,
+   * since it is housekeeping. Carried across recycles because it runs only
+   * at spawn. Teardown latency grows with the backlog of pending folds.
    */
   sweepDone: Promise<void> | null;
 };
@@ -7575,12 +6520,7 @@ function defaultNow(): number {
   return Date.now();
 }
 
-/**
- * Drain the event-channel receive iterator into the host-supplied
- * sink. The function resolves when the iterator ends (child exit or
- * crash callback fired). Any thrown error is logged and surfaced
- * to the supervisor's shutdown path.
- */
+/** Feed event-channel frames to the host sink until the channel ends. */
 async function pumpEvents(
   iter: AsyncGenerator<EventPayload, void, void>,
   onInferenceEvent: (event: EventPayload) => void,
@@ -7590,14 +6530,7 @@ async function pumpEvents(
   }
 }
 
-/**
- * Project the wire shape of a `terminal.event` upstream control frame
- * into the workflow-vocabulary `TerminalRunEvent` discriminated union
- * the supervisor's downstream consumers (dispatch loop, drainTimeout
- * accumulators) reason about. The control-channel IPC validator
- * narrows `kind` and `error` upstream; the supervisor preserves that
- * narrowing here without re-validating.
- */
+/** Map a `terminal.event` frame, already validated, onto `TerminalRunEvent`. */
 function terminalEventFromPayload(
   data: Extract<ControlPayload, { type: "terminal.event" }>["data"],
 ): TerminalRunEvent {
@@ -7607,11 +6540,8 @@ function terminalEventFromPayload(
   if (data.kind === "RunCancelled") {
     return { kind: "RunCancelled", seq: data.seq, at: data.at };
   }
-  // The wire schema makes `error.message` required when `kind` is
-  // `RunFailed` (see control-channel `terminal.event` validator). A
-  // missing message here would mean the upstream validator was bypassed
-  // or the producer is non-conforming; surface that loudly rather than
-  // silently coercing to an empty string.
+  // The wire schema requires it, so a missing one means the validator was
+  // bypassed; fail rather than coerce to an empty string.
   if (data.error === undefined || typeof data.error.message !== "string") {
     throw new Error(
       `terminalEventFromPayload: RunFailed payload missing required error.message (runId=${data.runId}, seq=${String(data.seq)})`,
@@ -7626,15 +6556,8 @@ function terminalEventFromPayload(
 }
 
 /**
- * Reconstruct a runtime `OutboundMessage` from the IPC wire projection.
- * The wire shape (`OutboundMessagePayload`) carries attachment bytes
- * base64-encoded and spells every optional field with a `"?"` suffix; an
- * absent field is omitted on the wire and stays omitted on the
- * reconstructed message so `exactOptionalPropertyTypes` is honored (an
- * `undefined`-valued optional would violate it). The wire validator
- * narrows `type` to the `InterchangeType` union (see
- * `OutboundMessagePayload` in the control-channel module), so it carries
- * straight onto the message without a cast.
+ * Rebuild an `OutboundMessage` from its wire form. Absent fields stay absent
+ * for `exactOptionalPropertyTypes`.
  */
 function outboundMessageFromPayload(
   payload: OutboundMessagePayload,
