@@ -10,7 +10,7 @@
 // sha256 of the canonicalized JSON serialization of the snapshot's
 // per-step `grants` array.
 
-import { hexEncode } from "@intx/types/hex";
+import { sha256Hex } from "@intx/types/hex";
 
 import type { CredentialsSnapshotPayload } from "../ipc/control-payloads";
 
@@ -39,11 +39,7 @@ export type CredentialsSnapshot = {
  * grants array.
  */
 export async function hashGrants(grants: readonly unknown[]): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(grants)),
-  );
-  return hexEncode(new Uint8Array(digest));
+  return sha256Hex(new TextEncoder().encode(JSON.stringify(grants)));
 }
 
 /** The wire form of a snapshot, as a control frame carries it. */

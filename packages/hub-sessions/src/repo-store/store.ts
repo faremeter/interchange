@@ -16,7 +16,7 @@ import {
   type StorageRuntime,
 } from "@intx/storage-isogit";
 import { hasCode } from "@intx/types/has-code";
-import { hexEncode } from "@intx/types/hex";
+import { sha256Hex } from "@intx/types/hex";
 import { getLogger } from "@intx/log";
 import { createRepoDirectoryReads } from "./directory-reads";
 import type {
@@ -2330,15 +2330,11 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   const REF_VOUCH = /^(synced|checked) ([0-9a-f]{40})\n$/;
 
   async function refVouchPath(dir: string, ref: string): Promise<string> {
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(ref),
-    );
     return path.join(
       dir,
       ".git",
       "objects-checked",
-      hexEncode(new Uint8Array(digest)),
+      await sha256Hex(new TextEncoder().encode(ref)),
     );
   }
 

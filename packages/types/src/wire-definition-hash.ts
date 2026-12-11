@@ -6,7 +6,7 @@
 // sites import; the hash is a hex SHA-256 of the definition's canonical
 // JSON.
 
-import { hexEncode } from "./hex";
+import { sha256Hex } from "./hex";
 
 /**
  * Project a value into a canonical JSON string with deterministically
@@ -74,9 +74,5 @@ export async function computeWireDefinitionHash(
   definition: unknown,
 ): Promise<string> {
   const canonical = canonicalJsonStringify(definition);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(canonical),
-  );
-  return hexEncode(new Uint8Array(digest));
+  return sha256Hex(new TextEncoder().encode(canonical));
 }

@@ -8,8 +8,8 @@
 //     whole body after the `inline:` prefix is the verbatim JSON
 //     payload; `resolveRef` parses it back. Storing the encoded JSON
 //     instead of a substrate write avoids a commit per small output.
-//   - `blob:<sha256-prefix>` for values above the threshold. The
-//     encoded bytes land at `runs/<runId>/blobs/<sha256-prefix>` on
+//   - `blob:<sha256>` for values above the threshold. The
+//     encoded bytes land at `runs/<runId>/blobs/<sha256>` on
 //     the workflow-run repo via `writeTreeDelta`;
 //     `resolveRef` reads them back from the repo directory.
 //
@@ -26,7 +26,7 @@
 // `ephemeral: false` -- blob refs survive instance turnover because
 // they resolve back to bytes on the workflow-run repo.
 
-import { hexEncode } from "@intx/types/hex";
+import { sha256Hex } from "@intx/types/hex";
 import {
   WORKFLOW_RUN_BLOBS_DIR,
   WORKFLOW_RUN_RUNS_PREFIX,
@@ -37,7 +37,6 @@ import {
 import type { BlobSubstrate } from "@intx/workflow";
 
 const ONE_MIB = 1024 * 1024;
-const SHA256_PREFIX_BYTES = 32;
 const INLINE_PREFIX = "inline:";
 const BLOB_PREFIX = "blob:";
 
@@ -129,24 +128,6 @@ export function createWorkflowRunBlobSubstrate(
 
 function blobsPrefixFor(runId: string): string {
   return `${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/${WORKFLOW_RUN_BLOBS_DIR}/`;
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- ArrayBuffer-backed at the call site; Web Crypto's BufferSource type rejects Uint8Array<ArrayBufferLike> under TS 5.9 (microsoft/TypeScript#62240)
-    bytes as Uint8Array<ArrayBuffer>,
-  );
-  const hex = hexEncode(new Uint8Array(digest));
-  // A SHA-256 hex string is always 64 chars, so this is unreachable
-  // today; kept as a cheap invariant pinning the on-disk blob-key
-  // shape should the digest width ever change.
-  if (hex.length !== SHA256_PREFIX_BYTES * 2) {
-    throw new Error(
-      `unexpected sha256 hex length ${String(hex.length)}; expected ${String(SHA256_PREFIX_BYTES * 2)}`,
-    );
-  }
-  return hex;
 }
 
 async function writeBlob(

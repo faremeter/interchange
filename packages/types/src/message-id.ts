@@ -22,7 +22,7 @@
 // separates two senders' mail that share a Message-ID, and it is a bounded,
 // path-safe string whatever bytes the Message-ID holds.
 
-import { hexEncode } from "./hex";
+import { sha256Hex } from "./hex";
 
 /**
  * The prefix of every delivery key. It names the kind of identifier where a key
@@ -61,8 +61,7 @@ export async function deriveDeliveryKey(
   const input = new Uint8Array(sender.length + 1 + id.length);
   input.set(sender, 0);
   input.set(id, sender.length + 1);
-  const digest = await crypto.subtle.digest("SHA-256", input);
-  return DELIVERY_KEY_PREFIX + hexEncode(new Uint8Array(digest));
+  return DELIVERY_KEY_PREFIX + (await sha256Hex(input));
 }
 
 /** An inbound mail and the sender the hub authenticated for it. */
@@ -86,12 +85,7 @@ export async function deriveMessageId(rawMessage: Uint8Array): Promise<string> {
   if (messageIdFromHeader !== null) {
     return messageIdFromHeader;
   }
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- ArrayBuffer-backed at the call site; Web Crypto's BufferSource type rejects Uint8Array<ArrayBufferLike> under TS 5.9 (microsoft/TypeScript#62240)
-    rawMessage as Uint8Array<ArrayBuffer>,
-  );
-  return hexEncode(new Uint8Array(digest));
+  return sha256Hex(rawMessage);
 }
 
 /**
