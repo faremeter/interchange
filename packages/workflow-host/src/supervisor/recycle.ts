@@ -244,11 +244,11 @@ export interface RecycleContext {
     controlIncoming: AsyncGenerator<ControlPayload, void, void>;
   }) => void;
   /**
-   * Crash hook the new child's IPC channels wire to. Identical shape
-   * to the supervisor's spawn-time onCrash so a frame violation on the
-   * recycled wiring tears the deployment down through the same path.
+   * Crash hook the new child's IPC channels wire to, with the child's handle.
+   * The same hook as the supervisor's spawn-time one, so a frame violation on
+   * the recycled wiring tears the deployment down through the same path.
    */
-  readonly onCrash: (reason: string) => void;
+  readonly onCrash: (handle: SubprocessHandle, reason: string) => void;
   /**
    * Optional kill-timeout override (ms). Defaults to
    * `DEFAULT_KILL_TIMEOUT_MS`.
@@ -377,7 +377,9 @@ export async function triggerRecycle(
     publicKey: { bootstrapFromDefinition: true },
     channelId,
     reader: handle.controlReader,
-    onCrash: ctx.onCrash,
+    onCrash: (reason) => {
+      ctx.onCrash(handle, reason);
+    },
   });
 
   // The new child reports its definition, then readies. The layout is
@@ -401,7 +403,9 @@ export async function triggerRecycle(
     hmacKey,
     channelId,
     reader: handle.eventReader,
-    onCrash: ctx.onCrash,
+    onCrash: (reason) => {
+      ctx.onCrash(handle, reason);
+    },
   });
   const eventPump = pumpEvents(eventIter, ctx.onInferenceEvent);
 

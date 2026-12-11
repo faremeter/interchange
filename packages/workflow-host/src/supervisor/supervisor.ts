@@ -1088,9 +1088,24 @@ export function createWorkflowSupervisor(
   // A frame-level protocol violation on a channel. On the live cohort, kill
   // the child so the crash takes the same respawn/crash-loop path as a clean
   // death; in any other phase the owning lifecycle path tears down.
-  function onChildCrash(reason: string): void {
+  function onChildCrash(handle: SubprocessHandle, reason: string): void {
+    if (retiredChild(handle)) {
+      // A replaced or stopped child's pipe can end mid-frame once it is killed.
+      logger.info`workflow-process channel of a child that is no longer active ended: ${reason}`;
+      return;
+    }
     if (state.phase === "standby" && !respawning()) {
       logger.info`workflow-process channel ended after the child was put in standby: ${reason}`;
+      return;
+    }
+    if (
+      state.phase === "stopping" ||
+      state.phase === "stopped" ||
+      state.phase === "crash-looping"
+    ) {
+      // Shutdown owns every child's kill, and a killed child's pipe can end
+      // mid-frame.
+      logger.info`workflow-process channel ended during shutdown: ${reason}`;
       return;
     }
     if (state.phase === "running") {
@@ -1101,11 +1116,19 @@ export function createWorkflowSupervisor(
     logger.error`workflow-process channel crash: ${reason}`;
     // Only a crash during a respawn is a self-termination the host must
     // reclaim: `running` took the kill branch above, and its exit reaches the
-    // crash-loop latch; the deploy unwind owns a failed `starting`, and
-    // `stopping` is already tearing down. An allowlist, so a new phase defaults
-    // to no self-termination.
+    // crash-loop latch; the deploy unwind owns a failed `starting`. An
+    // allowlist, so a new phase defaults to no self-termination.
     const selfTerminated = respawning();
     void shutdownInternal({ reason, selfTerminated });
+  }
+
+  // Whether `handle` is a child the supervisor no longer drives: one another
+  // took over from, or whose cohort was aborted. A child being started is not.
+  function retiredChild(handle: SubprocessHandle): boolean {
+    const current = stateChild();
+    if (current === null) return false;
+    if (current.handle === handle) return current.cohortAbort.signal.aborted;
+    return !uninstalledChildren.has(handle);
   }
 
   function pruneCrashTimestamps(nowMs: number): void {
@@ -1294,8 +1317,7 @@ export function createWorkflowSupervisor(
       reason,
       prior: priorRunning,
       priorContext,
-      // The child is already dead. The replay step still moves mail stranded
-      // mid-flight back to the inbox tail.
+      // The child is already dead, so there's nothing to drain.
       drain: async () => undefined,
     });
     armStableRunResetTimer();
@@ -2650,6 +2672,7 @@ export function createWorkflowSupervisor(
     const validatedRepoId = RepoId(data.repoId);
     if (validatedRepoId instanceof type.errors) {
       onChildCrash(
+        child.handle,
         `${frameType} repoId failed validation: ${validatedRepoId.summary}`,
       );
       return;
@@ -2844,7 +2867,9 @@ export function createWorkflowSupervisor(
       publicKey: { bootstrapFromDefinition: true },
       channelId: args.channelId,
       reader: args.handle.controlReader,
-      onCrash: onChildCrash,
+      onCrash: (reason) => {
+        onChildCrash(args.handle, reason);
+      },
     });
 
     const definitionPromise = waitForDefinition(
@@ -2859,7 +2884,9 @@ export function createWorkflowSupervisor(
       hmacKey: args.hmacKey,
       channelId: args.channelId,
       reader: args.handle.eventReader,
-      onCrash: onChildCrash,
+      onCrash: (reason) => {
+        onChildCrash(args.handle, reason);
+      },
     });
     const eventPump = pumpEvents(eventIter, args.onInferenceEvent);
 
