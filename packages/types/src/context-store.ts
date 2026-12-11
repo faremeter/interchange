@@ -1,10 +1,6 @@
 import { type } from "arktype";
 import type { TransformRecord } from "./context-strategy";
-import type {
-  AssistantTurn,
-  ConversationTurn,
-  TokenUsage,
-} from "./conversation";
+import type { ConversationTurn, TokenUsage } from "./conversation";
 import type { PersistedPendingOperation } from "./reactor";
 
 // ---------------------------------------------------------------------------
@@ -155,8 +151,8 @@ export interface TurnReplyTargetStore {
  * (filesystem, in-memory, or virtual) depending on the execution environment.
  * The reactor accepts any implementation that satisfies this interface.
  *
- * The store holds the turn history and reactor metadata. Forking creates
- * a git branch. Compaction commits the compacted history.
+ * The store holds the turn history and reactor metadata. Compaction commits
+ * the compacted history.
  *
  * (INFERENCE.md § Context Management › Context Store)
  */
@@ -183,30 +179,13 @@ export interface ContextStore {
    * Commit whatever currently lives in the working tree, using the supplied
    * commit message. The reactor's per-cycle checkpoint routes through this
    * overload after writing the per-cycle files via `writeTurns`,
-   * `writePrompt`, `writeResponse`, `writeManifest`, and any `writeBlob`
-   * calls produced by transforms.
+   * `writeManifest`, `writeMetadata`, and any `writeBlob` calls produced by
+   * transforms.
    */
   commit(
     options: { message: string },
     signal?: AbortSignal,
   ): Promise<ContextCommit>;
-
-  /**
-   * Create a branch for a fork operation. The branch starts from the current
-   * HEAD commit.
-   */
-  branch(name: string, signal?: AbortSignal): Promise<void>;
-
-  /**
-   * List recent commits. Used by the agent's history query tools.
-   */
-  log(limit?: number, signal?: AbortSignal): Promise<ContextCommit[]>;
-
-  /**
-   * Read the turn history at a specific commit hash. Used for history
-   * inspection and rollback.
-   */
-  readAt(hash: string, signal?: AbortSignal): Promise<ConversationTurn[]>;
 
   /**
    * Write an opaque blob to the working tree under `tool-output/`. Used by
@@ -228,20 +207,6 @@ export interface ContextStore {
    * that key exists.
    */
   readBlob(key: string, signal?: AbortSignal): Promise<Uint8Array>;
-
-  /**
-   * Overwrite `prompt.jsonl` with the materialized prompt for the current
-   * inference cycle. One `ConversationTurn` per line. Staged at the next
-   * `commit({ message })`.
-   */
-  writePrompt(turns: ConversationTurn[], signal?: AbortSignal): Promise<void>;
-
-  /**
-   * Overwrite `response.jsonl` with the assistant turn returned for the
-   * current cycle. Single-line JSONL for consistency with the per-cycle file
-   * conventions. Staged at the next `commit({ message })`.
-   */
-  writeResponse(turn: AssistantTurn, signal?: AbortSignal): Promise<void>;
 
   /**
    * Overwrite `manifest.jsonl` with the ordered transform records produced
@@ -274,14 +239,4 @@ export interface ContextStore {
     },
     signal?: AbortSignal,
   ): Promise<void>;
-
-  /**
-   * Read manifest entries from the most recent `limit` commits that contain
-   * a `manifest.jsonl`. Newest commit first; records within a commit are
-   * returned in their natural in-file order (chronological per-cycle).
-   */
-  readManifestHistory(
-    limit: number,
-    signal?: AbortSignal,
-  ): Promise<TransformRecord[]>;
 }

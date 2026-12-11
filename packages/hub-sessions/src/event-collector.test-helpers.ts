@@ -29,25 +29,13 @@ export function emptyStore(): ContextStore {
     async commit(options) {
       return { hash: "h", message: options.message, timestamp: Date.now() };
     },
-    branch: noop,
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     writeBlob: noop,
     async readBlob() {
       throw new Error("not implemented");
     },
-    writePrompt: noop,
-    writeResponse: noop,
     writeManifest: noop,
     writeTurns: noop,
     writeMetadata: noop,
-    async readManifestHistory() {
-      throw new Error("not implemented");
-    },
   };
 }
 

@@ -301,12 +301,6 @@ describe("createSupervisorBackedMailPartReader", () => {
       async history() {
         return [];
       },
-      async checkpoints() {
-        return [];
-      },
-      async readAt() {
-        return [];
-      },
       blobReader: stubBlobReader(),
     };
     const allowAll: WorkflowAuthorizeFn = async () => ({

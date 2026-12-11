@@ -80,8 +80,8 @@ see [`agent-rewind`](../agent-rewind/README.md).
 
 ## What about audit?
 
-Each cycle's checkpoint also includes the audit record (the prompt
-sent to the provider, the response received, the transform manifest).
+Each cycle's checkpoint also includes the audit record (the transform
+manifest).
 Run `git log --oneline` inside `contextDir` to see one commit per
 turn pair, and `git show <hash>` to inspect a specific cycle's audit.
 See [`agent-audit-log`](../agent-audit-log/README.md) for a focused

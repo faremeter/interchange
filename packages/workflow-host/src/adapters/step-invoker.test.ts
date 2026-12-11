@@ -211,12 +211,6 @@ function buildStubAgent(): StubAgentControl {
     async history() {
       return [];
     },
-    async checkpoints() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     blobReader: stubBlobReader(),
   };
   return {
@@ -292,12 +286,6 @@ function buildStreamingStubAgent(
       throw new Error("stub setSource() not used");
     },
     async history() {
-      return [];
-    },
-    async checkpoints() {
-      return [];
-    },
-    async readAt() {
       return [];
     },
     blobReader: stubBlobReader(),
@@ -515,12 +503,6 @@ describe("workflow-host StepInvoker adapter - happy path", () => {
         throw new Error("stub setSource() not used");
       },
       history() {
-        return Promise.resolve([]);
-      },
-      checkpoints() {
-        return Promise.resolve([]);
-      },
-      readAt() {
         return Promise.resolve([]);
       },
       blobReader: stubBlobReader(),
@@ -1036,12 +1018,6 @@ function buildResultStubAgent(result: SendResult): {
       throw new Error("stub setSource() not used");
     },
     async history() {
-      return [];
-    },
-    async checkpoints() {
-      return [];
-    },
-    async readAt() {
       return [];
     },
     blobReader: stubBlobReader(),
@@ -2026,12 +2002,6 @@ function buildResumeStubAgent(
     async history() {
       return [];
     },
-    async checkpoints() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     blobReader: stubBlobReader(),
   };
 }
@@ -2099,12 +2069,6 @@ describe("workflow-host StepInvoker adapter - inbound mail input", () => {
         throw new Error("stub setSource() not used");
       },
       async history() {
-        return [];
-      },
-      async checkpoints() {
-        return [];
-      },
-      async readAt() {
         return [];
       },
       blobReader: stubBlobReader(),

@@ -3,7 +3,6 @@ import {
   ConversationTurn,
   TokenUsage,
   emptyTokenUsage,
-  type AssistantTurn,
 } from "@intx/types/conversation";
 import {
   ParkedReplyTargets,
@@ -14,10 +13,7 @@ import {
   type TurnReplyTargetStore,
 } from "@intx/types/context-store";
 import { PersistedPendingOperation } from "@intx/types/reactor";
-import {
-  TransformRecord,
-  type TransformRecord as TransformRecordType,
-} from "@intx/types/context-strategy";
+import type { TransformRecord as TransformRecordType } from "@intx/types/context-strategy";
 import {
   type AuditStore,
   AuditRecord,
@@ -45,8 +41,6 @@ import { hasCode } from "@intx/types/has-code";
 import { hexEncode } from "@intx/types/hex";
 
 const TURNS_FILE = "turns.jsonl";
-const PROMPT_FILE = "prompt.jsonl";
-const RESPONSE_FILE = "response.jsonl";
 const MANIFEST_FILE = "manifest.jsonl";
 const METADATA_FILE = "metadata.json";
 const TOOL_OUTPUT_DIR = "tool-output";
@@ -104,48 +98,6 @@ function parseMetadata(raw: unknown): MetadataData {
     parkedReplyTargets: result.parkedReplyTargets ?? {},
     turnReplyTargets: result.turnReplyTargets ?? {},
   };
-}
-
-/**
- * Walk the first-parent commit chain from HEAD, newest-first, stopping at
- * `limit` entries. A repo with no HEAD yet has no history. Nothing prunes these
- * repos, so a missing parent is lost data, and the read throws.
- */
-async function readCommitChain(
-  runtime: NormalizedStorageRuntime,
-  dir: string,
-  limit: number,
-): Promise<Awaited<ReturnType<typeof git.readCommit>>[]> {
-  const out: Awaited<ReturnType<typeof git.readCommit>>[] = [];
-  let oid: string | undefined;
-  try {
-    oid = await git.resolveRef({ fs: runtime.fs.git, dir, ref: "HEAD" });
-  } catch {
-    return out;
-  }
-  while (oid !== undefined && out.length < limit) {
-    const entry = await git.readCommit({ fs: runtime.fs.git, dir, oid });
-    out.push(entry);
-    oid = entry.commit.parent[0];
-  }
-  return out;
-}
-
-async function readCommitLog(
-  runtime: NormalizedStorageRuntime,
-  dir: string,
-  limit: number,
-): Promise<ContextCommit[]> {
-  const entries = await readCommitChain(runtime, dir, limit);
-  return entries.map((e) => {
-    const base = {
-      hash: e.oid,
-      message: e.commit.message.trimEnd(),
-      timestamp: e.commit.author.timestamp * 1000,
-    };
-    const parent = e.commit.parent[0];
-    return parent !== undefined ? { ...base, parentHash: parent } : base;
-  });
 }
 
 const AUDIT_DIR = "state/audit";
@@ -260,10 +212,9 @@ function parseTurns(text: string): ConversationTurn[] {
 /**
  * isomorphic-git-backed implementation of ContextStore and AuditStore.
  *
- * Conversation state lives in `turns.jsonl`; per-cycle prompt/response/manifest
- * data lives in `prompt.jsonl`, `response.jsonl`, and `manifest.jsonl`. Pending
- * operations, token usage, connector state, and parked and turn reply targets
- * are serialized into `metadata.json`. Audit records are written as individual JSON files under
+ * Conversation state lives in `turns.jsonl`; the per-cycle transform manifest
+ * lives in `manifest.jsonl`. Pending operations, token usage, connector state,
+ * and parked and turn reply targets are serialized into `metadata.json`. Audit records are written as individual JSON files under
  * `state/audit/{sessionId}/`. All files are tracked by the git repository at
  * `dir`. The caller is responsible for calling `initAgentRepo(dir)` before
  * constructing.
@@ -509,13 +460,7 @@ export class IsogitStore
     _signal?: AbortSignal,
   ): Promise<ContextCommit> {
     const committed = withRepoDirLock(this.runtime, this.dir, async () => {
-      const tracked = [
-        TURNS_FILE,
-        PROMPT_FILE,
-        RESPONSE_FILE,
-        MANIFEST_FILE,
-        METADATA_FILE,
-      ];
+      const tracked = [TURNS_FILE, MANIFEST_FILE, METADATA_FILE];
       const stagedFilepaths: string[] = [];
       for (const filepath of tracked) {
         const fullPath = this.runtime.path.join(this.dir, filepath);
@@ -596,30 +541,6 @@ export class IsogitStore
     return parentOid !== undefined ? { ...base, parentHash: parentOid } : base;
   }
 
-  async branch(name: string, _signal?: AbortSignal): Promise<void> {
-    await git.branch({ fs: this.runtime.fs.git, dir: this.dir, ref: name });
-    await flushRuntime(this.runtime);
-  }
-
-  async log(limit?: number, _signal?: AbortSignal): Promise<ContextCommit[]> {
-    return readCommitLog(this.runtime, this.dir, limit ?? 10);
-  }
-
-  async readAt(
-    hash: string,
-    _signal?: AbortSignal,
-  ): Promise<ConversationTurn[]> {
-    const blob = await readBlobAtCommit(
-      this.runtime,
-      this.dir,
-      hash,
-      TURNS_FILE,
-    );
-    if (blob === null) return [];
-    const text = decodeUTF8(blob);
-    return parseTurns(text);
-  }
-
   async writeBlob(
     key: string,
     bytes: Uint8Array,
@@ -659,26 +580,6 @@ export class IsogitStore
       throw new Error(`Blob not found for key: ${JSON.stringify(key)}`);
     }
     return this.runtime.fs.readFile(this.runtime.path.join(dirPath, match));
-  }
-
-  async writePrompt(
-    turns: ConversationTurn[],
-    _signal?: AbortSignal,
-  ): Promise<void> {
-    await this.runtime.fs.writeFile(
-      this.runtime.path.join(this.dir, PROMPT_FILE),
-      encodeJsonlLines(turns),
-    );
-  }
-
-  async writeResponse(
-    turn: AssistantTurn,
-    _signal?: AbortSignal,
-  ): Promise<void> {
-    await this.runtime.fs.writeFile(
-      this.runtime.path.join(this.dir, RESPONSE_FILE),
-      encodeJsonlLines([turn]),
-    );
   }
 
   async writeManifest(
@@ -780,40 +681,6 @@ export class IsogitStore
         .catch(() => undefined);
       throw cause;
     }
-  }
-
-  async readManifestHistory(
-    limit: number,
-    _signal?: AbortSignal,
-  ): Promise<TransformRecordType[]> {
-    if (limit <= 0) return [];
-    const entries = await readCommitChain(this.runtime, this.dir, limit);
-    const collected: TransformRecordType[] = [];
-    for (const entry of entries) {
-      let blob: Uint8Array;
-      try {
-        ({ blob } = await git.readBlob({
-          fs: this.runtime.fs.git,
-          dir: this.dir,
-          oid: entry.oid,
-          filepath: MANIFEST_FILE,
-        }));
-      } catch {
-        continue;
-      }
-      const text = decodeUTF8(blob);
-      const parsedLines = decodeJsonlLines(text);
-      for (const raw of parsedLines) {
-        const result = TransformRecord(raw);
-        if (result instanceof type.errors) {
-          throw new Error(
-            `Invalid manifest record at commit ${entry.oid}: ${result.summary}`,
-          );
-        }
-        collected.push(result);
-      }
-    }
-    return collected;
   }
 
   async commitAudit(

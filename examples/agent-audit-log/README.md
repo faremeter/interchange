@@ -20,11 +20,6 @@ self-contained.
 - Each commit's tree contains a fixed set of files:
   - `turns.jsonl` — the durable conversation history (one
     `ConversationTurn` per line).
-  - `prompt.jsonl` — the materialised prompt fed to the model for
-    this cycle. Captures the state of the conversation _as seen by
-    the model_ after transforms.
-  - `response.jsonl` — the single assistant turn the model produced
-    for this cycle.
   - `manifest.jsonl` — one `TransformRecord` per transform invocation
     (`size-cap`, `context-transform`, etc.) so the cycle's transform
     pipeline is fully reconstructible.
@@ -54,10 +49,10 @@ assistant: Roughly 3°C lower per 1000 m of elevation.
 
 audit log (3 commit(s), newest first):
   3f4a2b1c  2026-05-18T05:55:01.234Z  reactor cycle
-    files: manifest.jsonl, prompt.jsonl, response.jsonl, turns.jsonl
+    files: manifest.jsonl, turns.jsonl
     transforms: size-cap
   82a3df11  2026-05-18T05:54:58.100Z  reactor cycle
-    files: manifest.jsonl, prompt.jsonl, response.jsonl, turns.jsonl
+    files: manifest.jsonl, turns.jsonl
     transforms: size-cap
   19c0b7e0  2026-05-18T05:54:55.000Z  initial
     files:
@@ -66,7 +61,6 @@ To inspect further, run plain git inside <repo>/tmp/agent-audit-log/context:
   git log --oneline
   git show <hash> -- turns.jsonl
   git show <hash> -- manifest.jsonl
-  git show <hash> -- response.jsonl
 ```
 
 To start over:
@@ -97,7 +91,6 @@ You can do exactly the same walk with system git:
 cd <repo>/tmp/agent-audit-log/context
 git log --oneline
 git show HEAD -- manifest.jsonl
-git show HEAD -- response.jsonl
 git diff <oldhash> <newhash> -- turns.jsonl
 ```
 

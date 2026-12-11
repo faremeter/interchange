@@ -81,7 +81,6 @@ export async function main(
   stdout("  git log --oneline\n");
   stdout("  git show <hash> -- turns.jsonl\n");
   stdout("  git show <hash> -- manifest.jsonl\n");
-  stdout("  git show <hash> -- response.jsonl\n");
   return 0;
 }
 

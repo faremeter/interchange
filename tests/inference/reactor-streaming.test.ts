@@ -60,26 +60,11 @@ function makeContextStore(turns: ConversationTurn[] = []): ContextStore {
       /* noop */
     },
     commit,
-    async branch() {
-      /* noop */
-    },
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     async writeBlob() {
       /* noop */
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writePrompt() {
-      /* noop */
-    },
-    async writeResponse() {
-      /* noop */
     },
     async writeManifest() {
       /* noop */
@@ -89,9 +74,6 @@ function makeContextStore(turns: ConversationTurn[] = []): ContextStore {
     },
     async writeMetadata() {
       /* noop */
-    },
-    async readManifestHistory() {
-      throw new Error("not implemented");
     },
   };
 }
@@ -358,15 +340,6 @@ function makeRecordingContextStore(): {
         timestamp: Date.now(),
       };
     },
-    async branch() {
-      /* noop */
-    },
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     async writeBlob(key, bytes, contentType) {
       blobs.push({
         key,
@@ -376,12 +349,6 @@ function makeRecordingContextStore(): {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writePrompt() {
-      /* noop */
-    },
-    async writeResponse() {
-      /* noop */
     },
     async writeManifest(records) {
       manifests.push([...records]);
@@ -394,9 +361,6 @@ function makeRecordingContextStore(): {
         pendingOperations: [...m.pendingOperations],
         tokenUsage: { ...m.tokenUsage },
       });
-    },
-    async readManifestHistory() {
-      throw new Error("not implemented");
     },
   };
 

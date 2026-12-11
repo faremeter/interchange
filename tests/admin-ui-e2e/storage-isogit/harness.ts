@@ -90,7 +90,7 @@ async function readInSession(databaseName: string): Promise<ReadResult> {
   const snapshot = await source.load();
   const firstBlock = snapshot.turns[0]?.content[0];
   const audit = await source.loadAudit("browser-session-1");
-  const sourceLog = await source.log();
+  const sourceLog = await storage.logHistory("/source");
   const targetPack = await storage.createDeployPack(
     "/target",
     "refs/heads/deploy",

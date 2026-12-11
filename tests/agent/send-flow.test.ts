@@ -222,32 +222,6 @@ describe("@intx/agent send-flow integration", () => {
     }
   });
 
-  test("readAt returns the conversation at the recorded commit hash", async () => {
-    harness.scenario.replyOnce("anthropic", { text: "Checkpoint reply" });
-
-    const agent = await createAgent(
-      definition(),
-      await envFor(join(workDir, "ctx"), harness),
-    );
-
-    try {
-      const sendPromise = agent.send("Hello");
-      await harness.run();
-      await sendPromise;
-
-      const checkpoints = await agent.checkpoints(10);
-      expect(checkpoints.length).toBeGreaterThan(0);
-      const latest = checkpoints[0];
-      if (latest === undefined)
-        throw new Error("expected at least one checkpoint");
-
-      const turns = await agent.readAt(latest.hash);
-      expect(turns.length).toBeGreaterThan(0);
-    } finally {
-      await agent.close();
-    }
-  });
-
   test("close-while-pending rejects queued sends with AgentClosedError", async () => {
     harness.scenario.replyOnce("anthropic", { text: "should never observe" });
 

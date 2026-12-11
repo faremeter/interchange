@@ -397,8 +397,8 @@ describe("Phase 4 headline tests", () => {
     const tree = await git.readTree({ fs, dir, oid: head.oid });
     const paths = tree.tree.map((e) => e.path);
     expect(paths).toContain("turns.jsonl");
-    expect(paths).toContain("prompt.jsonl");
-    expect(paths).toContain("response.jsonl");
+    expect(paths).not.toContain("prompt.jsonl");
+    expect(paths).not.toContain("response.jsonl");
     expect(paths).toContain("manifest.jsonl");
     expect(paths).toContain("metadata.json");
     // The legacy state/context.json path is not in the new commit's tree.
