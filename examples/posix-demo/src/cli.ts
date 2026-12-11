@@ -8,7 +8,7 @@ import {
   defineAgent,
   defineTool,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { setup, getLogger } from "@intx/log";
 import { createInMemoryTransport } from "@intx/mail-memory";
@@ -374,7 +374,6 @@ const alphaEnv: MailEnv & PosixToolEnv = {
   storage: storageAlpha,
   workdir: alphaDir,
   toolCwd: process.cwd(),
-  audit: noopAuditStore(),
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
   readCurrentMaterial: createStaticCredentialResolver(alphaMaterial),
@@ -388,7 +387,6 @@ const betaEnv: MailEnv & PosixToolEnv = {
   storage: storageBeta,
   workdir: betaDir,
   toolCwd: process.cwd(),
-  audit: noopAuditStore(),
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
   readCurrentMaterial: createStaticCredentialResolver(betaMaterial),

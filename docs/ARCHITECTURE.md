@@ -98,7 +98,7 @@ The agent is unaware of which model provider is serving a given inference call.
 The harness consumes a single `ToolRunner` interface; `createAgent` builds that runner from the tool factories the workflow's agent lists, such as `@intx/tools-mail` and `@intx/tools-posix`, and throws `DuplicateToolError` on a name collision. Each tool package receives the host services it needs (e.g. the bound `MessageTransport`) through a typed runtime-capability resolver, so packages are not statically wired to any one host. Local tools run within the agent's runtime — file system access, code execution, network requests, or custom tools the operator composes in. Remote tools are discovered through the control plane and invoke offerings exposed by other agents or services on the Interchange network. From the agent's perspective, local and remote tools share the same interface; the harness handles protocol negotiation, request routing, and wallet-based payment transparently. All tool invocations are subject to authorization policies.
 
 **Local Data**
-The harness manages persistent state on behalf of the agent. Conversation context, pending operations, and audit records are stored in a git repository — but this is an implementation detail invisible to the agent. The agent interacts with the outside world exclusively through tools and messages; it has no direct access to the storage layer, the git history, or any harness metadata. Data is isolated per-agent, except between agents that share a stock sidecar. Credentials and authorization grants are managed by the harness and explicitly hidden from the agent (see Trust Boundary below).
+The harness manages persistent state on behalf of the agent. Conversation context, pending operations, and tool call records are stored in a git repository — but this is an implementation detail invisible to the agent. The agent interacts with the outside world exclusively through tools and messages; it has no direct access to the storage layer, the git history, or any harness metadata. Data is isolated per-agent, except between agents that share a stock sidecar. Credentials and authorization grants are managed by the harness and explicitly hidden from the agent (see Trust Boundary below).
 
 **Environment Integration**
 Separate harness implementations exist for each execution environment:
@@ -231,8 +231,8 @@ The harness is a security boundary between the agent (untrusted code) and the pl
 
 - **Grant rules** — The agent never learns what actions are allowed, denied, or require approval. Exposing policy would let the agent reason about circumventing restrictions. When a tool call is blocked, the agent receives a generic refusal, not the grant rule that triggered it.
 - **Private keys** — The agent's Ed25519 key pair is managed by the harness and used for signing on the agent's behalf. The agent cannot access, export, or influence key material.
-- **Audit records** — Tool invocation audit records are written by the harness to the git storage layer. The agent has no read or write access to audit data.
-- **Storage internals** — The harness persists conversation context and audit records in a git repository. The agent has no access to the git layer, the filesystem, or any harness metadata. The agent cannot create checkpoints, branches, or inspect its own history.
+- **Tool call records** — The harness writes the authorization and outcome of each tool call to the cycle record of each commit in the git storage layer. The agent has no read or write access to these records.
+- **Storage internals** — The harness persists conversation context and tool call records in a git repository. The agent has no access to the git layer, the filesystem, or any harness metadata. The agent cannot create checkpoints, branches, or inspect its own history.
 - **Authorization decisions** — The agent receives the outcome of a tool call (result or refusal), never the authorization evaluation that produced it (which grants matched, what effect was applied, which principal was evaluated).
 
 This separation is fundamental to the security model. The harness enforces policy precisely because the agent cannot observe or influence the enforcement mechanism.
@@ -249,7 +249,7 @@ Every harness and every agent has its own asymmetric key pair. These keys serve 
 
 Key pairs are generated at agent launch time and managed by the harness. Private keys are stored alongside the agent's persistent data and never exposed to agents or external systems, except to deployments that share a stock sidecar (see Trust Boundary). Public keys are published to the control plane and included in the agent's discovery metadata so signed content and commits remain attributable to the producing agent. Reconnect routing is authorized separately by the sidecar credential and the allocations it hosts.
 
-**Commit signing** extends per-agent keys to the git layer. Every state commit (context checkpoints, audit records) is signed with the agent's Ed25519 key using SSH signature format. This means standard `git verify-commit` works with no custom tooling. See Implementation for the signature format.
+**Commit signing** extends per-agent keys to the git layer. Every state commit (each context checkpoint and its cycle record) is signed with the agent's Ed25519 key using SSH signature format. This means standard `git verify-commit` works with no custom tooling. See Implementation for the signature format.
 
 The control plane maintains a key validity history per agent — a list of `(publicKey, validFrom, validUntil)` tuples — so that historical commits remain verifiable after key rotation. When a key is retired (due to compromise, migration, or routine rotation), the old key is retained for signature verification but no longer accepted for new pushes.
 
@@ -268,7 +268,7 @@ Signatures are attached to:
 
 - Outbound messages (agent-to-agent, agent-to-human)
 - Tool invocation requests and responses
-- State commits (context checkpoints, audit records) — signed by the agent's key
+- State commits (context checkpoints and their cycle records) — signed by the agent's key
 - Registry announcements
 
 The harness verifies inbound signatures automatically. Messages with invalid or missing signatures are flagged and can be rejected according to policy. Cross-tenant messages require valid signatures as a baseline trust requirement.
@@ -495,7 +495,7 @@ Payments between agents in different tenants work through standard x402 flows. T
 
 A run's durable state lives in the deployment's workflow-run repository: its event log and each step's checkpoint and write-ahead log. Per-cycle commits stay in a per-step store on the sidecar, which undeploy reclaims.
 
-The reactor auto-commits at every cycle boundary (after each inference completes, after a batch of tool calls completes, after a compaction runs). The director's `checkpoint` action no longer decides _whether_ a commit happens; it supplies the human-meaningful message for the next auto-commit. Audit records (`state/audit/`) and error records (`state/errors/`) are still committed separately by the audit store on its existing schedule (`afterCheckpoint` and `onShutdown`). The agent has no awareness of or control over when commits occur (see Trust Boundary).
+The reactor auto-commits at every cycle boundary (after each inference completes, after a batch of tool calls completes, after a compaction runs). The director's `checkpoint` action no longer decides _whether_ a commit happens; it supplies the human-meaningful message for the next auto-commit. Each commit records the authorization and outcome of each tool call in its cycle record (`cycle.json`). The agent has no awareness of or control over when commits occur (see Trust Boundary).
 
 ### Per-Cycle Working Tree
 
@@ -522,6 +522,6 @@ The control plane exposes the agent's change history to operators through the Ag
 
 Nothing collects a repo's objects: every accepted pack advances a ref and strands the prior tip's objects, so a repo grows for its whole life. A `workflow-run` repo depends on this: an expunged mail message's bytes persist only through older commits, so collecting its history would silently destroy the mailbox audit trail. A receive also stores most objects loose, one file each, which takes about three times the disk of a pack; a pack that brings 100 or more objects the repo does not hold stays a pack while the repo holds fewer than 8 packs, and nothing repacks. A pack per push with a background repack would need fewer syncs per receive, but a repack removes the packs it merges, and the store's reads rely on no write removing an object: a receive's validation and the committed reads run without the repo lock, so a repack could remove a pack such a read has listed and is about to read. A prune would have to spare recent objects too: a receive publishes its objects before its commit step moves the ref, so until then no ref names them. A repack also rewrites the whole history, which is the cost per run this layout avoids. The price is a sync per new object on each receive.
 
-**Concurrency.** A sidecar context store is written by several drivers that share no higher-level lock — the reactor's context commits and the audit commits. The storage layer owns the serialization: a per-directory lock keyed by the resolved working-directory path is acquired by every object-store mutation.
+**Concurrency.** A sidecar context store can be written by more than one driver, and the drivers share no higher-level lock. The storage layer owns the serialization: a per-directory lock keyed by the resolved working-directory path is acquired by every object-store mutation.
 
 A validation-rejected pack leaves nothing behind: every receive stages the pack outside `objects/pack/`, validates it there, and discards it on rejection, so a flood of bad packs never reaches the scanned pack directory. Once a pack passes validation, its objects stay, loose or in a pack, even when the ref never moves: the store publishes them before it moves the ref, and a prepared receive publishes them before its commit step runs.

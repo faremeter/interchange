@@ -10,9 +10,8 @@
 // surface.
 //
 // The env below sets only the required `BaseEnv` keys (`sources`,
-// `defaultSource`, `storage`, `workdir`, `audit`, `authorize`,
-// `directors`). The
-// optional tuning knobs documented on `BaseEnv` -- `closeTimeoutMs`,
+// `defaultSource`, `storage`, `workdir`, `authorize`, `directors`).
+// The optional tuning knobs documented on `BaseEnv` -- `closeTimeoutMs`,
 // `sendQueueMax`, `streamBufferMax`, `sizeCapMaxChars`, `sessionId`,
 // `deps` -- are intentionally omitted from this example to keep the
 // minimum-shape surface obvious. Each optional field has its own
@@ -29,7 +28,7 @@ import {
   defineAgent,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import {
   defaultContextDir,
   optional,
@@ -79,7 +78,6 @@ export async function main(
     defaultSource: source.id,
     storage,
     workdir: contextDir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     readCurrentMaterial: createStaticCredentialResolver(material),

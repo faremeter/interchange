@@ -7,14 +7,13 @@
 // asserts presence of every declared key before the agent constructs a
 // reactor.
 //
-// `audit`, `authorize`, and `directors` are required fields. There are
-// no read-site defaults: a caller that omits them is making an
-// affirmative choice the env contract rejects. No-op implementations for
-// tests and examples ship from `@intx/agent/testing`.
+// `authorize` and `directors` are required fields. There are no
+// read-site defaults: a caller that omits them is making an affirmative
+// choice the env contract rejects. A permissive `authorize` for tests and
+// examples ships from `@intx/agent/testing`.
 
 import type { AuthzCallResult, Dependencies } from "@intx/inference";
 import type { CredentialMaterialResolver } from "@intx/types";
-import type { AuditStore } from "@intx/types/audit";
 import type { Compactor } from "@intx/types/context-strategy";
 import type { ContextStore } from "@intx/types/context-store";
 import type { InferenceSource } from "@intx/types/inference-config";
@@ -51,7 +50,7 @@ export type AuthorizeFn<Ctx = unknown> = (
  * Required base env for every agent. Tools declare additional keys via
  * `defineTool({ requires })`; directors via `defineDirector({ requires })`.
  *
- * `audit` and `authorize` are required. `directors` is required so
+ * `authorize` is required. `directors` is required so
  * `createAgent` can resolve the agent definition's `DirectorRef` (or
  * fall back to the registry's canonical default) without invoking any
  * read-site fallback.
@@ -89,9 +88,6 @@ export interface BaseEnv {
    * point at a directory distinct from `workdir`.
    */
   workdir: string;
-
-  /** Audit sink. Required; no read-site fallback. */
-  audit: AuditStore;
 
   /** Authorization callback. Required; no read-site fallback. */
   authorize: AuthorizeFn;
@@ -148,8 +144,8 @@ export interface BaseEnv {
 
   /**
    * Optional deterministic session id. Production callers omit and let
-   * the agent generate a fresh UUID; tests that assert on audit-record
-   * sessionIds supply a stable value.
+   * the agent generate a fresh UUID; tests that assert on the session id
+   * supply a stable value.
    */
   sessionId?: string;
 
@@ -183,7 +179,7 @@ export interface BaseEnv {
 
   /**
    * Maximum milliseconds `close()` waits for the reactor's shutdown
-   * sequence (audit flush, in-flight commits) before releasing the
+   * sequence (in-flight commits) before releasing the
    * lock and returning. Defaults to 5000. Zero disables the wait
    * (useful for tests whose reactor shutdown is intentionally blocked).
    */

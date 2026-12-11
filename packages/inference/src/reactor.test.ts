@@ -249,8 +249,9 @@ type TestReactorOverrides = {
     opts: InferenceHarnessOptions,
   ) => AsyncGenerator<InferenceEvent>;
   beforeToolExtensions?: BeforeToolExtension[];
-  afterCheckpoint?: () => Promise<void>;
-  onShutdown?: () => Promise<void>;
+  // Runs after each successful context commit, before the commit returns
+  // to the reactor, so a test can hold the reactor inside a cycle commit.
+  afterCommit?: () => Promise<void>;
   sessionId?: string;
   gateTimeout?: number;
   shutdownTimeoutMs?: number;
@@ -315,11 +316,30 @@ function manualTimers(): {
   };
 }
 
+function withAfterCommit(
+  store: ContextStore,
+  afterCommit: () => Promise<void>,
+): ContextStore {
+  return {
+    ...store,
+    async commit(options, signal) {
+      const commit = await store.commit(options, signal);
+      await afterCommit();
+      return commit;
+    },
+  };
+}
+
 function createTestReactor(
   overrides: TestReactorOverrides = {},
 ): TestReactorHandle {
   const { events, onEvent } = collectEvents();
   const sessionId = overrides.sessionId ?? `test-sess-${++testSessionCounter}`;
+  const baseStore = overrides.contextStore ?? makeContextStore();
+  const contextStore =
+    overrides.afterCommit !== undefined
+      ? withAfterCommit(baseStore, overrides.afterCommit)
+      : baseStore;
 
   const config: ReactorConfig = {
     sessionId,
@@ -332,7 +352,7 @@ function createTestReactor(
       model: "test-model",
     },
     toolRunner: overrides.toolRunner ?? noopToolRunner(),
-    contextStore: overrides.contextStore ?? makeContextStore(),
+    contextStore,
     onEvent,
     deps: overrides.deps ?? createDefaultDependencies(),
     shutdownTimeoutMs: overrides.shutdownTimeoutMs ?? 100,
@@ -350,12 +370,6 @@ function createTestReactor(
       : {}),
     ...(overrides.beforeToolExtensions !== undefined
       ? { beforeToolExtensions: overrides.beforeToolExtensions }
-      : {}),
-    ...(overrides.afterCheckpoint !== undefined
-      ? { afterCheckpoint: overrides.afterCheckpoint }
-      : {}),
-    ...(overrides.onShutdown !== undefined
-      ? { onShutdown: overrides.onShutdown }
       : {}),
     ...(overrides.gateTimeout !== undefined
       ? { gateTimeout: overrides.gateTimeout }
@@ -5470,176 +5484,6 @@ describe("createReactor — corrupt persisted state", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Lifecycle hooks: afterCheckpoint and onShutdown
-// ---------------------------------------------------------------------------
-
-describe("createReactor — afterCheckpoint", () => {
-  test("afterCheckpoint is called after successful checkpoint", async () => {
-    let afterCheckpointCalled = false;
-
-    const { reactor, waitFor } = createTestReactor({
-      director: directorFromTable({
-        "message.received": (_e, _s, caps) => [caps.checkpoint(), caps.done()],
-      }),
-      afterCheckpoint: async () => {
-        afterCheckpointCalled = true;
-      },
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitFor("reactor.done");
-    expect(afterCheckpointCalled).toBe(true);
-  });
-
-  test("afterCheckpoint is skipped when context commit fails", async () => {
-    let afterCheckpointCalled = false;
-    let commitCount = 0;
-
-    const store = makeContextStore();
-    const originalCommit = store.commit.bind(store);
-    async function wrappedCommit(
-      options: Parameters<ContextStore["commit"]>[0],
-      signal?: AbortSignal,
-    ): Promise<ContextCommit> {
-      commitCount++;
-      if (commitCount === 1) {
-        throw new Error("disk full");
-      }
-      return originalCommit(options, signal);
-    }
-    store.commit = wrappedCommit;
-
-    const { reactor, waitFor } = createTestReactor({
-      contextStore: store,
-      director: directorFromTable({
-        "message.received": (_e, _s, caps) => [caps.checkpoint(), caps.done()],
-      }),
-      afterCheckpoint: async () => {
-        afterCheckpointCalled = true;
-      },
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitFor("reactor.done");
-    expect(afterCheckpointCalled).toBe(false);
-  });
-
-  test("afterCheckpoint failure emits non-fatal reactor.error", async () => {
-    const { reactor, events, waitFor } = createTestReactor({
-      director: directorFromTable({
-        "message.received": (_e, _s, caps) => [caps.checkpoint(), caps.done()],
-      }),
-      afterCheckpoint: async () => {
-        throw new Error("audit flush failed");
-      },
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitFor("reactor.done");
-
-    const errors = events.filter((e) => e.type === "reactor.error");
-    const hookError = errors.find(
-      (e) =>
-        e.type === "reactor.error" && e.data.error.includes("afterCheckpoint"),
-    );
-    expect(hookError).toBeDefined();
-    if (hookError === undefined || hookError.type !== "reactor.error") {
-      throw new Error("expected reactor.error");
-    }
-    expect(hookError.data.fatal).toBe(false);
-
-    // reactor.done should still be emitted
-    const done = events.find((e) => e.type === "reactor.done");
-    expect(done).toBeDefined();
-  });
-});
-
-describe("createReactor — onShutdown", () => {
-  test("onShutdown is called before reactor.done on normal shutdown", async () => {
-    const callOrder: string[] = [];
-
-    const { reactor, events, waitFor } = createTestReactor({
-      director: directorFromTable({
-        "message.received": (_e, _s, caps) => caps.done(),
-      }),
-      onShutdown: async () => {
-        callOrder.push("onShutdown");
-      },
-    });
-
-    // Intercept reactor.done to track ordering.
-    const originalPush = events.push.bind(events);
-    events.push = (...args) => {
-      for (const e of args) {
-        if (e.type === "reactor.done") {
-          callOrder.push("reactor.done");
-        }
-      }
-      return originalPush(...args);
-    };
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitFor("reactor.done");
-
-    expect(callOrder).toEqual(["onShutdown", "reactor.done"]);
-  });
-
-  test("onShutdown failure emits non-fatal reactor.error and reactor.done still fires", async () => {
-    const { reactor, events, waitFor } = createTestReactor({
-      director: directorFromTable({
-        "message.received": (_e, _s, caps) => caps.done(),
-      }),
-      onShutdown: async () => {
-        throw new Error("shutdown flush failed");
-      },
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitFor("reactor.done");
-
-    const errors = events.filter(
-      (e) => e.type === "reactor.error" && e.data.error.includes("onShutdown"),
-    );
-    expect(errors.length).toBe(1);
-    if (errors[0] === undefined || errors[0].type !== "reactor.error") {
-      throw new Error("expected reactor.error");
-    }
-    expect(errors[0].data.fatal).toBe(false);
-
-    const done = events.find((e) => e.type === "reactor.done");
-    expect(done).toBeDefined();
-  });
-
-  test("onShutdown is called on abort", async () => {
-    let shutdownCalled = false;
-
-    const { reactor, waitFor } = createTestReactor({
-      director: directorFromTable(
-        {
-          "message.received": (_e, _s, caps) => caps.wait(),
-        },
-        "wait",
-      ),
-      onShutdown: async () => {
-        shutdownCalled = true;
-      },
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitFor("reactor.start");
-    reactor.abort("user_disconnect");
-    await waitFor("reactor.done");
-    expect(shutdownCalled).toBe(true);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Transform chains and compaction (Phase 4)
 // ---------------------------------------------------------------------------
 
@@ -8965,7 +8809,7 @@ describe("createReactor — turn lifecycle", () => {
       toolRunner: chargeRunner(),
       beforeToolExtensions: [askExtension()],
       shutdownTimeoutMs: 60_000,
-      afterCheckpoint: async () => {
+      afterCommit: async () => {
         if (holding) {
           holding = false;
           commitHeld.resolve(true);
@@ -9194,7 +9038,7 @@ describe("createReactor — turn lifecycle", () => {
       inferenceRunner: turnRunner(),
       toolRunner: chargeRunner(),
       beforeToolExtensions: [askExtension()],
-      afterCheckpoint: async () => {
+      afterCommit: async () => {
         if (holding) {
           holding = false;
           commitHeld.resolve(true);
@@ -10222,7 +10066,7 @@ describe("createReactor — turn lifecycle", () => {
         },
         "wait",
       ),
-      afterCheckpoint: async () => {
+      afterCommit: async () => {
         if (holding) {
           holding = false;
           commitHeld.resolve(true);
@@ -12028,7 +11872,7 @@ describe("createReactor — abandon a turn", () => {
     const { reactor, events, waitFor } = createTestReactor({
       director: turnDirector(),
       inferenceRunner: turnRunner(),
-      afterCheckpoint: async () => {
+      afterCommit: async () => {
         if (holding) {
           holding = false;
           commitHeld.resolve(true);

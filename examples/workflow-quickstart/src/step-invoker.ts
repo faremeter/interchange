@@ -32,7 +32,6 @@ import {
   createStaticCredentialResolver,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import { optional } from "@intx/example-agent-common";
 import type { Dependencies } from "@intx/inference";
 import { createIsogitStore } from "@intx/storage-isogit/node";
@@ -80,7 +79,6 @@ export function createAgentStepInvoker(
       defaultSource: args.source.id,
       storage,
       workdir,
-      audit: noopAuditStore(),
       // The agent layer is workflow-unaware: its `AuthorizeFn` has no
       // third argument for workflow vocabulary. Capturing the context in
       // a closure is how `{ stepId, attempt, runId }` reaches the

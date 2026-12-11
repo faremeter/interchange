@@ -22,7 +22,6 @@ import type { TokenUsage } from "@intx/types/conversation";
 import type { ContextStore } from "@intx/types/context-store";
 import type { PendingOperation } from "@intx/types/reactor";
 import type { TransformRecord } from "@intx/types/context-strategy";
-import type { AuditRecord, ErrorRecord } from "@intx/types/audit";
 
 const ZERO_USAGE: TokenUsage = {
   input: 0,
@@ -120,6 +119,17 @@ function withFailingFlush(
       flushCount += 1;
       await fail(flushCount);
     },
+  });
+}
+
+// Commit whatever the index holds, the way any later commit of the
+// repository would, so a test can see what a failed checkpoint left staged.
+async function commitIndex(dir: string): Promise<string> {
+  return git.commit({
+    fs,
+    dir,
+    message: "Commit the index",
+    author: { name: "test", email: "test@example.com" },
   });
 }
 
@@ -422,519 +432,8 @@ describe("history log", () => {
   });
 });
 
-function makeAuditRecord(overrides: Partial<AuditRecord> = {}): AuditRecord {
-  return {
-    callId: "call-1",
-    tool: "bash",
-    arguments: { cmd: "ls" },
-    authz: null,
-    result: { content: "output", isError: false },
-    timestamp: "2026-04-17T00:00:00.000Z",
-    sessionId: "session-1",
-    seq: 0,
-    ...overrides,
-  };
-}
-
-async function createAuditStore(dir: string): Promise<IsogitStore> {
-  await initAgentRepo(dir);
-  return new IsogitStore(dir);
-}
-
-describe("audit store", () => {
-  test("round-trips a single audit record", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeAuditRecord();
-    await store.commitAudit([record]);
-
-    const loaded = await store.loadAudit("session-1");
-    expect(loaded).toEqual([record]);
-  });
-
-  test("commits multiple records in a single batch", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const records = [
-      makeAuditRecord({ callId: "c1", seq: 0 }),
-      makeAuditRecord({ callId: "c2", seq: 1 }),
-      makeAuditRecord({ callId: "c3", seq: 2 }),
-    ];
-    await store.commitAudit(records);
-
-    const loaded = await store.loadAudit("session-1");
-    expect(loaded.length).toBe(3);
-    expect(loaded.map((r) => r.callId)).toEqual(["c1", "c2", "c3"]);
-  });
-
-  test("isolates records by session", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([
-      makeAuditRecord({ sessionId: "s1", callId: "c1", seq: 0 }),
-      makeAuditRecord({ sessionId: "s2", callId: "c2", seq: 0 }),
-    ]);
-
-    const s1 = await store.loadAudit("s1");
-    const s2 = await store.loadAudit("s2");
-    expect(s1.length).toBe(1);
-    const r1 = s1[0];
-    if (r1 === undefined) throw new Error("expected s1 record");
-    expect(r1.callId).toBe("c1");
-    expect(s2.length).toBe(1);
-    const r2 = s2[0];
-    if (r2 === undefined) throw new Error("expected s2 record");
-    expect(r2.callId).toBe("c2");
-  });
-
-  test("returns empty array for nonexistent session", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const loaded = await store.loadAudit("no-such-session");
-    expect(loaded).toEqual([]);
-  });
-
-  test("sorts loaded records by seq", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([
-      makeAuditRecord({ callId: "c3", seq: 5 }),
-      makeAuditRecord({ callId: "c1", seq: 1 }),
-      makeAuditRecord({ callId: "c2", seq: 3 }),
-    ]);
-
-    const loaded = await store.loadAudit("session-1");
-    expect(loaded.map((r) => r.seq)).toEqual([1, 3, 5]);
-  });
-
-  test("empty records array does not disturb existing records", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([makeAuditRecord({ callId: "c1", seq: 0 })]);
-    await store.commitAudit([]);
-
-    const loaded = await store.loadAudit("session-1");
-    expect(loaded.length).toBe(1);
-    expect(loaded[0]?.callId).toBe("c1");
-  });
-
-  test("accumulates records across multiple commits", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([makeAuditRecord({ callId: "c1", seq: 0 })]);
-    await store.commitAudit([makeAuditRecord({ callId: "c2", seq: 1 })]);
-
-    const loaded = await store.loadAudit("session-1");
-    expect(loaded.length).toBe(2);
-    expect(loaded.map((r) => r.callId)).toEqual(["c1", "c2"]);
-  });
-
-  test("preserves authz fields through round-trip", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeAuditRecord({
-      authz: {
-        effect: "allow",
-        resolvedBy: {
-          id: "g1",
-          resource: "tool:bash",
-          action: "invoke",
-          effect: "allow",
-          origin: "creator",
-          specificity: 1009,
-        },
-        matchingGrants: [
-          {
-            id: "g1",
-            resource: "tool:bash",
-            action: "invoke",
-            effect: "allow",
-            origin: "creator",
-            specificity: 1009,
-          },
-        ],
-        blocked: false,
-      },
-    });
-    await store.commitAudit([record]);
-
-    const loaded = await store.loadAudit("session-1");
-    const r = loaded[0];
-    if (r === undefined) throw new Error("expected record");
-    expect(r.authz).toEqual(record.authz);
-  });
-
-  test("rejects corrupted audit files on load", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([makeAuditRecord()]);
-
-    const corruptPath = path.join(
-      dir,
-      "state",
-      "audit",
-      "session-1",
-      "call-1.json",
-    );
-    await fs.promises.writeFile(corruptPath, JSON.stringify({ garbage: true }));
-
-    let thrown: Error | undefined;
-    try {
-      await store.loadAudit("session-1");
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("Invalid audit record");
-  });
-
-  test("rejects sessionId with path traversal", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeAuditRecord({ sessionId: "../escape" });
-    let thrown: Error | undefined;
-    try {
-      await store.commitAudit([record]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("unsafe characters");
-  });
-
-  test("rejects callId with path traversal", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeAuditRecord({ callId: "../escape" });
-    let thrown: Error | undefined;
-    try {
-      await store.commitAudit([record]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("unsafe characters");
-  });
-
-  test("rejects sessionId with path traversal on load", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    let thrown: Error | undefined;
-    try {
-      await store.loadAudit("../escape");
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("unsafe characters");
-  });
-
-  test("rejects duplicate callId within a session", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([makeAuditRecord({ callId: "c1", seq: 0 })]);
-    let thrown: Error | undefined;
-    try {
-      await store.commitAudit([makeAuditRecord({ callId: "c1", seq: 1 })]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("Duplicate audit record");
-  });
-
-  test("commitAudit duplicate in batch leaves no orphaned files", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitAudit([makeAuditRecord({ callId: "c1", seq: 0 })]);
-
-    // Batch contains a new record and a duplicate. Pre-flight should
-    // reject before writing the new record to disk.
-    const fresh = makeAuditRecord({ callId: "c2", seq: 1 });
-    const dup = makeAuditRecord({ callId: "c1", seq: 2 });
-    let thrown: Error | undefined;
-    try {
-      await store.commitAudit([fresh, dup]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("Duplicate audit record");
-
-    const freshPath = path.join(dir, "state", "audit", "session-1", "c2.json");
-    expect(fs.existsSync(freshPath)).toBe(false);
-  });
-});
-
-function makeErrorRecord(overrides: Partial<ErrorRecord> = {}): ErrorRecord {
-  return {
-    source: "inference",
-    category: "credential_failure",
-    message: "Authentication failed",
-    fatal: false,
-    timestamp: "2026-04-17T00:00:00.000Z",
-    sessionId: "session-1",
-    seq: 1,
-    ...overrides,
-  };
-}
-
-describe("error store", () => {
-  test("commitErrors writes error records to state/errors directory", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeErrorRecord();
-    await store.commitErrors([record]);
-
-    const expectedPath = path.join(
-      dir,
-      "state",
-      "errors",
-      "session-1",
-      "00000001-credential_failure.json",
-    );
-    const raw = await fs.promises.readFile(expectedPath, "utf-8");
-    expect(JSON.parse(raw)).toEqual(record);
-  });
-
-  test("commitErrors creates a git commit", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    await store.commitErrors([makeErrorRecord()]);
-
-    const entries = await git.log({ fs, dir, depth: 1 });
-    const entry = entries[0];
-    if (!entry) throw new Error("no commit found");
-    expect(entry.commit.message.trimEnd()).toBe("Record 1 error record");
-  });
-
-  test("commitErrors rejects duplicate error records", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeErrorRecord({ seq: 1, category: "credential_failure" });
-    await store.commitErrors([record]);
-    let thrown: Error | undefined;
-    try {
-      await store.commitErrors([
-        makeErrorRecord({
-          seq: 1,
-          category: "credential_failure",
-          message: "Different failure",
-        }),
-      ]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("Duplicate error record");
-  });
-
-  test("commitErrors duplicate in batch leaves no orphaned files", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const good = makeErrorRecord({ seq: 1, category: "first" });
-    await store.commitErrors([good]);
-
-    // Second batch contains a duplicate of the first record and a new one.
-    // The duplicate should be caught in pre-flight before any writes.
-    const dup = makeErrorRecord({
-      seq: 1,
-      category: "first",
-      message: "Conflicting duplicate",
-    });
-    const extra = makeErrorRecord({ seq: 2, category: "second" });
-    let thrown: Error | undefined;
-    try {
-      await store.commitErrors([extra, dup]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("Duplicate error record");
-
-    // The non-duplicate record from the failed batch must not exist on disk.
-    const extraPath = path.join(
-      dir,
-      "state",
-      "errors",
-      "session-1",
-      "00000002-second.json",
-    );
-    expect(fs.existsSync(extraPath)).toBe(false);
-  });
-
-  test("commitErrors validates sessionId path segments", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-
-    const record = makeErrorRecord({ sessionId: "../evil" });
-    let thrown: Error | undefined;
-    try {
-      await store.commitErrors([record]);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toContain("unsafe characters");
-  });
-
-  test("commitErrors accepts an exact retry without another commit", async () => {
-    const dir = await tempDir();
-    const store = await createAuditStore(dir);
-    const record = makeErrorRecord();
-
-    await store.commitErrors([record]);
-    await store.commitErrors([record]);
-
-    const entries = await git.log({ fs, dir });
-    expect(
-      entries.filter(
-        (entry) => entry.commit.message.trimEnd() === "Record 1 error record",
-      ),
-    ).toHaveLength(1);
-  });
-});
-
-describe("audit and error durability retries", () => {
-  test("commitAudit retries when the failed ref flush left HEAD advanced", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-    let failed = false;
-    const storage = withFailingFlush((flushCount) => {
-      if (!failed && flushCount === 3) {
-        failed = true;
-        throw new Error("injected post-ref flush failure");
-      }
-    });
-    const store = await storage.createIsogitStore(dir);
-    const record = makeAuditRecord();
-
-    await expect(store.commitAudit([record])).rejects.toThrow(
-      "Ref publication",
-    );
-    await store.commitAudit([record]);
-
-    expect(await store.loadAudit("session-1")).toEqual([record]);
-    const entries = await git.log({ fs, dir });
-    expect(
-      entries.filter((entry) =>
-        entry.commit.message.startsWith("Record 1 tool audit record"),
-      ),
-    ).toHaveLength(1);
-  });
-
-  test("commitAudit retries when the failed ref flush left HEAD unchanged", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-    const initialOid = await git.resolveRef({ fs, dir, ref: "HEAD" });
-    let failed = false;
-    const storage = withFailingFlush(async (flushCount) => {
-      if (!failed && flushCount === 3) {
-        failed = true;
-        await fs.promises.writeFile(
-          path.join(dir, ".git", "refs", "heads", "main"),
-          `${initialOid}\n`,
-        );
-        throw new Error("injected rolled-back ref flush failure");
-      }
-    });
-    const store = await storage.createIsogitStore(dir);
-    const record = makeAuditRecord();
-
-    await expect(store.commitAudit([record])).rejects.toThrow(
-      "Ref publication",
-    );
-    expect(await git.resolveRef({ fs, dir, ref: "HEAD" })).toBe(initialOid);
-
-    await store.commitAudit([record]);
-
-    expect(await git.resolveRef({ fs, dir, ref: "HEAD" })).not.toBe(initialOid);
-    expect(await store.loadAudit("session-1")).toEqual([record]);
-  });
-
-  test("commitErrors retries an advanced record with accumulated errors", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-    let failed = false;
-    const storage = withFailingFlush((flushCount) => {
-      if (!failed && flushCount === 3) {
-        failed = true;
-        throw new Error("injected post-ref flush failure");
-      }
-    });
-    const store = await storage.createIsogitStore(dir);
-    const first = makeErrorRecord({ seq: 1, category: "first" });
-    const second = makeErrorRecord({ seq: 2, category: "second" });
-
-    await expect(store.commitErrors([first])).rejects.toThrow(
-      "Ref publication",
-    );
-    await store.commitErrors([first, second]);
-
-    const [entry] = await git.log({ fs, dir, depth: 1 });
-    expect(entry?.commit.message.trimEnd()).toBe("Record 1 error record");
-    expect(
-      JSON.parse(
-        await fs.promises.readFile(
-          path.join(
-            dir,
-            "state",
-            "errors",
-            "session-1",
-            "00000002-second.json",
-          ),
-          "utf8",
-        ),
-      ),
-    ).toEqual(second);
-  });
-
-  test("a failed record commit cannot leak into the next cycle commit", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-    let failed = false;
-    const storage = withFailingFlush((flushCount) => {
-      if (!failed && flushCount === 2) {
-        failed = true;
-        throw new Error("injected object flush failure");
-      }
-    });
-    const store = await storage.createIsogitStore(dir);
-    const record = makeAuditRecord();
-
-    await expect(store.commitAudit([record])).rejects.toThrow(
-      "injected object flush failure",
-    );
-    await store.writeTurns([]);
-    const cycle = await store.commit({
-      message: "Cycle: inference",
-      cycle: emptyCycleRecord(),
-    });
-
-    await expect(
-      git.readBlob({
-        fs,
-        dir,
-        oid: cycle.hash,
-        filepath: "state/audit/session-1/call-1.json",
-      }),
-    ).rejects.toMatchObject({ code: "NotFoundError" });
-
-    await store.commitAudit([record]);
-    const [entry] = await git.log({ fs, dir, depth: 1 });
-    expect(entry?.commit.message.trimEnd()).toBe("Record 1 tool audit record");
-  });
-
-  test("a failed cycle commit cannot leak into the next error commit", async () => {
+describe("checkpoint failure recovery", () => {
+  test("a failed cycle commit cannot leak into the next commit of the index", async () => {
     const dir = await tempDir();
     await initAgentRepo(dir);
     let failed = false;
@@ -958,8 +457,7 @@ describe("audit and error durability retries", () => {
       store.commit({ message: "Cycle: inference", cycle: emptyCycleRecord() }),
     ).rejects.toThrow("injected cycle object flush failure");
 
-    await store.commitErrors([makeErrorRecord()]);
-    const head = await git.resolveRef({ fs, dir, ref: "HEAD" });
+    const head = await commitIndex(dir);
     await expect(
       git.readBlob({ fs, dir, oid: head, filepath: "turns.jsonl" }),
     ).rejects.toMatchObject({ code: "NotFoundError" });
@@ -971,14 +469,6 @@ describe("audit and error durability retries", () => {
         filepath: "tool-output/uncommitted",
       }),
     ).rejects.toMatchObject({ code: "NotFoundError" });
-    await expect(
-      git.readBlob({
-        fs,
-        dir,
-        oid: head,
-        filepath: "state/errors/session-1/00000001-credential_failure.json",
-      }),
-    ).resolves.toBeTruthy();
 
     const retried = await store.commit({
       message: "Retry cycle",
@@ -1072,15 +562,14 @@ describe("audit and error durability retries", () => {
         expect(visibleHead).not.toBe(originalHead);
       else expect(visibleHead).toBe(originalHead);
 
-      await store.commitErrors([makeErrorRecord()]);
-      const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
-      expect(await readTurnsAt(dir, errorHead)).toEqual(
+      const indexHead = await commitIndex(dir);
+      expect(await readTurnsAt(dir, indexHead)).toEqual(
         failure === "ref-advanced" ? changedTurns : [],
       );
       const { blob } = await git.readBlob({
         fs,
         dir,
-        oid: errorHead,
+        oid: indexHead,
         filepath: "tool-output/spill-0",
       });
       expect(Array.from(blob)).toEqual([failure === "ref-advanced" ? 42 : 0]);
@@ -1089,7 +578,7 @@ describe("audit and error durability retries", () => {
           git.readBlob({
             fs,
             dir,
-            oid: errorHead,
+            oid: indexHead,
             filepath: "tool-output/new-spill",
           }),
         ).rejects.toMatchObject({ code: "NotFoundError" });
@@ -1097,7 +586,7 @@ describe("audit and error durability retries", () => {
         const added = await git.readBlob({
           fs,
           dir,
-          oid: errorHead,
+          oid: indexHead,
           filepath: "tool-output/new-spill",
         });
         expect(Array.from(added.blob)).toEqual([43]);
@@ -1175,20 +664,19 @@ describe("audit and error durability retries", () => {
           cycle: emptyCycleRecord(),
         }),
       ).rejects.toThrow(failureMessage);
-      await reopened.commitErrors([makeErrorRecord()]);
-      const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
+      const indexHead = await commitIndex(dir);
       await expect(
         git.readBlob({
           fs,
           dir,
-          oid: errorHead,
+          oid: indexHead,
           filepath: "tool-output/pending",
         }),
       ).rejects.toMatchObject({ code: "NotFoundError" });
       const unrelated = await git.readBlob({
         fs,
         dir,
-        oid: errorHead,
+        oid: indexHead,
         filepath: "unrelated.txt",
       });
       expect(new TextDecoder().decode(unrelated.blob)).toBe("unrelated");
@@ -1449,21 +937,20 @@ describe("audit and error durability retries", () => {
       store.commit({ message: "Failed checkpoint", cycle: emptyCycleRecord() }),
     ).rejects.toThrow("injected checkpoint flush failure");
     failRefReads = false;
-    await store.commitErrors([makeErrorRecord()]);
-    const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
-    expect(await readTurnsAt(dir, errorHead)).toEqual(committedTurns);
+    const indexHead = await commitIndex(dir);
+    expect(await readTurnsAt(dir, indexHead)).toEqual(committedTurns);
     await expect(
       git.readBlob({
         fs,
         dir,
-        oid: errorHead,
+        oid: indexHead,
         filepath: "tool-output/never-checkpointed",
       }),
     ).rejects.toMatchObject({ code: "NotFoundError" });
     const { blob } = await git.readBlob({
       fs,
       dir,
-      oid: errorHead,
+      oid: indexHead,
       filepath: "tool-output/committed",
     });
     expect(Array.from(blob)).toEqual([1]);
@@ -1567,13 +1054,12 @@ describe("audit and error durability retries", () => {
       indexBefore,
     );
 
-    await store.commitErrors([makeErrorRecord()]);
-    const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
-    expect(await readTurnsAt(dir, errorHead)).toEqual(turns);
+    const indexHead = await commitIndex(dir);
+    expect(await readTurnsAt(dir, indexHead)).toEqual(turns);
     const { blob } = await git.readBlob({
       fs,
       dir,
-      oid: errorHead,
+      oid: indexHead,
       filepath: "tool-output/committed",
     });
     expect(Array.from(blob)).toEqual([1]);
@@ -2158,40 +1644,6 @@ describe("commit signing", () => {
     if (!entry) throw new Error("no commit found");
     const { commit } = await git.readCommit({ fs, dir, oid: entry.oid });
     expect(commit.gpgsig).toBeUndefined();
-  });
-
-  test("audit commits are signed when a signer is provided", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-
-    const signer = async (payload: string) =>
-      `-----BEGIN SSH SIGNATURE-----\n${base64Encode(new TextEncoder().encode(payload)).slice(0, 70)}\n-----END SSH SIGNATURE-----`;
-
-    const store = new IsogitStore(dir, signer);
-    await store.commitAudit([makeAuditRecord()]);
-
-    const [entry] = await git.log({ fs, dir, depth: 1 });
-    if (!entry) throw new Error("no commit found");
-    const { commit } = await git.readCommit({ fs, dir, oid: entry.oid });
-    expect(commit.gpgsig).toBeDefined();
-    expect(commit.gpgsig).toContain("BEGIN SSH SIGNATURE");
-  });
-
-  test("error commits are signed when a signer is provided", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-
-    const signer = async (payload: string) =>
-      `-----BEGIN SSH SIGNATURE-----\n${base64Encode(new TextEncoder().encode(payload)).slice(0, 70)}\n-----END SSH SIGNATURE-----`;
-
-    const store = new IsogitStore(dir, signer);
-    await store.commitErrors([makeErrorRecord()]);
-
-    const [entry] = await git.log({ fs, dir, depth: 1 });
-    if (!entry) throw new Error("no commit found");
-    const { commit } = await git.readCommit({ fs, dir, oid: entry.oid });
-    expect(commit.gpgsig).toBeDefined();
-    expect(commit.gpgsig).toContain("BEGIN SSH SIGNATURE");
   });
 });
 

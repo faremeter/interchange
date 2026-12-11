@@ -16,10 +16,6 @@
 //
 // Signal propagation into the authorize function is deferred — the caller
 // can capture the signal in their closure if cancellation is needed.
-//
-// The onDecision callback must not throw. If it does, the exception is
-// logged but swallowed so it cannot interfere with the authorization
-// decision or mask the original error.
 
 import type {
   ApprovalSnapshot,
@@ -44,26 +40,12 @@ export type AuthzCallResult = {
   resolvedBy: MatchedGrant | null;
 };
 
-export type AuthzDecision = {
-  callId: string;
-  tool: string;
-  resource: string;
-  action: string;
-  effect: Effect | null;
-  resolvedBy: MatchedGrant | null;
-  matchingGrants: MatchedGrant[];
-  blocked: boolean;
-  blockReason: string | undefined;
-  error: string | undefined;
-};
-
 export type AuthzExtensionOptions<Ctx = unknown> = {
   authorize: (
     resource: string,
     action: string,
     context: Ctx,
   ) => Promise<AuthzCallResult>;
-  onDecision?: (decision: AuthzDecision) => void;
   /**
    * Deadline applied to an approval suspension, in milliseconds from the
    * moment the `ask` effect is hit. Defaults to `DEFAULT_APPROVAL_TIMEOUT_MS`.
@@ -95,20 +77,6 @@ function formatBlockReason(
   }
 }
 
-function safeOnDecision(
-  callback: ((decision: AuthzDecision) => void) | undefined,
-  decision: AuthzDecision,
-): void {
-  if (callback === undefined) return;
-  try {
-    callback(decision);
-  } catch {
-    // onDecision must not throw. If it does, swallow the exception so
-    // it cannot interfere with the authorization decision or mask the
-    // original error from authorize().
-  }
-}
-
 export function createAuthzExtension<Ctx = unknown>(
   opts: AuthzExtensionOptions<Ctx>,
 ): BeforeToolExtension {
@@ -135,49 +103,14 @@ export function createAuthzExtension<Ctx = unknown>(
       const resource = `tool:${call.name}`;
       const action = "invoke";
 
-      let result: AuthzCallResult;
-      try {
-        result = await opts.authorize(resource, action, emptyContext);
-      } catch (cause) {
-        const msg = cause instanceof Error ? cause.message : String(cause);
-        const decision: AuthzDecision = {
-          callId: call.id,
-          tool: call.name,
-          resource,
-          action,
-          effect: null,
-          resolvedBy: null,
-          matchingGrants: [],
-          blocked: true,
-          blockReason: `Authorization failed: ${msg}`,
-          error: msg,
-        };
-        safeOnDecision(opts.onDecision, decision);
-        throw cause;
-      }
+      const result = await opts.authorize(resource, action, emptyContext);
 
-      // An `ask` effect suspends the call rather than blocking it, so it is
-      // neither cleanly blocked nor allowed: the decision records
-      // `blocked: false` with no block reason. Only `deny`/null (fail-closed)
-      // are blocks.
+      // An `ask` effect suspends the call rather than blocking it. Only
+      // `deny`/null (fail-closed) are blocks.
       const blockReason =
         result.effect === "deny" || result.effect === null
           ? formatBlockReason(result.effect, resource, action)
           : undefined;
-
-      const decision: AuthzDecision = {
-        callId: call.id,
-        tool: call.name,
-        resource,
-        action,
-        effect: result.effect,
-        resolvedBy: result.resolvedBy,
-        matchingGrants: result.matchingGrants,
-        blocked: blockReason !== undefined,
-        blockReason,
-        error: undefined,
-      };
-      safeOnDecision(opts.onDecision, decision);
 
       const authorization: ToolAuthorization = {
         resource,

@@ -23,7 +23,6 @@ import { defineDirector } from "../director";
 import { createDirectorRegistry } from "../director-registry";
 import type { BaseEnv } from "../env";
 import { PLANNER_SOURCE, plannerAgentDefinition } from "./planner";
-import { noopAuditStore } from "../testing/audit-noop";
 import { permissiveAuthorize } from "../testing/authorize-allow";
 
 let factoryCallCount = 0;
@@ -58,7 +57,6 @@ describe("planner fixture: reactor wrapped exactly once", () => {
         defaultSource: PLANNER_SOURCE.id,
         storage,
         workdir,
-        audit: noopAuditStore(),
         authorize: permissiveAuthorize(),
         directors: countingRegistry(),
       };

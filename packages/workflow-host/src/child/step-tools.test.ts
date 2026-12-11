@@ -42,7 +42,6 @@ import {
 } from "@intx/agent";
 import { createInboundMessage } from "@intx/mime";
 import { createIsogitStore } from "@intx/storage-isogit/node";
-import { noopAuditStore } from "@intx/agent/testing";
 import type { HostCredentialCapability } from "@intx/types";
 import type { InferenceSource } from "@intx/types/inference-config";
 import {
@@ -95,7 +94,6 @@ async function buildStepEnv(): Promise<BaseEnv> {
     defaultSource: SOURCE.id,
     storage,
     workdir,
-    audit: noopAuditStore(),
     authorize: async () => ({
       effect: "allow",
       matchingGrants: [],

@@ -11,7 +11,6 @@ import {
   type BaseEnv,
   type SendResult,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import { generateKeyPair } from "@intx/crypto";
 import {
   createRepoStore,
@@ -131,7 +130,6 @@ function stubBuildEnv(): StepEnvBase {
     defaultSource: STUB_SOURCE.id,
     storage: stubContextStore(),
     workdir: "/tmp/supervisor-backed-mail-part-reader",
-    audit: noopAuditStore(),
     directors: createDefaultDirectorRegistry(),
   };
 }

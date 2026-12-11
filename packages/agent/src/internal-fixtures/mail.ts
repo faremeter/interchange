@@ -17,7 +17,6 @@ import type { InferenceSource } from "@intx/types/inference-config";
 import { defineAgent, type AgentDefinition } from "../definition";
 import { createDefaultDirectorRegistry } from "../director-registry";
 import { type BaseEnv } from "../env";
-import { noopAuditStore } from "../testing/audit-noop";
 import { permissiveAuthorize } from "../testing/authorize-allow";
 import { defineTool } from "../tool";
 
@@ -85,7 +84,6 @@ export function createBareMailEnv(opts: {
     defaultSource: MAIL_SOURCE.id,
     storage: opts.storage,
     workdir: opts.workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
   };
@@ -105,7 +103,6 @@ export function createTransportMailEnv(opts: {
     defaultSource: MAIL_SOURCE.id,
     storage: opts.storage,
     workdir: opts.workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     transport: { kind: "fake-transport" },

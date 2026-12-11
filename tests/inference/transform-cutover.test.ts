@@ -22,7 +22,6 @@ import {
   type Dependencies,
 } from "@intx/inference";
 import { createDefaultDependencies } from "@intx/inference/providers";
-import type { AuditStore } from "@intx/types/audit";
 import type { ContextStore } from "@intx/types/context-store";
 import type { ReactorDirector } from "@intx/types/reactor";
 import type { ToolRunner } from "@intx/types/tool-execution";
@@ -128,7 +127,7 @@ type RunHandle = {
   reactor: Reactor;
   events: ReactorEmittedEvent[];
   waitFor: (type: ReactorEmittedEvent["type"]) => Promise<ReactorEmittedEvent>;
-  store: ContextStore & AuditStore;
+  store: ContextStore;
   contextStore: ContextStore;
 };
 
@@ -137,7 +136,7 @@ async function startReactor(opts: {
   director: ReactorDirector;
   toolRunner: ToolRunner;
   deps?: Dependencies;
-  store?: ContextStore & AuditStore;
+  store?: ContextStore;
 }): Promise<RunHandle> {
   const store = opts.store ?? (await createIsogitStore(opts.dir));
   const events: ReactorEmittedEvent[] = [];
@@ -425,7 +424,7 @@ describe("Phase 4 headline tests", () => {
     const dir = await makeTempDir();
 
     async function driveCycle(
-      store: ContextStore & AuditStore,
+      store: ContextStore,
       responseText: string,
     ): Promise<void> {
       const director: ReactorDirector = {

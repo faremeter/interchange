@@ -38,7 +38,6 @@ import {
   type BaseEnv,
   type ToolBundle,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { createWorkflowStepInvoker } from "@intx/workflow-host";
@@ -196,7 +195,6 @@ describe("single-step event threading", () => {
             defaultSource: SOURCE.id,
             storage,
             workdir: stepWorkdir,
-            audit: noopAuditStore(),
             directors: createDefaultDirectorRegistry(),
             readCurrentMaterial: () => ({ secret: "test-secret" }),
             deps: harness.deps,
@@ -267,7 +265,6 @@ describe("single-step event threading", () => {
             defaultSource: SOURCE.id,
             storage,
             workdir: stepWorkdir,
-            audit: noopAuditStore(),
             directors: createDefaultDirectorRegistry(),
             readCurrentMaterial: () => ({ secret: "test-secret" }),
             deps: harness.deps,

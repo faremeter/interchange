@@ -9,7 +9,7 @@
 // passed around by callers and consumed by downstream tooling (deploy
 // scaffolding, metadata registries, admin surfaces). Everything that
 // is per-instance (the active inference source, the storage handle,
-// the authorize callback, the audit sink, the directors registry)
+// the authorize callback, the directors registry)
 // lives in the env supplied at `createAgent` time.
 
 import type { AnnotatedToolFactory } from "./tool";

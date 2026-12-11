@@ -8,7 +8,6 @@ import {
   getRequiredEnvKeys,
   validateEnv,
 } from "./env-validation";
-import { noopAuditStore } from "./testing/audit-noop";
 import { permissiveAuthorize } from "./testing/authorize-allow";
 import { defineTool } from "./tool";
 
@@ -29,7 +28,6 @@ function baseEnv(): BaseEnv {
     defaultSource: SOURCE.id,
     storage: STORAGE,
     workdir: "/tmp/x",
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
   };
@@ -143,7 +141,7 @@ describe("validateEnv", () => {
     const bad = {
       ...env,
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- intentional gap
-      audit: undefined as unknown as BaseEnv["audit"],
+      authorize: undefined as unknown as BaseEnv["authorize"],
     };
 
     try {
@@ -152,7 +150,7 @@ describe("validateEnv", () => {
       throw new Error("expected throw");
     } catch (err) {
       if (!(err instanceof AgentEnvError)) throw err;
-      expect(err.missing).toContain("audit");
+      expect(err.missing).toContain("authorize");
       expect(err.missing).toContain("transport");
       expect(err.contributors).toContain("BaseEnv");
       expect(err.contributors).toContain("tool:@intx/tools-mail/send");
@@ -233,7 +231,7 @@ describe("validateEnv", () => {
     const bad = {
       ...env,
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- intentional gap
-      audit: undefined as unknown as BaseEnv["audit"],
+      authorize: undefined as unknown as BaseEnv["authorize"],
     };
     try {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- bypass type-level check
@@ -245,12 +243,12 @@ describe("validateEnv", () => {
       const toolKeys = err.missingByContributor.get(
         "tool:@intx/tools-mail/send",
       );
-      expect(baseEnvKeys).toContain("audit");
+      expect(baseEnvKeys).toContain("authorize");
       expect(toolKeys).toContain("transport");
       // BaseEnv does not blame `transport` and the tool factory does
-      // not blame `audit`; the join is precise per-contributor.
+      // not blame `authorize`; the join is precise per-contributor.
       expect(baseEnvKeys).not.toContain("transport");
-      expect(toolKeys).not.toContain("audit");
+      expect(toolKeys).not.toContain("authorize");
     }
   });
 
@@ -295,7 +293,6 @@ describe("getRequiredEnvKeys", () => {
       "defaultSource",
       "storage",
       "workdir",
-      "audit",
       "authorize",
       "directors",
     ]);

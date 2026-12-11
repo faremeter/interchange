@@ -4,8 +4,8 @@
 // portable, hashable `AgentDefinition` (id, system prompt, tool
 // factories, director ref, inference preferences, capabilities, tags).
 // The `env` is the runtime environment supplying the active inference
-// source, the context store, the working directory, the audit sink,
-// the authorize callback, and the director registry. The agent
+// source, the context store, the working directory, the authorize
+// callback, and the director registry. The agent
 // instantiates against those: it locks the context directory, walks
 // each tool factory to build its tool runner, resolves the director
 // against the registry, and wires the result into the reactor
@@ -23,7 +23,7 @@
 //   - `close()` aborts the reactor, drains the send queue with
 //     `AgentClosedError`, terminates every active stream iterator, waits
 //     up to `env.closeTimeoutMs` for the reactor's shutdown sequence to
-//     complete (audit flush, in-flight commits), and finally releases
+//     complete (in-flight commits), and finally releases
 //     the singleton-per-`workdir` lock so another agent can open the
 //     same directory.
 //
@@ -52,7 +52,6 @@ import { createDefaultDependencies } from "@intx/inference/providers";
 import { createUnconfiguredCredentialResolver } from "./credential-resolver";
 import { getLogger } from "@intx/log";
 import { createInboundMessage } from "@intx/mime";
-import type { ErrorRecord } from "@intx/types/audit";
 import type {
   ApprovalSnapshot,
   ToolCall,
@@ -259,19 +258,16 @@ export type Agent = {
   /**
    * Begin shutdown. The reactor is aborted, the send queue drains with
    * `AgentClosedError`, every active stream iterator terminates, the
-   * shutdown sequence (audit flush + in-flight commits) is awaited up
+   * shutdown sequence (in-flight commits) is awaited up
    * to `env.closeTimeoutMs`, and the singleton-per-workdir lock is
    * released so another agent can open the same directory.
    *
    * Stream consumers are terminated synchronously before
    * `shutdownComplete` is awaited, so any reactor event emitted in the
-   * shutdown window (after `reactor.abort()` but before the assembly's
-   * `onShutdown` resolves) is no longer visible to a `stream()`
-   * iterator. The audit path is not affected: `inference.error` and
-   * `reactor.error` records emitted in that window still flow through
-   * `accumulatedErrors` and are flushed by `onShutdown`. Callers that
-   * need to observe late events should subscribe before `close()` and
-   * tolerate the iterator's terminal close.
+   * shutdown window (after `reactor.abort()` but before the reactor
+   * emits `reactor.done`) is no longer visible to a `stream()`
+   * iterator. Callers that need to observe late events should subscribe
+   * before `close()` and tolerate the iterator's terminal close.
    */
   close(): Promise<void>;
   /**
@@ -484,7 +480,6 @@ export async function createAgent<EnvReq extends BaseEnv>(
     );
 
     const contextStore: ContextStore = env.storage;
-    const auditStore = env.audit;
     const authorize = env.authorize;
     const deps: Dependencies = env.deps ?? createDefaultDependencies();
 
@@ -554,12 +549,10 @@ export async function createAgent<EnvReq extends BaseEnv>(
     // eslint-disable-next-line prefer-const -- forward declaration; const cannot express this ordering
     let sendQueue: SendQueue<QueuedSend, SendResult>;
 
-    // shutdownComplete resolves from the assembly's onShutdown hook
-    // (composed after audit flush by the assembly) or, as a fallback, from
-    // handleEvent observing the reactor's terminal `reactor.done` event.
-    // close() awaits this (with a timeout) before releasing the
-    // workdir lock so a subsequent createAgent on the same directory
-    // sees a quiesced store.
+    // shutdownComplete resolves when handleEvent observes the reactor's
+    // terminal `reactor.done` event. close() awaits this (with a timeout)
+    // before releasing the workdir lock so a subsequent createAgent on the
+    // same directory sees a quiesced store.
     //
     // Use Promise.withResolvers so `resolveShutdown` is bound to the
     // promise's resolve function at the point of declaration rather
@@ -571,69 +564,6 @@ export async function createAgent<EnvReq extends BaseEnv>(
       resolve: resolveShutdown,
       // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Promise.withResolvers<void>() is the conventional shape for a fire-and-forget settled-signal; matches Promise<void> used elsewhere on this assembly
     } = Promise.withResolvers<void>();
-
-    // Error accumulation. inference.error and reactor.error events
-    // observed at the assembly's onEvent boundary accumulate here and
-    // flush at the assembly's afterCheckpoint and onShutdown lifecycle
-    // hooks. Audit recording is always wired now: env.audit is required.
-    //
-    // Serialization through `flushInProgress` + `pendingFollowUp`: if
-    // a flush is already running, all concurrent callers ride a single
-    // shared follow-up promise that fires exactly once after the
-    // current flush settles. This prevents the multi-caller race
-    // where N concurrent chained continuations each observe
-    // `flushInProgress === undefined` in the same microtask drain and
-    // start parallel `commitErrors(batch)` invocations on the same
-    // prefix -- which would double-commit and incorrectly splice the
-    // accumulator. The shared follow-up clears itself before invoking
-    // the next flush, so a fourth caller arriving after the follow-up
-    // begins still observes a clean state and starts its own flush.
-    const accumulatedErrors: ErrorRecord[] = [];
-    let errorSeq = 0;
-    let flushInProgress: Promise<void> | undefined;
-    let pendingFollowUp: Promise<void> | undefined;
-
-    function flushErrors(): Promise<void> {
-      if (flushInProgress !== undefined) {
-        // If another caller already arranged a follow-up flush after
-        // the current one settles, ride that. Otherwise arrange one
-        // and let every later concurrent caller share it. Run the
-        // follow-up on both fulfilment and rejection: if the in-flight
-        // flush failed, the accumulator still holds its records and
-        // the next attempt should retry rather than observe the prior
-        // failure.
-        if (pendingFollowUp !== undefined) return pendingFollowUp;
-        pendingFollowUp = flushInProgress.then(
-          () => {
-            pendingFollowUp = undefined;
-            return flushErrors();
-          },
-          () => {
-            pendingFollowUp = undefined;
-            return flushErrors();
-          },
-        );
-        return pendingFollowUp;
-      }
-      if (accumulatedErrors.length === 0) return Promise.resolve();
-      const count = accumulatedErrors.length;
-      const batch = accumulatedErrors.slice(0, count);
-      // Splice only after a successful commit. A throwing audit store
-      // must not lose the batch -- the next flush hook (a later
-      // afterCheckpoint or the onShutdown drain) retries the same
-      // records. Note this means that on a permanent audit-store
-      // failure, the accumulator grows unbounded; the assembly's
-      // expectation is that commitErrors failures are transient.
-      flushInProgress = (async () => {
-        try {
-          await auditStore.commitErrors(batch);
-          accumulatedErrors.splice(0, count);
-        } finally {
-          flushInProgress = undefined;
-        }
-      })();
-      return flushInProgress;
-    }
 
     function buildSyntheticTurn(text: string): ConversationTurn {
       return {
@@ -762,42 +692,14 @@ export async function createAgent<EnvReq extends BaseEnv>(
     }
 
     function handleEvent(event: ReactorEmittedEvent): void {
-      if (event.type === "inference.error") {
-        accumulatedErrors.push({
-          source: "inference",
-          category: event.data.error.category,
-          message: event.data.error.message,
-          fatal: false,
-          timestamp: new Date().toISOString(),
-          sessionId,
-          seq: errorSeq++,
-          ...(event.data.error.statusCode !== undefined
-            ? { statusCode: event.data.error.statusCode }
-            : {}),
-        });
-      } else if (event.type === "reactor.error") {
-        accumulatedErrors.push({
-          source: "reactor",
-          category: "reactor_error",
-          message: event.data.error,
-          fatal: event.data.fatal,
-          timestamp: new Date().toISOString(),
-          sessionId,
-          seq: errorSeq++,
-        });
-      }
-
       // Settle the active send in the same synchronous step as the stream
       // fan-out below, so a consumer that snapshots its reply count before a
       // send sees this send's reply once it resolves.
       settleActive(event);
 
-      // reactor.done is the reactor's terminal event. Resolve
-      // shutdownComplete here in addition to the onShutdown hook so close()
-      // does not hang for the full closeTimeoutMs on paths where the hook
-      // never fires (e.g. the reactor's context-store load fails during
-      // start, or the composed onShutdown wrapper throws during audit
-      // flush). resolveShutdown is idempotent.
+      // reactor.done is the reactor's terminal event, emitted after the
+      // shutdown sequence and also when the reactor's context-store load
+      // fails during start. resolveShutdown is idempotent.
       if (event.type === "reactor.done") {
         resolveShutdown();
       }
@@ -839,17 +741,8 @@ export async function createAgent<EnvReq extends BaseEnv>(
       toolRunner: resolvedTools.runner,
       contextStore,
       onEvent: handleEvent,
-      auditStore,
       authorize,
       toolDefinitions: resolvedTools.definitions,
-      onShutdown: async () => {
-        try {
-          await flushErrors();
-        } finally {
-          resolveShutdown();
-        }
-      },
-      afterCheckpoint: flushErrors,
       ...(env.sizeCapMaxChars !== undefined
         ? { sizeCapMaxChars: env.sizeCapMaxChars }
         : {}),
@@ -996,8 +889,8 @@ export async function createAgent<EnvReq extends BaseEnv>(
       }
       preStartBuffer = undefined;
 
-      // Wait for the reactor's shutdown sequence (audit flush, in-flight
-      // commits) before releasing the lock so a subsequent createAgent on
+      // Wait for the reactor's shutdown sequence (in-flight commits)
+      // before releasing the lock so a subsequent createAgent on
       // the same workdir does not race with background writers against
       // the same .git directory. The timeout is a backstop: if the
       // reactor's shutdown is genuinely stuck (e.g. a parked test fetch

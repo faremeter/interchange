@@ -167,30 +167,6 @@ export async function syncRepositoryDurably(
   await flushRuntime(runtime);
 }
 
-/** Restore selected index entries to the currently visible HEAD. */
-export async function restoreIndexAfterFailedCommit(
-  runtime: NormalizedStorageRuntime,
-  dir: string,
-  filepaths: readonly string[],
-): Promise<void> {
-  const failures: unknown[] = [];
-  for (const filepath of filepaths) {
-    try {
-      await git.resetIndex({ fs: runtime.fs.git, dir, filepath });
-    } catch (cause) {
-      failures.push(cause);
-    }
-  }
-  try {
-    await flushRuntime(runtime);
-  } catch (cause) {
-    failures.push(cause);
-  }
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Could not restore the Git index");
-  }
-}
-
 async function readIfPresent(
   runtime: NormalizedStorageRuntime,
   filepath: string,

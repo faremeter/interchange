@@ -24,7 +24,6 @@ import {
   createAgent,
   GateSuspendedWithoutCorrelationError,
   TurnEndedWithoutReplyError,
-  TurnFailedError,
   type Agent,
   type SendResult,
 } from "./agent";
@@ -35,7 +34,6 @@ import {
   createDirectorRegistry,
 } from "./director-registry";
 import { AgentEnvError, type BaseEnv } from "./env";
-import { noopAuditStore } from "./testing/audit-noop";
 import { permissiveAuthorize } from "./testing/authorize-allow";
 import { defineTool } from "./tool";
 
@@ -73,7 +71,6 @@ function baseEnv(workdir: string): BaseEnv {
     readCurrentMaterial: (credentialId) => ({ secret: credentialId }),
     storage: stubContextStore(),
     workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
   };
@@ -84,15 +81,6 @@ describe("createAgent env validation", () => {
     const env = baseEnv("/tmp/agent-env-test-storage");
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- intentional gap to exercise validateEnv
     const bad = { ...env, storage: undefined as unknown as ContextStore };
-    await expect(createAgent(minimalDef(), bad)).rejects.toBeInstanceOf(
-      AgentEnvError,
-    );
-  });
-
-  test("throws AgentEnvError when audit is missing", async () => {
-    const env = baseEnv("/tmp/agent-env-test-audit");
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- intentional gap to exercise validateEnv
-    const bad = { ...env, audit: undefined as unknown as BaseEnv["audit"] };
     await expect(createAgent(minimalDef(), bad)).rejects.toBeInstanceOf(
       AgentEnvError,
     );
@@ -450,7 +438,6 @@ describe("createAgent send() on reactor suspend", () => {
       readCurrentMaterial: (credentialId) => ({ secret: credentialId }),
       storage,
       workdir,
-      audit: noopAuditStore(),
       authorize: permissiveAuthorize(),
       directors: makeDirectorRegistry(director),
     };
@@ -544,7 +531,6 @@ describe("createAgent send() on reactor suspend", () => {
       readCurrentMaterial: (credentialId) => ({ secret: credentialId }),
       storage,
       workdir: workDir,
-      audit: noopAuditStore(),
       // Ask for the wired tool so the authz extension builds and parks a
       // snapshot; allow anything else.
       authorize: async (resource) =>
@@ -807,7 +793,6 @@ describe("createAgent send() follows its own turn", () => {
       readCurrentMaterial: (credentialId) => ({ secret: credentialId }),
       storage,
       workdir: workDir,
-      audit: noopAuditStore(),
       authorize: async (resource) =>
         resource === "tool:charge_card"
           ? { effect: "ask", matchingGrants: [], resolvedBy: null }
@@ -1012,14 +997,9 @@ describe("createAgent send() follows its own turn", () => {
       const fatalErr = await rejection(fatal);
       expect(fatalErr).toBeInstanceOf(Error);
       expect(String(fatalErr)).toContain("director blew up");
-      // The fatal error settles the active send, so the queue starts the
-      // next one while the reactor shuts down. Its delivery reaches a done
-      // reactor and ends its turn failed.
-      const queuedErr = await rejection(queued);
-      if (!(queuedErr instanceof TurnFailedError)) {
-        throw new Error(`expected TurnFailedError, got ${String(queuedErr)}`);
-      }
-      expect(queuedErr.kind).toBe("reactor_done");
+      // The reactor emits reactor.done in the same step as the fatal error,
+      // before the queue starts the next send, so the done drains it.
+      expect(await rejection(queued)).toBeInstanceOf(AgentClosedError);
       await waitUntil(() => events.some((e) => e.type === "reactor.done"));
       expect(await rejection(agent.send(message("L")))).toBeInstanceOf(
         AgentClosedError,
@@ -1040,11 +1020,7 @@ describe("createAgent send() follows its own turn", () => {
       ];
       await rejection(fatal);
       for (const send of queued) {
-        const err = await rejection(send);
-        if (!(err instanceof TurnFailedError)) {
-          throw new Error(`expected TurnFailedError, got ${String(err)}`);
-        }
-        expect(err.kind).toBe("reactor_done");
+        expect(await rejection(send)).toBeInstanceOf(AgentClosedError);
       }
     } finally {
       await agent.close();

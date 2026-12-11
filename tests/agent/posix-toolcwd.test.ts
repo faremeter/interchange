@@ -22,7 +22,7 @@ import {
   type AgentDefinition,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type { PosixToolEnv } from "@intx/tools-posix";
@@ -61,7 +61,6 @@ async function envFor(
     storage,
     workdir,
     toolCwd,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     // The mock adapter never sends the secret, but the inference path
@@ -172,7 +171,6 @@ describe("@intx/agent posix toolCwd env-DI", () => {
       defaultSource: SOURCE.id,
       storage,
       workdir: join(root, "wd-missing"),
-      audit: noopAuditStore(),
       authorize: permissiveAuthorize(),
       directors: createDefaultDirectorRegistry(),
       deps: harness.deps,

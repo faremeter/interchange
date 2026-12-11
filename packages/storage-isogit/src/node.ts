@@ -1,4 +1,3 @@
-import type { AuditStore } from "@intx/types/audit";
 import type {
   ContextStore,
   TurnReplyTargetStore,
@@ -28,7 +27,6 @@ export {
   type DurableMirrorReads,
   type ParkedReplyTargetBuffer,
   type ContextStore,
-  type AuditStore,
   type StagedPack,
   type IncludeShaPredicate,
   type InitRepoOpts,
@@ -108,7 +106,6 @@ export async function createIsogitStore(
   signer?: CommitSigner,
 ): Promise<
   ContextStore &
-    AuditStore &
     DurableMirrorReads &
     ParkedReplyTargetBuffer &
     TurnReplyTargetStore

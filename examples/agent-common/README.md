@@ -24,8 +24,8 @@ themselves stay focused on the feature they demonstrate.
   wraps the example's tools as one bundle factory and an `AgentEnv`
   carrying the active source (the entry whose `id` matches
   `defaultSource`), an isogit-backed context store at the example's
-  context dir that also serves as the audit store, a permissive
-  authorize, and the default director registry.
+  context dir, a permissive authorize, and the default director
+  registry.
 
 If you are looking for a runnable agent example, start with
 [`examples/agent-quickstart`](../agent-quickstart/README.md).

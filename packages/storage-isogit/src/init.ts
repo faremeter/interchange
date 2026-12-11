@@ -301,9 +301,8 @@ export async function initRepo(
 }
 
 /**
- * Initialize a sidecar-side agent repository with the state/ directory
- * structure. Creates a single initial commit containing only `.gitignore`;
- * subsequent reactor cycles overwrite the per-cycle files (`turns.jsonl`,
+ * Initialize a sidecar-side context repository. Creates a single initial
+ * commit containing only `.gitignore`; subsequent reactor cycles overwrite the per-cycle files (`turns.jsonl`,
  * `metadata.json`) at the repository root and commit them, with the cycle
  * record in `cycle.json`, via `commit`.
  *
@@ -314,7 +313,6 @@ export async function initAgentRepo(
   dir: string,
 ): Promise<void> {
   await runtime.fs.mkdir(dir, { recursive: true });
-  await runtime.fs.mkdir(runtime.path.join(dir, "state"), { recursive: true });
 
   if (await isGitRepo(runtime, dir)) {
     await flushRuntime(runtime);

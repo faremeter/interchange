@@ -1064,10 +1064,9 @@ async function materializeSourcePluginFactories(
  * The closure takes the per-step source table as the `stepSources`
  * argument of each build, derives the `stepId` / `runId` / `attempt`
  * from the runtime's `AuthorizeContext`, resolves the per-step
- * `InferenceSource` from that table, and stands up
- * a per-step isogit `ContextStore` (also serving as the audit store)
- * plus a per-step workspace directory rooted under the run. A
- * construction failure (mkdir, isogit init) surfaces here rather than
+ * `InferenceSource` from that table, and stands up a per-step isogit
+ * `ContextStore` plus a per-step workspace directory rooted under the
+ * run. A construction failure (mkdir, isogit init) surfaces here rather than
  * being papered over with a stub, because every agent step runs a real
  * agent against real storage.
  *
@@ -1267,7 +1266,6 @@ export function createSidecarStepBuildEnv(
       // filesystem tools operate on; a deployed step gets a throwaway
       // scratch dir, so the two coincide.
       toolCwd: workdir,
-      audit: storage,
       directors: deps.directors,
       // Resolve inference adapters through the child's boot-built
       // registry (built-ins + operator custom adapters), so a
@@ -2537,7 +2535,7 @@ export function createSidecarSubstrateFactory(
 
     // Each agent step runs a real agent with real tools built in the child.
     // The per-step env builder stands up real per-step
-    // storage/workdir/audit/directors rooted under the run (see
+    // storage/workdir/directors rooted under the run (see
     // `createSidecarStepBuildEnv`) and resolves the per-step
     // `InferenceSource` from the pinned table. The step invoker builds the
     // agent through the tool-bearing `agentFactory` below, which attaches

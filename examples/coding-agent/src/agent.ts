@@ -22,7 +22,7 @@ import {
   type Agent,
   type Dependencies,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { lsp } from "@intx/tools-lsp/sidecar-bundle";
 import type { PosixToolEnv } from "@intx/tools-posix";
@@ -35,7 +35,7 @@ export const DEFAULT_MODEL = "claude-sonnet-5";
 export const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 
 export type CodingAgentOptions = {
-  /** Where to persist conversation history and audit records. */
+  /** Where to persist the conversation history and its cycle records. */
   contextDir: string;
   /** Working directory for tool calls (read/write/grep are scoped here). */
   cwd: string;
@@ -147,7 +147,6 @@ export async function createCodingAgent(
     storage,
     workdir: opts.contextDir,
     toolCwd: opts.cwd,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     readCurrentMaterial: createStaticCredentialResolver(material),

@@ -9,7 +9,7 @@ import {
   defineAgent,
   defineTool,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { setup, getLogger } from "@intx/log";
 import { createInMemoryTransport } from "@intx/mail-memory";
@@ -425,7 +425,6 @@ for (const [i, name] of AGENT_NAMES.entries()) {
     defaultSource: source.id,
     storage,
     workdir: join(TMP_ROOT, name),
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     readCurrentMaterial: createStaticCredentialResolver(material),

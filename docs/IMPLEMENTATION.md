@@ -1630,7 +1630,7 @@ refs/heads/
 
 The harness uses a hybrid commit strategy:
 
-- **Auto-commits** - The storage layer commits automatically as tool-audit and error records accumulate: `commitAudit` batches pending tool-audit records and `commitErrors` batches pending error records, each with a fixed-format message stating the count and a singularized noun (a single record commits as `Record 1 tool audit record` / `Record 1 error record`; multiple as `Record <count> tool audit records` / `Record <count> error records`). These commits are not driven by any write-path batching threshold. Audit and error records accumulate in memory with no cap and are flushed by lifecycle hooks: `afterCheckpoint`, which fires after every cycle-boundary commit — inference, tool-call, and compaction cycles alike — and `onShutdown`. The "batch" is simply whatever accumulated since the previous hook fired; the hook is the trigger, not record volume.
+- **Auto-commits** - The reactor commits automatically at every cycle boundary: after each inference, each batch of tool calls, and each compaction. Each commit carries its cycle record in `cycle.json`: the authorization and outcome of each tool call, the inference calls, and the transform records since the previous commit.
 
 - **Agent checkpoints** - Agents explicitly create checkpoints when they want to mark meaningful points in their work. The agent controls the commit message, making history readable and intentional. This is the primary mechanism for building useful change history.
 

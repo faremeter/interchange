@@ -15,7 +15,7 @@ not see that machinery.
 - Constructing an `AgentDefinition` via `defineAgent` with `id`,
   `systemPrompt`, `tools`, `capabilities`, and `inference`.
 - Building a `BaseEnv` with the active source, an isogit `ContextStore`,
-  a workdir, a no-op audit store, a permissive authorize, and the
+  a workdir, a permissive authorize, and the
   built-in director registry.
 - Instantiating via `createAgent(def, env)`.
 - A single round trip through `agent.send(prompt)`.

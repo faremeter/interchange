@@ -1,9 +1,9 @@
 # @intx/storage-isogit
 
-Isomorphic-git backed implementation of `ContextStore` and
-`AuditStore`. Each agent gets its own git repository in the host filesystem;
-inference state lives on a working branch, and tool-authorization audit
-records live under `state/audit/`.
+Isomorphic-git backed implementation of `ContextStore`. Each agent gets its
+own git repository in the host filesystem, and inference state lives on a
+working branch. Each commit carries its cycle record, with the authorization
+and outcome of each tool call, in `cycle.json`.
 
 Consumed by `@intx/agent` and `@intx/workflow-host` for a step's
 persistence, and by `@intx/hub-sessions` and `@intx/hub-agent` for the pack
@@ -14,8 +14,8 @@ import { createIsogitStore } from "@intx/storage-isogit/node";
 
 const store = await createIsogitStore("./tmp/agent-repo", signer);
 
-// store implements both ContextStore and AuditStore -- hand it to
-// the inference and tool layers as appropriate.
+// store implements ContextStore -- hand it to the inference and tool
+// layers as appropriate.
 ```
 
 Node and Bun consumers use the `/node` entry point above. The package root is
@@ -113,10 +113,6 @@ failed directory sync or flush fails the write with
 too, as a runtime that drops the entry before a later step fails can leave
 it. Code outside this package that must make a write durable before it acts
 on it syncs the paths it wrote and then flushes the runtime.
-
-Audit and error record paths are append-only. Repeating a byte-identical
-record is an idempotent retry, including after an uncertain persistence
-failure; reusing the same path for different content is rejected.
 
 Conversation checkpoints stage the context files and tool-output directory
 in one Git index update. Tool-output files are processed sequentially; every

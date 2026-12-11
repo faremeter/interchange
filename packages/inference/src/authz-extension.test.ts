@@ -1,10 +1,6 @@
 import { describe, test, expect } from "bun:test";
 
-import {
-  createAuthzExtension,
-  type AuthzCallResult,
-  type AuthzDecision,
-} from "./authz-extension";
+import { createAuthzExtension, type AuthzCallResult } from "./authz-extension";
 
 import type { BeforeToolContext, ReactorState } from "@intx/types/reactor";
 import type { ToolCall, ToolDefinition } from "@intx/types/tool-execution";
@@ -34,12 +30,6 @@ function makeState(): ReactorState {
 
 function makeCall(name = "bash"): ToolCall {
   return { id: "call-1", name, arguments: {} };
-}
-
-function getDecision(decisions: AuthzDecision[]): AuthzDecision {
-  const d = decisions[0];
-  if (d === undefined) throw new Error("no decisions recorded");
-  return d;
 }
 
 function allowResult(): AuthzCallResult {
@@ -93,12 +83,9 @@ function denyResult(): AuthzCallResult {
 describe("createAuthzExtension", () => {
   const signal = new AbortController().signal;
 
-  test("allow effect returns undefined and calls onDecision", async () => {
-    const decisions: AuthzDecision[] = [];
-
+  test("allow effect allows the call", async () => {
     const ext = createAuthzExtension({
       authorize: async () => allowResult(),
-      onDecision: (d) => decisions.push(d),
     });
 
     const result = await ext.beforeTool(
@@ -109,22 +96,14 @@ describe("createAuthzExtension", () => {
     );
 
     expect(result.type).toBe("allow");
-    const d = getDecision(decisions);
-    expect(d.callId).toBe("call-1");
-    expect(d.effect).toBe("allow");
-    expect(d.blocked).toBe(false);
-    expect(d.blockReason).toBeUndefined();
-    expect(d.tool).toBe("bash");
-    expect(d.resource).toBe("tool:bash");
-    expect(d.action).toBe("invoke");
+    expect(result.authorization?.effect).toBe("allow");
+    expect(result.authorization?.resource).toBe("tool:bash");
+    expect(result.authorization?.action).toBe("invoke");
   });
 
-  test("deny effect returns block reason and calls onDecision", async () => {
-    const decisions: AuthzDecision[] = [];
-
+  test("deny effect blocks with a block reason", async () => {
     const ext = createAuthzExtension({
       authorize: async () => denyResult(),
-      onDecision: (d) => decisions.push(d),
     });
 
     const result = await ext.beforeTool(
@@ -137,25 +116,17 @@ describe("createAuthzExtension", () => {
     expect(result.type).toBe("block");
     if (result.type !== "block") throw new Error("expected block");
     expect(result.reason).toBe("Denied by policy: tool:bash/invoke");
-    const d = getDecision(decisions);
-    expect(d.effect).toBe("deny");
-    expect(d.blocked).toBe(true);
-    expect(d.blockReason).toBe("Denied by policy: tool:bash/invoke");
-    expect(d.resolvedBy).toBeDefined();
-    if (d.resolvedBy === null) throw new Error("expected resolvedBy");
-    expect(d.resolvedBy.id).toBe("grant-2");
+    expect(result.authorization?.effect).toBe("deny");
+    expect(result.authorization?.resolvedBy?.id).toBe("grant-2");
   });
 
   test("ask effect suspends with a minted correlation and pending operation", async () => {
-    const decisions: AuthzDecision[] = [];
-
     const ext = createAuthzExtension({
       authorize: async () => ({
         effect: "ask" as const,
         matchingGrants: [],
         resolvedBy: null,
       }),
-      onDecision: (d) => decisions.push(d),
       approvalTimeoutMs: 60_000,
     });
 
@@ -179,13 +150,7 @@ describe("createAuthzExtension", () => {
     // The deadline is the mint time plus the configured approval timeout.
     expect(result.gate.timeoutAt).toBeGreaterThanOrEqual(before + 60_000);
     expect(result.gate.timeoutAt).toBeLessThanOrEqual(after + 60_000);
-
-    // A suspended call is neither cleanly blocked nor allowed: the recorded
-    // decision keeps effect "ask" but is not marked blocked.
-    const d = getDecision(decisions);
-    expect(d.effect).toBe("ask");
-    expect(d.blocked).toBe(false);
-    expect(d.blockReason).toBeUndefined();
+    expect(result.authorization?.effect).toBe("ask");
   });
 
   const bashToolDef: ToolDefinition = {
@@ -303,15 +268,12 @@ describe("createAuthzExtension", () => {
   });
 
   test("null effect (no matching grants) blocks fail-closed", async () => {
-    const decisions: AuthzDecision[] = [];
-
     const ext = createAuthzExtension({
       authorize: async () => ({
         effect: null,
         matchingGrants: [],
         resolvedBy: null,
       }),
-      onDecision: (d) => decisions.push(d),
     });
 
     const result = await ext.beforeTool(
@@ -324,19 +286,14 @@ describe("createAuthzExtension", () => {
     expect(result.type).toBe("block");
     if (result.type !== "block") throw new Error("expected block");
     expect(result.reason).toBe("No matching grants for tool:bash/invoke");
-    const d = getDecision(decisions);
-    expect(d.effect).toBeNull();
-    expect(d.blocked).toBe(true);
+    expect(result.authorization?.effect).toBeNull();
   });
 
-  test("authorize throwing calls onDecision with error and rethrows", async () => {
-    const decisions: AuthzDecision[] = [];
-
+  test("authorize throwing rethrows", async () => {
     const ext = createAuthzExtension({
       authorize: async () => {
         throw new Error("DB connection failed");
       },
-      onDecision: (d) => decisions.push(d),
     });
 
     let thrown: Error | undefined;
@@ -346,27 +303,6 @@ describe("createAuthzExtension", () => {
       thrown = cause instanceof Error ? cause : new Error(String(cause));
     }
     expect(thrown?.message).toBe("DB connection failed");
-
-    const d = getDecision(decisions);
-    expect(d.callId).toBe("call-1");
-    expect(d.blocked).toBe(true);
-    expect(d.error).toBe("DB connection failed");
-    expect(d.blockReason).toBe("Authorization failed: DB connection failed");
-    expect(d.effect).toBeNull();
-  });
-
-  test("onDecision is optional", async () => {
-    const ext = createAuthzExtension({
-      authorize: async () => allowResult(),
-    });
-
-    const result = await ext.beforeTool(
-      makeCall(),
-      makeState(),
-      signal,
-      unapproved,
-    );
-    expect(result.type).toBe("allow");
   });
 
   test("resource format uses tool:{name}", async () => {
@@ -388,60 +324,23 @@ describe("createAuthzExtension", () => {
     expect(capturedResource).toBe("tool:stripe_charge");
   });
 
-  test("matchingGrants are passed through to decision", async () => {
-    const decisions: AuthzDecision[] = [];
+  test("matchingGrants are passed through to the authorization", async () => {
     const expectedGrants = denyResult().matchingGrants;
 
     const ext = createAuthzExtension({
       authorize: async () => denyResult(),
-      onDecision: (d) => decisions.push(d),
     });
 
-    await ext.beforeTool(makeCall(), makeState(), signal, unapproved);
-
-    const d = getDecision(decisions);
+    const d = (
+      await ext.beforeTool(makeCall(), makeState(), signal, unapproved)
+    ).authorization;
+    if (d === undefined) throw new Error("expected an authorization");
     expect(d.matchingGrants.length).toBe(expectedGrants.length);
     const firstGrant = d.matchingGrants[0];
     const expectedFirst = expectedGrants[0];
     if (firstGrant === undefined || expectedFirst === undefined)
       throw new Error("expected at least one grant");
     expect(firstGrant.id).toBe(expectedFirst.id);
-  });
-
-  test("onDecision throwing does not affect allow decision", async () => {
-    const ext = createAuthzExtension({
-      authorize: async () => allowResult(),
-      onDecision: () => {
-        throw new Error("audit log failed");
-      },
-    });
-
-    const result = await ext.beforeTool(
-      makeCall(),
-      makeState(),
-      signal,
-      unapproved,
-    );
-    expect(result.type).toBe("allow");
-  });
-
-  test("onDecision throwing does not mask authorize error", async () => {
-    const ext = createAuthzExtension({
-      authorize: async () => {
-        throw new Error("DB connection failed");
-      },
-      onDecision: () => {
-        throw new Error("audit log failed");
-      },
-    });
-
-    let thrown: Error | undefined;
-    try {
-      await ext.beforeTool(makeCall(), makeState(), signal, unapproved);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toBe("DB connection failed");
   });
 
   function askResult(): AuthzCallResult {
