@@ -8,10 +8,7 @@ import * as fs from "node:fs";
 import { type } from "arktype";
 import git from "isomorphic-git";
 
-const ManifestRecord = type({
-  strategy: "string",
-  "+": "delete",
-});
+import { CycleRecord } from "@intx/types/cycle-record";
 
 const NotFoundError = type({
   code: "'NotFoundError'",
@@ -25,8 +22,8 @@ export type AuditCommitSummary = {
   timestamp: number;
   /** File names at the commit's tree root. */
   files: string[];
-  /** Strategy names captured in manifest.jsonl, in order. */
-  manifestStrategies: string[];
+  /** Transform strategy names in the commit's cycle record, in order. */
+  transformStrategies: string[];
 };
 
 /**
@@ -43,7 +40,7 @@ export async function summarizeAuditLog(
   for (const entry of commits) {
     const tree = await git.readTree({ fs, dir: contextDir, oid: entry.oid });
     const files = tree.tree.map((t) => t.path);
-    const manifestStrategies = await readManifestStrategies(
+    const transformStrategies = await readTransformStrategies(
       contextDir,
       entry.oid,
     );
@@ -52,19 +49,19 @@ export async function summarizeAuditLog(
       message: entry.commit.message.trim(),
       timestamp: entry.commit.author.timestamp * 1000,
       files,
-      manifestStrategies,
+      transformStrategies,
     });
   }
   return summaries;
 }
 
-async function readManifestStrategies(
+async function readTransformStrategies(
   contextDir: string,
   commitOid: string,
 ): Promise<string[]> {
   // Narrow the try/catch to git.readBlob — that is the only call
   // whose absence we want to translate into "no strategies". A bad
-  // manifest.jsonl (parse failure, schema drift) is a real audit
+  // cycle.json (parse failure, schema drift) is a real audit
   // corruption signal and must surface, not get swallowed alongside
   // the missing-file case.
   let blob: Uint8Array;
@@ -73,38 +70,25 @@ async function readManifestStrategies(
       fs,
       dir: contextDir,
       oid: commitOid,
-      filepath: "manifest.jsonl",
+      filepath: "cycle.json",
     });
     blob = result.blob;
   } catch (err) {
-    // The very first commit (init) does not carry manifest.jsonl;
+    // The very first commit (init) does not carry cycle.json;
     // isomorphic-git tags that with `code: "NotFoundError"`. Anything
     // else propagates.
     if (isNotFoundError(err)) return [];
     throw err;
   }
 
-  const text = new TextDecoder().decode(blob);
-  const strategies: string[] = [];
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    if (line.length === 0) continue;
-    // The manifest is structured audit data; treat malformed lines as
-    // corruption rather than silently dropping them. The error names
-    // the file, commit, line number, and the offending content so an
-    // operator can locate it without grepping the repo.
-    const raw: unknown = JSON.parse(line);
-    const validated = ManifestRecord(raw);
-    if (validated instanceof type.errors) {
-      const preview = line.length > 120 ? line.slice(0, 117) + "..." : line;
-      throw new Error(
-        `manifest.jsonl in commit ${commitOid} line ${String(i + 1)} is not a \`{ strategy: string }\` record (${validated.summary}); line content: ${preview}`,
-      );
-    }
-    strategies.push(validated.strategy);
+  const raw: unknown = JSON.parse(new TextDecoder().decode(blob));
+  const validated = CycleRecord(raw);
+  if (validated instanceof type.errors) {
+    throw new Error(
+      `cycle.json in commit ${commitOid} is not a cycle record: ${validated.summary}`,
+    );
   }
-  return strategies;
+  return validated.transforms.map((record) => record.strategy);
 }
 
 function isNotFoundError(err: unknown): boolean {

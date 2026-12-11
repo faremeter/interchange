@@ -22,6 +22,7 @@ import {
   expect,
 } from "bun:test";
 import fs from "node:fs/promises";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import os from "node:os";
 import path from "node:path";
 
@@ -672,7 +673,10 @@ describe("createSidecarStepBuildEnv approval resume of a park with no stamp", ()
       pendingOperations: [],
       tokenUsage: ZERO_USAGE,
     });
-    await build.env.storage.commit({ message: "turn" });
+    await build.env.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
     await build.conversation.settle();
 
     const committed = await readStepState({
@@ -728,7 +732,10 @@ describe("createSidecarStepBuildEnv step state", () => {
       throw new Error("a step build returns its conversation");
     }
     await build.env.storage.writeTurns(turns);
-    await build.env.storage.commit({ message: "turn" });
+    await build.env.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
     await build.conversation.settle();
   }
 
@@ -940,7 +947,10 @@ describe("createSidecarStepBuildEnv step state", () => {
       turn("iteration 0"),
     ]);
     await failed.env.storage.writeTurns([turn("iteration 0"), turn("partial")]);
-    await failed.env.storage.commit({ message: "partial" });
+    await failed.env.storage.commit({
+      message: "partial",
+      cycle: emptyCycleRecord(),
+    });
 
     const retry = await buildEnv(
       placedRequest("run_loop__1", stepPath, 2),
@@ -1073,7 +1083,10 @@ describe("createSidecarStepBuildEnv step state", () => {
       turn("body one"),
     ]);
     await crashed.env.storage.writeTurns([turn("body one"), turn("body two")]);
-    await crashed.env.storage.commit({ message: "turn" });
+    await crashed.env.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
 
     const rebuilt = await sameHost(
       placedRequest("run-body-2", stepPath),
@@ -1343,7 +1356,10 @@ describe("a step's reply over its attempt's durable store", () => {
           ],
           tokenUsage: ZERO_USAGE,
         });
-        await env.storage.commit({ message: "park" });
+        await env.storage.commit({
+          message: "park",
+          cycle: emptyCycleRecord(),
+        });
         return {
           type: "suspended",
           turnId: "turn-test",
@@ -1427,7 +1443,10 @@ describe("a step's reply over its attempt's durable store", () => {
               timestamp: 1,
             },
           ]);
-          await env.storage.commit({ message: "partial" });
+          await env.storage.commit({
+            message: "partial",
+            cycle: emptyCycleRecord(),
+          });
           throw new Error("inference failed");
         }),
     });
@@ -1553,7 +1572,7 @@ describe("a step's reply over its attempt's durable store", () => {
         ],
         tokenUsage: ZERO_USAGE,
       });
-      await env.storage.commit({ message: "park" });
+      await env.storage.commit({ message: "park", cycle: emptyCycleRecord() });
       return {
         type: "suspended",
         turnId: "turn-test",
@@ -1580,7 +1599,7 @@ describe("a step's reply over its attempt's durable store", () => {
         pendingOperations: [],
         tokenUsage: ZERO_USAGE,
       });
-      await env.storage.commit({ message: "reply" });
+      await env.storage.commit({ message: "reply", cycle: emptyCycleRecord() });
       return {
         type: "reply",
         turnId: "turn-test",
@@ -1754,7 +1773,10 @@ describe("a step's reply over its attempt's durable store", () => {
       async (env) => {
         const prior = (await env.storage.load()).turns;
         await env.storage.writeTurns([...prior, toolResult("call-c2")]);
-        await env.storage.commit({ message: "partial" });
+        await env.storage.commit({
+          message: "partial",
+          cycle: emptyCycleRecord(),
+        });
         throw new Error("inference failed");
       },
       async (env) => {
@@ -2028,7 +2050,10 @@ describe("a conversation moved from a top-level step to an onTrigger body step",
       throw new Error("a step build returns its conversation");
     }
     await build.env.storage.writeTurns(turns);
-    await build.env.storage.commit({ message: "turn" });
+    await build.env.storage.commit({
+      message: "turn",
+      cycle: emptyCycleRecord(),
+    });
     await build.conversation.settle();
   }
 

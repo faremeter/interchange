@@ -77,10 +77,9 @@ describe("agent-audit-log CLI", () => {
       expect(Number(match[1])).toBeGreaterThanOrEqual(3);
     }
 
-    // The per-commit listing names every JSONL file produced per
-    // cycle.
+    // The per-commit listing names the per-cycle files.
     expect(stdoutBuf).toContain("turns.jsonl");
-    expect(stdoutBuf).toContain("manifest.jsonl");
+    expect(stdoutBuf).toContain("cycle.json");
   });
 
   test("missing prompts return exit code 1 with a usage message", async () => {

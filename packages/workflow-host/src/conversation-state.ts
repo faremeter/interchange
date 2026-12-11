@@ -124,6 +124,7 @@
 // the next respawn to read a stale snapshot.
 
 import { getLogger } from "@intx/log";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import { createConnectorRouter } from "@intx/harness";
 import type { ConnectorReplyParts, RouteDecision } from "@intx/harness";
 import type { IsogitStorage } from "@intx/storage-isogit";
@@ -639,7 +640,7 @@ export async function createDurableConversationStore(
       tokenUsage: state.tokenUsage,
     });
     await baseStorage.writeTurns(state.turns);
-    await baseStorage.commit({ message });
+    await baseStorage.commit({ message, cycle: emptyCycleRecord() });
   }
 
   /**
@@ -917,7 +918,7 @@ export async function createDurableConversationStore(
       pendingOperations: metadata.pendingOperations,
       tokenUsage: metadata.tokenUsage,
     });
-    await baseStorage.commit({ message });
+    await baseStorage.commit({ message, cycle: emptyCycleRecord() });
   }
 
   // Advance the connector thread after a reply was sent. `onReplySent` makes

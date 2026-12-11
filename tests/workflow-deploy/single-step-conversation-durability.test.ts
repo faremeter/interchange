@@ -37,6 +37,7 @@
 // across turns or across the two `runWorkflowChild` invocations.
 
 import { describe, test, expect } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -377,7 +378,10 @@ function buildStorageAwareSpyAgentFactory(): {
             thinking: 0,
           },
         });
-        await storage.commit({ message: "spy turn" });
+        await storage.commit({
+          message: "spy turn",
+          cycle: emptyCycleRecord(),
+        });
         return {
           type: "reply",
           turnId: "turn-test",

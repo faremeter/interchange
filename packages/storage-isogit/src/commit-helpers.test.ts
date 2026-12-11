@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -83,7 +84,10 @@ test.each([
     const unreadableDir = path.join(dir, "tool-output", "z-unreadable");
     await fs.promises.mkdir(unreadableDir, { recursive: true });
     await fs.promises.writeFile(path.join(unreadableDir, "output"), "original");
-    const checkpoint = await store.commit({ message: "Original output" });
+    const checkpoint = await store.commit({
+      message: "Original output",
+      cycle: emptyCycleRecord(),
+    });
     const { oid: treeOid } = await git.readTree({
       fs,
       dir,
@@ -155,6 +159,7 @@ test.each([
     expect(flushes).toBe(1);
     expect(await git.listFiles({ fs, dir })).toEqual([
       ".gitignore",
+      "cycle.json",
       "tool-output/z-unreadable/output",
     ]);
     expect(await store.readBlob(pending)).toEqual(new Uint8Array([1]));
@@ -165,7 +170,10 @@ test("rollback leaves the index unchanged when an uncertain ref write cannot be 
   const dir = await tempDir();
   const store = await createIsogitStore(dir);
   await store.writeBlob("committed", new Uint8Array([1]));
-  await store.commit({ message: "Committed output" });
+  await store.commit({
+    message: "Committed output",
+    cycle: emptyCycleRecord(),
+  });
   await store.writeBlob("pending", new Uint8Array([2]));
   await git.add({ fs, dir, filepath: "tool-output/pending" });
   const indexPath = path.join(dir, ".git", "index");
@@ -210,7 +218,10 @@ test("rollback leaves the index unchanged when HEAD is neither outcome of an unc
   const store = await createIsogitStore(dir);
   const initial = await git.resolveRef({ fs, dir, ref: "HEAD" });
   await store.writeBlob("committed", new Uint8Array([1]));
-  await store.commit({ message: "Committed output" });
+  await store.commit({
+    message: "Committed output",
+    cycle: emptyCycleRecord(),
+  });
   await store.writeBlob("pending", new Uint8Array([2]));
   await git.add({ fs, dir, filepath: "tool-output/pending" });
   const indexPath = path.join(dir, ".git", "index");
@@ -335,7 +346,10 @@ test("rollback keeps HEAD's mode for an executable and a symlink", async () => {
   await fs.promises.chmod(path.join(blobsDir, "tool"), 0o755);
   await fs.promises.writeFile(path.join(blobsDir, "target"), "target");
   await fs.promises.symlink("target", path.join(blobsDir, "link"));
-  const checkpoint = await store.commit({ message: "Executable and link" });
+  const checkpoint = await store.commit({
+    message: "Executable and link",
+    cycle: emptyCycleRecord(),
+  });
   await fs.promises.writeFile(
     path.join(blobsDir, "tool"),
     "#!/bin/sh\nexit 1\n",
@@ -374,7 +388,10 @@ test("rollback rewrites an unreadable working file's entry with zeroed stats", a
   const dir = await tempDir();
   const store = await createIsogitStore(dir);
   await store.writeBlob("output", new Uint8Array([1]));
-  const checkpoint = await store.commit({ message: "Committed output" });
+  const checkpoint = await store.commit({
+    message: "Committed output",
+    cycle: emptyCycleRecord(),
+  });
   const outputPath = path.join(dir, "tool-output", "output");
   expect(await stagedMtime(dir, "tool-output/output")).not.toBe(0);
 
@@ -413,7 +430,10 @@ test("rollback reports a repair whose index read fails", async () => {
   const dir = await tempDir();
   const store = await createIsogitStore(dir);
   await store.writeBlob("output", new Uint8Array([1]));
-  await store.commit({ message: "Committed output" });
+  await store.commit({
+    message: "Committed output",
+    cycle: emptyCycleRecord(),
+  });
   await store.writeBlob("output", new Uint8Array([2]));
   await git.add({ fs, dir, filepath: "tool-output/output" });
   const indexPath = path.join(dir, ".git", "index");

@@ -18,6 +18,7 @@ import {
   test,
 } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -777,7 +778,10 @@ describe("createHarness outbound pipeline", () => {
         thinking: 0,
       },
     });
-    await storage.commit({ message: "restored thread" });
+    await storage.commit({
+      message: "restored thread",
+      cycle: emptyCycleRecord(),
+    });
 
     const states: (ConnectorThreadState | null)[] = [];
     const harness = await createHarness(emptyDef(), {
@@ -948,7 +952,10 @@ describe("createHarness outbound pipeline", () => {
         thinking: 0,
       },
     });
-    await storage.commit({ message: "restored thread" });
+    await storage.commit({
+      message: "restored thread",
+      cycle: emptyCycleRecord(),
+    });
     const states: (ConnectorThreadState | null)[] = [];
     const harness = await createHarness(emptyDef(), {
       ...outboundEnv(transport, storage),

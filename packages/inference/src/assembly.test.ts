@@ -76,9 +76,6 @@ function makeContextStore(
       }
       return entry.bytes;
     },
-    async writeManifest() {
-      /* noop */
-    },
     async writeTurns() {
       /* noop */
     },

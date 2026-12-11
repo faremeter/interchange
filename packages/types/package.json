@@ -260,6 +260,11 @@
       "types": "./dist/grants.d.ts",
       "default": "./dist/grants.js"
     },
+    "./cycle-record": {
+      "intx-src": "./src/cycle-record.ts",
+      "types": "./dist/cycle-record.d.ts",
+      "default": "./dist/cycle-record.js"
+    },
     "./adapter-manifest": {
       "intx-src": "./src/adapter-manifest.ts",
       "types": "./dist/adapter-manifest.d.ts",

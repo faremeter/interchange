@@ -28,7 +28,7 @@ import type { ReactorDirector } from "@intx/types/reactor";
 import type { ToolRunner } from "@intx/types/tool-execution";
 import type { TokenUsage } from "@intx/types/conversation";
 import { createBlobReader } from "@intx/types/blob-reader";
-import { TransformRecord } from "@intx/types/context-strategy";
+import { CycleRecord } from "@intx/types/cycle-record";
 import { createPosixTools } from "@intx/tools-posix";
 import { setupHarness, wire } from "@intx/inference-testing";
 import type { Harness } from "@intx/inference-testing";
@@ -292,7 +292,7 @@ describe("Phase 4 headline tests", () => {
     expect(readContent.includes("AAAA")).toBe(true);
 
     // A git commit was created. The most recent commit includes turns.jsonl,
-    // manifest.jsonl, and the blob file in its tree.
+    // cycle.json, and the blob file in its tree.
     const entries = await git.log({ fs, dir, depth: 5 });
     const head = entries[0];
     expect(head).toBeDefined();
@@ -300,22 +300,20 @@ describe("Phase 4 headline tests", () => {
     const tree = await git.readTree({ fs, dir, oid: head.oid });
     const paths = tree.tree.map((e) => e.path);
     expect(paths).toContain("turns.jsonl");
-    expect(paths).toContain("manifest.jsonl");
+    expect(paths).toContain("cycle.json");
     expect(paths).toContain("tool-output");
 
-    // manifest.jsonl has the size-cap record with the expected decisions.
-    const { blob: manifestBlob } = await git.readBlob({
+    // cycle.json has the size-cap record with the expected decisions.
+    const { blob: cycleBlob } = await git.readBlob({
       fs,
       dir,
       oid: head.oid,
-      filepath: "manifest.jsonl",
+      filepath: "cycle.json",
     });
-    const lines = new TextDecoder()
-      .decode(manifestBlob)
-      .split("\n")
-      .filter((l) => l.length > 0);
-    const records = lines.map((l) => TransformRecord.assert(JSON.parse(l)));
-    const sizeCap = records.find((r) => r.strategy === "size-cap");
+    const cycle = CycleRecord.assert(
+      JSON.parse(new TextDecoder().decode(cycleBlob)),
+    );
+    const sizeCap = cycle.transforms.find((r) => r.strategy === "size-cap");
     expect(sizeCap).toBeDefined();
     expect(sizeCap?.reason).toBe("exceeded-cap");
     expect(sizeCap?.decisions["callId"]).toBe("noisy-1");
@@ -399,7 +397,7 @@ describe("Phase 4 headline tests", () => {
     expect(paths).toContain("turns.jsonl");
     expect(paths).not.toContain("prompt.jsonl");
     expect(paths).not.toContain("response.jsonl");
-    expect(paths).toContain("manifest.jsonl");
+    expect(paths).toContain("cycle.json");
     expect(paths).toContain("metadata.json");
     // The legacy state/context.json path is not in the new commit's tree.
     const stateEntry = tree.tree.find((e) => e.path === "state");

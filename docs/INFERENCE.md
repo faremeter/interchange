@@ -431,7 +431,7 @@ The reactor validates the action set returned by the director before executing:
 - **Suspend is exclusive** — `suspend` cannot appear alongside `infer` or `execute_tools`. You either do work or you wait.
 - **Reply is terminal for the cycle** — At most one `reply` action. It carries a `content` string. The reactor flushes any pending cycle work, emits a `connector.reply` event carrying the content (and the current checkpoint hash, when one exists), then returns to the event loop to await the next inbound message. Because `reply` ends the cycle by handing content back to the connector, it cannot appear alongside `infer`, `execute_tools`, `done`, `suspend`, or `wait` — the reactor will not both reply and continue doing work or terminate in the same set. It composes with the always-composable actions (`fork`, `emit`, `checkpoint`), which fire before the reply is emitted.
 - **Checkpoint is composable** — At most one `checkpoint` per action set; it can appear alongside any other action (it fires before the other action executes). The checkpoint carries a `message` string used as the git commit message.
-- **Compact selects a registered compactor** — The `compact` action carries a `compactor` name (resolved against the reactor's compactor registry) and a `reason` string recorded in the manifest. Composition rules with other actions are defined in [Context Transforms and Compactors](#context-transforms-and-compactors). The reactor executes it via `executeCompact`, which runs the selected compactor and overwrites the durable turns (`turns.jsonl`, via `ContextStore.writeTurns`) with its output.
+- **Compact selects a registered compactor** — The `compact` action carries a `compactor` name (resolved against the reactor's compactor registry) and a `reason` string recorded in the commit's cycle record. Composition rules with other actions are defined in [Context Transforms and Compactors](#context-transforms-and-compactors). The reactor executes it via `executeCompact`, which runs the selected compactor and overwrites the durable turns (`turns.jsonl`, via `ContextStore.writeTurns`) with its output.
 - **Wait is exclusive** — `wait` returns to the event loop immediately. It cannot appear alongside `infer` or `execute_tools`.
 
 Invalid action sets produce a `reactor.error` event with a diagnostic message. The reactor does not guess intent.
@@ -834,9 +834,9 @@ Three role-specific abstractions describe how content flowing into and out of th
 
 - **`ToolResultTransform`** — Runs on each tool result entering history. The default size-cap policy (`createSizeCapTransform`) ships out of the box: oversized payloads are spilled to `tool-output/{callId}` via `ContextStore.writeBlob` and the inline content is replaced with a marker carrying a `tool-output:///{callId}` URI. The reactor calls the transform chain between `toolRunner.run` and `createToolResultTurn`; the transformed output is appended to `turns.jsonl`.
 - **`ContextTransform`** — Runs in order before every inference call, producing the materialized prompt. The output goes only to the provider; the durable history in `turns.jsonl` is untouched. The type and chain are wired into the reactor and accept operator-supplied transforms, but no built-in `ContextTransform` ships yet — pending status injection, aged-result clearing, and post-success collapse are all describable as `ContextTransform`s and are the planned built-ins; the only shipped built-in transform is the `ToolResultTransform` size-cap above.
-- **`Compactor`** — Named, registered in a registry, invoked explicitly by the director via the `compact` action. Output overwrites `turns.jsonl`; the `TransformRecord` is appended to the per-cycle manifest. The director chooses _when_ to compact based on signals it observes (capacity, cost, overflow recovery); the reactor enforces the mechanics.
+- **`Compactor`** — Named, registered in a registry, invoked explicitly by the director via the `compact` action. Output overwrites `turns.jsonl`; the `TransformRecord` goes into the next commit's cycle record. The director chooses _when_ to compact based on signals it observes (capacity, cost, overflow recovery); the reactor enforces the mechanics.
 
-Every invocation produces a `TransformRecord` carrying the strategy name, version, parameters, reason, and decision details. Records are written to `manifest.jsonl` so a future operator can `git log` the manifest and reconstruct exactly which strategy made which change to any past prompt.
+Every invocation produces a `TransformRecord` carrying the strategy name, version, parameters, reason, and decision details. Records go into the cycle record of the next commit, so a future operator can walk the commits and reconstruct exactly which strategy made which change to any past prompt.
 
 `ToolResultTransform` and `ContextTransform` are configured as ordered chains on the reactor. `Compactor`s are configured as a name-keyed registry; the director selects one by name when returning a `compact` action.
 
@@ -910,7 +910,7 @@ The implication: collapse is cheapest when the failure sequence is near the end 
 
 Tool-internal retry works for: format validation failures, mechanical fixes from validation authorities, transient errors (network timeouts, lock contention), and idempotent operations that can be re-attempted safely. It does not work for failures that require the model to reason about a different approach — those must enter the conversation so the model can adapt.
 
-**Tool-output spills.** When a tool result exceeds the inline budget, the default `createSizeCapTransform` spills the full payload to the context store and substitutes a pointer for the inline content. The pointer takes the form `tool-output:///{callId}` — three slashes, empty authority, callId in the path so case is preserved. The agent's read tool recognizes this URI scheme and resolves it through a `BlobReader` capability that the harness backs with the context store. Any other scheme, missing or non-empty authority, extra path components, query string, or fragment is rejected; missing blobs throw. The agent has no direct path into the context store's working tree — the URI is the only handle, and it does not encode a filesystem location. The transform also emits a `TransformRecord` (`strategy: "size-cap"`, `reason: "exceeded-cap" | "within-cap"`) so the manifest captures every invocation.
+**Tool-output spills.** When a tool result exceeds the inline budget, the default `createSizeCapTransform` spills the full payload to the context store and substitutes a pointer for the inline content. The pointer takes the form `tool-output:///{callId}` — three slashes, empty authority, callId in the path so case is preserved. The agent's read tool recognizes this URI scheme and resolves it through a `BlobReader` capability that the harness backs with the context store. Any other scheme, missing or non-empty authority, extra path components, query string, or fragment is rejected; missing blobs throw. The agent has no direct path into the context store's working tree — the URI is the only handle, and it does not encode a filesystem location. The transform also emits a `TransformRecord` (`strategy: "size-cap"`, `reason: "exceeded-cap" | "within-cap"`) so the cycle record captures every invocation.
 
 ### Mutation Transactions
 
@@ -968,6 +968,16 @@ The message history is stored in the agent's git-backed local storage. This is n
 During active operation, the reactor works with an in-memory representation of the message history for performance. Git captures snapshots at commit points. On resume after suspension, the reactor reconstructs state from the last git commit.
 
 Commit frequency is controlled by the director's commit policy. The default commits on lifecycle boundaries (suspension, compaction, shutdown), matching the commit policy described in ARCHITECTURE.md's Change History section. Directors can configure more frequent commits (per-cycle, per-message) when durability requirements are higher.
+
+### Cycle Records
+
+Each commit the reactor makes carries a cycle record (`CycleRecord` in `@intx/types/cycle-record`): the facts it learned since its previous commit, so each fact is stored once.
+
+- **`decisions`** — one `ToolCallDecision` for each settled tool call, in decision order: `allow`, `block` (an extension blocked it or threw), `suspend`, `refused` (the gate limit refused the suspend), `aborted`, `rejected` (the approver rejected the parked call), `expired` (the approval timed out) or `abandoned`. Each entry carries the reason when there is one, whether an approver approved this run, and the `ToolAuthorization` of the first before-tool extension that supplied one. One call can have several entries, for example `suspend` and then `allow`; the last entry is its latest outcome. The call's arguments and result are in the turns.
+- **`inferences`** — the source (`LastCycleSource`) and token usage of each inference call.
+- **`transforms`** — the `TransformRecord` of each tool-result transform, context transform and compactor invocation.
+
+The reactor takes the record before the commit's first await, so a fact that arrives while a commit writes goes to the next commit. A commit that another component makes outside the reactor carries an empty record.
 
 ### Context Window Tracking
 

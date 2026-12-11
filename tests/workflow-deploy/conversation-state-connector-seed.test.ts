@@ -15,6 +15,7 @@
 // force a workflow-run-substrate dependency cycle).
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -491,7 +492,10 @@ describe("durable conversation store connector seed (design §3c)", () => {
         pendingOperations: [gate],
         tokenUsage: usage,
       });
-      await store.storage.commit({ message: "turn" });
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
 
       await store.parkTurn("c1");
       await store.mirrorToSubstrate();

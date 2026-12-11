@@ -304,8 +304,8 @@ export async function initRepo(
  * Initialize a sidecar-side agent repository with the state/ directory
  * structure. Creates a single initial commit containing only `.gitignore`;
  * subsequent reactor cycles overwrite the per-cycle files (`turns.jsonl`,
- * `manifest.jsonl`, `metadata.json`) at the repository root and commit them
- * via `commit({ message })`.
+ * `metadata.json`) at the repository root and commit them, with the cycle
+ * record in `cycle.json`, via `commit`.
  *
  * Idempotent: safe to call on a directory that already contains a git repo.
  */

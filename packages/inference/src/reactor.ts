@@ -37,6 +37,13 @@ import type {
 } from "@intx/types/reactor";
 import type { ContextStore } from "@intx/types/context-store";
 import type {
+  CycleInference,
+  CycleRecord,
+  ToolCallDecision,
+  ToolCallOutcome,
+} from "@intx/types/cycle-record";
+import type { ToolAuthorization } from "@intx/types/grants";
+import type {
   ToolRunner,
   ToolResult,
   ToolCall,
@@ -760,10 +767,30 @@ export function createReactor(config: ReactorConfig): Reactor {
     );
   }
 
-  // Per-cycle accumulator of TransformRecord entries produced by every
-  // transform invocation (tool result, context, compactor). Flushed via
-  // contextStore.writeManifest at cycle boundaries.
-  let manifestBuffer: TransformRecord[] = [];
+  // The facts of the next commit's cycle record, gathered since the previous
+  // commit: the transform records of every transform invocation (tool
+  // result, context, compactor), the decision for each tool call, and each
+  // inference.
+  let cycleTransforms: TransformRecord[] = [];
+  let cycleDecisions: ToolCallDecision[] = [];
+  let cycleInferences: CycleInference[] = [];
+
+  function recordDecision(
+    callId: string,
+    outcome: ToolCallOutcome,
+    approved: boolean,
+    details: { reason?: string; authorization?: ToolAuthorization | undefined },
+  ): void {
+    cycleDecisions.push({
+      callId,
+      outcome,
+      approved,
+      ...(details.reason !== undefined ? { reason: details.reason } : {}),
+      ...(details.authorization !== undefined
+        ? { authorization: details.authorization }
+        : {}),
+    });
+  }
 
   // Tracks how the current cycle should be summarized in the commit message.
   let cycleInferred = false;
@@ -1169,6 +1196,12 @@ export function createReactor(config: ReactorConfig): Reactor {
             if (dispatch.mode === "redispatch") {
               const open = turnState(op.turnId).openCalls;
               for (const call of dispatch.calls) open.add(call.id);
+            } else {
+              recordDecision(dispatch.result.callId, "rejected", false, {
+                ...(typeof dispatch.result.content === "string"
+                  ? { reason: dispatch.result.content }
+                  : {}),
+              });
             }
             // The re-dispatch event carries the approved call. The director
             // sees this event before the re-dispatched call's tool.done.
@@ -1280,7 +1313,7 @@ export function createReactor(config: ReactorConfig): Reactor {
       const ctx = buildStrategyContext("pre-inference");
       const result = await transform.apply(prompt, ctx);
       prompt = result.output;
-      manifestBuffer.push(result.record);
+      cycleTransforms.push(result.record);
       await persistBlobs(result.blobs);
     }
 
@@ -1347,6 +1380,10 @@ export function createReactor(config: ReactorConfig): Reactor {
             stateManager.setLastCycleUsage(lastDone.data.usage);
             stateManager.setLastCycleSource(lastDone.data.source);
           }
+          cycleInferences.push({
+            source: lastDone.data.source,
+            usage: lastDone.data.usage,
+          });
           cycleInferred = true;
           if (lastDone.data.pacingDelayMs !== undefined) {
             pendingPacingDelayMs = lastDone.data.pacingDelayMs;
@@ -1445,16 +1482,6 @@ export function createReactor(config: ReactorConfig): Reactor {
       return result;
     };
 
-    // The answer of a call that an abort stopped: an abandon of this turn,
-    // or the reactor's abort.
-    const abortedAnswer = (call: ToolCall): ToolResult =>
-      answerWithError(
-        call,
-        abandonedTurns.has(turnId)
-          ? ABANDONED_CALL_RESULT
-          : ABORTED_CALL_RESULT,
-      );
-
     // Each approval covers one run. The same call object can appear twice
     // in a batch, and only its first run takes the approval.
     const unusedApprovals = new Set(approved);
@@ -1465,6 +1492,22 @@ export function createReactor(config: ReactorConfig): Reactor {
       // Read before the first await, so the runs take approvals in call
       // order on the parallel path too.
       const isApproved = unusedApprovals.delete(call);
+      // The first authorization an extension supplies is the call's.
+      let authorization: ToolAuthorization | undefined;
+      const decide = (outcome: ToolCallOutcome, reason?: string): void => {
+        recordDecision(call.id, outcome, isApproved, {
+          ...(reason !== undefined ? { reason } : {}),
+          authorization,
+        });
+      };
+      // The answer of a call that an abort stopped: an abandon of this
+      // turn, or the reactor's abort.
+      const aborted = (): ToolResult => {
+        const abandoned = abandonedTurns.has(turnId);
+        const content = abandoned ? ABANDONED_CALL_RESULT : ABORTED_CALL_RESULT;
+        decide(abandoned ? "abandoned" : "aborted", content);
+        return answerWithError(call, content);
+      };
       // Run before-tool extensions. The first non-allow decision terminates
       // the chain: `block` answers the call with an error result, `suspend`
       // parks it (no result, no tool.done). A suspend that the gate limit
@@ -1482,15 +1525,20 @@ export function createReactor(config: ReactorConfig): Reactor {
             `BeforeToolExtension threw for ${call.name}: ${msg}`,
             false,
           );
-          decision = { type: "block", reason: msg };
+          decision = {
+            type: "block",
+            reason: `before-tool extension threw: ${msg}`,
+          };
         }
+        authorization ??= decision.authorization;
 
         // An abandon of this turn can land while the extension decides. Its
         // decision is then not acted on: no gate is registered, no
         // operation is persisted, and the call is answered.
-        if (signal.aborted) return abortedAnswer(call);
+        if (signal.aborted) return aborted();
 
         if (decision.type === "suspend") {
+          decide("suspend");
           // Park the call: register the gate, persist the pending operation,
           // snapshot, and commit. The call is neither run nor answered — no
           // tool.start, no tool.done, no tool-result turn. The gate clears
@@ -1506,10 +1554,12 @@ export function createReactor(config: ReactorConfig): Reactor {
           });
           if (admitted === "parked") return SUSPENDED;
           refusedIds.add(call.id);
+          decide("refused", GATE_LIMIT_REFUSAL);
           return answerWithError(call, GATE_LIMIT_REFUSAL);
         }
 
         if (decision.type === "block") {
+          decide("block", decision.reason);
           return answerWithError(call, decision.reason);
         }
       }
@@ -1517,8 +1567,9 @@ export function createReactor(config: ReactorConfig): Reactor {
       // No tool starts after an abort, also with no extension or after the
       // last one allowed the call: the call is answered with an error
       // result, as the inference check does for a provider call.
-      if (signal.aborted) return abortedAnswer(call);
+      if (signal.aborted) return aborted();
 
+      decide("allow");
       emit({ type: "tool.start", seq: nextSeq(), data: { call } });
       const rawResult = await toolRunner.run(call, signal);
       emit({ type: "tool.done", seq: nextSeq(), data: { result: rawResult } });
@@ -1553,7 +1604,7 @@ export function createReactor(config: ReactorConfig): Reactor {
       for (const transform of toolResultTransforms) {
         const ctx = buildStrategyContext("tool-result-ingest");
         const tr = await transform.apply({ call, result: current }, ctx);
-        manifestBuffer.push(tr.record);
+        cycleTransforms.push(tr.record);
         await persistBlobs(tr.blobs);
         current = tr.output;
       }
@@ -1648,7 +1699,7 @@ export function createReactor(config: ReactorConfig): Reactor {
     stateManager.replaceTurns(result.output);
     await contextStore.writeTurns(result.output);
     await persistBlobs(result.blobs);
-    manifestBuffer.push(result.record);
+    cycleTransforms.push(result.record);
     cycleCompactorName = compactor.name;
 
     logger.info`Compaction by ${compactor.name} reduced history (reason: ${reason})`;
@@ -1685,7 +1736,9 @@ export function createReactor(config: ReactorConfig): Reactor {
   }
 
   function resetCycleAccumulators(): void {
-    manifestBuffer = [];
+    cycleTransforms = [];
+    cycleDecisions = [];
+    cycleInferences = [];
     cycleInferred = false;
     cycleToolCallsExecuted = 0;
     cycleCompactorName = null;
@@ -1715,20 +1768,30 @@ export function createReactor(config: ReactorConfig): Reactor {
       cycleCompactorName !== null ||
       cycleSuspended ||
       operationsChanged ||
-      cycleAbandonedTurn !== null;
+      cycleAbandonedTurn !== null ||
+      cycleDecisions.length > 0 ||
+      cycleTransforms.length > 0;
     const hasOverride = pendingMessage !== null;
     if (!hasWork && !hasOverride) {
       resetCycleAccumulators();
       return;
     }
 
+    // Take the message and the record before the first await, so a fact that
+    // lands while this commit writes goes to the next commit, not nowhere. A
+    // commit that fails loses the record it took.
     const message = buildCycleMessage();
+    const cycle: CycleRecord = {
+      decisions: cycleDecisions,
+      inferences: cycleInferences,
+      transforms: cycleTransforms,
+    };
+    resetCycleAccumulators();
 
     try {
       await contextStore.writeTurns(stateManager.getTurns());
-      await contextStore.writeManifest(manifestBuffer);
       await writeMetadata();
-      const commit = await contextStore.commit({ message });
+      const commit = await contextStore.commit({ message, cycle });
       lastCheckpointHash = commit.hash;
     } catch (cause) {
       logger.error`Cycle commit failed: ${cause}`;
@@ -1736,11 +1799,8 @@ export function createReactor(config: ReactorConfig): Reactor {
         `Cycle commit failed: ${cause instanceof Error ? cause.message : String(cause)}`,
         false,
       );
-      resetCycleAccumulators();
       return;
     }
-
-    resetCycleAccumulators();
 
     if (afterCheckpoint !== undefined) {
       try {
@@ -1842,6 +1902,9 @@ export function createReactor(config: ReactorConfig): Reactor {
           type: "reactor.gate.cleared",
           seq: nextSeq(),
           data: { gateId, reason: "timeout" },
+        });
+        recordDecision(op.suspendedCall.id, "expired", false, {
+          reason: "approval timed out",
         });
         enqueue(
           {
@@ -2131,6 +2194,11 @@ export function createReactor(config: ReactorConfig): Reactor {
     }
 
     for (const result of ownResults) toAnswer.delete(result.callId);
+    for (const callId of toAnswer) {
+      recordDecision(callId, "abandoned", false, {
+        reason: ABANDONED_CALL_RESULT,
+      });
+    }
 
     if (stateManager !== null) {
       stateManager.setGatesSnapshot(gates.snapshot());
