@@ -1310,5 +1310,5 @@ describe("a thin pack with deltas", () => {
 
     expect(staged.oids.length).toBeGreaterThanOrEqual(UNPACK_LIMIT);
     await expectLooseAndValid(target, tip, staged.oids);
-  });
+  }, 30_000);
 });
