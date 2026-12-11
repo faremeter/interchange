@@ -448,8 +448,6 @@ function wrapAgentClose(agent: Agent, teardown: () => Promise<void>): Agent {
     deliver: (message, opts) => agent.deliver(message, opts),
     setSource: (source) => agent.setSource(source),
     history: () => agent.history(),
-    checkpoints: (limit) => agent.checkpoints(limit),
-    readAt: (hash) => agent.readAt(hash),
     blobReader: agent.blobReader,
     async close() {
       await agent.close();

@@ -62,7 +62,7 @@ import type {
 } from "@intx/types/tool-execution";
 import type { AssistantTurn, ConversationTurn } from "@intx/types/conversation";
 import type { BlobReader } from "@intx/types/blob-reader";
-import type { ContextCommit, ContextStore } from "@intx/types/context-store";
+import type { ContextStore } from "@intx/types/context-store";
 import type { InboundMessage } from "@intx/types/mail-transport";
 import type {
   InferenceSource,
@@ -289,17 +289,6 @@ export type Agent = {
    * `ConversationTurn[]` from the store's latest committed state.
    */
   history(): Promise<ConversationTurn[]>;
-  /**
-   * List recent checkpoints from the context store. Remains callable
-   * after `close()` for the same reason as `history()`.
-   */
-  checkpoints(limit?: number): Promise<ContextCommit[]>;
-  /**
-   * Read the conversation turns recorded at a specific commit hash.
-   * Remains callable after `close()` for the same reason as
-   * `history()`.
-   */
-  readAt(hash: string): Promise<ConversationTurn[]>;
   readonly blobReader: BlobReader;
 };
 
@@ -984,14 +973,6 @@ export async function createAgent<EnvReq extends BaseEnv>(
       return loaded.turns;
     }
 
-    async function checkpoints(limit?: number): Promise<ContextCommit[]> {
-      return contextStore.log(limit);
-    }
-
-    async function readAt(hash: string): Promise<ConversationTurn[]> {
-      return contextStore.readAt(hash);
-    }
-
     async function close(): Promise<void> {
       if (closed) return;
       closed = true;
@@ -1044,8 +1025,6 @@ export async function createAgent<EnvReq extends BaseEnv>(
       close,
       setSource,
       history,
-      checkpoints,
-      readAt,
       blobReader,
     };
     succeeded = true;

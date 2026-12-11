@@ -16,11 +16,8 @@ import { createNodeStorageRuntime } from "./node-runtime";
 import { base64Encode } from "@intx/types";
 import { IsogitStore } from "./node";
 import { collectReachableObjects, initAgentRepo } from "./node";
-import type {
-  AssistantTurn,
-  ConversationTurn,
-  TokenUsage,
-} from "@intx/types/conversation";
+import { ConversationTurn } from "@intx/types/conversation";
+import type { TokenUsage } from "@intx/types/conversation";
 import type { ContextStore } from "@intx/types/context-store";
 import type { PendingOperation } from "@intx/types/reactor";
 import type { TransformRecord } from "@intx/types/context-strategy";
@@ -46,15 +43,33 @@ async function tempDir(): Promise<string> {
   return d;
 }
 
+async function readTurnsAt(
+  dir: string,
+  oid: string,
+): Promise<ConversationTurn[]> {
+  let blob: Uint8Array;
+  try {
+    ({ blob } = await git.readBlob({ fs, dir, oid, filepath: "turns.jsonl" }));
+  } catch (cause) {
+    if (
+      cause instanceof Error &&
+      "code" in cause &&
+      cause.code === "NotFoundError"
+    ) {
+      return [];
+    }
+    throw cause;
+  }
+  const lines = new TextDecoder()
+    .decode(blob)
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line): unknown => JSON.parse(line));
+  return ConversationTurn.array().assert(lines);
+}
+
 async function writeCycleFiles(store: ContextStore): Promise<void> {
   await store.writeTurns([]);
-  await store.writePrompt([]);
-  await store.writeResponse({
-    role: "assistant",
-    model: "test-model",
-    content: [{ type: "text", text: "response" }],
-    timestamp: 1,
-  });
   await store.writeManifest([]);
   await store.writeMetadata({ pendingOperations: [], tokenUsage: ZERO_USAGE });
 }
@@ -149,7 +164,7 @@ describe("createIsogitStore", () => {
     await store.writeBlob("spill", new Uint8Array([1]));
 
     const checkpoint = await store.commit({ message: "First checkpoint" });
-    expect(await store.readAt(checkpoint.hash)).toEqual(turns);
+    expect(await readTurnsAt(dir, checkpoint.hash)).toEqual(turns);
     const { blob } = await git.readBlob({
       fs,
       dir,
@@ -187,7 +202,7 @@ describe("createIsogitStore", () => {
       expect(armed).toBe(false);
       if (state === "published ref") {
         const head = await git.resolveRef({ fs, dir, ref: "HEAD" });
-        expect(await store.readAt(head)).toEqual([]);
+        expect(await readTurnsAt(dir, head)).toEqual([]);
         expect(await git.listFiles({ fs, dir })).toEqual([
           "tool-output/spill",
           "turns.jsonl",
@@ -202,7 +217,7 @@ describe("createIsogitStore", () => {
       }
 
       const retried = await store.commit({ message: "Retry first checkpoint" });
-      expect(await store.readAt(retried.hash)).toEqual([]);
+      expect(await readTurnsAt(dir, retried.hash)).toEqual([]);
       const { blob } = await git.readBlob({
         fs,
         dir,
@@ -288,21 +303,6 @@ describe("checkpoint creates commit", () => {
     expect(commitResult.message).toBe("named checkpoint");
     expect(typeof commitResult.timestamp).toBe("number");
     expect(commitResult.timestamp).toBeGreaterThan(0);
-  });
-
-  test("log contains the checkpoint after commit", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    await store.writeTurns([]);
-
-    await store.commit({ message: "my checkpoint" });
-    const entries = await store.log(5);
-
-    const found = entries.find((e) => e.message === "my checkpoint");
-    expect(found).toBeDefined();
-    if (!found) throw new Error("unreachable");
-    expect(found.hash.length).toBeGreaterThan(0);
   });
 });
 
@@ -397,60 +397,6 @@ describe("history log", () => {
     const second = await store.commit({ message: "second" });
 
     expect(second.parentHash).toBe(first.hash);
-  });
-});
-
-describe("readAt", () => {
-  test("reads message history at an earlier commit", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    const v1: ConversationTurn[] = [
-      {
-        role: "user",
-        content: [{ type: "text", text: "version 1" }],
-        timestamp: 1000,
-      },
-    ];
-    await store.writeTurns(v1);
-
-    const first = await store.commit({ message: "v1" });
-
-    const v2: ConversationTurn[] = [
-      ...v1,
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "version 2" }],
-        model: "m",
-        timestamp: 2000,
-      },
-    ];
-    await store.writeTurns(v2);
-
-    await store.commit({ message: "v2" });
-
-    const atFirst = await store.readAt(first.hash);
-    expect(atFirst).toEqual(v1);
-  });
-
-  test("surfaces corrupt object errors", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    await store.writeTurns([]);
-    const commit = await store.commit({ message: "checkpoint" });
-    await fs.promises.writeFile(
-      path.join(
-        dir,
-        ".git",
-        "objects",
-        commit.hash.slice(0, 2),
-        commit.hash.slice(2),
-      ),
-      "corrupt object",
-    );
-
-    await expect(store.readAt(commit.hash)).rejects.toThrow();
   });
 });
 
@@ -1092,7 +1038,7 @@ describe("audit and error durability retries", () => {
 
       await store.commitErrors([makeErrorRecord()]);
       const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
-      expect(await store.readAt(errorHead)).toEqual(
+      expect(await readTurnsAt(dir, errorHead)).toEqual(
         failure === "ref-advanced" ? changedTurns : [],
       );
       const { blob } = await git.readBlob({
@@ -1122,7 +1068,7 @@ describe("audit and error durability retries", () => {
       }
 
       const retry = await store.commit({ message: "Retry checkpoint" });
-      expect(await store.readAt(retry.hash)).toEqual(changedTurns);
+      expect(await readTurnsAt(dir, retry.hash)).toEqual(changedTurns);
       for (const [key, value] of [
         ["spill-0", 42],
         ["spill-31", 31],
@@ -1310,7 +1256,7 @@ describe("audit and error durability retries", () => {
     expect(staged).not.toContain("tool-output/new-spill");
 
     const retried = await store.commit({ message: "Retry checkpoint" });
-    expect(await store.readAt(retried.hash)).toEqual(turns);
+    expect(await readTurnsAt(dir, retried.hash)).toEqual(turns);
     for (const [name, value] of [
       ["spill-31", 31],
       ["new-spill", 42],
@@ -1440,7 +1386,7 @@ describe("audit and error durability retries", () => {
     failRefReads = false;
     await store.commitErrors([makeErrorRecord()]);
     const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
-    expect(await store.readAt(errorHead)).toEqual(committedTurns);
+    expect(await readTurnsAt(dir, errorHead)).toEqual(committedTurns);
     await expect(
       git.readBlob({
         fs,
@@ -1555,7 +1501,7 @@ describe("audit and error durability retries", () => {
 
     await store.commitErrors([makeErrorRecord()]);
     const errorHead = await git.resolveRef({ fs, dir, ref: "HEAD" });
-    expect(await store.readAt(errorHead)).toEqual(turns);
+    expect(await readTurnsAt(dir, errorHead)).toEqual(turns);
     const { blob } = await git.readBlob({
       fs,
       dir,
@@ -2302,7 +2248,7 @@ describe("writeBlob / readBlob", () => {
   });
 });
 
-describe("writeTurns / writePrompt / writeResponse / writeManifest", () => {
+describe("writeTurns / writeManifest", () => {
   test("writeTurns writes parseable JSONL to turns.jsonl", async () => {
     const dir = await tempDir();
     const store = await createIsogitStore(dir);
@@ -2343,55 +2289,6 @@ describe("writeTurns / writePrompt / writeResponse / writeManifest", () => {
       "utf-8",
     );
     expect(raw).toBe("");
-  });
-
-  test("writePrompt writes JSONL to prompt.jsonl", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    const turns: ConversationTurn[] = [
-      {
-        role: "system",
-        content: [{ type: "text", text: "be nice" }],
-        timestamp: 100,
-      },
-      {
-        role: "user",
-        content: [{ type: "text", text: "do the thing" }],
-        timestamp: 200,
-      },
-    ];
-    await store.writePrompt(turns);
-
-    const raw = await fs.promises.readFile(
-      path.join(dir, "prompt.jsonl"),
-      "utf-8",
-    );
-    const lines = raw.split("\n").filter((l) => l.length > 0);
-    expect(lines.length).toBe(2);
-    expect(JSON.parse(lines[0] ?? "")).toEqual(turns[0]);
-    expect(JSON.parse(lines[1] ?? "")).toEqual(turns[1]);
-  });
-
-  test("writeResponse writes single-line JSONL with an AssistantTurn", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    const turn: AssistantTurn = {
-      role: "assistant",
-      content: [{ type: "text", text: "done" }],
-      model: "test-model",
-      timestamp: 5000,
-    };
-    await store.writeResponse(turn);
-
-    const raw = await fs.promises.readFile(
-      path.join(dir, "response.jsonl"),
-      "utf-8",
-    );
-    const lines = raw.split("\n").filter((l) => l.length > 0);
-    expect(lines.length).toBe(1);
-    expect(JSON.parse(lines[0] ?? "")).toEqual(turn);
   });
 
   test("writeManifest writes TransformRecord entries in order", async () => {
@@ -2498,7 +2395,7 @@ describe("commit({ message }) overload", () => {
     expect(c1.hash).not.toBe(c2.hash);
     expect(c2.parentHash).toBe(c1.hash);
 
-    const entries = await store.log(5);
+    const entries = await logHistory(dir, 5);
     const messages = entries.map((e) => e.message);
     expect(messages).toContain("cycle one");
     expect(messages).toContain("cycle two");
@@ -2632,8 +2529,8 @@ describe("commit({ message }) overload", () => {
     const reopened = await storage.createIsogitStore(dir);
     const checkpoint = await reopened.commit({ message: "Compacted history" });
 
-    expect(await reopened.readAt(original.hash)).toEqual(originalTurns);
-    expect(await reopened.readAt(checkpoint.hash)).toEqual(compacted);
+    expect(await readTurnsAt(dir, original.hash)).toEqual(originalTurns);
+    expect(await readTurnsAt(dir, checkpoint.hash)).toEqual(compacted);
     for (const [key, expected] of [
       ["same-key", "other"],
       ["new-key", "new"],
@@ -2663,101 +2560,6 @@ describe("commit({ message }) overload", () => {
   });
 });
 
-describe("readManifestHistory", () => {
-  test("returns records from the most recent commits, newest first", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    const r1 = makeTransformRecord({ strategy: "first" });
-    await store.writeManifest([r1]);
-    await store.commit({ message: "c1" });
-
-    const r2 = makeTransformRecord({ strategy: "second" });
-    await store.writeManifest([r2]);
-    await store.commit({ message: "c2" });
-
-    const r3a = makeTransformRecord({ strategy: "third-a" });
-    const r3b = makeTransformRecord({ strategy: "third-b" });
-    await store.writeManifest([r3a, r3b]);
-    await store.commit({ message: "c3" });
-
-    const history = await store.readManifestHistory(5);
-
-    // Newest commit first; within a commit, natural file order.
-    expect(history.map((r) => r.strategy)).toEqual([
-      "third-a",
-      "third-b",
-      "second",
-      "first",
-    ]);
-  });
-
-  test("respects the limit parameter", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    for (let i = 0; i < 3; i++) {
-      await store.writeManifest([
-        makeTransformRecord({ strategy: `cycle-${String(i)}` }),
-      ]);
-      await store.commit({ message: `c${String(i)}` });
-    }
-
-    const limited = await store.readManifestHistory(2);
-    expect(limited.map((r) => r.strategy)).toEqual(["cycle-2", "cycle-1"]);
-  });
-
-  test("returns empty array when limit is zero", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    await store.writeManifest([makeTransformRecord()]);
-    await store.commit({ message: "c" });
-
-    const history = await store.readManifestHistory(0);
-    expect(history).toEqual([]);
-  });
-
-  test("skips commits that lack manifest.jsonl", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    // The initial commit from initAgentRepo and the legacy commit below both
-    // have no manifest.jsonl, so they should be skipped.
-    await store.writeTurns([]);
-
-    await store.commit({ message: "legacy" });
-
-    const r = makeTransformRecord();
-    await store.writeManifest([r]);
-    await store.commit({ message: "with manifest" });
-
-    const history = await store.readManifestHistory(10);
-    expect(history).toEqual([r]);
-  });
-
-  test("rejects a manifest with an invalid record", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-
-    // Hand-write a corrupt manifest.jsonl and commit it via the working-tree
-    // overload so it lands in git without going through writeManifest.
-    await fs.promises.writeFile(
-      path.join(dir, "manifest.jsonl"),
-      JSON.stringify({ strategy: "bogus" }) + "\n",
-    );
-    await store.commit({ message: "corrupt" });
-
-    let thrown: Error | undefined;
-    try {
-      await store.readManifestHistory(5);
-    } catch (cause) {
-      thrown = cause instanceof Error ? cause : new Error(String(cause));
-    }
-    expect(thrown?.message).toMatch(/Invalid manifest record/);
-  });
-});
-
 describe("per-directory commit lock", () => {
   test("overlapping commits leave a walkable history", async () => {
     const dir = await tempDir();
@@ -2779,26 +2581,6 @@ describe("per-directory commit lock", () => {
     expect(reachable.length).toBeGreaterThan(0);
     // The init commit plus one per cycle; without the lock, overlapping
     // commits overwrite each other's ref update and lose history.
-    expect(await store.log(20)).toHaveLength(13);
-  });
-});
-
-describe("log", () => {
-  test("throws when a commit's parent is missing", async () => {
-    const dir = await tempDir();
-    await initAgentRepo(dir);
-    const store = new IsogitStore(dir);
-    await fs.promises.writeFile(path.join(dir, "turns.jsonl"), "{}\n");
-    await store.commit({ message: "first" });
-
-    const head = await git.resolveRef({ fs, dir, ref: "refs/heads/main" });
-    const { commit } = await git.readCommit({ fs, dir, oid: head });
-    const parent = commit.parent[0];
-    if (parent === undefined) throw new Error("expected a parent commit");
-    await fs.promises.rm(
-      path.join(dir, ".git", "objects", parent.slice(0, 2), parent.slice(2)),
-    );
-
-    await expect(store.log(20)).rejects.toThrow();
+    expect(await logHistory(dir, 20)).toHaveLength(13);
   });
 });

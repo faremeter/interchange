@@ -1286,23 +1286,13 @@ export function createReactor(config: ReactorConfig): Reactor {
 
     // Tripwire: a malformed tool sequence is invalid in a coherent tool
     // conversation and would otherwise surface as an opaque provider rejection.
-    // Catch it here, before the prompt is persisted or sent, so the corruption
-    // fails loud as an internal error at the assembly boundary. Throwing routes
-    // through the reactor's fatal-error path.
+    // Catch it here, before the prompt is sent, so the corruption fails loud
+    // as an internal error at the assembly boundary. Throwing routes through
+    // the reactor's fatal-error path.
     assertWellFormedToolSequence(prompt);
 
-    try {
-      await contextStore.writePrompt(prompt);
-    } catch (cause) {
-      logger.error`writePrompt failed: ${cause}`;
-      emitError(
-        `writePrompt failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        false,
-      );
-    }
-
-    // An abandon of this turn can land while the context transforms and the
-    // prompt write run. No provider call starts after it.
+    // An abandon of this turn can land while the context transforms run. No
+    // provider call starts after it.
     if (signal.aborted) {
       queueAbortedInference(turnId);
       return;
@@ -1358,15 +1348,6 @@ export function createReactor(config: ReactorConfig): Reactor {
             stateManager.setLastCycleSource(lastDone.data.source);
           }
           cycleInferred = true;
-          try {
-            await contextStore.writeResponse(lastDone.data.turn);
-          } catch (cause) {
-            logger.error`writeResponse failed: ${cause}`;
-            emitError(
-              `writeResponse failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-              false,
-            );
-          }
           if (lastDone.data.pacingDelayMs !== undefined) {
             pendingPacingDelayMs = lastDone.data.pacingDelayMs;
           }

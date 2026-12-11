@@ -78,7 +78,7 @@ The `main()` function in `src/cli.ts` does five things in order:
    directory.
 
 `agent.send()` and `agent.close()` are the two methods you have to
-know. Every other surface on `Agent` (streaming, history, readAt,
+know. Every other surface on `Agent` (streaming, history,
 setSource, deliver) is layered on top and demonstrated in a
 dedicated example.
 

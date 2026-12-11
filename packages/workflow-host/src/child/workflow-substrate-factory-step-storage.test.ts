@@ -1326,12 +1326,6 @@ describe("a step's reply over its attempt's durable store", () => {
       async history() {
         return [];
       },
-      async checkpoints() {
-        return [];
-      },
-      async readAt() {
-        return [];
-      },
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the step build never reads blobs
       blobReader: {} as BlobReader,
     };
@@ -1937,12 +1931,6 @@ describe("two steps that reply by mail to the same mail", () => {
         throw new Error("stub setSource() not used");
       },
       async history() {
-        return [];
-      },
-      async checkpoints() {
-        return [];
-      },
-      async readAt() {
         return [];
       },
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the step path never reads blobs

@@ -11,11 +11,8 @@ commit; "rewind" is just "copy the repo, then move HEAD".
 
 ## What it shows
 
-- `agent.checkpoints(limit)` returns recent commits in newest-first
+- The `contextDir` git log lists recent commits in newest-first
   order. After N sends you have at least N commits to choose from.
-- `agent.readAt(hash)` is the read-only view of an older state. It is
-  useful for inspection but does not give you an agent you can keep
-  talking to.
 - To get an agent that _acts as if_ it is at the older state, you copy
   the repo and roll `HEAD` back. `cloneAndRewind` (exported from
   `./src/rewind.ts`) does both steps with `node:fs/promises.cp` plus
@@ -50,21 +47,22 @@ rm -rf ../../tmp/agent-rewind
 1. **Build some history.** Two `agent.send()` calls produce two
    checkpoints — one after each cycle — in the primary `contextDir`.
 
-2. **Pick a rewind target.** `agent.checkpoints(10)` returns the
-   commits newest-first. Index 0 is the latest (post-second-send),
-   index 1 is the commit at the end of the first send. The example
-   uses index 1 as the rewind target.
+2. **Close the original agent.** The singleton-per-`contextDir` lock
+   has to be released before the log read and the copy step, and any
+   in-flight commit in the isogit store needs to flush. `agent.close()`
+   handles both.
 
-3. **Close the original agent.** The singleton-per-`contextDir` lock
-   has to be released before the copy step, and any in-flight commit
-   in the isogit store needs to flush. `agent.close()` handles both.
+3. **Pick a rewind target.** `git.log({ dir: contextDir, depth: 10 })`
+   returns the commits newest-first. Index 0 is the latest
+   (post-second-send), index 1 is the commit at the end of the first
+   send. The example uses index 1 as the rewind target.
 
 4. **Copy the directory and roll HEAD back.** `cloneAndRewind()` uses
    `fs/promises.cp` to recursively duplicate the contextDir into the
    sibling path, then `isomorphic-git`'s `git.checkout({ ref, force:
 true })` to move the clone's `HEAD` to the rewind target. The
-   working tree (turns.jsonl, prompt.jsonl, manifest.jsonl,
-   response.jsonl) is rewritten to match the target commit's tree.
+   working tree (turns.jsonl, manifest.jsonl, metadata.json) is
+   rewritten to match the target commit's tree.
 
 5. **Open a new agent on the rewound directory.** The new agent reads
    `history()` from the store at its current `HEAD`, which is the

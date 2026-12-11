@@ -100,26 +100,11 @@ function makeContextStore(turns: ConversationTurn[] = []): ContextStore {
       /* noop */
     },
     commit,
-    async branch() {
-      /* noop */
-    },
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     async writeBlob() {
       /* noop */
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writePrompt() {
-      /* noop */
-    },
-    async writeResponse() {
-      /* noop */
     },
     async writeManifest() {
       /* noop */
@@ -129,9 +114,6 @@ function makeContextStore(turns: ConversationTurn[] = []): ContextStore {
     },
     async writeMetadata() {
       /* noop */
-    },
-    async readManifestHistory() {
-      throw new Error("not implemented");
     },
   };
 }
@@ -283,6 +265,7 @@ type TestReactorOverrides = {
   failOverToNextSource?: () => boolean;
   resetToPreferredSource?: () => void;
   compactors?: Record<string, Compactor>;
+  contextTransforms?: ContextTransform[];
 };
 
 type TestReactorHandle = {
@@ -384,6 +367,9 @@ function createTestReactor(
     ...(overrides.compactors !== undefined
       ? { compactors: overrides.compactors }
       : {}),
+    ...(overrides.contextTransforms !== undefined
+      ? { contextTransforms: overrides.contextTransforms }
+      : {}),
   };
 
   const reactor = createReactor(config);
@@ -411,25 +397,10 @@ function failingContextStore(error: Error): ContextStore {
     async commit() {
       return fail();
     },
-    async branch() {
-      return fail();
-    },
-    async log() {
-      return fail();
-    },
-    async readAt() {
-      return fail();
-    },
     async writeBlob() {
       return fail();
     },
     async readBlob() {
-      return fail();
-    },
-    async writePrompt() {
-      return fail();
-    },
-    async writeResponse() {
       return fail();
     },
     async writeManifest() {
@@ -439,9 +410,6 @@ function failingContextStore(error: Error): ContextStore {
       return fail();
     },
     async writeMetadata() {
-      return fail();
-    },
-    async readManifestHistory() {
       return fail();
     },
   };
@@ -2297,25 +2265,10 @@ describe("createReactor — tool runner failures", () => {
       async commit(options) {
         return { hash: "abc", message: options.message, timestamp: Date.now() };
       },
-      async branch() {
-        /* noop */
-      },
-      async log() {
-        return [];
-      },
-      async readAt() {
-        return [];
-      },
       async writeBlob() {
         throw new Error("not implemented");
       },
       async readBlob() {
-        throw new Error("not implemented");
-      },
-      async writePrompt() {
-        throw new Error("not implemented");
-      },
-      async writeResponse() {
         throw new Error("not implemented");
       },
       async writeManifest() {
@@ -2326,9 +2279,6 @@ describe("createReactor — tool runner failures", () => {
       },
       async writeMetadata() {
         /* noop */
-      },
-      async readManifestHistory() {
-        throw new Error("not implemented");
       },
     };
 
@@ -2570,26 +2520,11 @@ describe("createReactor — checkpoint failure", () => {
         checkpointCalled = true;
         throw new Error("storage full");
       },
-      async branch() {
-        /* noop */
-      },
-      async log() {
-        return [];
-      },
-      async readAt() {
-        return [];
-      },
       async writeBlob() {
         /* noop */
       },
       async readBlob() {
         throw new Error("not implemented");
-      },
-      async writePrompt() {
-        /* noop */
-      },
-      async writeResponse() {
-        /* noop */
       },
       async writeManifest() {
         /* noop */
@@ -2599,9 +2534,6 @@ describe("createReactor — checkpoint failure", () => {
       },
       async writeMetadata() {
         /* noop */
-      },
-      async readManifestHistory() {
-        throw new Error("not implemented");
       },
     };
 
@@ -4248,26 +4180,11 @@ function makePersistingContextStore(cell: PersistedCell): ContextStore {
     async commit(options: { message: string }) {
       return { hash: "hash", message: options.message, timestamp: Date.now() };
     },
-    async branch() {
-      /* noop */
-    },
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     async writeBlob() {
       /* noop */
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writePrompt() {
-      /* noop */
-    },
-    async writeResponse() {
-      /* noop */
     },
     async writeManifest() {
       /* noop */
@@ -4278,9 +4195,6 @@ function makePersistingContextStore(cell: PersistedCell): ContextStore {
     async writeMetadata(metadata) {
       cell.pendingOperations = metadata.pendingOperations;
       cell.tokenUsage = metadata.tokenUsage;
-    },
-    async readManifestHistory() {
-      throw new Error("not implemented");
     },
   };
 }
@@ -5668,15 +5582,6 @@ function makeRecordingContextStore(): {
         timestamp: Date.now(),
       };
     },
-    async branch() {
-      /* noop */
-    },
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     async writeBlob(key, bytes, contentType) {
       blobs.push({
         key,
@@ -5686,12 +5591,6 @@ function makeRecordingContextStore(): {
     },
     async readBlob() {
       throw new Error("not implemented");
-    },
-    async writePrompt() {
-      /* noop */
-    },
-    async writeResponse() {
-      /* noop */
     },
     async writeManifest(records) {
       manifests.push([...records]);
@@ -5704,9 +5603,6 @@ function makeRecordingContextStore(): {
         pendingOperations: [...m.pendingOperations],
         tokenUsage: { ...m.tokenUsage },
       });
-    },
-    async readManifestHistory() {
-      throw new Error("not implemented");
     },
   };
 
@@ -12471,23 +12367,23 @@ describe("createReactor — abandon a turn", () => {
     await waitFor("reactor.done");
   });
 
-  test("an abandon during the prompt write starts no provider call", async () => {
-    // The abandon lands while the inference writes its prompt, after the
-    // context transforms. The inference then stops before the provider.
-    const releaseWrite = Promise.withResolvers<boolean>();
-    let writing = false;
+  test("an abandon during the context transforms starts no provider call", async () => {
+    // The abandon lands while a context transform runs. The inference then
+    // stops before the provider.
+    const releaseTransform = Promise.withResolvers<boolean>();
+    let transforming = false;
     let providerCalls = 0;
-    const base = makeContextStore();
-    const contextStore: ContextStore = {
-      ...base,
-      async writePrompt(prompt) {
-        writing = true;
-        await releaseWrite.promise;
-        return base.writePrompt(prompt);
+    const passthrough = passthroughContextTransform("hold-context", "");
+    const holding: ContextTransform = {
+      ...passthrough,
+      async apply(turns, ctx) {
+        transforming = true;
+        await releaseTransform.promise;
+        return passthrough.apply(turns, ctx);
       },
     };
     const { reactor, events, waitFor } = createTestReactor({
-      contextStore,
+      contextTransforms: [holding],
       director: turnDirector(),
       inferenceRunner: async function* (opts: InferenceHarnessOptions) {
         providerCalls += 1;
@@ -12496,9 +12392,9 @@ describe("createReactor — abandon a turn", () => {
     });
     reactor.start();
     reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
-    await waitUntil(() => writing);
+    await waitUntil(() => transforming);
     reactor.abandonTurn("turn-a");
-    releaseWrite.resolve(true);
+    releaseTransform.resolve(true);
     await waitForTurnEnd(events, "turn-a");
 
     expect(providerCalls).toBe(0);

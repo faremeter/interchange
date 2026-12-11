@@ -3,13 +3,17 @@
 // that existed at that point in time.
 //
 // The CLI takes two prompts. It sends both against a primary
-// `contextDir`, walks `checkpoints()` to find the commit that lands
-// at the end of the first send (one before the most-recent
-// checkpoint), clones the directory into a sibling path, rewinds
+// `contextDir`, walks the directory's git log to find the commit
+// that lands at the end of the first send (one before the most-recent
+// commit), clones the directory into a sibling path, rewinds
 // the clone's HEAD to that older commit, and opens a new agent on
 // the clone. The new agent sees only the first prompt's turns —
 // proof that the rewind is rooted at the older state rather than
 // merely reading historical commits.
+
+import * as fs from "node:fs";
+
+import git from "isomorphic-git";
 
 import {
   defaultContextDir,
@@ -67,33 +71,29 @@ export async function main(
     },
   );
 
-  let latestHash: string;
-  let rewindHash: string;
   try {
     await agent.send(first);
     await agent.send(second);
-
-    // checkpoints() returns commits newest-first. After two sends the
-    // log contains [post-second, post-first]. The "rewind target" is
-    // the commit at the end of the first send, so index 1.
-    const checkpoints = await agent.checkpoints(10);
-    const latest = checkpoints[0];
-    const target = checkpoints[1];
-    if (latest === undefined || target === undefined) {
-      stderr(
-        `expected at least two checkpoints, got ${String(checkpoints.length)}\n`,
-      );
-      return 1;
-    }
-    latestHash = latest.hash;
-    rewindHash = target.hash;
   } finally {
-    // Must close before copying the directory: the original agent
-    // still holds the singleton-per-contextDir lock and the isogit
+    // Must close before reading and copying the directory: the original
+    // agent still holds the singleton-per-contextDir lock and the isogit
     // store may have an open packfile reader. Letting close() drain
-    // ensures the copy below sees a quiesced repository.
+    // ensures the reads below see a quiesced repository.
     await agent.close();
   }
+
+  // The log is newest-first. After two sends it starts
+  // [post-second, post-first]. The "rewind target" is the commit at the
+  // end of the first send, so index 1.
+  const log = await git.log({ fs, dir: contextDir, depth: 10 });
+  const latest = log[0];
+  const target = log[1];
+  if (latest === undefined || target === undefined) {
+    stderr(`expected at least two commits, got ${String(log.length)}\n`);
+    return 1;
+  }
+  const latestHash = latest.oid;
+  const rewindHash = target.oid;
 
   await cloneAndRewind({
     sourceDir: contextDir,

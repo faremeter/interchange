@@ -670,7 +670,7 @@ The model needs to know what async operations are pending and when they resolve.
 
 > **Status: not yet implemented.** The `ContextTransform` chain is wired into the reactor and the reactor tracks async operation state, but no built-in transform that injects a pending-status summary ships. The mechanism described in this subsection is intended design; the synthetic resolution messages above and the async-state tracking are real.
 
-A `ContextTransform` can inject a compact summary of still-pending operations before each inference call. This is ephemeral — generated from the reactor's live async state, never written to `turns.jsonl`. It lands in the materialized prompt (`prompt.jsonl`) and is regenerated on each cycle:
+A `ContextTransform` can inject a compact summary of still-pending operations before each inference call. This is ephemeral — generated from the reactor's live async state, never written to `turns.jsonl`. It lands in the materialized prompt and is regenerated on each cycle:
 
 ```
 [pending: agent-y "check database schema" (sent 4m ago)]
@@ -833,7 +833,7 @@ Extensions layer on top of the core director without replacing it. Extensions ar
 Three role-specific abstractions describe how content flowing into and out of the conversation is mutated. They share a common shape — each takes a typed input, produces a typed output, and emits a `TransformRecord` documenting what was done — but differ in where they fire and which file in the context store's working tree their output lands in. Type definitions live in `@intx/types/context-strategy` and the runtime wiring is in `@intx/inference`.
 
 - **`ToolResultTransform`** — Runs on each tool result entering history. The default size-cap policy (`createSizeCapTransform`) ships out of the box: oversized payloads are spilled to `tool-output/{callId}` via `ContextStore.writeBlob` and the inline content is replaced with a marker carrying a `tool-output:///{callId}` URI. The reactor calls the transform chain between `toolRunner.run` and `createToolResultTurn`; the transformed output is appended to `turns.jsonl`.
-- **`ContextTransform`** — Runs in order before every inference call, producing the materialized prompt. Output is written to `prompt.jsonl` for the cycle; the durable history in `turns.jsonl` is untouched. The type and chain are wired into the reactor and accept operator-supplied transforms, but no built-in `ContextTransform` ships yet — pending status injection, aged-result clearing, and post-success collapse are all describable as `ContextTransform`s and are the planned built-ins; the only shipped built-in transform is the `ToolResultTransform` size-cap above.
+- **`ContextTransform`** — Runs in order before every inference call, producing the materialized prompt. The output goes only to the provider; the durable history in `turns.jsonl` is untouched. The type and chain are wired into the reactor and accept operator-supplied transforms, but no built-in `ContextTransform` ships yet — pending status injection, aged-result clearing, and post-success collapse are all describable as `ContextTransform`s and are the planned built-ins; the only shipped built-in transform is the `ToolResultTransform` size-cap above.
 - **`Compactor`** — Named, registered in a registry, invoked explicitly by the director via the `compact` action. Output overwrites `turns.jsonl`; the `TransformRecord` is appended to the per-cycle manifest. The director chooses _when_ to compact based on signals it observes (capacity, cost, overflow recovery); the reactor enforces the mechanics.
 
 Every invocation produces a `TransformRecord` carrying the strategy name, version, parameters, reason, and decision details. Records are written to `manifest.jsonl` so a future operator can `git log` the manifest and reconstruct exactly which strategy made which change to any past prompt.
@@ -955,11 +955,9 @@ For the in-memory git backend with remote sync: if the sync fails, the commit su
 
 The message history is stored in the agent's git-backed local storage. This is not an afterthought — git is the context mechanism, not just a persistence layer.
 
-**Forking is branching.** When the reactor forks, it creates a git branch. Independent forks branch and diverge. Child forks branch, do work, and their results can be delivered back to the parent. The fork modes map directly to git branch operations.
-
 **Audit is built in.** Every context mutation is tracked by git. Who added what message, when, in response to what event — it's in the commit history. No separate audit trail for context changes; git is the audit trail. This satisfies the observability requirements in ARCHITECTURE.md without additional infrastructure.
 
-**Compaction is visible.** Compacting context replaces older messages with a summary. The old messages remain in git history (reachable via log), but the working state is compact. Auditors can see what was compacted, when, and why.
+**Compaction is visible.** Compacting context replaces older messages with a summary. The old messages remain in the repository's commit history, but the working state is compact. Auditors can see what was compacted, when, and why.
 
 **Suspension with checkpoint is durable.** When the reactor checkpoints and suspends, the context is persisted in git. The reactor can be killed and restarted; it reads context from git on resume.
 

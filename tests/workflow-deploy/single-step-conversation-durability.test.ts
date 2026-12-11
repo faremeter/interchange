@@ -409,12 +409,6 @@ function buildStorageAwareSpyAgentFactory(): {
       async history() {
         return turns;
       },
-      async checkpoints() {
-        return [];
-      },
-      async readAt() {
-        return [];
-      },
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; the spy path never reads blobReader
       blobReader: {} as Agent["blobReader"],
     };

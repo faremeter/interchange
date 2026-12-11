@@ -92,8 +92,8 @@ export type ToolResultTransform = ContextStrategy<
 
 /**
  * Runs in order before every inference call, producing the materialized
- * prompt. Output is written to `prompt.jsonl` for that cycle; the durable
- * history in `turns.jsonl` is left untouched.
+ * prompt. The output goes only to the provider; the durable history in
+ * `turns.jsonl` is left untouched.
  *
  * (INFERENCE.md § Async State Awareness › Pending Status Injection)
  */

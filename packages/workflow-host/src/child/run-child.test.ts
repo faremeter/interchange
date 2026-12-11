@@ -3934,12 +3934,6 @@ function buildTurnSpy(): {
       async history() {
         return turns;
       },
-      async checkpoints() {
-        return [];
-      },
-      async readAt() {
-        return [];
-      },
       blobReader: stubBlobReader(),
     };
     return agent;

@@ -66,15 +66,6 @@ function makeContextStore(
       /* noop */
     },
     commit,
-    async branch() {
-      /* noop */
-    },
-    async log() {
-      return [];
-    },
-    async readAt() {
-      return [];
-    },
     async writeBlob(key, bytes, contentType) {
       blobs.set(key, { bytes, contentType });
     },
@@ -85,12 +76,6 @@ function makeContextStore(
       }
       return entry.bytes;
     },
-    async writePrompt() {
-      /* noop */
-    },
-    async writeResponse() {
-      /* noop */
-    },
     async writeManifest() {
       /* noop */
     },
@@ -99,9 +84,6 @@ function makeContextStore(
     },
     async writeMetadata() {
       /* noop */
-    },
-    async readManifestHistory() {
-      return [];
     },
   };
 }

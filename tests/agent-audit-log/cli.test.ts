@@ -81,8 +81,6 @@ describe("agent-audit-log CLI", () => {
     // cycle.
     expect(stdoutBuf).toContain("turns.jsonl");
     expect(stdoutBuf).toContain("manifest.jsonl");
-    expect(stdoutBuf).toContain("prompt.jsonl");
-    expect(stdoutBuf).toContain("response.jsonl");
   });
 
   test("missing prompts return exit code 1 with a usage message", async () => {
