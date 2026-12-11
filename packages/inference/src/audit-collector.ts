@@ -46,22 +46,11 @@ function coerceContent(content: unknown): string | Record<string, unknown> {
   throw new Error(`Unexpected tool result content type: ${typeof content}`);
 }
 
-function mapGrant(g: AuthzDecision["matchingGrants"][number]) {
-  return {
-    id: g.id,
-    resource: g.resource,
-    action: g.action,
-    effect: g.effect,
-    origin: g.origin,
-    specificity: g.specificity,
-  };
-}
-
 function decisionToAuthz(d: AuthzDecision): AuditAuthz {
   return {
     effect: d.effect,
-    resolvedBy: d.resolvedBy ? mapGrant(d.resolvedBy) : null,
-    matchingGrants: d.matchingGrants.map(mapGrant),
+    resolvedBy: d.resolvedBy,
+    matchingGrants: d.matchingGrants,
     blocked: d.blocked,
     ...(d.blockReason !== undefined ? { blockReason: d.blockReason } : {}),
   };

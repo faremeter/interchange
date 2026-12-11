@@ -25,6 +25,7 @@ import type {
   ApprovalSnapshot,
   ToolDefinition,
 } from "@intx/types/tool-execution";
+import type { MatchedGrant, ToolAuthorization } from "@intx/types/grants";
 import type {
   BeforeToolExtension,
   PendingOperation,
@@ -37,19 +38,10 @@ import type { Effect } from "@intx/types/authz";
 // extension onto the reactor module.
 const DEFAULT_APPROVAL_TIMEOUT_MS = 3_600_000;
 
-export type AuthzMatchedGrant = {
-  id: string;
-  resource: string;
-  action: string;
-  effect: Effect;
-  origin: "system" | "role" | "creator" | "invoker";
-  specificity: number;
-};
-
 export type AuthzCallResult = {
   effect: Effect | null;
-  matchingGrants: AuthzMatchedGrant[];
-  resolvedBy: AuthzMatchedGrant | null;
+  matchingGrants: MatchedGrant[];
+  resolvedBy: MatchedGrant | null;
 };
 
 export type AuthzDecision = {
@@ -58,8 +50,8 @@ export type AuthzDecision = {
   resource: string;
   action: string;
   effect: Effect | null;
-  resolvedBy: AuthzMatchedGrant | null;
-  matchingGrants: AuthzMatchedGrant[];
+  resolvedBy: MatchedGrant | null;
+  matchingGrants: MatchedGrant[];
   blocked: boolean;
   blockReason: string | undefined;
   error: string | undefined;
@@ -187,8 +179,16 @@ export function createAuthzExtension<Ctx = unknown>(
       };
       safeOnDecision(opts.onDecision, decision);
 
+      const authorization: ToolAuthorization = {
+        resource,
+        action,
+        effect: result.effect,
+        resolvedBy: result.resolvedBy,
+        matchingGrants: result.matchingGrants,
+      };
+
       if (blockReason !== undefined) {
-        return { type: "block", reason: blockReason };
+        return { type: "block", reason: blockReason, authorization };
       }
 
       if (result.effect === "ask") {
@@ -196,7 +196,7 @@ export function createAuthzExtension<Ctx = unknown>(
         // now runs that call: let it through instead of suspending again. An
         // approval only passes an `ask` gate; a `deny` or no grant still
         // blocks above.
-        if (ctx.approved) return { type: "allow" };
+        if (ctx.approved) return { type: "allow", authorization };
 
         // Mint the correlationId once here so it is the single source of
         // identity for both the gate and the persisted operation. The
@@ -245,10 +245,11 @@ export function createAuthzExtension<Ctx = unknown>(
           type: "suspend",
           gate: { type: "approval", gateId, correlationId, timeoutAt },
           pendingOp,
+          authorization,
         };
       }
 
-      return { type: "allow" };
+      return { type: "allow", authorization };
     },
   };
 }

@@ -499,3 +499,60 @@ describe("createAuthzExtension", () => {
     expect(second.type).toBe("suspend");
   });
 });
+
+describe("createAuthzExtension — authorization record", () => {
+  const signal = new AbortController().signal;
+
+  function noGrantResult(): AuthzCallResult {
+    return { effect: null, matchingGrants: [], resolvedBy: null };
+  }
+
+  function askGrantResult(): AuthzCallResult {
+    const grant = {
+      id: "grant-3",
+      resource: "tool:bash",
+      action: "invoke",
+      effect: "ask" as const,
+      origin: "creator" as const,
+      specificity: 1009,
+    };
+    return { effect: "ask", matchingGrants: [grant], resolvedBy: grant };
+  }
+
+  test.each([
+    { name: "allow", result: allowResult(), ctx: unapproved, type: "allow" },
+    { name: "deny", result: denyResult(), ctx: unapproved, type: "block" },
+    {
+      name: "no grant",
+      result: noGrantResult(),
+      ctx: unapproved,
+      type: "block",
+    },
+    { name: "ask", result: askGrantResult(), ctx: unapproved, type: "suspend" },
+    {
+      name: "approved ask",
+      result: askGrantResult(),
+      ctx: approved,
+      type: "allow",
+    },
+  ])(
+    "a $name decision carries the authorization that authorize resolved",
+    async ({ result, ctx, type }) => {
+      const ext = createAuthzExtension({ authorize: async () => result });
+      const decision = await ext.beforeTool(
+        makeCall(),
+        makeState(),
+        signal,
+        ctx,
+      );
+      expect(decision.type).toBe(type);
+      expect(decision.authorization).toEqual({
+        resource: "tool:bash",
+        action: "invoke",
+        effect: result.effect,
+        resolvedBy: result.resolvedBy,
+        matchingGrants: result.matchingGrants,
+      });
+    },
+  );
+});

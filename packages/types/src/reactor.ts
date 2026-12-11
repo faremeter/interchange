@@ -7,6 +7,7 @@ import type {
   TokenUsage,
 } from "./conversation";
 import type { InferenceError, InferenceOptions } from "./inference-config";
+import type { ToolAuthorization } from "./grants";
 import type { InboundMessage } from "./mail-transport";
 import type { SignalKind } from "./signals";
 import { ApprovalSnapshot, ToolCall, type ToolResult } from "./tool-execution";
@@ -332,8 +333,11 @@ export interface ReactorDirector {
  *   `correlationId` on both `gate` and `pendingOp` ties an inbound resolution
  *   back to the suspension. `pendingOp` has no `turnId`: the extension does
  *   not know the turn, so the reactor adds the running turn's id.
+ *
+ * Any decision can carry the `authorization` the extension resolved for the
+ * call.
  */
-export type BeforeToolDecision =
+export type BeforeToolDecision = (
   | { type: "allow" }
   | { type: "block"; reason: string }
   | {
@@ -345,7 +349,8 @@ export type BeforeToolDecision =
         timeoutAt: number;
       };
       pendingOp: Omit<PendingOperation, "turnId" | "gated">;
-    };
+    }
+) & { authorization?: ToolAuthorization };
 
 /**
  * Extension that runs before a tool call is executed. Returns a
