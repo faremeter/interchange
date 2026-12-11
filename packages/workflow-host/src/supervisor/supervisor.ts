@@ -103,6 +103,15 @@ import { createOutboundMail } from "./outbound-mail";
 import { createPendingTable, type PendingTable } from "./pending-table";
 import { raceAbort } from "./race-abort";
 import {
+  DEQUEUE_FAILURE_LIMIT_MS,
+  DISPATCH_ATTEMPTS,
+  failureBackoffMs,
+  OWNED_CONSUME_ATTEMPTS,
+  ownedConsumeBackoffMs,
+  pause,
+  redispatchBackoffMs,
+} from "./retry-policy";
+import {
   type Backstop,
   DispatchWaitTimeoutError,
   openRunWatch,
@@ -128,21 +137,6 @@ const WAKES_A_PAUSED_CHILD: ReadonlySet<string> = new Set([
 // holds its address's frames behind it, a forced stop among them. A check that
 // does not finish within this bound counts the child as working and they go on.
 const QUIET_CHECK_WATCHDOG_MS = 30_000;
-
-// Attempts to consume mail a resumed run took, a second and then four apart.
-const OWNED_CONSUME_ATTEMPTS = 3;
-const OWNED_CONSUME_BACKOFF_MS = 1_000;
-// A mail whose dispatch failed before any run took it goes back to the inbox
-// and is tried again, this many times in all, before it is rejected. The wait
-// before each new try is four times the one before it.
-const DISPATCH_ATTEMPTS = 5;
-// The longest wait before a failed write that puts mail back or rejects it is
-// tried again.
-const DISPATCH_SETTLE_BACKOFF_MAX_MS = 30_000;
-// Dequeues that keep failing this long stop the deployment: no mail can leave
-// its inbox. Mail that arrives meanwhile ends a retry's wait early, so a count
-// of tries alone could stop it within seconds of a passing fault.
-const DEQUEUE_FAILURE_LIMIT_MS = 120_000;
 
 /** Public surface returned by `createWorkflowSupervisor`. */
 export interface WorkflowSupervisor {
@@ -455,6 +449,10 @@ export function createWorkflowSupervisor(
   } = resolveSupervisorConfig(bindings);
   const dispatchBackstop: Backstop = {
     ms: dispatchWaitBackstopMs,
+    setTimer: readySetTimer,
+    clearTimer: readyClearTimer,
+  };
+  const retryTimers = {
     setTimer: readySetTimer,
     clearTimer: readyClearTimer,
   };
@@ -2946,22 +2944,12 @@ export function createWorkflowSupervisor(
         // Mail that arrives during the wait ends it early, as it wakes an
         // idle loop. A wake from before the wait, such as a respawn's, does
         // not: the retry takes that mail anyway.
-        const early = dispatchWake.promise;
-        const pause = waitDeadline(
-          readySetTimer,
-          Math.min(
-            DISPATCH_SETTLE_BACKOFF_MAX_MS,
-            dispatchRetryBackoffMs * 2 ** (loopFailures - 1),
-          ),
+        await pause(
+          retryTimers,
+          failureBackoffMs(dispatchRetryBackoffMs, loopFailures),
+          cohortAbort.signal,
+          dispatchWake.promise,
         );
-        try {
-          await raceAbort(
-            cohortAbort.signal,
-            Promise.race([pause.promise, early]),
-          );
-        } finally {
-          readyClearTimer(pause.handle);
-        }
         continue;
       }
       bindings.onDispatchIdle?.();
@@ -3034,7 +3022,7 @@ export function createWorkflowSupervisor(
         );
         mailLedger.putBack(mail.identity);
         if (owed.counts) {
-          waitMs = dispatchRetryBackoffMs * 4 ** (failures - 1);
+          waitMs = redispatchBackoffMs(dispatchRetryBackoffMs, failures);
         }
       }
       settleWriteFailures = 0;
@@ -3045,21 +3033,13 @@ export function createWorkflowSupervisor(
         return;
       }
       settleWriteFailures += 1;
-      waitMs = Math.min(
-        DISPATCH_SETTLE_BACKOFF_MAX_MS,
-        dispatchRetryBackoffMs * 2 ** (settleWriteFailures - 1),
-      );
+      waitMs = failureBackoffMs(dispatchRetryBackoffMs, settleWriteFailures);
       logger.error`could not ${spent ? "reject" : "put back"} mail ${mail.messageId} after its dispatch failed; trying again in ${String(waitMs)}ms: ${cause instanceof Error ? cause.message : String(cause)}`;
     } finally {
       noteStandbyProgress();
     }
     if (waitMs === 0) return;
-    const pause = waitDeadline(readySetTimer, waitMs);
-    try {
-      await raceAbort(cohortAbort.signal, pause.promise);
-    } finally {
-      readyClearTimer(pause.handle);
-    }
+    await pause(retryTimers, waitMs, cohortAbort.signal);
   }
 
   async function commitCancellation(
@@ -4838,13 +4818,10 @@ export function createWorkflowSupervisor(
             return;
           }
           logger.warn`consuming ${identity}, which the resumed run ${runId} took, failed; retrying: ${message}`;
-          const retry = readySetTimer(
-            () => {
-              ownedConsumeRetries.delete(retry);
-              consumeOwnedMessage(runId, identity, attempt + 1);
-            },
-            OWNED_CONSUME_BACKOFF_MS * 4 ** (attempt - 1),
-          );
+          const retry = readySetTimer(() => {
+            ownedConsumeRetries.delete(retry);
+            consumeOwnedMessage(runId, identity, attempt + 1);
+          }, ownedConsumeBackoffMs(attempt));
           ownedConsumeRetries.add(retry);
         }),
     );
