@@ -208,6 +208,32 @@ describe("Anthropic parser — multi-tool callId routing across indices", () => 
     expect(second.data.index).toBe(1);
     expect(second.data.argumentFragment).toBe('{"b":2}');
   });
+
+  test("a tool_use with no id gets a synthesized id that its deltas share", () => {
+    const startOf = (adapter: ReturnType<typeof createAnthropicAdapter>) => {
+      const started = parse(adapter, {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", name: "alpha" },
+      }).find((e) => e.type === "inference.tool_call.start");
+      if (started?.type !== "inference.tool_call.start") {
+        throw new Error("expected inference.tool_call.start");
+      }
+      return started.data.callId;
+    };
+    const adapter = createAnthropicAdapter(TEST_SOURCE);
+    const callId = startOf(adapter);
+    expect(callId).toMatch(/^call_[0-9a-f]{32}$/);
+    const fragment = parse(adapter, {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: "{}" },
+    });
+    expect(pickFirstToolCallDelta(fragment).data.callId).toBe(callId);
+
+    // Another response's call at the same index gets a different id.
+    expect(startOf(createAnthropicAdapter(TEST_SOURCE))).not.toBe(callId);
+  });
 });
 
 describe("Anthropic parser — required-index schema enforcement", () => {
@@ -1032,6 +1058,34 @@ describe("createAnthropicAdapter — parseJSONResponse (non-streaming)", () => {
     );
     expect(done?.data.usage.input).toBe(20);
     expect(done?.data.usage.output).toBe(10);
+  });
+
+  test("tool_use blocks with no id get distinct synthesized ids that keep their arguments", async () => {
+    const body = JSON.stringify({
+      type: "message",
+      role: "assistant",
+      model: "claude-test",
+      content: [
+        { type: "tool_use", name: "alpha", input: { a: 1 } },
+        { type: "tool_use", name: "beta", input: { b: 2 } },
+      ],
+      stop_reason: "tool_use",
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    const callsOf = async () =>
+      blocksOfType(requireTurn((await driveTurn(body)).turn), "tool_call");
+
+    const calls = await callsOf();
+    expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+      ["alpha", { a: 1 }],
+      ["beta", { b: 2 }],
+    ]);
+    for (const call of calls) expect(call.id).toMatch(/^call_[0-9a-f]{32}$/);
+    expect(calls[0]?.id).not.toBe(calls[1]?.id);
+
+    // Another response's calls get other ids.
+    const again = await callsOf();
+    expect(again[0]?.id).not.toBe(calls[0]?.id);
   });
 
   test("decodes a tool_use block into a tool call with parsed arguments", async () => {

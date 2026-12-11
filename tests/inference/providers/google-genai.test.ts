@@ -2084,17 +2084,86 @@ describe("Google GenAI adapter: parseResponse function-calling", () => {
     }
     expect(start.data.name).toBe("getCurrentWeather");
     expect(start.data.index).toBe(0);
-    expect(start.data.callId).toBe("0");
+    expect(start.data.callId).toMatch(/^call_[0-9a-f]{32}$/);
 
     const delta = events[1];
     if (delta?.type !== "inference.tool_call.delta") {
       throw new Error("expected inference.tool_call.delta");
     }
-    expect(delta.data.callId).toBe("0");
+    expect(delta.data.callId).toBe(start.data.callId);
     expect(delta.data.index).toBe(0);
     expect(JSON.parse(delta.data.argumentFragment)).toEqual({
       location: "Boston, MA",
     });
+  });
+
+  test("calls synthesized at the same index in two responses keep their own function names", async () => {
+    // Production builds a fresh adapter for each inference call, so each
+    // response's first block is at index 0.
+    const callOf = async (name: string) => {
+      const events = await parseWire(createGoogleGenAIAdapter(TEST_SOURCE), [
+        sseFrame({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [{ functionCall: { name, args: {} } }],
+              },
+              finishReason: "STOP",
+              index: 0,
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 1,
+            candidatesTokenCount: 1,
+            totalTokenCount: 2,
+          },
+        }),
+      ]);
+      const start = events[0];
+      if (start?.type !== "inference.tool_call.start") {
+        throw new Error("expected inference.tool_call.start");
+      }
+      return start.data.callId;
+    };
+    const first = await callOf("first_tool");
+    const second = await callOf("second_tool");
+    expect(first).not.toBe(second);
+
+    const turnPair = (callId: string, name: string): ConversationTurn[] => [
+      {
+        role: "assistant",
+        content: [{ type: "tool_call", id: callId, name, arguments: {} }],
+        timestamp: 0,
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            callId,
+            content: [{ type: "text", text: "done" }],
+          },
+        ],
+        timestamp: 0,
+      },
+    ];
+    const req = adapter.buildRequest(
+      [...turnPair(first, "first_tool"), ...turnPair(second, "second_tool")],
+      "gemini-2.5-flash",
+      {},
+    );
+    const FunctionResponsePart = type({ functionResponse: { name: "string" } });
+    const names = GeminiContents.assert(parseBody(req.body).contents).flatMap(
+      (content) =>
+        content.parts.flatMap((part) => {
+          const response = FunctionResponsePart(part);
+          return response instanceof type.errors
+            ? []
+            : [response.functionResponse.name];
+        }),
+    );
+    expect(names).toEqual(["first_tool", "second_tool"]);
   });
 
   test("thinking text part emits inference.thinking.delta at the thinking block index", async () => {
@@ -2194,7 +2263,7 @@ describe("Google GenAI adapter: parseResponse function-calling", () => {
     // Thinking is block 0; the tool_call must allocate the next
     // index (1), not collide with the thinking block.
     expect(toolStart.data.index).toBe(1);
-    expect(toolStart.data.callId).toBe("1");
+    expect(toolStart.data.callId).toMatch(/^call_[0-9a-f]{32}$/);
 
     const signature = events[3];
     if (signature?.type !== "inference.block.signature") {
@@ -5064,7 +5133,12 @@ describe("createGoogleGenAIAdapter — streaming vs non-streaming parity", () =>
     if (jt === undefined || st === undefined) {
       throw new Error("both paths must produce a turn");
     }
-    expect(jt.content).toEqual(st.content);
+    // Each decode synthesizes its own call id; the rest of the turn matches.
+    const withoutCallIds = (content: typeof jt.content) =>
+      content.map((block) =>
+        block.type === "tool_call" ? { ...block, id: "" } : block,
+      );
+    expect(withoutCallIds(jt.content)).toEqual(withoutCallIds(st.content));
 
     const jdone = jsonResult.events.find(
       (e): e is Extract<InferenceEvent, { type: "inference.done" }> =>
