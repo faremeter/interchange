@@ -1230,6 +1230,55 @@ describe("a respawn's replay of the old child's mail", () => {
       "sender@example.test",
     );
 
+  test("mail the old child takes after the replay put it back goes to the new child", async () => {
+    const bus = createMockMailBus();
+    const idles = createChangeNotifier();
+    let idleCount = 0;
+    const reached = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const harness = await spawnChildToReplace({
+      prefix: "replay-late-answer-",
+      bindings: () => ({
+        mailBus: bus,
+        dispatchWaitBackstopMs: 1,
+        dispatchRetryBackoffMs: 0,
+        onDispatchIdle: () => {
+          idleCount += 1;
+          idles.notify();
+        },
+      }),
+      respawnGate: {
+        reached: () => reached.resolve(undefined),
+        release: release.promise,
+      },
+    });
+    bus.deliver("run_deployment-x@example.com", probeMail());
+    const fired = await waitForUpstreamPayload(
+      harness.childA.s2c,
+      "trigger.fire",
+    );
+    const { requestId } = fired.data;
+    if (requestId === undefined)
+      throw new Error("the trigger has no requestId");
+    // The dispatch gives up on the run before the child answers.
+    const idleBefore = idleCount;
+    await idles.until(() => idleCount > idleBefore);
+
+    const recycled = harness.supervisor.recycle({ reason: "late-answer" });
+    // The replay found no run that took the mail and put it back.
+    await reached.promise;
+    await sendFromOldChild(harness, {
+      type: "input.taken",
+      data: { requestId, committed: true },
+    });
+    release.resolve(undefined);
+    const { childB } = await replaceChild(harness, recycled);
+
+    const again = await waitForUpstreamPayload(childB.s2c, "trigger.fire");
+    expect(again.data.mailIdentity).toEqual(fired.data.mailIdentity);
+    await stopHarness(harness);
+  });
+
   test("a respawn replays only once the old dispatch loop has put its mail back", async () => {
     const inbox = createMemoryInbox();
     const bus = createMockMailBus();

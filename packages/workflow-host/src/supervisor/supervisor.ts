@@ -168,6 +168,7 @@ import {
   createTerminalBroadcaster,
   type TerminalBroadcaster,
 } from "./terminal-broadcaster";
+import { createMailLedger, type LedgerMail } from "./mail-ledger";
 import {
   DEFAULT_KILL_TIMEOUT_MS,
   DEFAULT_READY_TIMEOUT_MS,
@@ -549,25 +550,10 @@ class MailDeclinedError extends Error {
   override name = "MailDeclinedError";
 }
 
-/** A dispatch put its mail back behind earlier mail owed a way back. */
-class DispatchGaveWayError extends Error {
-  override name = "DispatchGaveWayError";
-}
-
 /** A dispatch could not take mail out of the inbox. */
 class DequeueFailedError extends Error {
   override name = "DequeueFailedError";
 }
-
-/** Mail a dispatch took out of the inbox that no run has committed. */
-type UntakenMail = { messageId: string; identity: string; runId: string };
-
-/**
- * Mail a failed dispatch left for the dispatch loop to put back or reject:
- * how many of its dispatches have failed, and whether this failure counts
- * toward that, which also earns it a wait before the next try.
- */
-type UnsettledMail = UntakenMail & { failures: number; counts: boolean };
 
 export type SpawnOpts = {
   /**
@@ -1968,15 +1954,17 @@ export function createWorkflowSupervisor(
         // A declined delivery leaves the run waiting on that input.
         if (input !== undefined && input !== null && !payload.data.committed)
           releaseTakenInput(input);
-        if (payload.data.requestId === dispatchRequestId) {
-          // A declined input leaves its mail untaken, which refuses a standby
-          // attempt as mail still in the inbox does.
-          if (payload.data.committed) untakenMail = null;
-          dispatchRequestId = null;
-          dispatchAnswer?.(payload.data.committed);
-          dispatchAnswer = null;
+        const answered = mailLedger.answered(
+          payload.data.requestId,
+          payload.data.committed,
+        );
+        if (answered?.kind === "dispatch") {
+          answered.answer?.(payload.data.committed);
+        } else if (answered?.kind === "declined") {
+          logger.info`the workflow child declined mail ${answered.mail.messageId} for run ${answered.mail.runId} after its dispatch failed`;
+          askParkedAfterDecline(answered.mail);
+          wakeDispatch();
         }
-        settleUnansweredMail(payload.data.requestId, payload.data.committed);
         noteStandbyProgress();
         continue;
       }
@@ -2258,37 +2246,22 @@ export function createWorkflowSupervisor(
   // inbox after a standby attempt stopped the child would reach no child.
   let processingReplayPending = false;
   let inputSeq = 0;
-  // The mail the dispatch took out of the inbox, until the child commits it. A
-  // standby attempt is refused while there is one: the stop reads only the
-  // inbox, so nothing would wake the child for it. A pause keeps it, since the
-  // respawn of its wake puts it back in the inbox.
-  let untakenMail: UntakenMail | null = null;
-  // Mail a failed dispatch left in processing/ that no run took, by claim-check
-  // identity. The dispatch puts each back in the inbox, or rejects it, before
-  // it takes other mail, and a standby attempt is refused until it has.
-  const unsettledMail = new Map<string, UnsettledMail>();
-  // How many times the dispatch of a mail has failed, by claim-check identity.
-  const dispatchFailures = new Map<string, number>();
-  // Mail whose dispatch failed before the child said whether it took it, by
-  // the request that asks. It stays in processing/, since the child can still
-  // commit it; the child's answer says whose it is.
-  const unansweredMail = new Map<string, UntakenMail>();
+  // Every mail the supervisor holds in processing/, or remembers failed
+  // dispatches of. A standby attempt is refused while a dispatch holds mail the
+  // child has not committed, or a failed dispatch left mail that is not back in
+  // the inbox or with its run: the stop reads only the inbox, so nothing would
+  // wake the child for it. A pause keeps it, since the respawn of its wake puts
+  // it back in the inbox.
+  const mailLedger = createMailLedger();
   let settleWriteFailures = 0;
   // A failed boot or respawn replay can leave mail in processing/ until the
   // next respawn's replay puts it back. A standby stop would end the recycles
   // that respawn the child, so a standby attempt is refused until then. A
   // pause keeps it, since its wake is such a respawn.
   let replayLeftMail = false;
-  let dispatchRequestId: string | null = null;
-  // Takes the child's answer for the signal the dispatch delivered.
-  let dispatchAnswer: ((committed: boolean) => void) | null = null;
   // The cohort whose dispatch is waiting on its run or on a standby attempt,
   // neither of which a standby attempt has to wait out.
   let dispatchWaiting: Child | null = null;
-  // Mail a resumed run took before its child was replaced, by claim-check
-  // identity. The dispatch that took it is gone, so it is consumed when the
-  // run next parks or ends.
-  const ownedMessages = new Set<string>();
   // Retries of a failed consume, which a run that has ended would not
   // trigger again.
   const ownedConsumeRetries = new Set<unknown>();
@@ -4187,7 +4160,7 @@ export function createWorkflowSupervisor(
     payload: Mail,
   ): Promise<string> {
     const requestId = nextInputRequest(child, null);
-    dispatchRequestId = requestId;
+    mailLedger.sent(child, requestId, null);
     try {
       await child.controlSender.send({
         type: "trigger.fire",
@@ -4203,7 +4176,7 @@ export function createWorkflowSupervisor(
       // A send that throws is taken as not delivered: the child acts on whole
       // lines only. So no answer is outstanding.
       child.inputCommits.delete(requestId);
-      if (dispatchRequestId === requestId) dispatchRequestId = null;
+      mailLedger.sendFailed(child, requestId);
       throw cause;
     }
     trackRun(child, runId);
@@ -4388,7 +4361,7 @@ export function createWorkflowSupervisor(
     const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
     const messageId = envelope.messageId;
     const mail = { messageId, identity: claimCheckIdentity(envelope), runId };
-    untakenMail = mail;
+    mailLedger.dequeued(mail, child);
     let gaveWay = false;
     let rejection:
       | {
@@ -4512,7 +4485,12 @@ export function createWorkflowSupervisor(
             // is not missed; the park watcher is armed inside
             // waitForRunTerminalOrPark.
             if (!(await deliveryAllowed(child))) break;
-            if (giveWayToUnsettledMail(mail)) {
+            // Mail can be owed a way back while this dispatch waited on the
+            // run, as when the child declines mail after its dispatch gave up
+            // on the answer. This mail then goes back behind it.
+            if (mailLedger.hasOwed()) {
+              logger.info`mail ${messageId} goes back behind mail a failed dispatch left`;
+              mailLedger.gaveWay(child);
               gaveWay = true;
               break;
             }
@@ -4524,9 +4502,8 @@ export function createWorkflowSupervisor(
                 correlationId: inputCorrelationId,
               };
               const requestId = nextInputRequest(child, input);
-              dispatchRequestId = requestId;
               const answer = Promise.withResolvers<boolean>();
-              dispatchAnswer = answer.resolve;
+              mailLedger.sent(child, requestId, answer.resolve);
               takenInputs.set(runId, input.correlationId);
               await sender
                 .send({
@@ -4543,7 +4520,7 @@ export function createWorkflowSupervisor(
                   // A send that throws is taken as not delivered: the child
                   // acts on whole lines only. So no answer is outstanding.
                   child.inputCommits.delete(requestId);
-                  if (dispatchRequestId === requestId) dispatchRequestId = null;
+                  mailLedger.sendFailed(child, requestId);
                   releaseTakenInput(input);
                   throw cause;
                 });
@@ -4763,7 +4740,7 @@ export function createWorkflowSupervisor(
       throw new Error(`failed to markConsumed for run ${runId}`, { cause });
     }
     legMarkEnd(messageId, "markconsumed");
-    dispatchFailures.delete(claimCheckIdentity(envelope));
+    mailLedger.dispatchConsumed(child);
     maybeRepack(runId);
     currentDispatchMessageId = null;
     return true;
@@ -4997,7 +4974,7 @@ export function createWorkflowSupervisor(
       }
       // Mail a failed dispatch left goes back first, so newer mail cannot
       // overtake it.
-      if (unsettledMail.size > 0) {
+      if (mailLedger.hasOwed()) {
         await settleFailedMail(cohortAbort);
         continue;
       }
@@ -5011,9 +4988,16 @@ export function createWorkflowSupervisor(
         const message = cause instanceof Error ? cause.message : String(cause);
         logger.error`dispatch loop iteration failed: ${message}`;
         if (cause instanceof DequeueFailedError) dequeueFailure = message;
-        // A stopped child leaves its untaken mail for the respawn's replay.
-        if (!cohortAbort.signal.aborted && untakenMail !== null) {
-          takeOverFailedMail(untakenMail, cause);
+        // A stopped child leaves its mail for the respawn's replay.
+        if (!cohortAbort.signal.aborted) {
+          // A wait that ran out says the run was busy, not that the mail or
+          // its dispatch is at fault, so it does not count against the mail.
+          const left = mailLedger.dispatchFailed(
+            child,
+            !(cause instanceof DispatchWaitTimeoutError),
+          );
+          if (left?.kind === "owed" && cause instanceof MailDeclinedError)
+            askParkedAfterDecline(left.mail);
         }
         // A failure deep inside the substrate is one the operator
         // must see. The loop continues -- a transient failure should
@@ -5026,12 +5010,6 @@ export function createWorkflowSupervisor(
         dispatching = null;
         // Between messages, so a long run of mail does not hold folds back.
         startQueuedFolds();
-        // A stopped child leaves its untaken mail for the wake.
-        if (!cohortAbort.signal.aborted) {
-          untakenMail = null;
-          dispatchRequestId = null;
-          dispatchAnswer = null;
-        }
         noteStandbyProgress();
       }
       loopFailures = failed ? loopFailures + 1 : 0;
@@ -5050,7 +5028,7 @@ export function createWorkflowSupervisor(
           return;
         }
       }
-      if (dispatched || unsettledMail.size > 0) continue;
+      if (dispatched || mailLedger.hasOwed()) continue;
       if (cohortAbort.signal.aborted) return;
       if (failed) {
         // Mail that arrives during the wait ends it early, as it wakes an
@@ -5094,71 +5072,12 @@ export function createWorkflowSupervisor(
     });
   }
 
-  // Take over mail whose dispatch failed before the child committed it. Mail
-  // the child was handed and has not answered for stays in processing/ until
-  // it answers, since it can still commit it. Any other is owed a way back.
-  function takeOverFailedMail(mail: UntakenMail, cause: unknown): void {
-    if (dispatchRequestId !== null) {
-      unansweredMail.set(dispatchRequestId, mail);
-      return;
-    }
-    oweSettlement(mail, cause);
-  }
-
-  // Mail can be owed a way back while this dispatch waited on the run, as when
-  // the child declines mail after its dispatch gave up on the answer. This mail
-  // then goes back behind it instead of overtaking it.
-  function giveWayToUnsettledMail(mail: UntakenMail): boolean {
-    if (unsettledMail.size === 0) return false;
-    logger.info`mail ${mail.messageId} goes back behind mail a failed dispatch left`;
-    oweSettlement(
-      mail,
-      new DispatchGaveWayError(
-        `mail ${mail.messageId} gave way to mail a failed dispatch left`,
-      ),
-    );
-    return true;
-  }
-
-  // A wait that ran out says the run was busy, and giving way says earlier mail
-  // goes first. Neither is the mail's or its dispatch's fault, so neither counts
-  // against the mail.
-  function oweSettlement(mail: UntakenMail, cause: unknown): void {
-    const counts = !(
-      cause instanceof DispatchWaitTimeoutError ||
-      cause instanceof DispatchGaveWayError
-    );
-    const failures =
-      (dispatchFailures.get(mail.identity) ?? 0) + (counts ? 1 : 0);
-    dispatchFailures.set(mail.identity, failures);
-    unsettledMail.set(mail.identity, { ...mail, failures, counts });
-    // The declined delivery used up the input channel the dispatch knew, and
-    // a run still parked on it sends no new park notice.
-    if (cause instanceof MailDeclinedError) {
-      void reEmitParkedCorrelations().catch((reEmitCause: unknown) => {
-        logger.warn`asking the child what it is parked on after it declined mail ${mail.messageId} failed: ${reEmitCause instanceof Error ? reEmitCause.message : String(reEmitCause)}`;
-      });
-    }
-  }
-
-  // The child's answer for mail whose dispatch had already failed.
-  function settleUnansweredMail(requestId: string, committed: boolean): void {
-    const mail = unansweredMail.get(requestId);
-    if (mail === undefined) return;
-    unansweredMail.delete(requestId);
-    if (committed) {
-      // The run took it, so it is consumed once the run next parks or ends.
-      dispatchFailures.delete(mail.identity);
-      ownedMessages.add(mail.identity);
-      return;
-    }
-    oweSettlement(
-      mail,
-      new MailDeclinedError(
-        `the workflow child declined mail ${mail.messageId} for run ${mail.runId}`,
-      ),
-    );
-    wakeDispatch();
+  // The declined delivery used up the input channel the dispatch knew, and a
+  // run still parked on it sends no new park notice.
+  function askParkedAfterDecline(mail: LedgerMail): void {
+    void reEmitParkedCorrelations().catch((cause: unknown) => {
+      logger.warn`asking the child what it is parked on after it declined mail ${mail.messageId} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+    });
   }
 
   // Put the first mail a failed dispatch left back in the inbox for another
@@ -5166,9 +5085,10 @@ export function createWorkflowSupervisor(
   // A write that fails is tried again after a wait of its own: the dispatch
   // takes no other mail meanwhile, since that mail would overtake this one.
   async function settleFailedMail(cohortAbort: AbortController): Promise<void> {
-    const mail = unsettledMail.values().next().value;
-    if (mail === undefined) return;
-    const spent = mail.failures >= DISPATCH_ATTEMPTS;
+    const owed = mailLedger.nextOwed();
+    if (owed === undefined) return;
+    const { mail, failures } = owed;
+    const spent = failures >= DISPATCH_ATTEMPTS;
     let waitMs = 0;
     try {
       if (spent) {
@@ -5186,12 +5106,12 @@ export function createWorkflowSupervisor(
             // carries what failed.
             rejection: {
               code: "workflow_dispatch_failed",
-              message: `Workflow run ${mail.runId} could not take the mail in ${String(mail.failures)} attempts`,
+              message: `Workflow run ${mail.runId} could not take the mail in ${String(failures)} attempts`,
             },
           },
         );
-        logger.error`rejected inbound mail ${mail.messageId}: its dispatch to run ${mail.runId} failed ${String(mail.failures)} times`;
-        dispatchFailures.delete(mail.identity);
+        logger.error`rejected inbound mail ${mail.messageId}: its dispatch to run ${mail.runId} failed ${String(failures)} times`;
+        mailLedger.owedSettled(mail.identity);
       } else {
         await inboxPrimitives.replayProcessingToInbox(
           bindings.repoStore,
@@ -5200,17 +5120,16 @@ export function createWorkflowSupervisor(
           bindings.deploymentMailAddress,
           { onlyIdentities: new Set([mail.identity]) },
         );
-        if (mail.counts) {
-          waitMs = dispatchRetryBackoffMs * 4 ** (mail.failures - 1);
+        mailLedger.putBack(mail.identity);
+        if (owed.counts) {
+          waitMs = dispatchRetryBackoffMs * 4 ** (failures - 1);
         }
       }
-      unsettledMail.delete(mail.identity);
       settleWriteFailures = 0;
     } catch (cause) {
       // Something else consumed it already, so nothing is left to settle.
       if (cause instanceof NotInProcessingError) {
-        unsettledMail.delete(mail.identity);
-        dispatchFailures.delete(mail.identity);
+        mailLedger.owedSettled(mail.identity);
         return;
       }
       settleWriteFailures += 1;
@@ -6144,7 +6063,8 @@ export function createWorkflowSupervisor(
         ? new StandbyNotIdleError(0, message)
         : new StandbyRefusedError(message);
     };
-    if (untakenMail !== null) {
+    const child = stateChild();
+    if (child !== null && mailLedger.holdsUntaken(child)) {
       fail("mail the dispatch took is still waiting for the child");
     }
     const failed = failedDispatchMail();
@@ -6159,7 +6079,7 @@ export function createWorkflowSupervisor(
   // Mail a failed dispatch left in processing/, which the dispatch puts back in
   // the inbox, or rejects, after its backoff.
   function failedDispatchMail(): string | null {
-    return unsettledMail.size > 0 || unansweredMail.size > 0
+    return mailLedger.hasFailedMail()
       ? "mail a failed dispatch left in processing/ is not back in the inbox or with its run yet"
       : null;
   }
@@ -6796,7 +6716,7 @@ export function createWorkflowSupervisor(
             // settle before the scan.
             if (cohort !== null) settleChildAwaiters("recycle", cohort.child);
             // The old dispatch loop's last dequeue or put back would otherwise
-            // move mail under the replay, and its mail state would outlive
+            // move mail under the replay, and its mail records would outlive
             // the replay's decision on that mail.
             if (priorDispatchLoop !== null) {
               bindings.onRespawnWait?.("dispatch");
@@ -6804,12 +6724,7 @@ export function createWorkflowSupervisor(
                 /* the loop logs its own failures */
               });
             }
-            // The replay puts back every mail no live run took.
-            untakenMail = null;
-            unsettledMail.clear();
-            unansweredMail.clear();
-            dispatchRequestId = null;
-            dispatchAnswer = null;
+            mailLedger.childGone();
             while (detachedWrites.size > 0) {
               bindings.onRespawnWait?.("writes");
               await Promise.all([...detachedWrites]);
@@ -7183,7 +7098,7 @@ export function createWorkflowSupervisor(
     identities: readonly string[],
     opts: { childRunning: boolean },
   ): void {
-    for (const identity of identities) ownedMessages.add(identity);
+    mailLedger.replayOwned(identities);
     const runId = deriveWorkflowRunId(bindings.deploymentMailAddress);
     const parked =
       opts.childRunning && stateChild()?.parkGenerations.has(runId) === true;
@@ -7195,10 +7110,8 @@ export function createWorkflowSupervisor(
     // The mail stays in processing/ for the next boot's scan, which keeps it
     // for a run still live.
     if (detachedWritesClosed) return;
-    for (const identity of [...ownedMessages]) {
-      ownedMessages.delete(identity);
+    for (const identity of mailLedger.takeOwned())
       consumeOwnedMessage(runId, identity, 1);
-    }
   }
 
   function consumeOwnedMessage(
