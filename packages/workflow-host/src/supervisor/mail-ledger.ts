@@ -263,6 +263,17 @@ export function createMailLedger() {
       owe(stage.mail, false);
     },
 
+    /**
+     * `owner`'s consume failed after its run parked or ended. Mail the run took
+     * is the run's to consume. False when the run never took it.
+     */
+    consumeFailed(owner: object): boolean {
+      const stage = heldBy(owner, "failed to consume");
+      if (!stage.taken) return false;
+      enter(stage.mail.identity, { failures: 0, stage: { kind: "owned" } });
+      return true;
+    },
+
     /** `owner`'s dispatch consumed or rejected its mail. */
     dispatchConsumed(owner: object): void {
       leave(heldBy(owner, "consumed").mail.identity);

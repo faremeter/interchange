@@ -197,6 +197,26 @@ describe("mail ledger", () => {
     expect(ledger.answered("r1", true)).toBeNull();
   });
 
+  test("a failed consume leaves mail the run took with the run", () => {
+    const ledger = createMailLedger();
+    const owner = {};
+    ledger.dequeued(mail(1), owner);
+    ledger.sent(owner, "r1", null);
+    ledger.answered("r1", true);
+    expect(ledger.consumeFailed(owner)).toBe(true);
+    expect(ledger.holdsUntaken(owner)).toBe(false);
+    expect(ledger.dispatchFailed(owner, true)).toBeNull();
+    expect(ledger.takeOwned()).toEqual(["id-1"]);
+  });
+
+  test("a failed consume leaves mail the run never took with its dispatch", () => {
+    const ledger = createMailLedger();
+    const owner = {};
+    ledger.dequeued(mail(1), owner);
+    expect(ledger.consumeFailed(owner)).toBe(false);
+    expect(ledger.dispatchFailed(owner, true)?.kind).toBe("owed");
+  });
+
   test("one dispatch holds one mail at a time", () => {
     const ledger = createMailLedger();
     const owner = {};
@@ -239,6 +259,7 @@ describe("mail ledger", () => {
   test("an event the mail's stage does not allow throws and changes nothing", () => {
     const ledger = createMailLedger();
     const owner = {};
+    expect(() => ledger.consumeFailed(owner)).toThrow(MailLedgerError);
     expect(() => ledger.dispatchConsumed(owner)).toThrow(MailLedgerError);
     expect(() => ledger.sendFailed(owner, "r1")).toThrow(MailLedgerError);
     ledger.dequeued(mail(1), owner);
@@ -326,6 +347,9 @@ test("the ledger applies or refuses each event whole, in any order", () => {
           break;
         case 11:
           apply(() => ledger.childGone());
+          break;
+        case 12:
+          apply(() => ledger.consumeFailed(owner));
           break;
         default:
           expect(ledger.hasOwed()).toBe(ledger.nextOwed() !== undefined);

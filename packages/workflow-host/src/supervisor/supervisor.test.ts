@@ -6047,6 +6047,65 @@ describe("createWorkflowSupervisor", () => {
     await wired.supervisor.shutdown();
   });
 
+  for (const ending of ["parks", "ends"] as const) {
+    test(`a failed consume after the run took its mail and ${ending} still consumes it`, async () => {
+      const baseDir = await makeTempDir("supervisor-taken-consume-");
+      await seedStepGrants(baseDir, "step-1", [
+        { resource: "thing", action: "read" },
+      ]);
+      const memoryInbox = createMemoryInboxPrimitives();
+      let consumeCalls = 0;
+      const failingInbox: MemoryInboxPrimitives = {
+        ...memoryInbox,
+        markConsumed: async (...args) => {
+          consumeCalls += 1;
+          if (consumeCalls === 1)
+            throw new Error("injected markConsumed failure");
+          return memoryInbox.markConsumed(...args);
+        },
+      };
+      const wired = await spawnWithRunStart({
+        baseDir,
+        inboxPrimitives: failingInbox,
+      });
+      const address = "run_deployment-x@example.com";
+
+      wired.mailBus.deliver(
+        address,
+        inboundDelivery(new TextEncoder().encode("msg-1")),
+      );
+      const fire = await waitForUpstreamPayload(
+        wired.supervisorToChild,
+        "trigger.fire",
+      );
+      const { requestId, runId } = fire.data;
+      if (requestId === undefined)
+        throw new Error("trigger.fire asked for no confirmation");
+      await wired.childSender.send({
+        type: "input.taken",
+        data: { requestId, committed: true },
+      });
+      await wired.childSender.send(
+        ending === "parks"
+          ? {
+              type: "park.notify",
+              data: { runId, correlationId: "corr-1", parkKind: "input" },
+            }
+          : {
+              type: "terminal.event",
+              data: { runId, seq: 0, kind: "RunCompleted", at: "test" },
+            },
+      );
+
+      // No later park or end comes, so only the retry can consume it.
+      await awaitConsumed(wired.inboxPrimitives, address, 1);
+      expect(consumeCalls).toBe(2);
+      expect(wired.inboxPrimitives.snapshot(address).processing.size).toBe(0);
+
+      await wired.supervisor.shutdown();
+    });
+  }
+
   test("a mail enqueued during a dispatch iteration is picked up, not stranded", async () => {
     const baseDir = await makeTempDir("supervisor-lost-wake-");
     await seedStepGrants(baseDir, "step-1", [

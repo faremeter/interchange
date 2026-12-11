@@ -4731,12 +4731,16 @@ export function createWorkflowSupervisor(
         },
       );
     } catch (cause) {
-      // A markConsumed failure is fatal:
-      // swallowing it treats the dispatch as complete while the mail is NOT
-      // durably recorded consumed, hiding the failure and leaving a mail that
-      // is neither cleanly consumed nor visibly failed. Propagate into the
-      // dispatch fault handler so the failure surfaces and the mail stays
-      // reclaimable.
+      // The run already parked or ended past mail it took, so no later park or
+      // end consumes it; the owned-mail path retries the write.
+      if (mailLedger.consumeFailed(child)) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        logger.warn`consuming ${messageId}, which run ${runId} took, failed; retrying: ${message}`;
+        consumeOwnedMessages(runId);
+        currentDispatchMessageId = null;
+        return true;
+      }
+      // Mail the run never took goes back to the inbox or is rejected again.
       throw new Error(`failed to markConsumed for run ${runId}`, { cause });
     }
     legMarkEnd(messageId, "markconsumed");
