@@ -5,15 +5,30 @@ import {
   type BlobSource,
   createBlobReader,
   parseToolOutputURI,
+  toolOutputKey,
 } from "./blob-reader";
 
+describe("toolOutputKey", () => {
+  test("is sha256- and the lowercase hex SHA-256 of the bytes", async () => {
+    expect(await toolOutputKey(new TextEncoder().encode("abc"))).toBe(
+      "sha256-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+  });
+});
+
 describe("parseToolOutputURI", () => {
-  test("extracts the callId from a well-formed three-slash URI", () => {
+  test("extracts the key from a well-formed three-slash URI", () => {
     expect(parseToolOutputURI("tool-output:///abc123")).toBe("abc123");
   });
 
-  test("preserves case in the callId", () => {
+  test("preserves case in the key", () => {
     expect(parseToolOutputURI("tool-output:///AbC123")).toBe("AbC123");
+  });
+
+  test("leaves the shape of the key to the store that resolves it", () => {
+    expect(parseToolOutputURI("tool-output:///toolu_01ABC")).toBe(
+      "toolu_01ABC",
+    );
   });
 
   test("rejects the two-slash form because hostnames are lowercased", () => {
@@ -43,17 +58,17 @@ describe("parseToolOutputURI", () => {
     } catch (cause) {
       thrown = cause instanceof Error ? cause : new Error(String(cause));
     }
-    expect(thrown?.message).toContain("single callId segment");
+    expect(thrown?.message).toContain("single key segment");
   });
 
-  test("rejects an empty callId", () => {
+  test("rejects an empty key", () => {
     let thrown: Error | undefined;
     try {
       parseToolOutputURI("tool-output:///");
     } catch (cause) {
       thrown = cause instanceof Error ? cause : new Error(String(cause));
     }
-    expect(thrown?.message).toContain("missing callId");
+    expect(thrown?.message).toContain("missing key");
   });
 
   test("rejects a URI with a query string", () => {

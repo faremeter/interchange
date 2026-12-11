@@ -80,10 +80,13 @@ describe("agent-blob-spill CLI", () => {
     // The assistant's final reply made it through.
     expect(stdoutBuf).toContain("Summary: nothing of consequence");
 
-    // The spill URI is reported in the output.
-    expect(stdoutBuf).toMatch(
-      /spill URI:\s+tool-output:\/\/\/fetch_full_logs_1/,
+    // The spill URI, named by the payload's content hash, is reported in
+    // the output.
+    const spill = /spill URI:\s+tool-output:\/\/\/(sha256-[0-9a-f]{64})/.exec(
+      stdoutBuf,
     );
+    const spillKey = spill?.[1];
+    if (spillKey === undefined) throw new Error("expected a spill URI");
 
     // The resolved blob byte count is at least the default payload size.
     const match = /resolved blob bytes:\s+(\d+)/.exec(stdoutBuf);
@@ -98,8 +101,8 @@ describe("agent-blob-spill CLI", () => {
     expect(stdoutBuf).toContain("Tool output truncated");
     expect(stdoutBuf).toMatch(/omitted \d+ chars/);
 
-    // The spill file exists on disk under tool-output/<callId>.
-    const spillPath = join(contextDir, "tool-output", "fetch_full_logs_1.txt");
+    // The spill file exists on disk under tool-output/<key>.
+    const spillPath = join(contextDir, "tool-output", `${spillKey}.txt`);
     expect(existsSync(spillPath)).toBe(true);
     const onDisk = readFileSync(spillPath, "utf-8");
     expect(onDisk.length).toBeGreaterThanOrEqual(DEFAULT_PAYLOAD_CHARS);

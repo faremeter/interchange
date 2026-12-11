@@ -98,7 +98,7 @@ export type ReactorAssemblyConfig = {
 /**
  * Output of `createReactorAssembly`. The `reactor` is started by the caller as
  * usual. `blobReader` is exposed so the caller can pass it to tool factories
- * that resolve `tool-output:///{callId}` URIs against the same context store
+ * that resolve `tool-output:///{key}` URIs against the same context store
  * the reactor commits to.
  */
 export type ReactorAssembly = {
@@ -163,7 +163,6 @@ export function createReactorAssembly(
   // can rely on the inline content already being bounded.
   const sizeCapTransform = createSizeCapTransform({
     maxChars: sizeCapMaxChars ?? DEFAULT_SIZE_CAP_MAX_CHARS,
-    contextStore,
   });
   const composedToolResultTransforms: ToolResultTransform[] = [
     sizeCapTransform,

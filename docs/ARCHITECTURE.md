@@ -507,10 +507,10 @@ cycle.json               the cycle record: tool call decisions, inferences, and 
                          records since the previous commit
 metadata.json            pending operations, cumulative token usage, connector thread state,
                          parked reply targets
-tool-output/             spill blobs from oversized tool results, keyed by tool call id
+tool-output/             spill blobs from oversized tool results, keyed by content hash
 ```
 
-Per-cycle files are overwritten each cycle; prior versions live in git commits. `git log -- turns.jsonl` shows when the durable history changed. The model's response for each cycle is the newest assistant turn in `turns.jsonl`; the materialized prompt is not stored. Spill blobs live in `tool-output/` and migrate with the conversation; the agent reaches them through the `BlobReader` capability that resolves `tool-output:///{callId}` URIs to the working-tree path.
+Per-cycle files are overwritten each cycle; prior versions live in git commits. `git log -- turns.jsonl` shows when the durable history changed. The model's response for each cycle is the newest assistant turn in `turns.jsonl`; the materialized prompt is not stored. Spill blobs live in `tool-output/` and migrate with the conversation; the read tool reaches them through the `BlobReader` capability that resolves `tool-output:///{key}` URIs to the working-tree path.
 
 `ContextStore` exposes per-cycle writers (`writeTurns`, `writeBlob`, `writeMetadata`) and a single `commit({ message, cycle })` that snapshots the working tree with the cycle record. The reactor writes through each transform's output immediately so the working tree is the live state, then issues one commit per cycle. The legacy `commit(turns, ops, usage, message)` signature and the `state/context.json` serializer are gone.
 

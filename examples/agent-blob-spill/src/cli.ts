@@ -1,7 +1,7 @@
 // agent-blob-spill: prove that oversized tool output never has to
 // sit inline in the conversation. The agent's default size-cap
-// transform writes the payload to a blob under `tool-output/<callId>`
-// and rewrites the in-history block to a `tool-output:///<callId>`
+// transform turns the payload into a blob named by its content hash
+// and rewrites the in-history block to a `tool-output:///<key>`
 // URI; `agent.blobReader` resolves the URI back to the original
 // bytes on demand.
 //

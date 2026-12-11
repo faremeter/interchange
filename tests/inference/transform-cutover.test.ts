@@ -10,6 +10,7 @@
 import { describe, test, expect, afterAll, afterEach } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import git from "isomorphic-git";
 
@@ -142,7 +143,7 @@ async function startReactor(opts: {
   const events: ReactorEmittedEvent[] = [];
   const waiters: EventWaiter[] = [];
   const contextStore: ContextStore = store;
-  const sizeCap = createSizeCapTransform({ maxChars: 100, contextStore });
+  const sizeCap = createSizeCapTransform({ maxChars: 100 });
 
   const reactor = createReactor({
     sessionId: `headline-${String(Math.random())}`,
@@ -211,8 +212,9 @@ describe("Phase 4 headline tests", () => {
 
     // The "noisy" tool returns an oversize payload; the reactor's size-cap
     // transform spills the full content to the context store and replaces
-    // the inline content with a marker pointing at `tool-output:///{callId}`.
+    // the inline content with a marker pointing at `tool-output:///{key}`.
     const fullPayload = "A".repeat(500);
+    const spillKey = `sha256-${createHash("sha256").update(fullPayload).digest("hex")}`;
     const noisyTool: ToolRunner = {
       async run(call) {
         if (call.name === "noisy") {
@@ -264,11 +266,11 @@ describe("Phase 4 headline tests", () => {
     const text = block.content
       .map((c) => (c.type === "text" ? c.text : ""))
       .join("");
-    expect(text).toContain("tool-output:///noisy-1");
+    expect(text).toContain(`tool-output:///${spillKey}`);
     expect(text).toContain("omitted ");
 
     // The working tree has a spill file under tool-output/.
-    const spillPath = path.join(dir, "tool-output", "noisy-1.txt");
+    const spillPath = path.join(dir, "tool-output", `${spillKey}.txt`);
     expect(fs.existsSync(spillPath)).toBe(true);
     expect(await fs.promises.readFile(spillPath, "utf-8")).toBe(fullPayload);
 
@@ -277,7 +279,7 @@ describe("Phase 4 headline tests", () => {
       {
         id: "rd-1",
         name: "read_file",
-        arguments: { path: "tool-output:///noisy-1" },
+        arguments: { path: `tool-output:///${spillKey}` },
       },
       new AbortController().signal,
     );
@@ -316,7 +318,7 @@ describe("Phase 4 headline tests", () => {
     expect(sizeCap).toBeDefined();
     expect(sizeCap?.reason).toBe("exceeded-cap");
     expect(sizeCap?.decisions["callId"]).toBe("noisy-1");
-    expect(sizeCap?.decisions["spillURI"]).toBe("tool-output:///noisy-1");
+    expect(sizeCap?.decisions["spillURI"]).toBe(`tool-output:///${spillKey}`);
 
     await posix.dispose();
   });
@@ -505,6 +507,7 @@ describe("Phase 4 headline tests", () => {
     await fs.promises.mkdir(workDir, { recursive: true });
 
     const fullPayload = "Z".repeat(400);
+    const spillKey = `sha256-${createHash("sha256").update(fullPayload).digest("hex")}`;
 
     // First process: drive one cycle whose tool result triggers a spill.
     {
@@ -551,7 +554,7 @@ describe("Phase 4 headline tests", () => {
         {
           id: "rd-2",
           name: "read_file",
-          arguments: { path: "tool-output:///noisyD-1" },
+          arguments: { path: `tool-output:///${spillKey}` },
         },
         new AbortController().signal,
       );

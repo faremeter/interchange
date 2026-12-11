@@ -1,15 +1,15 @@
 // Tool-result size-cap transform.
 //
-// When a tool result's content exceeds `maxChars`, the full bytes are spilled
-// via `contextStore.writeBlob` and the inline result is replaced with the
+// When a tool result's content exceeds `maxChars`, the full bytes become a
+// blob that the reactor writes, and the inline result is replaced with the
 // first `maxChars` characters plus a marker pointing at the spill via a
-// `tool-output:///{callId}` URI. The agent's `read_file` tool resolves the
-// URI through its `BlobReader` capability.
+// `tool-output:///{key}` URI, where the key is the bytes' content hash. The
+// `read_file` tool resolves the URI through its `BlobReader` capability.
 //
 // Within-cap results pass through unchanged (no blob is written) but still
 // produce a `TransformRecord` so the cycle record captures every invocation.
 
-import type { ContextStore } from "@intx/types/context-store";
+import { toolOutputKey } from "@intx/types/blob-reader";
 import type {
   StrategyContext,
   StrategyResult,
@@ -22,19 +22,18 @@ const SIZE_CAP_NAME = "size-cap";
 
 export type SizeCapTransformOptions = {
   maxChars: number;
-  contextStore: Pick<ContextStore, "writeBlob">;
 };
 
 /**
  * Create a `ToolResultTransform` that caps inline tool result content at
- * `maxChars` characters. Oversized results are spilled to the context store
- * via `writeBlob` and the inline content becomes a truncated marker
- * referencing the spill by `tool-output:///{callId}` URI.
+ * `maxChars` characters. An oversized result becomes a blob keyed by its
+ * content hash, and the inline content becomes a truncated marker referencing
+ * the spill by `tool-output:///{key}` URI.
  */
 export function createSizeCapTransform(
   options: SizeCapTransformOptions,
 ): ToolResultTransform {
-  const { maxChars, contextStore } = options;
+  const { maxChars } = options;
   if (!Number.isFinite(maxChars) || maxChars <= 0) {
     throw new Error(
       `createSizeCapTransform: maxChars must be a positive finite number, got ${String(maxChars)}`,
@@ -67,15 +66,14 @@ export function createSizeCapTransform(
         };
       }
 
+      const bytes = new TextEncoder().encode(text);
+      const spillKey = await toolOutputKey(bytes);
       const omitted = text.length - maxChars;
       const kept = text.slice(0, maxChars);
-      const spillURI = `tool-output:///${call.id}`;
+      const spillURI = `tool-output:///${spillKey}`;
       const marker =
         `${kept}\n[Tool output truncated: omitted ${String(omitted)} chars. ` +
         `Full output available at ${spillURI} -- use read_file with that URI to see the rest.]`;
-
-      const bytes = new TextEncoder().encode(text);
-      await contextStore.writeBlob(call.id, bytes, "text/plain");
 
       const output: ToolResult = {
         ...result,
@@ -93,13 +91,13 @@ export function createSizeCapTransform(
             callId: call.id,
             originalLength: text.length,
             kept: maxChars,
-            spillKey: call.id,
+            spillKey,
             spillURI,
           },
         },
         blobs: [
           {
-            key: call.id,
+            key: spillKey,
             bytes,
             contentType: "text/plain",
           },
