@@ -94,6 +94,24 @@ export const MatchedGrant = type({
 });
 export type MatchedGrant = typeof MatchedGrant.infer;
 
+/**
+ * The authorization a before-tool extension resolved for one tool call: the
+ * resource and action it checked, the effect, the grant that decided it and
+ * every grant that matched.
+ */
+export const ToolAuthorization = type({
+  resource: "string",
+  action: "string",
+  effect: Effect.or("null").describe(
+    "The resolved effect: `allow`, `deny`, or `ask`, or `null` when no grant matched (authorization fails closed).",
+  ),
+  resolvedBy: MatchedGrant.or("null").describe(
+    "The grant whose effect decided the outcome, or `null` when no grant matched.",
+  ),
+  matchingGrants: MatchedGrant.array(),
+});
+export type ToolAuthorization = typeof ToolAuthorization.infer;
+
 export const EvaluateResult = type({
   effect: Effect.describe(
     "The resolved outcome for the query: the effect of the winning grant, or `deny` when no grant matched (authorization fails closed).",
