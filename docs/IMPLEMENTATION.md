@@ -466,7 +466,7 @@ Only the state in the repository survives a host loss. The local copies a sideca
 
 Upgrade note: earlier versions kept a step's state under the run the step ran in. A spawned run (a `childWorkflow` child or an `onTrigger` body) that parked on an approval under such a version resumes from its local attempt store on the same host. On a replacement host, it fails with a keying violation. Resolve or cancel such runs before you upgrade.
 
-Tool output that the size cap spills out of a turn stays in the host's local context store and is not part of step state. After a failover or an import, the turn keeps its truncated text and its `tool-output:///<callId>` marker, and a `read_file` of that URI fails.
+Tool output that the size cap spills out of a turn stays in the host's local context store and is not part of step state. After a failover or an import, the turn keeps its truncated text and its `tool-output:///sha256-<hex>` marker, and a `read_file` of that URI fails.
 
 A step can also carry a seed at `runs/<topLevelRunId>/steps/<urlEncoded(key)>/seed.json`: a `StepStateSnapshot` the Hub wrote for the step to start from. A restore that finds no committed state starts from the seed, and the step's first commit carries the seeded turns into its state directory. Only a `hub` principal adds a seed, and only as a valid snapshot; any push that changes or removes one is rejected.
 

@@ -260,7 +260,7 @@ describe("read_file tool-output URIs", () => {
     );
 
     expect(result.isError).toBe(true);
-    expect(result.content).toContain("single callId segment");
+    expect(result.content).toContain("single key segment");
   });
 
   test("rejects a query string", async () => {

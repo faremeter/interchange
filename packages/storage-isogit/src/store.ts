@@ -94,17 +94,17 @@ function parseMetadata(raw: unknown): MetadataData {
 const UNSAFE_FILENAME_CHARS = /[^a-zA-Z0-9_-]/g;
 
 /**
- * Validate a callId for use in a filesystem path and return the sanitized
+ * Validate a blob key for use in a filesystem path and return the sanitized
  * form used as the filename. Rejects path traversal (`..`, `/`) outright;
  * other unsafe characters are replaced with `_`.
  */
-function sanitizeCallId(callId: string): string {
-  if (callId.includes("..") || callId.includes("/")) {
+function sanitizeBlobKey(key: string): string {
+  if (key.includes("..") || key.includes("/")) {
     throw new Error(
-      `callId contains unsafe characters: ${JSON.stringify(callId)}`,
+      `blob key contains unsafe characters: ${JSON.stringify(key)}`,
     );
   }
-  return callId.replace(UNSAFE_FILENAME_CHARS, "_");
+  return key.replace(UNSAFE_FILENAME_CHARS, "_");
 }
 
 // A symlinked directory would put spills outside the repository, and git.add
@@ -403,7 +403,7 @@ export class IsogitStore
     contentType?: string,
     _signal?: AbortSignal,
   ): Promise<void> {
-    const safeKey = sanitizeCallId(key);
+    const safeKey = sanitizeBlobKey(key);
     const filename = `${safeKey}${blobExtensionFor(contentType)}`;
     const dirPath = this.runtime.path.join(this.dir, TOOL_OUTPUT_DIR);
     if (!(await requireToolOutputDirectoryIfPresent(this.runtime, dirPath))) {
@@ -416,7 +416,7 @@ export class IsogitStore
   }
 
   async readBlob(key: string, _signal?: AbortSignal): Promise<Uint8Array> {
-    const safeKey = sanitizeCallId(key);
+    const safeKey = sanitizeBlobKey(key);
     const dirPath = this.runtime.path.join(this.dir, TOOL_OUTPUT_DIR);
     await requireToolOutputDirectoryIfPresent(this.runtime, dirPath);
     let entries: string[];

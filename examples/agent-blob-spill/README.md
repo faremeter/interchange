@@ -1,10 +1,11 @@
 # agent-blob-spill
 
 Demonstrate that oversized tool output never has to sit inline in the
-conversation. The agent's default size-cap transform writes the
-payload to a blob in the context store and rewrites the in-history
-`tool_result` block to a `tool-output:///<callId>` URI; the agent's
-`blobReader` resolves the URI back to the original bytes when needed.
+conversation. The default size-cap transform turns the payload into a
+blob, which the reactor writes to the context store, and rewrites the in-history
+`tool_result` block to a `tool-output:///<key>` URI, where `<key>` is
+`sha256-` and the hex SHA-256 of the payload; the agent's `blobReader`
+resolves the URI back to the original bytes when needed.
 
 This is what lets agents touch large artifacts (a 200 KB log dump, a
 100 KB SQL EXPLAIN, a screenshot) without blowing up token budgets or
@@ -17,15 +18,15 @@ turn.
   tool returning a string larger than `sizeCapMaxChars` (10 000
   chars) is spilled automatically.
 - The spill produces two artifacts:
-  1. A blob under `<contextDir>/tool-output/<callId>.txt` containing
+  1. A blob under `<contextDir>/tool-output/<key>.txt` containing
      the full original payload.
   2. An in-history `tool_result` block whose content is rewritten to
      the first `maxChars` characters of the original payload followed
      by a `[Tool output truncated: omitted N chars. Full output
-available at tool-output:///<callId> -- use read_file with that
+available at tool-output:///<key> -- use read_file with that
 URI to see the rest.]` notice.
 - `agent.blobReader.read(uri)` returns the original bytes for any
-  `tool-output:///<callId>` URI that points at an existing blob. The
+  `tool-output:///<key>` URI that points at an existing blob. The
   `BlobReader` is the read-side of this contract; the size-cap
   transform is the write-side.
 
@@ -43,10 +44,10 @@ dump. The cycle is:
 
 1. Model emits a `tool_use` block for `fetch_full_logs`.
 2. The example's tool handler returns the full 25 000 chars.
-3. The size-cap transform writes the bytes to
-   `<contextDir>/tool-output/<callId>.txt` and replaces the
+3. The size-cap transform returns the bytes as a blob, which the
+   reactor writes to `<contextDir>/tool-output/<key>.txt`, and replaces the
    `tool_result` block's text content with a marker referencing
-   `tool-output:///<callId>`.
+   `tool-output:///<key>`.
 4. The agent re-invokes the model with the truncated `tool_result`;
    the model produces its final text reply.
 5. The example then walks `history()`, finds the spill URI, calls
@@ -58,9 +59,9 @@ Output looks like:
 ```
 assistant: I summarised the log; everything looks routine.
 
-spill URI:               tool-output:///fetch_full_logs_1
-in-history truncation:   [Tool output truncated: omitted 15020 chars. Full output available at tool-output:///fetch_full_logs_1 -- use read_file with that URI to see the rest.]
-in-history block chars:  10128
+spill URI:               tool-output:///sha256-26f5c9650877821f4d2a49e1c38e1d5f0a0035a2c9c3c6e0ab4ab7f1d074b597
+in-history truncation:   [Tool output truncated: omitted 15020 chars. Full output available at tool-output:///sha256-26f5c9650877821f4d2a49e1c38e1d5f0a0035a2c9c3c6e0ab4ab7f1d074b597 -- use read_file with that URI to see the rest.]
+in-history block chars:  10206
 resolved blob bytes:     25020
 first lines of blob:
   ----- noisy tool emission -----
@@ -86,7 +87,7 @@ The interesting code lives in two places:
 
 2. **`src/cli.ts`** constructs the agent with `tools: [noisy]`, sends
    the prompt, and then traverses `history()` looking for a
-   `tool_result` block whose text matches `tool-output:///<id>`. When
+   `tool_result` block whose text matches `tool-output:///<key>`. When
    found, the CLI calls `agent.blobReader.read(uri)` to materialise
    the original bytes.
 

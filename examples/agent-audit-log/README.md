@@ -128,8 +128,8 @@ reactor. Each entry is a `TransformRecord`:
     "callId": "fetch_full_logs_1",
     "originalLength": 25020,
     "kept": 10000,
-    "spillKey": "fetch_full_logs_1",
-    "spillURI": "tool-output:///fetch_full_logs_1"
+    "spillKey": "sha256-26f5c9650877821f4d2a49e1c38e1d5f0a0035a2c9c3c6e0ab4ab7f1d074b597",
+    "spillURI": "tool-output:///sha256-26f5c9650877821f4d2a49e1c38e1d5f0a0035a2c9c3c6e0ab4ab7f1d074b597"
   }
 }
 ```

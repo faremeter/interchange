@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { toolOutputKey } from "@intx/types/blob-reader";
 
 import { createReactorAssembly } from "./assembly";
 import { createDefaultDependencies } from "./providers";
@@ -228,7 +229,9 @@ describe("createReactorAssembly", () => {
     reactor.deliver(makeInboundMessage());
     await waitForDone(events.events);
 
-    const spill = contextStore.blobs.get("c1");
+    const spill = contextStore.blobs.get(
+      await toolOutputKey(new TextEncoder().encode(big)),
+    );
     expect(spill).toBeDefined();
     if (spill === undefined) throw new Error("expected spill");
     expect(new TextDecoder().decode(spill.bytes)).toBe(big);
@@ -316,7 +319,9 @@ describe("createReactorAssembly", () => {
     reactor.deliver(makeInboundMessage());
     await waitForDone(events.events);
 
-    const spill = contextStore.blobs.get("c3");
+    const spill = contextStore.blobs.get(
+      await toolOutputKey(new TextEncoder().encode(payload)),
+    );
     expect(spill).toBeDefined();
     if (spill === undefined) throw new Error("expected spill");
     expect(spill.bytes.byteLength).toBe(50);

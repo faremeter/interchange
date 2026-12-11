@@ -188,12 +188,13 @@ export interface ContextStore {
   ): Promise<ContextCommit>;
 
   /**
-   * Write an opaque blob to the working tree under `tool-output/`. Used by
-   * `ToolResultTransform`s that spill oversized payloads out of the inline
-   * conversation. The file is staged at the next `commit`.
+   * Write an opaque blob to the working tree under `tool-output/`. The
+   * reactor calls it for each blob a transform returns, such as the spill of
+   * an oversized tool result. The file is staged at the next `commit`.
    *
-   * `key` is sanitized for filesystem safety; callers should pass the tool
-   * call id. `contentType` selects a file extension when known.
+   * `key` is sanitized for filesystem safety; the size-cap transform's key
+   * is the content hash from `toolOutputKey`. `contentType` selects a file
+   * extension when known.
    */
   writeBlob(
     key: string,

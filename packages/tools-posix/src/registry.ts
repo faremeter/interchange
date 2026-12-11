@@ -39,14 +39,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: TOOL_NAMES.READ_FILE,
     description:
-      "Read a file and return its content with line numbers. The path argument accepts either a filesystem path or a tool-output URI of the form tool-output:///{callId} that references a prior tool result.",
+      "Read a file and return its content with line numbers. The path argument accepts either a filesystem path or a tool-output URI of the form tool-output:///{key} that references a prior tool result.",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
           description:
-            "Absolute or relative filesystem path, or a tool-output:///{callId} URI",
+            "Absolute or relative filesystem path, or a tool-output:///{key} URI",
         },
         offset: {
           type: "number",
