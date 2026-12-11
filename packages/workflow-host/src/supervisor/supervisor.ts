@@ -11,8 +11,6 @@
 // supervisor via `commitCancelRequested`; the child only forwards its
 // reason over the control IPC.
 
-import { type } from "arktype";
-
 import { getLogger } from "@intx/log";
 
 import {
@@ -20,7 +18,6 @@ import {
   scanRunsForBoot,
   StaleInboxEnqueueError,
   WriteNotDurableError,
-  type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions/substrate";
 import { base64Decode, base64Encode } from "@intx/types/base64";
 import {
@@ -29,7 +26,6 @@ import {
   type InboundDelivery,
 } from "@intx/types/message-id";
 import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
-import { RepoId } from "@intx/types/repo";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
@@ -53,7 +49,6 @@ import {
 } from "./child-launch";
 import { commitCancelRequested } from "./cancel-signing";
 import { commitRunFailed } from "./terminal-commit";
-import { compactRunEvents } from "./run-event-compaction";
 import { recoverInterruptedCompactions } from "./run-event-recovery";
 import type { DrainTimeoutAccumulator } from "./drain-timeout";
 import {
@@ -98,6 +93,12 @@ import {
   waitDeadline,
 } from "./child-termination";
 import { createOutboundMail } from "./outbound-mail";
+import {
+  createSubstrateProxy,
+  type ChildDelta,
+  type ChildDeltaResult,
+  type ProxiedWriteRequest,
+} from "./substrate-proxy";
 import { createPendingTable, type PendingTable } from "./pending-table";
 import { raceAbort } from "./race-abort";
 import { resolveSupervisorConfig } from "./supervisor-config";
@@ -454,8 +455,7 @@ export function createWorkflowSupervisor(
     drainAccumulators.clear();
   }
   const dispatchTelemetry = createDispatchTelemetry(bindings);
-  const { legMarkStart, legMarkEnd, classifyProxiedWriteLeg } =
-    dispatchTelemetry;
+  const { legMarkStart, legMarkEnd } = dispatchTelemetry;
   /**
    * What a respawn reuses. `definitionHash` never changes: a different
    * definition is a new deployment with its own supervisor.
@@ -865,6 +865,15 @@ export function createWorkflowSupervisor(
     }
   }
 
+  function handleChildWrite(child: Child, request: ProxiedWriteRequest): void {
+    child.writes += 1;
+    if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
+      standbyAttempt.fence.push(request);
+      return;
+    }
+    proxy.submitWrite(child, request, "pump");
+  }
+
   // Each handler runs before the pump reads the next frame and starts any
   // async work detached.
   function upstreamHandlers(child: Child): PumpedFrameHandlers {
@@ -915,20 +924,7 @@ export function createWorkflowSupervisor(
         return "stop";
       },
       "substrate.write-delta.request": (payload): undefined => {
-        child.writes += 1;
-        if (standbyAttempt?.child === child && standbyAttempt.fence !== null) {
-          standbyAttempt.fence.push(payload.data);
-          return;
-        }
-        // Not awaited: the write waits on a `substrate.delta.response` this
-        // loop must still drain, or it deadlocks.
-        ownDetachedWrite(
-          handleSubstrateWriteRequest(child, payload.data).catch((cause) => {
-            const message =
-              cause instanceof Error ? cause.message : String(cause);
-            logger.error`substrate.write-delta.request handler crashed: ${message}`;
-          }),
-        );
+        handleChildWrite(child, payload.data);
       },
       "substrate.delta.response": (payload): undefined => {
         resolveChildWriteResponse(child, payload);
@@ -1081,27 +1077,21 @@ export function createWorkflowSupervisor(
   // The boot replay, and whether it went through. It read history from
   // before any respawn, so a respawn waits for it.
   let bootReplay: Promise<boolean> | null = null;
-  // Repository writes started off the control pump. Each promise settles
-  // without rejecting; its handler logs any failure.
-  const detachedWrites = new Set<Promise<unknown>>();
-  // Set once shutdown has waited for the last of them. A write started after
-  // that would land after the host may have removed the run's repository.
-  let detachedWritesClosed = false;
   // A respawn's replay of `processing/`, which shutdown waits for.
   const respawnReplays = new Set<Promise<void>>();
-  const {
-    wakeDispatch,
-    runDispatchLoop,
-    dispatchIdle,
-    isDispatching,
-    keepOwnedMessages,
-    consumeOwnedMessages,
-    cancelOwnedConsumeRetries,
-    nextInputRequest,
-    releaseTakenInput,
-    forgetTakenInput,
-    showInputChannel,
-  } = createMailDispatcher({
+  const proxy = createSubstrateProxy<Child>({
+    bindings,
+    telemetry: dispatchTelemetry,
+    host: {
+      isCurrentChild,
+      onChildCrash,
+      roundTrip: childRoundTrip,
+      isDispatching: () => dispatch.isDispatching(),
+      noteStandbyProgress,
+    },
+  });
+  const { detachedWrites, ownDetachedWrite, closeDetachedWrites } = proxy;
+  const dispatch = createMailDispatcher({
     bindings,
     config,
     mailLedger,
@@ -1114,45 +1104,25 @@ export function createWorkflowSupervisor(
       stateChild,
       shuttingDown: () =>
         state.phase === "stopping" || state.phase === "stopped",
-      writesClosed: () => detachedWritesClosed,
+      writesClosed: proxy.writesClosed,
       ownDetachedWrite,
-      startQueuedFolds,
+      startQueuedFolds: proxy.startQueuedFolds,
       pushRunGrants,
       askParkedAfterDecline,
       stopOnFailedDequeue,
     },
   });
-
-  function ownDetachedWrite(write: Promise<unknown>): void {
-    detachedWrites.add(write);
-    void write.then(() => {
-      detachedWrites.delete(write);
-      noteStandbyProgress();
-    });
-  }
-
-  // Folds of ended runs. A fold commits under the repository lock, so one that
-  // arrives while a dispatch is in flight waits for it rather than delay the
-  // dispatch's own writes. A standby attempt runs them in its final check so
-  // its recorded tip holds them. One queued after the writes close is left to
-  // the boot sweep.
-  const queuedFolds: Parameters<typeof compactRunEvents>[0][] = [];
-
-  function foldEndedRun(fold: Parameters<typeof compactRunEvents>[0]): void {
-    queuedFolds.push(fold);
-    if (!isDispatching()) startQueuedFolds();
-  }
-
-  function startQueuedFolds(): void {
-    if (detachedWritesClosed) return;
-    for (const fold of queuedFolds.splice(0)) {
-      ownDetachedWrite(
-        compactRunEvents(fold).catch((cause: unknown) => {
-          logger.warn`compaction of run ${fold.runId} failed: ${cause instanceof Error ? cause.message : String(cause)}`;
-        }),
-      );
-    }
-  }
+  const {
+    wakeDispatch,
+    runDispatchLoop,
+    keepOwnedMessages,
+    consumeOwnedMessages,
+    cancelOwnedConsumeRetries,
+    nextInputRequest,
+    releaseTakenInput,
+    forgetTakenInput,
+    showInputChannel,
+  } = dispatch;
 
   // Every dispatch loop still running. A recycle drops the retired loop from
   // `state` before that loop has ended.
@@ -1414,11 +1384,6 @@ export function createWorkflowSupervisor(
     return callMailbox(child.controlSender, data, () => isCurrentChild(child));
   }
 
-  type ProxiedWriteRequest = Extract<
-    ControlPayload,
-    { type: "substrate.write-delta.request" }
-  >["data"];
-
   // Only the child that asked for the write can answer, and a send to a dead
   // child's pipe succeeds with no answer coming. The wait holds the repo lock,
   // so it also ends when the child exits.
@@ -1450,111 +1415,6 @@ export function createWorkflowSupervisor(
       );
     }
     return { puts: result.puts, deletes: result.deletes };
-  }
-
-  async function handleSubstrateWriteRequest(
-    child: Child,
-    data: ProxiedWriteRequest,
-  ): Promise<void> {
-    if (!isCurrentChild(child)) {
-      // The write must not land for a child that is gone or going.
-      logger.warn`substrate.write-delta.request from a child that is no longer active; requestId=${data.requestId} dropped (child waiter will fail on pipe close)`;
-      return;
-    }
-    const controlSender = child.controlSender;
-    const validatedRepoId = RepoId(data.repoId);
-    if (validatedRepoId instanceof type.errors) {
-      onChildCrash(
-        child.handle,
-        `substrate.write-delta.request repoId failed validation: ${validatedRepoId.summary}`,
-      );
-      return;
-    }
-    if (validatedRepoId.kind !== "workflow-run") {
-      await controlSender.send({
-        type: "substrate.write.response",
-        data: {
-          requestId: data.requestId,
-          result: {
-            ok: false,
-            reason: `supervisor substrate.write-delta.request: repoId.kind must be "workflow-run", got ${JSON.stringify(validatedRepoId.kind)}`,
-          },
-        },
-      });
-      return;
-    }
-    // The workflow-run kind handler authorizes `runs/<runId>/` writes, and
-    // pins a `self` CancelRequested, to the `workflow-process` principal.
-    const writePrincipal: WorkflowRunWorkflowProcessPrincipal = {
-      kind: "workflow-process",
-      anchorRunId: bindings.anchorRunId,
-    };
-    const legClassification = classifyProxiedWriteLeg(
-      data.changedPathPrefixes ?? [],
-    );
-    if (legClassification !== null) {
-      legMarkStart(legClassification.messageId, legClassification.leg);
-    }
-    // Fold each run the commit ended into one events.jsonl. A failed fold
-    // leaves the per-event form, which readers handle, and the boot sweep
-    // seals a run whose fold was cut off. The fold adds no terminal event, so
-    // it does not seal again.
-    const sealTerminalRuns = (runs: readonly { runId: string }[]): void => {
-      for (const { runId } of runs) {
-        foldEndedRun({
-          substrate: bindings.repoStore,
-          repoId: validatedRepoId,
-          ref: data.ref,
-          anchorRunId: bindings.anchorRunId,
-          runId,
-        });
-      }
-    };
-    try {
-      const { commitSha, newlyTerminalRuns } =
-        await bindings.repoStore.writeTreeDelta(
-          writePrincipal,
-          validatedRepoId,
-          data.ref,
-          {
-            changedPathPrefixes:
-              data.changedPathPrefixes === null
-                ? undefined
-                : new Set(data.changedPathPrefixes),
-            message: data.message,
-            computeDelta: (parentCommitSha) =>
-              childRoundTrip(child, data.requestId, {
-                type: "substrate.delta.request",
-                data: { requestId: data.requestId, parentCommitSha },
-              }),
-          },
-        );
-      // Before the response, so the leg excludes the dispatch's markConsumed.
-      if (legClassification !== null) {
-        legMarkEnd(legClassification.messageId, legClassification.leg);
-      }
-      await controlSender.send({
-        type: "substrate.write.response",
-        data: {
-          requestId: data.requestId,
-          result: { ok: true, commitSha },
-        },
-      });
-      sealTerminalRuns(newlyTerminalRuns);
-    } catch (cause) {
-      // The commit landed, so the runs it ended are sealed though the write
-      // fails.
-      if (cause instanceof WriteNotDurableError)
-        sealTerminalRuns(cause.result.newlyTerminalRuns);
-      const reason = cause instanceof Error ? cause.message : String(cause);
-      await controlSender.send({
-        type: "substrate.write.response",
-        data: {
-          requestId: data.requestId,
-          result: { ok: false, reason },
-        },
-      });
-    }
   }
 
   // The child the state holds, whether it is starting, running, recycling, or
@@ -2535,7 +2395,7 @@ export function createWorkflowSupervisor(
         bindings.onShutdownWait?.("writes");
         await Promise.all([...detachedWrites]);
       }
-      detachedWritesClosed = true;
+      closeDetachedWrites();
       if (recyclePolicy !== null) {
         try {
           recyclePolicy.stop();
@@ -3004,7 +2864,7 @@ export function createWorkflowSupervisor(
     // A queued fold is work still to do, even for a conditional attempt that
     // would start it in its final check: the deployment is not idle until the
     // fold lands.
-    if (!isStandbyQuiet() || queuedFolds.length > 0) {
+    if (!isStandbyQuiet() || proxy.hasQueuedFolds()) {
       throw new StandbyNotIdleError(0, "the deployment is busy");
     }
     refuseForHeldMail(check);
@@ -3142,7 +3002,7 @@ export function createWorkflowSupervisor(
       currentStandbyCohort(attempt);
       // The final check comes only once the child reports every run quiet,
       // so no fold can delay a park, even one a waiting dispatch waits on.
-      if (attempt.frozen !== null) startQueuedFolds();
+      if (attempt.frozen !== null) proxy.startQueuedFolds();
       if (isStandbyQuiet()) return true;
       bindings.onStandbyWait?.("standby");
       const going = await Promise.race([
@@ -3262,9 +3122,9 @@ export function createWorkflowSupervisor(
   function isStandbyQuiet(): boolean {
     const child = stateChild();
     return (
-      dispatchIdle() &&
+      dispatch.dispatchIdle() &&
       // A frozen attempt's final check starts the queued folds.
-      (standbyAttempt?.frozen === null || queuedFolds.length === 0) &&
+      (standbyAttempt?.frozen === null || !proxy.hasQueuedFolds()) &&
       detachedWrites.size === 0 &&
       (child === null || child.pendingCancellations.size === 0) &&
       cancellationCommits.size === 0 &&
@@ -3288,15 +3148,8 @@ export function createWorkflowSupervisor(
     const held = attempt.fence;
     attempt.fence = null;
     if (held === null || attempt.child.exited) return;
-    for (const request of held) {
-      ownDetachedWrite(
-        handleSubstrateWriteRequest(attempt.child, request).catch((cause) => {
-          const message =
-            cause instanceof Error ? cause.message : String(cause);
-          logger.error`handler of a write the standby fence held crashed: ${message}`;
-        }),
-      );
-    }
+    for (const request of held)
+      proxy.submitWrite(attempt.child, request, "standby");
   }
 
   function inboxHoldsMail(): Promise<boolean> {
@@ -3977,15 +3830,6 @@ type RestoredState = {
   replayDone: Promise<void>;
   sweepDone: Promise<void>;
 };
-
-type ChildDelta = {
-  puts: Record<string, string | Uint8Array>;
-  deletes: readonly string[];
-};
-
-type ChildDeltaResult =
-  | ({ ok: true } & ChildDelta)
-  | { ok: false; reason: string };
 
 type ParkedCorrelations = Extract<
   ControlPayload,
