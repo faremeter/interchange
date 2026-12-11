@@ -1,5 +1,4 @@
-import { sha256 } from "@intx/crypto";
-import { hexEncode, type AdapterManifest } from "@intx/types";
+import { sha256Hex, type AdapterManifest } from "@intx/types";
 
 /**
  * Identifies the adapter manifest a sidecar boots with, so the Hub can tell
@@ -17,5 +16,5 @@ export async function adapterManifestDigest(
     specifier: entry.specifier,
     export: entry.export,
   }));
-  return hexEncode(await sha256(JSON.stringify(entries)));
+  return sha256Hex(new TextEncoder().encode(JSON.stringify(entries)));
 }

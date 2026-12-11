@@ -198,7 +198,7 @@ describe("workflow-host BlobSubstrate adapter — blob path", () => {
 
   test("blob key is the independently-derived sha256 of the encoded JSON", async () => {
     // The blob key is the hex SHA-256 of the encoded JSON bytes the
-    // adapter writes (`sha256Hex` in blob-substrate.ts). A drift in the
+    // adapter writes (`sha256Hex` from `@intx/types/hex`). A drift in the
     // digest or hex encoding silently relocates every blob and breaks
     // resolveRef. The spill tests above recompute nothing against a
     // fixed input, so they would survive such a drift. Force the blob

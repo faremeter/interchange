@@ -1,8 +1,8 @@
-// Hex codec for byte strings.
+// Hex codec for byte strings, and the SHA-256 hex digest built on it.
 //
 // Used across the codebase for Ed25519 key and signature serialization on the
-// wire. Centralizing here keeps the encoding stable and the error wording
-// consistent.
+// wire and for content-addressed names. Centralizing here keeps the encoding
+// stable and the error wording consistent.
 
 export function hexEncode(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -22,4 +22,14 @@ export function hexDecode(hex: string): Uint8Array {
     bytes[i] = parseInt(hex.substring(i * 2, i * 2 + 2), 16);
   }
   return bytes;
+}
+
+/** The lowercase hex SHA-256 digest of `bytes`: 64 characters. */
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- Web Crypto's BufferSource type rejects Uint8Array<ArrayBufferLike> under TS 5.9 (microsoft/TypeScript#62240); the digest only reads the bytes
+    bytes as Uint8Array<ArrayBuffer>,
+  );
+  return hexEncode(new Uint8Array(digest));
 }
