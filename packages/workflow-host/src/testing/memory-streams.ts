@@ -98,6 +98,12 @@ export type MemoryNdjsonStream = {
    * waiting for another one.
    */
   awaitReadCount(count: number): Promise<void>;
+  /**
+   * Resolves once the consumer stops iterating, by reaching the end or by
+   * closing the iterator. A consumer that stops on a frame it rejects never
+   * asks for the next line, so this is the wait `awaitReadCount` cannot give.
+   */
+  readerReleased(): Promise<void>;
   close(): void;
 };
 
@@ -105,6 +111,7 @@ export function createMemoryNdjsonStream(): MemoryNdjsonStream {
   const buffer: string[] = [];
   const observers: WriteObservers = { list: [] };
   const readObservers: WriteObservers = { list: [] };
+  const released = Promise.withResolvers<undefined>();
   let reads = 0;
   let waiter: (() => void) | null = null;
   let done = false;
@@ -132,32 +139,37 @@ export function createMemoryNdjsonStream(): MemoryNdjsonStream {
       reading = true;
       return (async function* () {
         let handedOut = false;
-        for (;;) {
-          if (handedOut) {
-            // Counted here, on re-entry, rather than beside the `yield`. A
-            // `for await` loop calls `next()` only after its body has run to
-            // completion, so re-entry is the point at which the previous line
-            // is finished with. Counting at the `yield` instead resolves a
-            // waiter whose continuation is queued AHEAD of the consumer's, so
-            // the one assertion the count exists for -- that a frame was
-            // ignored -- would run before the consumer had looked at it.
-            handedOut = false;
-            reads += 1;
-            announce(readObservers);
-          }
-          if (buffer.length > 0) {
-            const next = buffer.shift();
-            if (next === undefined) {
-              throw new Error("buffer shift returned undefined");
+        try {
+          for (;;) {
+            if (handedOut) {
+              // Counted here, on re-entry, rather than beside the `yield`. A
+              // `for await` loop calls `next()` only after its body has run
+              // to completion, so re-entry is the point at which the previous
+              // line is finished with. Counting at the `yield` instead
+              // resolves a waiter whose continuation is queued AHEAD of the
+              // consumer's, so the one assertion the count exists for -- that
+              // a frame was ignored -- would run before the consumer had
+              // looked at it.
+              handedOut = false;
+              reads += 1;
+              announce(readObservers);
             }
-            handedOut = true;
-            yield next;
-            continue;
+            if (buffer.length > 0) {
+              const next = buffer.shift();
+              if (next === undefined) {
+                throw new Error("buffer shift returned undefined");
+              }
+              handedOut = true;
+              yield next;
+              continue;
+            }
+            if (done) return;
+            await new Promise<void>((resolve) => {
+              waiter = resolve;
+            });
           }
-          if (done) return;
-          await new Promise<void>((resolve) => {
-            waiter = resolve;
-          });
+        } finally {
+          released.resolve(undefined);
         }
       })();
     },
@@ -170,6 +182,7 @@ export function createMemoryNdjsonStream(): MemoryNdjsonStream {
     flushed: () => buffer.slice(),
     nextWrite: () => nextWriteOf(observers),
     readCount: () => reads,
+    readerReleased: () => released.promise,
     async awaitReadCount(count: number) {
       for (;;) {
         // Re-checked on every pass: level-triggered on the count, so a read

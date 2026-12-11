@@ -1183,6 +1183,48 @@ describe("a replaced child's late frames", () => {
   });
 });
 
+describe("a replaced child's channel crash", () => {
+  test("a malformed frame from a replaced child leaves the new child running", async () => {
+    const harness = await spawnChildToReplace({ prefix: "replaced-crash-" });
+    const { childB } = await replaceChild(harness);
+    // The crash ends the old child's receiver, which reads nothing more.
+    harness.childA.c2s.inject("this is not json\n");
+    await harness.childA.c2s.readerReleased();
+
+    expect(childB.killSignals).toEqual([]);
+    await stopHarness(harness);
+  });
+
+  test("a torn last frame from the child a respawn killed does not stop the deployment", async () => {
+    const reached = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const selfTerminated: string[] = [];
+    const harness = await spawnChildToReplace({
+      prefix: "replaced-crash-respawn-",
+      bindings: () => ({
+        onSelfTerminate: (info) => {
+          selfTerminated.push(info.reason);
+        },
+      }),
+      respawnGate: {
+        reached: () => reached.resolve(undefined),
+        release: release.promise,
+      },
+    });
+    const recycled = harness.supervisor.recycle({ reason: "torn-frame" });
+    await reached.promise;
+    // The killed child's stdout ends mid-frame.
+    harness.childA.c2s.inject('{"envelope":{"seq":9');
+    harness.childA.c2s.close();
+    await harness.childA.c2s.readerReleased();
+    release.resolve(undefined);
+    await replaceChild(harness, recycled);
+
+    expect(selfTerminated).toEqual([]);
+    await harness.supervisor.shutdown();
+  });
+});
+
 async function answerParkedQuery(
   child: FakeChild,
   sender: ReturnType<typeof createControlChannelSender>,
