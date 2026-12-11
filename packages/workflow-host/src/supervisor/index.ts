@@ -1,14 +1,9 @@
 export {
   createWorkflowSupervisor,
-  StandbyAbandonedError,
-  StandbyDeferredError,
-  StandbyNotIdleError,
-  StandbyRefusedError,
   type CancelCommitInfo,
   type CancelRequestOpts,
   type DeliverSignalOpts,
   type DrainOpts,
-  type StandbyOutcome,
   type StandbyRestore,
   type RecycleOpts,
   type SpawnOpts,
@@ -16,6 +11,14 @@ export {
   type WorkflowSupervisor,
 } from "./supervisor";
 export { type DeliverCredentialsOpts } from "./authority";
+
+export {
+  StandbyAbandonedError,
+  StandbyDeferredError,
+  StandbyNotIdleError,
+  StandbyRefusedError,
+  type StandbyOutcome,
+} from "./standby";
 
 export {
   isErrnoNotFound,
