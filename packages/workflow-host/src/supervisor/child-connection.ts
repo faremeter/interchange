@@ -180,8 +180,8 @@ type ReplyFrameType =
  * synchronous, so a check and the step it guards stay in one turn.
  */
 export interface ChildRoundTripsHost {
-  /** Whether `child` still speaks for its runs (`isCurrentChild`). */
-  readonly isCurrentChild: (child: Child) => boolean;
+  /** Whether `child` still speaks for its runs. */
+  readonly acceptsRequestsFrom: (child: Child) => boolean;
   readonly releaseTakenInput: (input: RunInput) => void;
   readonly noteStandbyProgress: () => void;
 }
@@ -199,7 +199,8 @@ export function createChildRoundTrips(deps: {
   host: ChildRoundTripsHost;
 }) {
   const { parkedQueryWatchdogMs, readySetTimer, readyClearTimer } = deps.config;
-  const { isCurrentChild, releaseTakenInput, noteStandbyProgress } = deps.host;
+  const { acceptsRequestsFrom, releaseTakenInput, noteStandbyProgress } =
+    deps.host;
   let parkedQuerySeq = 0;
 
   // Each settles its request before the pump reads the child's next frame.
@@ -357,7 +358,7 @@ export function createChildRoundTrips(deps: {
     frame: ControlPayload,
   ): Promise<ChildWriteContent> {
     const childGone = `supervisor ${frame.type}: the workflow child that asked for this write is gone`;
-    if (!isCurrentChild(child)) throw new Error(childGone);
+    if (!acceptsRequestsFrom(child)) throw new Error(childGone);
     const answered = child.pendingMerges.open(requestId);
     void child.controlSender.send(frame).catch((cause) => {
       const reason = cause instanceof Error ? cause.message : String(cause);

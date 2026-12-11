@@ -71,6 +71,16 @@ import {
   type DeliverCredentialsOpts,
   type ReadAuthority,
 } from "./authority";
+import {
+  activeChild,
+  childOf,
+  lastRunningChild,
+  hasLiveChild,
+  holdsChild,
+  isDown,
+  type PendingSpawn,
+  type SupervisorState,
+} from "./lifecycle";
 import { createCrashPolicy } from "./crash-policy";
 import { createDispatchTelemetry } from "./dispatch-telemetry";
 import { createMailLedger, type LedgerMail } from "./mail-ledger";
@@ -369,18 +379,6 @@ export type RecycleOpts = {
   origin?: RecycleOrigin;
 };
 
-/**
- * A spawn that has not yet published `state`. A shutdown in that window marks
- * it cancelled and waits for `done`; the spawn then kills any child it started
- * instead of publishing. `cancel` resolves with the mark so a wait on the
- * child ends at the shutdown, not at its own deadline.
- */
-type PendingSpawn = {
-  cancelled: boolean;
-  cancel: PromiseWithResolvers<undefined>;
-  done: PromiseWithResolvers<undefined>;
-};
-
 /** Construct a per-deployment supervisor; every host dependency comes through `bindings`. */
 export function createWorkflowSupervisor(
   bindings: WorkflowSupervisorBindings,
@@ -407,7 +405,7 @@ export function createWorkflowSupervisor(
     recyclePolicySetTimer,
     recyclePolicyClearTimer,
   } = config;
-  let state: SupervisorState = { phase: "idle" };
+  let state: SupervisorState = { phase: "idle", launch: null };
   let shutdownPromise: Promise<void> | null = null;
   // Replacement processes belong to shutdown before their ready handshake
   // transfers ownership to the active state.
@@ -422,7 +420,6 @@ export function createWorkflowSupervisor(
     sendAuthority,
     resendAuthority,
   } = createAuthority({ bindings, requireStepIds, liveControlSender });
-  let pendingSpawn: PendingSpawn | null = null;
   /**
    * Runs observed terminal in this process. Holding the observation covers the
    * window before the working tree shows the terminal commit. Membership is
@@ -446,18 +443,10 @@ export function createWorkflowSupervisor(
   const dispatchTelemetry = createDispatchTelemetry(bindings);
   const { legMarkStart, legMarkEnd } = dispatchTelemetry;
   /**
-   * What a respawn reuses. `definitionHash` never changes: a different
-   * definition is a new deployment with its own supervisor.
-   */
-  let spawnContext: SpawnContext | null = null;
-  /**
    * Step ids from the first child's verified definition, kept for the
    * deployment's life: every later child reports the same approved hash.
    */
   let stepIds: readonly string[] | null = null;
-  // Recorded with a standby, so a restart can lay the steps out without a
-  // child.
-  let verifiedDefinition: WorkflowProjectionDefinition | null = null;
   function requireStepIds(): readonly string[] {
     if (stepIds === null) {
       throw new Error(
@@ -520,9 +509,6 @@ export function createWorkflowSupervisor(
   } | null = null;
   let waking: Promise<void> | null = null;
   let deliveringSignals = 0;
-  // The child that last became `running`, set with that transition and kept
-  // through standby. An exit watcher whose child is no longer current is stale.
-  let currentChild: Child | null = null;
   // An exit seen while a respawn was in flight, handled once `runRespawn`
   // clears the latch.
   let pendingChildExit: { child: Child; reason: string } | null = null;
@@ -586,7 +572,7 @@ export function createWorkflowSupervisor(
   // Whether `handle` is a child the supervisor no longer drives: one another
   // took over from, or whose cohort was aborted. A child being started is not.
   function retiredChild(handle: SubprocessHandle): boolean {
-    const current = stateChild();
+    const current = childOf(state);
     if (current === null) return false;
     if (current.handle === handle) return current.cohortAbort.signal.aborted;
     return !uninstalledChildren.has(handle);
@@ -595,18 +581,17 @@ export function createWorkflowSupervisor(
   // Reset the crash counter and backoff once the current cohort stays live
   // (or in standby) for `crashLoopStableResetMs`.
   function armStableRunResetTimer(): void {
-    const child = currentChild;
+    const child = lastRunningChild(state);
     armStableRunReset(
       () =>
-        child === currentChild &&
+        child === lastRunningChild(state) &&
         (state.phase === "running" || state.phase === "standby"),
     );
   }
 
-  // Called with no await after the swap to `running`. Only a crash respawn and
-  // a wake arm the stable-run timer, after they swap a child in.
+  // Only a crash respawn and a wake arm the stable-run timer, after they swap
+  // a child in.
   function armChildForRunning(child: Child): void {
-    currentChild = child;
     void child.handle.exited
       .then(() => {
         onChildExited(child, "workflow-process child exited");
@@ -620,7 +605,7 @@ export function createWorkflowSupervisor(
   }
 
   function onChildExited(child: Child, reason: string): void {
-    if (child !== currentChild) return;
+    if (child !== lastRunningChild(state)) return;
     child.exited = true;
     if (standbyAttempt?.child === child) noteStandbyProgress();
     pendingChildExit = { child, reason };
@@ -634,7 +619,7 @@ export function createWorkflowSupervisor(
     if (respawnInProgress) return;
     const pending = pendingChildExit;
     if (pending === null) return;
-    if (pending.child !== currentChild) {
+    if (pending.child !== lastRunningChild(state)) {
       pendingChildExit = null;
       return;
     }
@@ -679,7 +664,7 @@ export function createWorkflowSupervisor(
     child: Child,
     reason: string,
   ): Promise<void> {
-    if (state.phase !== "running" || spawnContext === null) {
+    if (state.phase !== "running") {
       // Raced a shutdown or recycle, which owns teardown.
       return;
     }
@@ -711,24 +696,17 @@ export function createWorkflowSupervisor(
     // A recycle or shutdown may have run during the backoff. No await
     // separates this re-check from `runRespawn`'s synchronous
     // `respawnInProgress` set, so nothing can interleave.
-    if (
-      currentChild !== child ||
-      state.phase !== "running" ||
-      spawnContext === null
-    ) {
+    if (state.phase !== "running" || state.child !== child) {
       // The backoff log promised a respawn; say why none came.
-      logger.info`respawn backoff elapsed but the crashed cohort is no longer the running one; skipping respawn (phase=${state.phase}, crashed pid ${String(child.handle.pid)}, current pid ${String(currentChild?.handle.pid)}): ${reason}`;
+      logger.info`respawn backoff elapsed but the crashed cohort is no longer the running one; skipping respawn (phase=${state.phase}, crashed pid ${String(child.handle.pid)}, current pid ${String(lastRunningChild(state)?.handle.pid)}): ${reason}`;
       return;
     }
-    const priorRunning = state;
-    const priorContext = spawnContext;
     // Only now, so a bail above does not inflate the next wait.
     raiseRespawnBackoff();
     await runRespawn({
       origin: "crash",
       reason,
-      prior: priorRunning,
-      priorContext,
+      prior: state,
       // The child is already dead, so there's nothing to drain.
       drain: async () => undefined,
     });
@@ -744,12 +722,7 @@ export function createWorkflowSupervisor(
   // Resolves once the mail is durably accepted and rejects otherwise. The host
   // acks on resolve and withholds on reject, so the hub redelivers.
   async function onMailMessage(delivery: InboundDelivery): Promise<void> {
-    if (
-      state.phase === "idle" ||
-      state.phase === "stopping" ||
-      state.phase === "stopped" ||
-      state.phase === "crash-looping"
-    ) {
+    if (isDown(state)) {
       // Reject rather than drop so the hub redelivers to the next child; a
       // torn-down address exhausts the hub's bounded retries instead.
       throw new Error(
@@ -873,7 +846,7 @@ export function createWorkflowSupervisor(
         noteStandbyProgress();
       },
       "recycle.request": (payload) => {
-        if (!isCurrentChild(child)) {
+        if (!acceptsRequestsFrom(child)) {
           // It would recycle the child that took over, or one already going.
           logger.warn`recycle.request from a child that is no longer active dropped: ${payload.data.reason}`;
           return;
@@ -1045,7 +1018,7 @@ export function createWorkflowSupervisor(
   } = createChildRoundTrips({
     config,
     host: {
-      isCurrentChild,
+      acceptsRequestsFrom,
       releaseTakenInput: (input) => releaseTakenInput(input),
       noteStandbyProgress,
     },
@@ -1054,7 +1027,7 @@ export function createWorkflowSupervisor(
     bindings,
     telemetry: dispatchTelemetry,
     host: {
-      isCurrentChild,
+      acceptsRequestsFrom,
       onChildCrash,
       roundTrip: childRoundTrip,
       isDispatching: () => dispatch.isDispatching(),
@@ -1072,7 +1045,7 @@ export function createWorkflowSupervisor(
     host: {
       standbyFrozen: () => standbyAttempt?.frozen?.promise ?? null,
       noteStandbyProgress,
-      stateChild,
+      stateChild: () => childOf(state),
       shuttingDown: () =>
         state.phase === "stopping" || state.phase === "stopped",
       writesClosed: proxy.writesClosed,
@@ -1164,7 +1137,7 @@ export function createWorkflowSupervisor(
     }
     // Unlike `deliverSignal`, skip rather than throw: the next spawn's
     // re-emit covers it.
-    if (state.phase !== "running" && state.phase !== "starting") {
+    if (!hasLiveChild(state)) {
       logger.info`reEmitParkedCorrelations: child not addressable (phase=${state.phase}); skipping`;
       return;
     }
@@ -1181,7 +1154,7 @@ export function createWorkflowSupervisor(
         // A supervisor in standby has no cohort to route input to; the
         // respawned child's own re-emit registers the channel.
         if (state.phase === "standby") continue;
-        const child = stateChild();
+        const child = childOf(state);
         if (child === null) continue;
         showInputChannel(child, entry.runId, entry.correlationId);
       } else {
@@ -1203,7 +1176,7 @@ export function createWorkflowSupervisor(
     child: Child,
     data: Extract<ControlPayload, { type: "outbound.message" }>["data"],
   ): Promise<void> {
-    if (!isCurrentChild(child)) {
+    if (!acceptsRequestsFrom(child)) {
       // The mail must not go out for a child that is gone or going.
       logger.warn`outbound.message from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return Promise.resolve();
@@ -1215,7 +1188,7 @@ export function createWorkflowSupervisor(
     child: Child,
     data: Extract<ControlPayload, { type: "mail.compose.request" }>["data"],
   ): Promise<void> {
-    if (!isCurrentChild(child)) {
+    if (!acceptsRequestsFrom(child)) {
       logger.warn`mail.compose.request from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return Promise.resolve();
     }
@@ -1226,13 +1199,13 @@ export function createWorkflowSupervisor(
     child: Child,
     data: Extract<ControlPayload, { type: "mailbox.mutate.request" }>["data"],
   ): Promise<void> {
-    if (!isCurrentChild(child)) {
+    if (!acceptsRequestsFrom(child)) {
       // The mutation must not land for a child that is gone or going.
       logger.warn`mailbox.mutate.request from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return Promise.resolve();
     }
     return mutateMailbox(child.controlSender, data, () =>
-      isCurrentChild(child),
+      acceptsRequestsFrom(child),
     );
   }
 
@@ -1240,57 +1213,37 @@ export function createWorkflowSupervisor(
     child: Child,
     data: MailboxCallRequest,
   ): Promise<void> {
-    if (!isCurrentChild(child)) {
+    if (!acceptsRequestsFrom(child)) {
       logger.warn`mailbox.call.request from a child that is no longer active; requestId=${data.requestId} dropped (child awaiter will fail on pipe close)`;
       return Promise.resolve();
     }
-    return callMailbox(child.controlSender, data, () => isCurrentChild(child));
-  }
-
-  // The child the state holds, whether it is starting, running, recycling, or
-  // stopped for standby.
-  function stateChild(): Child | null {
-    return "child" in state ? state.child : null;
-  }
-
-  function activeCohort(): Extract<
-    SupervisorState,
-    { phase: "starting" | "running" | "recycling" }
-  > | null {
-    if (
-      state.phase === "starting" ||
-      state.phase === "running" ||
-      state.phase === "recycling"
-    ) {
-      return state;
-    }
-    return null;
+    return callMailbox(child.controlSender, data, () =>
+      acceptsRequestsFrom(child),
+    );
   }
 
   function activeControlSender(): ControlChannelSender | null {
-    return activeCohort()?.child.controlSender ?? null;
+    return activeChild(state)?.controlSender ?? null;
   }
 
   // The child that takes authority updates now: a recycling child's pipe is
   // closing, and the next one is seeded from the mirror.
   function liveControlSender(): ControlChannelSender | null {
-    return state.phase === "running" || state.phase === "starting"
-      ? state.child.controlSender
-      : null;
+    return hasLiveChild(state) ? state.child.controlSender : null;
   }
 
   // A child stops speaking for its runs once another takes over or its cohort
   // is aborted for a stop: the runs resume on the next child, which redoes
   // whatever a late request would have done.
-  function isCurrentChild(child: Child): boolean {
-    return !child.cohortAbort.signal.aborted && activeCohort()?.child === child;
+  function acceptsRequestsFrom(child: Child): boolean {
+    return !child.cohortAbort.signal.aborted && activeChild(state) === child;
   }
 
   // Whether another child has taken over from `child`. A cohort that was only
   // shut down has no successor.
   function cohortReplaced(child: Child): boolean {
-    const live = activeCohort();
-    return live !== null && live.child !== child;
+    const live = activeChild(state);
+    return live !== null && live !== child;
   }
 
   async function spawn(opts: SpawnOpts): Promise<SpawnResult> {
@@ -1308,9 +1261,9 @@ export function createWorkflowSupervisor(
       cancel: Promise.withResolvers<undefined>(),
       done: Promise.withResolvers<undefined>(),
     };
-    pendingSpawn = pending;
+    state = { phase: "idle", launch: pending };
     const settlePending = () => {
-      pendingSpawn = null;
+      if (state.phase === "idle") state = { phase: "idle", launch: null };
       pending.done.resolve(undefined);
     };
     let launched: LaunchedChild;
@@ -1358,6 +1311,7 @@ export function createWorkflowSupervisor(
         logger,
       });
     let childPid: number;
+    let definition: WorkflowProjectionDefinition;
     let authority: ReadAuthority;
     try {
       try {
@@ -1386,8 +1340,8 @@ export function createWorkflowSupervisor(
         }
         if (definitionRace.kind === "failed") throw definitionRace.err;
         childPid = definitionRace.report.childPid;
-        stepIds = await bindings.layoutSteps(definitionRace.report.projection);
-        verifiedDefinition = definitionRace.report.projection;
+        definition = definitionRace.report.projection;
+        stepIds = await bindings.layoutSteps(definition);
         authority = await readAuthority();
       } catch (cause) {
         await killUnpublishedChild();
@@ -1404,10 +1358,15 @@ export function createWorkflowSupervisor(
     }
 
     const child = createChild(wiring);
+    const deployment = {
+      definition,
+      definitionHash: opts.definitionHash,
+      onInferenceEvent: opts.onInferenceEvent,
+    };
     state = {
       phase: "starting",
       child,
-      onInferenceEvent: opts.onInferenceEvent,
+      deployment,
       mailUnsubscribe: null,
       dispatchLoop: null,
       replayDone: null,
@@ -1490,23 +1449,17 @@ export function createWorkflowSupervisor(
       state = {
         phase: "running",
         child,
-        onInferenceEvent: opts.onInferenceEvent,
+        deployment,
         mailUnsubscribe,
         dispatchLoop,
         replayDone,
         sweepDone,
       };
-      // No await since the swap above, so an exit is classified against it.
       armChildForRunning(child);
       // Mail may have landed before the loop first waits.
       wakeDispatch();
 
-      spawnContext = {
-        definitionHash: opts.definitionHash,
-        onInferenceEvent: opts.onInferenceEvent,
-        spawnedAt: recyclePolicyNow(),
-      };
-
+      const spawnedAt = recyclePolicyNow();
       void pumpUpstreamControl(controlIncoming, upstreamHandlers(child)).catch(
         (cause) => {
           const message =
@@ -1523,7 +1476,7 @@ export function createWorkflowSupervisor(
         logger.warn`re-emit of parked correlations on re-establishment failed: ${message}`;
       });
 
-      armRecyclePolicy(spawnContext.spawnedAt);
+      armRecyclePolicy(spawnedAt);
       return {
         pid: childPid,
         channelId,
@@ -1560,7 +1513,7 @@ export function createWorkflowSupervisor(
       cancel: Promise.withResolvers<undefined>(),
       done: Promise.withResolvers<undefined>(),
     };
-    pendingSpawn = pending;
+    state = { phase: "idle", launch: pending };
     let startedBy: string | null;
     try {
       // A paused child starts only for the wake that ends the pause, so
@@ -1581,10 +1534,9 @@ export function createWorkflowSupervisor(
       // out.
       if (startedBy === null) {
         stepIds = await bindings.layoutSteps(standby.definition);
-        verifiedDefinition = standby.definition;
       }
     } finally {
-      pendingSpawn = null;
+      if (state.phase === "idle") state = { phase: "idle", launch: null };
       pending.done.resolve(undefined);
     }
     if (pending.cancelled) {
@@ -1596,18 +1548,19 @@ export function createWorkflowSupervisor(
       await spawn(opts);
       return { inStandby: false, reason: startedBy };
     }
-    spawnContext = {
-      definitionHash: opts.definitionHash,
-      onInferenceEvent: opts.onInferenceEvent,
-      spawnedAt: recyclePolicyNow(),
-    };
     const { replayed, sweepDone } = recoverAtBoot({ childRunning: false });
-    const restored: RestoredState = {
+    state = {
+      phase: "standby",
+      restored: true,
+      deployment: {
+        definition: standby.definition,
+        definitionHash: opts.definitionHash,
+        onInferenceEvent: opts.onInferenceEvent,
+      },
       mailUnsubscribe: null,
       replayDone: replayed.then(() => undefined),
       sweepDone,
     };
-    state = { phase: "standby", restored: true, ...restored };
     const paused = standby.paused === true;
     inStandby = {
       correlations: standby.parked,
@@ -2011,8 +1964,7 @@ export function createWorkflowSupervisor(
     ) {
       throw new Error("Cannot cancel a stopped workflow supervisor");
     }
-    const cohort = state;
-    if (cohort.phase === "standby") {
+    if (state.phase === "standby") {
       // A child in standby cannot settle the run; the respawned one applies the
       // committed cancellation when it resumes.
       const committed = await commitCancellation(opts);
@@ -2021,16 +1973,12 @@ export function createWorkflowSupervisor(
       });
       return committed;
     }
-    if (
-      cohort.phase !== "starting" &&
-      cohort.phase !== "running" &&
-      cohort.phase !== "recycling"
-    )
-      return commitCancellation(opts);
-    const sender = cohort.child.controlSender;
+    const child = activeChild(state);
+    if (child === null) return commitCancellation(opts);
+    const sender = child.controlSender;
 
     const requestId = `cancel-${String((cancellationSeq += 1))}`;
-    const prepared = cohort.child.pendingCancellations.open(requestId);
+    const prepared = child.pendingCancellations.open(requestId);
     try {
       await sender.send({
         type: "cancel.prepare",
@@ -2038,8 +1986,8 @@ export function createWorkflowSupervisor(
       });
       const error = await prepared.promise;
       if (error !== undefined) throw new Error(error);
-      cohort.child.cohortAbort.signal.throwIfAborted();
-      if (activeCohort()?.child !== cohort.child)
+      child.cohortAbort.signal.throwIfAborted();
+      if (activeChild(state) !== child)
         throw new Error("Cancellation's workflow child was replaced");
       const result = await commitCancellation(opts);
       await sender
@@ -2060,7 +2008,7 @@ export function createWorkflowSupervisor(
         .catch(() => undefined);
       throw cause;
     } finally {
-      cohort.child.pendingCancellations.drop(requestId);
+      child.pendingCancellations.drop(requestId);
       noteStandbyProgress();
     }
   }
@@ -2086,10 +2034,10 @@ export function createWorkflowSupervisor(
 
   function shutdownInternal(opts: ShutdownOptions): Promise<void> {
     if (shutdownPromise !== null) return shutdownPromise;
-    if (state.phase === "idle" && pendingSpawn !== null) {
-      pendingSpawn.cancelled = true;
-      pendingSpawn.cancel.resolve(undefined);
-      return pendingSpawn.done.promise;
+    if (state.phase === "idle" && state.launch !== null) {
+      state.launch.cancelled = true;
+      state.launch.cancel.resolve(undefined);
+      return state.launch.done.promise;
     }
     if (
       state.phase === "idle" ||
@@ -2109,16 +2057,10 @@ export function createWorkflowSupervisor(
 
   async function performShutdown(opts: ShutdownOptions): Promise<void> {
     const prior = state;
-    state = { phase: "stopping" };
+    state = { phase: "stopping", lastChild: lastRunningChild(prior) };
     // The child's cohort, if any, and what the deployment holds either way: a
     // restored standby holds the mail subscription and boot recovery alone.
-    const cohort =
-      prior.phase === "starting" ||
-      prior.phase === "running" ||
-      prior.phase === "recycling" ||
-      (prior.phase === "standby" && !prior.restored)
-        ? prior
-        : null;
+    const cohort = holdsChild(prior) ? prior : null;
     const held = cohort ?? (prior.phase === "standby" ? prior : null);
     // Waited for below, so a stop it already made is recorded before
     // shutdown resolves.
@@ -2247,7 +2189,6 @@ export function createWorkflowSupervisor(
       // The kill in `finally` may record another pending exit; harmless, as
       // the phase is terminal and `spawn()` needs `idle`.
       pendingChildExit = null;
-      spawnContext = null;
       if (held !== null) {
         if (held.mailUnsubscribe !== null) {
           try {
@@ -2283,7 +2224,10 @@ export function createWorkflowSupervisor(
           /* swallowed for the same reason as above. */
         });
       }
-      state = { phase: opts.terminalPhase ?? "stopped" };
+      state = {
+        phase: opts.terminalPhase ?? "stopped",
+        lastChild: lastRunningChild(state),
+      };
     }
     if (opts.terminalCommit !== undefined) {
       try {
@@ -2323,8 +2267,7 @@ export function createWorkflowSupervisor(
     ctx: { fromRecycle: boolean },
   ): Promise<void> {
     if (
-      state.phase !== "running" &&
-      state.phase !== "starting" &&
+      !hasLiveChild(state) &&
       !(ctx.fromRecycle && state.phase === "recycling")
     ) {
       return;
@@ -2337,7 +2280,7 @@ export function createWorkflowSupervisor(
     });
     // A standby stop or a respawn during the send already dropped the drain
     // deadlines, and the child they were for is gone.
-    if (activeCohort()?.child !== child) return;
+    if (activeChild(state) !== child) return;
     const cohortSource = perCohortTerminalSource(
       child.cohortAbort,
       child.broadcaster,
@@ -2369,18 +2312,12 @@ export function createWorkflowSupervisor(
         `supervisor: recycle called in phase ${state.phase}; expected running`,
       );
     }
-    if (spawnContext === null) {
-      throw new Error(
-        "supervisor: recycle called without a spawn context; spawn() must complete first",
-      );
-    }
     // Checked here, not in `runRespawn`, because a double recycle must throw.
     // `runRespawn` sets the latch with no await after this check.
     return runRespawn({
       origin: opts.origin ?? "operator",
       reason: opts.reason,
       prior: state,
-      priorContext: spawnContext,
       drain: async (deadlineMs) => {
         await drainImpl({ deadlineMs }, { fromRecycle: true });
       },
@@ -2406,12 +2343,7 @@ export function createWorkflowSupervisor(
 
   // Why neither a standby attempt nor an idle check can start, if none can.
   function standbyUnavailable(): StandbyRefusedError | null {
-    if (
-      state.phase === "idle" ||
-      state.phase === "stopping" ||
-      state.phase === "stopped" ||
-      state.phase === "crash-looping"
-    ) {
+    if (isDown(state)) {
       return new StandbyRefusedError(`the workflow child is ${state.phase}`);
     }
     // A child being woken is past the standby attempt it had.
@@ -2476,18 +2408,20 @@ export function createWorkflowSupervisor(
       if (pause) standbyAttempt.pause = true;
       return standbyAttempt.outcome;
     }
-    if (state.phase === "standby" && inStandby !== null) {
-      return Promise.resolve(inStandby.outcome);
+    const held = enteredStandby();
+    if (held !== null) {
+      return Promise.resolve(held.outcome);
     }
     // A child that exited is replaced once its respawn backoff passes.
-    if (state.phase !== "running" || state.child.exited) {
+    const running = stoppableCohort();
+    if (running === null) {
       return Promise.reject(
         new StandbyDeferredError("the workflow child is restarting"),
       );
     }
     const done = Promise.withResolvers<StandbyOutcome>();
     const attempt: StandbyAttempt = {
-      child: state.child,
+      child: running.child,
       abandon: new AbortController(),
       outcome: done.promise,
       settled: done.promise.then(
@@ -2532,10 +2466,11 @@ export function createWorkflowSupervisor(
         new StandbyDeferredError("a standby attempt is in progress"),
       );
     }
-    if (state.phase === "standby" && inStandby !== null) {
+    if (enteredStandby() !== null) {
       return Promise.resolve();
     }
-    if (state.phase !== "running" || state.child.exited) {
+    const running = stoppableCohort();
+    if (running === null) {
       return Promise.reject(
         new StandbyDeferredError("the workflow child is restarting"),
       );
@@ -2547,7 +2482,7 @@ export function createWorkflowSupervisor(
             new StandbyDeferredError("another idle check is in progress"),
           );
     }
-    const { child } = state;
+    const { child } = running;
     const abandon = new AbortController();
     const done = refuseUnlessIdle(
       { child, abandon, minQuietMs },
@@ -2572,8 +2507,8 @@ export function createWorkflowSupervisor(
   // pause, so a restart keeps the pause. A child that runs again first puts
   // the pause off, as work after it went quiet does, so the caller asks again.
   async function holdStandby(): Promise<void> {
-    const held = inStandby;
-    if (state.phase !== "standby" || held === null || waking !== null) {
+    const held = restingStandby();
+    if (held === null) {
       throw new StandbyDeferredError(
         "the workflow child ran again before the pause took hold",
       );
@@ -2602,7 +2537,7 @@ export function createWorkflowSupervisor(
         held.paused = false;
         // The Hub hears the child is awake, and a wake the pause held back
         // while it was written would otherwise be lost.
-        if (inStandby === held && state.phase === "standby") {
+        if (enteredStandby() === held) {
           void wakeFromStandby("a pause that was not recorded").catch(
             (wakeCause: unknown) => {
               logger.error`waking a child whose pause was not recorded failed: ${wakeCause instanceof Error ? wakeCause.message : String(wakeCause)}`;
@@ -2617,7 +2552,7 @@ export function createWorkflowSupervisor(
       // A wake, a cancellation or a shutdown that came while the pause was
       // written ended the standby it marks. Checked here, so a pause that
       // joined the write hears it too.
-      if (inStandby !== held || state.phase !== "standby" || waking !== null) {
+      if (restingStandby() !== held) {
         throw new StandbyDeferredError(
           "the workflow child left standby before the pause took hold",
         );
@@ -2632,9 +2567,26 @@ export function createWorkflowSupervisor(
   }
 
   function isPaused(): boolean {
-    return (
-      state.phase === "standby" && waking === null && inStandby?.paused === true
-    );
+    return restingStandby()?.paused === true;
+  }
+
+  // The standby the child is in, once the stop that put it there finished.
+  function enteredStandby(): NonNullable<typeof inStandby> | null {
+    return state.phase === "standby" ? inStandby : null;
+  }
+
+  // The standby the child rests in: entered, and no wake is ending it.
+  function restingStandby(): NonNullable<typeof inStandby> | null {
+    return waking === null ? enteredStandby() : null;
+  }
+
+  // The running cohort, unless its child exited and waits out the respawn
+  // backoff: the child a standby attempt or idle check asks.
+  function stoppableCohort(): Extract<
+    SupervisorState,
+    { phase: "running" }
+  > | null {
+    return state.phase === "running" && !state.child.exited ? state : null;
   }
 
   async function wake(): Promise<void> {
@@ -2750,7 +2702,7 @@ export function createWorkflowSupervisor(
         ? new StandbyNotIdleError(0, message)
         : new StandbyRefusedError(message);
     };
-    const child = stateChild();
+    const child = childOf(state);
     if (child !== null && mailLedger.holdsUntaken(child)) {
       fail("mail the dispatch took is still waiting for the child");
     }
@@ -2943,7 +2895,7 @@ export function createWorkflowSupervisor(
     attempt.abandon.signal.throwIfAborted();
     if (
       state.phase !== "running" ||
-      currentChild !== attempt.child ||
+      state.child !== attempt.child ||
       attempt.child.exited
     ) {
       throw new StandbyDeferredError(
@@ -2955,7 +2907,7 @@ export function createWorkflowSupervisor(
 
   // Nothing the supervisor drives for the child is in flight.
   function isStandbyQuiet(): boolean {
-    const child = stateChild();
+    const child = childOf(state);
     return (
       dispatch.dispatchIdle() &&
       // A frozen attempt's final check starts the queued folds.
@@ -3117,14 +3069,11 @@ export function createWorkflowSupervisor(
     let recorded: RecordedStandby | null = null;
     if (record !== undefined) {
       try {
-        if (verifiedDefinition === null) {
-          throw new Error("no child has reported a verified definition");
-        }
         recorded = {
           parked: correlations,
           ...(outcome.wakeAt !== undefined ? { wakeAt: outcome.wakeAt } : {}),
           tip,
-          definition: verifiedDefinition,
+          definition: live.deployment.definition,
           ...(paused ? { paused: true as const } : {}),
         };
         await record(recorded);
@@ -3218,9 +3167,10 @@ export function createWorkflowSupervisor(
     const delay = Math.max(0, Date.parse(wakeAt) - drainNow());
     return readySetTimer(
       () => {
-        if (state.phase !== "standby" || inStandby === null) return;
+        const held = enteredStandby();
+        if (held === null) return;
         if (delay > MAX_TIMER_MS) {
-          inStandby.wakeTimer = armStandbyWakeTimer(wakeAt);
+          held.wakeTimer = armStandbyWakeTimer(wakeAt);
           return;
         }
         void wakeFromStandby("timer").catch((cause: unknown) => {
@@ -3256,10 +3206,6 @@ export function createWorkflowSupervisor(
       return;
     }
     const prior = state;
-    const priorContext = spawnContext;
-    if (priorContext === null) {
-      throw new Error("a workflow supervisor in standby has no spawn context");
-    }
     if (inStandby !== null && inStandby.wakeTimer !== null) {
       readyClearTimer(inStandby.wakeTimer);
     }
@@ -3267,7 +3213,6 @@ export function createWorkflowSupervisor(
       origin: "wake",
       reason,
       prior,
-      priorContext,
       drain: async () => undefined,
     }).then(() => {
       // A shutdown that began during the respawn left the child uninstalled.
@@ -3314,13 +3259,13 @@ export function createWorkflowSupervisor(
     origin: RecycleOrigin;
     reason: string;
     prior: Extract<SupervisorState, { phase: "running" | "standby" }>;
-    priorContext: SpawnContext;
     drain: (deadlineMs: number) => Promise<void>;
   }): Promise<RecycleAttempt> {
     // Before any await, so the caller's check and this set cannot be split.
     respawnInProgress = true;
-    const { origin, reason, prior, priorContext, drain } = args;
-    const cohort = prior.phase === "standby" && prior.restored ? null : prior;
+    const { origin, reason, prior, drain } = args;
+    const { deployment } = prior;
+    const cohort = holdsChild(prior) ? prior : null;
     // The prior cohort is aborted between drain and kill
     // (`abortPriorCohort`): earlier would starve drain accumulators of
     // terminal events, later would race the dispatch loop against a sender
@@ -3330,7 +3275,7 @@ export function createWorkflowSupervisor(
       state = {
         phase: "recycling",
         child: cohort.child,
-        onInferenceEvent: cohort.onInferenceEvent,
+        deployment,
         mailUnsubscribe: cohort.mailUnsubscribe,
         dispatchLoop: null,
         replayDone: null,
@@ -3354,8 +3299,8 @@ export function createWorkflowSupervisor(
             void handle.exited.then(forgetExitedChild, forgetExitedChild);
             return handle;
           },
-          definitionHash: priorContext.definitionHash,
-          onInferenceEvent: priorContext.onInferenceEvent,
+          definitionHash: deployment.definitionHash,
+          onInferenceEvent: deployment.onInferenceEvent,
           current: cohort === null ? null : cohort.child,
           drain,
           replayProcessingToInbox: async () => {
@@ -3472,22 +3417,15 @@ export function createWorkflowSupervisor(
             state = {
               phase: "running",
               child: newChild,
-              onInferenceEvent: priorContext.onInferenceEvent,
+              deployment,
               mailUnsubscribe: prior.mailUnsubscribe,
               dispatchLoop: newDispatchLoop,
               replayDone: null,
               sweepDone: prior.sweepDone,
             };
             uninstalledChildren.delete(wiring.handle);
-            // No await since the swap, so the predecessor's watcher cannot
-            // drive a spurious respawn.
             armChildForRunning(newChild);
-            spawnContext = {
-              definitionHash: priorContext.definitionHash,
-              onInferenceEvent: priorContext.onInferenceEvent,
-              spawnedAt: recyclePolicyNow(),
-            };
-            armRecyclePolicy(spawnContext.spawnedAt);
+            armRecyclePolicy(recyclePolicyNow());
             void pumpUpstreamControl(
               controlIncoming,
               upstreamHandlers(newChild),
@@ -3582,7 +3520,7 @@ export function createWorkflowSupervisor(
   async function deliverSignalToChild(opts: DeliverSignalOpts): Promise<void> {
     // `recycling` is rejected: the sender is the dying child's, so the
     // signal could be lost in a closed pipe. The caller retries after.
-    if (state.phase !== "running" && state.phase !== "starting") {
+    if (!hasLiveChild(state)) {
       throw new Error(
         `supervisor: deliverSignal called in phase ${state.phase}; expected starting/running`,
       );
@@ -3626,7 +3564,7 @@ export function createWorkflowSupervisor(
    */
   async function deliverGrants(runId: string): Promise<"pushed" | "skipped"> {
     bumpAuthorityRevision();
-    if (state.phase !== "running" && state.phase !== "starting") {
+    if (!hasLiveChild(state)) {
       return "skipped";
     }
     try {
@@ -3671,60 +3609,6 @@ export function createWorkflowSupervisor(
     abandonStandby: abandonCurrentStandby,
   };
 }
-
-type SupervisorState =
-  | { phase: "idle" }
-  | { phase: "stopping" }
-  | { phase: "stopped" }
-  // Terminal: the crash-loop guard latched. The durable signal is the run's
-  // `RunFailed`, not this in-memory phase.
-  | { phase: "crash-looping" }
-  | ({ phase: "starting" } & ActiveState)
-  | ({ phase: "running" } & ActiveState)
-  | ({ phase: "recycling" } & ActiveState)
-  // The child was stopped while every run waited. The cohort record is kept,
-  // with its exited handle, so a wake respawns into the same mail
-  // subscription and address registration.
-  | ({ phase: "standby"; restored: false } & ActiveState)
-  // A standby restored after a restart, before any child has run: a wake
-  // starts the first one into the mail subscription the restore took.
-  | ({ phase: "standby"; restored: true } & RestoredState);
-
-// What a standby restored after a restart holds without a child. Its boot
-// replay gates the first child's dispatch, as a spawn's does.
-type RestoredState = {
-  mailUnsubscribe: (() => void) | null;
-  replayDone: Promise<void>;
-  sweepDone: Promise<void>;
-};
-
-type ActiveState = {
-  child: Child;
-  onInferenceEvent: (event: EventPayload) => void;
-  mailUnsubscribe: (() => void) | null;
-  /**
-   * The cohort's dispatch loop, `null` while starting or recycling. The
-   * recycle that replaces this cohort awaits it.
-   */
-  dispatchLoop: Promise<void> | null;
-  /**
-   * The spawn's boot replay, which shutdown and the first dequeue wait for.
-   * `null` after a recycle, which awaited its own replay.
-   */
-  replayDone: Promise<void> | null;
-  /**
-   * The spawn's compaction sweep. Shutdown waits for it; dispatch does not,
-   * since it is housekeeping. Carried across recycles because it runs only
-   * at spawn. Teardown latency grows with the backlog of pending folds.
-   */
-  sweepDone: Promise<void> | null;
-};
-
-type SpawnContext = {
-  definitionHash: string;
-  onInferenceEvent: (event: EventPayload) => void;
-  spawnedAt: number;
-};
 
 /** Map a `terminal.event` frame, already validated, onto `TerminalRunEvent`. */
 function terminalEventFromPayload(
