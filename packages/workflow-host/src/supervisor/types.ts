@@ -766,16 +766,16 @@ export type DispatchDiagnostics = {
  *                      head of `dispatchOne` (inside the window).
  *   - `runevent`     — a run-event bracket commit
  *                      (`runs/<runId>/events/<seq>.json`), arriving as a
- *                      child-proxied `substrate.write.request` (inside the
- *                      window). One message may produce several; each is
+ *                      child-proxied `substrate.write-delta.request` (inside
+ *                      the window). One message may produce several; each is
  *                      stamped and the D2 post-processing sums them and
  *                      counts them per message.
  *   - `markconsumed` — `markConsumed` at the tail of `dispatchOne`, AFTER
  *                      `reply-produced` (paid OUTSIDE the window).
  *   - `wal`          — the D1 conversation entry write
  *                      (`runs/<runId>/steps/...`), arriving as a
- *                      child-proxied `substrate.write.request`. The control
- *                      leg: post-D1 it should be small and flat.
+ *                      child-proxied `substrate.write-delta.request`. The
+ *                      control leg: post-D1 it should be small and flat.
  */
 export type DispatchSubstrateLeg =
   | "enqueue"

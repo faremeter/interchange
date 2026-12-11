@@ -501,11 +501,10 @@ interface RunWorkflowChildBaseOpts {
   /** Bindings the binary or test harness owns. */
   bindings: RunWorkflowChildBindings;
   /**
-   * Optional substrate-write bridge whose `handleMergeRequest`,
-   * `handleDeltaRequest` and `handleWriteResponse` the child's control
-   * loop invokes when the matching downstream frames land. When omitted,
-   * inbound `substrate.merge.request` / `substrate.delta.request` /
-   * `substrate.write.response` frames are
+   * Optional substrate-write bridge whose `handleDeltaRequest` and
+   * `handleWriteResponse` the child's control loop invokes when the
+   * matching downstream frames land. When omitted, inbound
+   * `substrate.delta.request` / `substrate.write.response` frames are
    * logged at warn-level and dropped -- the wire shapes are
    * well-formed but nobody on the child side asked for them.
    * `bootWorkflowChild` passes the bridge it built so the substrate
@@ -610,13 +609,10 @@ export type RunWorkflowChildOpts = RunWorkflowChildBaseOpts &
  * Narrow interface the child's control loop calls when downstream
  * substrate-write frames arrive, plus the `cancelAll` shutdown
  * surface the loop invokes on any exit path. Decouples the loop from
- * the bridge's `submit` side so a test can drop in a recording sink
+ * the bridge's `submitDelta` side so a test can drop in a recording sink
  * without standing up the full bridge.
  */
 export interface SubstrateWriteResponseSink {
-  handleMergeRequest(
-    data: Extract<ControlPayload, { type: "substrate.merge.request" }>["data"],
-  ): void;
   handleDeltaRequest(
     data: Extract<ControlPayload, { type: "substrate.delta.request" }>["data"],
   ): void;
@@ -1917,23 +1913,6 @@ async function handleControlPayload(
         "workflow-child received a `recycle.request` frame on its inbound control channel; this is a child-only upstream payload",
       );
     }
-    case "substrate.write.request": {
-      // `substrate.write.request` is the child->supervisor proxied
-      // write path; receiving one on the child's downstream side is a
-      // protocol violation in the same shape as a downstream `ready`.
-      throw new Error(
-        "workflow-child received a `substrate.write.request` frame on its inbound control channel; this is a child-only upstream payload",
-      );
-    }
-    case "substrate.merge.response": {
-      // `substrate.merge.response` is the child->supervisor merge
-      // result frame; receiving one on the child's downstream side is
-      // a protocol violation in the same shape as a downstream
-      // `ready`.
-      throw new Error(
-        "workflow-child received a `substrate.merge.response` frame on its inbound control channel; this is a child-only upstream payload",
-      );
-    }
     case "substrate.write-delta.request":
     case "substrate.delta.response": {
       // The child->supervisor half of a proxied delta write.
@@ -2062,20 +2041,11 @@ async function handleControlPayload(
       ctx.mailboxCallBridge.handleResult(payload.data);
       return false;
     }
-    case "substrate.merge.request": {
+    case "substrate.delta.request": {
       // Route the request to the substrate-write bridge if one is
       // wired. A request that lands without an active bridge means a
       // stale supervisor frame for which no awaiter exists; log and
       // drop rather than throwing so the runtime keeps progressing.
-      if (ctx.substrateWriteBridge === undefined) {
-        logger.warn`workflow-child substrate.merge.request received without a bridge wired; requestId=${payload.data.requestId} dropped`;
-        return false;
-      }
-      ctx.substrateWriteBridge.handleMergeRequest(payload.data);
-      return false;
-    }
-    case "substrate.delta.request": {
-      // Same routing as `substrate.merge.request`, for a delta write.
       if (ctx.substrateWriteBridge === undefined) {
         logger.warn`workflow-child substrate.delta.request received without a bridge wired; requestId=${payload.data.requestId} dropped`;
         return false;
@@ -2153,7 +2123,7 @@ async function handleControlPayload(
     case "parked-correlations.response": {
       // `parked-correlations.response` is the child->supervisor reply frame;
       // receiving one on the child's downstream side is a protocol violation
-      // in the same shape as a downstream `substrate.merge.response`.
+      // in the same shape as a downstream `substrate.delta.response`.
       throw new Error(
         "workflow-child received a `parked-correlations.response` frame on its inbound control channel; this is a child-only upstream payload",
       );

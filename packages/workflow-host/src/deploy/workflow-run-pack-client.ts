@@ -2,15 +2,15 @@
 //
 // Sits between the pack-pushing substrate facade and the hub-link's
 // `pushWorkflowRunPack` wire surface. The facade fires this client
-// after a successful supervisor-authored `writeTreePreservingPrefix`
-// against a `workflow-run` repo; the client builds the new pack via
+// after a successful supervisor-authored `writeTreeDelta` against a
+// `workflow-run` repo; the client builds the new pack via
 // `RepoStore.createPack` under the supervisor principal and ships it
 // over the hub link. The hub routes the pack to its workflow-run
 // receiver because `repoId.kind === "workflow-run"`.
 //
 // The client does NOT mint a fresh signing key, transferId, or
 // principal kind. The principal is the same `WorkflowRunSupervisorPrincipal`
-// shape the supervisor uses for `writeTreePreservingPrefix`; the
+// shape the supervisor uses for `writeTreeDelta`; the
 // transferId is minted inside `HubLink.pushWorkflowRunPack`.
 
 import { type } from "arktype";
@@ -566,17 +566,16 @@ export type PushRetryScheduler = (
 
 /**
  * Boot-edge facade around the substrate-shaped `RepoStore`. Forwards
- * every method to the underlying store; intercepts the
- * `writeTreePreservingPrefix` return path so a successful write
+ * every method to the underlying store; intercepts the return path of
+ * `writeTreeDelta` and `writeTreePreservingPrefix` so a successful write
  * against a `workflow-run` repo schedules a workflow-run pack push.
  * Writes against any other `repoId.kind` flow through unchanged.
  *
- * Pack-push coalescing: the facade returns from
- * `writeTreePreservingPrefix` as soon as the LOCAL commit lands and
- * schedules an asynchronous pack push for `(repoId.id, ref)`. At
- * most one push per (repoId, ref) is in flight at a time. Writes
- * that arrive while a push is in flight are NOT enqueued as
- * additional pushes; instead they mark the slot as "dirty", and the
+ * Pack-push coalescing: the facade returns from a write as soon as the
+ * LOCAL commit lands and schedules an asynchronous pack push for
+ * `(repoId.id, ref)`. At most one push per (repoId, ref) is in flight
+ * at a time. Writes that arrive while a push is in flight are NOT
+ * enqueued as additional pushes; instead they mark the slot as "dirty", and the
  * loop runs one more push after the current one settles. This means
  * a burst of N writes against the same ref produces at most 2
  * pushes (the one already running when the burst starts, plus one

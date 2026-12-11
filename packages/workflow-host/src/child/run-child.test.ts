@@ -177,59 +177,11 @@ function textMail(body: string): Mail {
   };
 }
 
-// Read every file directly under a preserved prefix into the
-// full-path-keyed map the merge callback expects.
-async function readPrefixEntries(
-  repoDir: string,
-  prefix: string,
-): Promise<Map<string, Uint8Array>> {
-  const entries = new Map<string, Uint8Array>();
-  const prefixDir = path.join(repoDir, prefix);
-  let names: string[];
-  try {
-    names = await fs.readdir(prefixDir);
-  } catch (cause) {
-    // No prior entries under the prefix yet: the first append starts the
-    // subtree.
-    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
-      return entries;
-    }
-    throw cause;
-  }
-  for (const name of names) {
-    const full = path.join(prefixDir, name);
-    if (!(await fs.stat(full)).isFile()) continue;
-    entries.set(`${prefix}${name}`, await fs.readFile(full));
-  }
-  return entries;
-}
-
 function createStubRepoStore(baseDir: string): RepoStore {
   const stub: Partial<RepoStore> = {
     directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     getRepoDir(repoId: RepoId): string {
       return path.join(baseDir, repoId.kind, repoId.id);
-    },
-    async writeTreePreservingPrefix(_principal, repoId, _ref, args) {
-      // Persist the run event log the way the real substrate does so the
-      // `createWorkflowRunRepoStore` adapter's disk read round-trips: run
-      // the merge callback against the prior entries under the preserved
-      // prefix, then replace that subtree with the merged result (files
-      // outside the prefix are untouched). Discarding the write here would
-      // make a completed run's `result.events` read back empty.
-      const repoDir = path.join(baseDir, repoId.kind, repoId.id);
-      const existing = await readPrefixEntries(repoDir, args.preservePrefix);
-      const merged = await args.merge(existing);
-      await fs.rm(path.join(repoDir, args.preservePrefix), {
-        recursive: true,
-        force: true,
-      });
-      for (const [relPath, content] of Object.entries(merged)) {
-        const full = path.join(repoDir, relPath);
-        await fs.mkdir(path.dirname(full), { recursive: true });
-        await fs.writeFile(full, content);
-      }
-      return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
     },
     async writeTreeDelta(_principal, repoId, _ref, args) {
       // Back the delta's parent reads with the working tree, a blob's
@@ -273,7 +225,7 @@ function createStubRepoStore(baseDir: string): RepoStore {
       // This test drives a single writer with no concurrent flush, so
       // there is no torn-read window to model -- the adapter's read just
       // needs a committed-tree view that round-trips what
-      // writeTreePreservingPrefix persisted.
+      // writeTreeDelta persisted.
       const repoDir = path.join(baseDir, repoId.kind, repoId.id);
       return {
         async listDir(relPath: string) {
@@ -1246,7 +1198,6 @@ describe("runWorkflowChild", () => {
         },
       },
       substrateWriteBridge: {
-        handleMergeRequest: () => undefined,
         handleDeltaRequest: () => undefined,
         handleWriteResponse: () => undefined,
         cancelAll: () => {
@@ -1917,9 +1868,9 @@ describe("runWorkflowChild", () => {
     // call rather than after it. The non-dropped `signal.deliver` path fires
     // the deliver off the control loop, so its commit COMPLETES at an
     // unbounded later point -- but `SignalChannel.deliver` reaches
-    // `writeTreePreservingPrefix` with no await before it, so the call itself
-    // lands inside the frame's own dispatch. Recording the call therefore
-    // makes "the commit never started" observable by the time the child has
+    // `writeTreeDelta` with no await before it, so the call itself lands
+    // inside the frame's own dispatch. Recording the call therefore makes
+    // "the commit never started" observable by the time the child has
     // processed the following `shutdown`.
     const writtenPrefixes: string[] = [];
     const base = buildBindings({ baseDir, childKeyPair });
@@ -1927,14 +1878,12 @@ describe("runWorkflowChild", () => {
       ...base,
       substrate: new Proxy(base.substrate, {
         get(target, prop, receiver) {
-          if (prop !== "writeTreePreservingPrefix") {
+          if (prop !== "writeTreeDelta") {
             return Reflect.get(target, prop, receiver);
           }
-          return (
-            ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-          ) => {
-            writtenPrefixes.push(args[3].preservePrefix);
-            return target.writeTreePreservingPrefix(...args);
+          return (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+            writtenPrefixes.push(...(args[3].changedPathPrefixes ?? []));
+            return target.writeTreeDelta(...args);
           };
         },
       }),
@@ -1986,7 +1935,9 @@ describe("runWorkflowChild", () => {
 
     // The guard dropped the delivery: the child never asked the substrate to
     // commit under the unknown run's prefix.
-    expect(writtenPrefixes).not.toContain("runs/ghost-run/events/");
+    expect(
+      writtenPrefixes.filter((prefix) => prefix.startsWith("runs/ghost-run/")),
+    ).toEqual([]);
 
     // ... and no events subtree exists on disk for it.
     const ghostEventsDir = path.join(
@@ -3731,12 +3682,12 @@ describe("a signal for a park a resumed run holds", () => {
           line.includes('"signal-1"')
         ) {
           submittedDuringShutdown = bridge
-            .submit({
+            .submitDelta({
               repoId: { kind: "workflow-run", id: RUN_ID },
               ref: "refs/heads/main",
-              preservePrefix: "",
+              changedPathPrefixes: undefined,
               message: "late write during shutdown",
-              merge: async () => ({}),
+              computeDelta: async () => ({ puts: {}, deletes: [] }),
             })
             .catch((cause: unknown) => cause);
         }

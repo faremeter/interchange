@@ -63,9 +63,8 @@ import type {
 } from "@intx/mailbox";
 
 /**
- * The `mailbox/INBOX/` prefix, ending in `/` as
- * `writeTreePreservingPrefix` requires. Every blob this backing writes is a
- * direct child of it.
+ * The `mailbox/INBOX/` prefix, ending in `/` as a `writeTreeDelta` scope
+ * requires. Every blob this backing writes is a direct child of it.
  */
 export const MAILBOX_INBOX_PREFIX = `${WORKFLOW_RUN_MAILBOX_PREFIX}/${WORKFLOW_RUN_MAILBOX_INBOX_DIR}/`;
 

@@ -25,7 +25,6 @@ export {
   createChildSubstrateWriteBridge,
   type ChildSubstrateWriteBridge,
   type CreateChildSubstrateWriteBridgeOpts,
-  type SubstrateWriteRequest,
 } from "./substrate-write-bridge";
 
 export {

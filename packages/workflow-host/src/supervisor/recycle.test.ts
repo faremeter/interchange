@@ -1584,12 +1584,12 @@ async function sendChildWrite(
   requestId: string,
 ): Promise<void> {
   await childSender.send({
-    type: "substrate.write.request",
+    type: "substrate.write-delta.request",
     data: {
       requestId,
       repoId: { kind: "workflow-run", id: "run_deployment-x" },
       ref: "refs/heads/main",
-      preservePrefix: "runs/",
+      changedPathPrefixes: ["runs/"],
       message: `child write ${requestId}`,
     },
   });
@@ -1597,9 +1597,9 @@ async function sendChildWrite(
 
 describe("supervisor recycle: the old child's last writes", () => {
   test.each([1, 2])(
-    "%d write(s) the old child left waiting on a merge do not hold up the replay",
+    "%d delta write(s) the old child left waiting on its delta do not hold up the replay",
     async (writes) => {
-      const baseDir = await makeTempDir("recycle-merge-left-waiting-");
+      const baseDir = await makeTempDir("recycle-delta-left-waiting-");
       const ipcKeypair = await generateKeyPair();
       const tracker = createSpawnTracker({});
       await seedStepGrants(baseDir, "step-1", [
@@ -1611,21 +1611,16 @@ describe("supervisor recycle: the old child's last writes", () => {
         mailBus: createMockMailBus(),
         ipcKeypair,
       });
-      // Writes run their merge, which the child computes, one at a time as
-      // under the repo lock.
+      // Delta writes run one at a time, as under the repo lock, and the stub
+      // asks the child for each one's delta.
       let lock: Promise<unknown> = Promise.resolve();
       const repoStore = new Proxy(bindings.repoStore, {
         get(target, prop, receiver) {
-          if (prop !== "writeTreePreservingPrefix") {
+          if (prop !== "writeTreeDelta") {
             return Reflect.get(target, prop, receiver);
           }
-          return (
-            ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-          ) => {
-            const write = lock.then(async () => {
-              await args[3].merge(new Map());
-              return target.writeTreePreservingPrefix(...args);
-            });
+          return (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+            const write = lock.then(() => target.writeTreeDelta(...args));
             lock = write.catch(() => undefined);
             return write;
           };
@@ -1642,37 +1637,41 @@ describe("supervisor recycle: the old child's last writes", () => {
       const firstSender = await driveReady(first, ipcKeypair);
       await spawned;
       for (let write = 0; write < writes; write++) {
-        await sendChildWrite(firstSender, `left-waiting-${String(write)}`);
+        await sendChildWrite(
+          firstSender,
+          `delta-left-waiting-${String(write)}`,
+        );
       }
       await waitForUpstreamPayload(
         first.supervisorToChild,
-        "substrate.merge.request",
+        "substrate.delta.request",
       );
 
-      const recycled = supervisor.recycle({ reason: "merge left waiting" });
+      const recycled = supervisor.recycle({ reason: "delta left waiting" });
       await tracker.awaitChildren(2);
       const second = tracker.children[1];
       if (second === undefined) throw new Error("second child missing");
       await driveReady(second, ipcKeypair);
       await recycled;
-      // A write that reached its merge after the old child was cut off never
+      // A write that reached its delta after the old child was cut off never
       // asked that child.
       expect(
         parseControlFrames(first.supervisorToChild.flushed()).filter(
-          (frame) => frame.type === "substrate.merge.request",
+          (frame) => frame.type === "substrate.delta.request",
         ),
       ).toHaveLength(1);
       await supervisor.shutdown();
     },
   );
 
-  test("a crash respawn is not held up by a boot replay queued behind the dead child's merge", async () => {
-    const baseDir = await makeTempDir("respawn-boot-lock-");
+  test("a crash respawn is not held up by a boot replay queued behind the dead child's delta", async () => {
+    const baseDir = await makeTempDir("respawn-boot-lock-delta-");
     const inbox = createMemoryInboxPrimitives();
     const tracker = createSpawnTracker({});
     const ipcKeypair = await generateKeyPair();
-    // The boot replay's claim-check write and a child's write take the same
-    // repo lock, and the child's write holds it through its merge.
+    // The boot replay's claim-check write and a child's delta write take the
+    // same repo lock, and the child's write holds it while the child computes
+    // its delta.
     let lock: Promise<unknown> = Promise.resolve();
     function withLock<T>(fn: () => Promise<T>): Promise<T> {
       const run = lock.then(fn);
@@ -1691,16 +1690,11 @@ describe("supervisor recycle: the old child's last writes", () => {
         respawnBackoffInitialMs: 0,
         repoStore: new Proxy(repoStore, {
           get(target, prop, receiver) {
-            if (prop !== "writeTreePreservingPrefix") {
+            if (prop !== "writeTreeDelta") {
               return Reflect.get(target, prop, receiver);
             }
-            return (
-              ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-            ) =>
-              withLock(async () => {
-                await args[3].merge(new Map());
-                return target.writeTreePreservingPrefix(...args);
-              });
+            return (...args: Parameters<RepoStore["writeTreeDelta"]>) =>
+              withLock(() => target.writeTreeDelta(...args));
           },
         }),
         inboxPrimitives: {
@@ -1713,12 +1707,12 @@ describe("supervisor recycle: the old child's last writes", () => {
         },
       },
     });
-    await sendChildWrite(firstSender, "dies-in-merge");
+    await sendChildWrite(firstSender, "dies-in-delta");
     const first = tracker.children[0];
     if (first === undefined) throw new Error("first child missing");
     await waitForUpstreamPayload(
       first.supervisorToChild,
-      "substrate.merge.request",
+      "substrate.delta.request",
     );
     bootReplayHeld.resolve(undefined);
     first.eventChildToSupervisor.close();
@@ -3598,9 +3592,11 @@ describe("supervisor respawn: mail a resumed run took", () => {
         // The child's write that records the run took its next turn.
         repoStore: new Proxy(base, {
           get(target, prop, receiver) {
-            if (prop !== "writeTreePreservingPrefix")
+            if (prop !== "writeTreeDelta")
               return Reflect.get(target, prop, receiver);
-            return async () => {
+            return async (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+              if (args[3].message !== "child write turn-write")
+                return target.writeTreeDelta(...args);
               writing.resolve(undefined);
               await land.promise;
               await writeWorkingRunLog(baseDir, [
@@ -4948,15 +4944,15 @@ describe("supervisor standby and wake", () => {
         const base = createStubRepoStore(baseDir, { writeTree: true });
         return new Proxy(base, {
           get(target, prop, receiver) {
-            if (prop !== "writeTreePreservingPrefix") {
+            if (prop !== "writeTreeDelta") {
               return Reflect.get(target, prop, receiver);
             }
-            return async (
-              ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-            ) => {
+            return async (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+              if (!args[3].message.startsWith("child write "))
+                return target.writeTreeDelta(...args);
               writes += 1;
               if (writes === 1) await firstWrite.promise;
-              return target.writeTreePreservingPrefix(...args);
+              return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
             };
           },
         });
@@ -5002,15 +4998,15 @@ describe("supervisor standby and wake", () => {
         const base = createStubRepoStore(baseDir, { writeTree: true });
         return new Proxy(base, {
           get(target, prop, receiver) {
-            if (prop !== "writeTreePreservingPrefix") {
+            if (prop !== "writeTreeDelta") {
               return Reflect.get(target, prop, receiver);
             }
-            return async (
-              ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-            ) => {
+            return async (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+              if (!args[3].message.startsWith("child write "))
+                return target.writeTreeDelta(...args);
               if (messages.length === 0) await firstWrite.promise;
               messages.push(args[3].message);
-              return target.writeTreePreservingPrefix(...args);
+              return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
             };
           },
         });
@@ -5167,29 +5163,23 @@ describe("supervisor standby and wake", () => {
             if (prop === "resolveRef") {
               return async () => (folds > 0 ? foldedTip : HISTORY_TIP);
             }
-            if (prop === "writeTreePreservingPrefix") {
-              // The child's write puts the run's terminal event.
-              return async (
-                ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-              ) => {
-                const written = await target.writeTreePreservingPrefix(...args);
-                if (args[3].message !== "child write end-body") return written;
-                return {
-                  ...written,
-                  newlyTerminalRuns: [
-                    {
-                      runId: bodyRunId,
-                      status: "completed" as const,
-                      terminalEventJson: ended,
-                    },
-                  ],
-                };
-              };
-            }
             if (prop === "writeTreeDelta") {
               return async (
                 ...args: Parameters<RepoStore["writeTreeDelta"]>
               ) => {
+                // The child's write puts the run's terminal event.
+                if (args[3].message === "child write end-body") {
+                  return {
+                    commitSha: "deadbeefcafef00d",
+                    newlyTerminalRuns: [
+                      {
+                        runId: bodyRunId,
+                        status: "completed" as const,
+                        terminalEventJson: ended,
+                      },
+                    ],
+                  };
+                }
                 const written = await target.writeTreeDelta(...args);
                 if (args[3].message === `compact run ${bodyRunId} events`) {
                   folds += 1;
@@ -6554,15 +6544,15 @@ describe("supervisor standby and wake", () => {
         const base = createStubRepoStore(baseDir, { writeTree: true });
         return new Proxy(base, {
           get(target, prop, receiver) {
-            if (prop !== "writeTreePreservingPrefix") {
+            if (prop !== "writeTreeDelta") {
               return Reflect.get(target, prop, receiver);
             }
-            return async (
-              ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-            ) => {
+            return async (...args: Parameters<RepoStore["writeTreeDelta"]>) => {
+              if (!args[3].message.startsWith("child write "))
+                return target.writeTreeDelta(...args);
               writes += 1;
               if (writes === 1) await stuckWrite.promise;
-              return target.writeTreePreservingPrefix(...args);
+              return { commitSha: "deadbeefcafef00d", newlyTerminalRuns: [] };
             };
           },
         });
@@ -9083,6 +9073,19 @@ describe("supervisor standby and wake", () => {
     await answerParkedQuery(first, firstSender, 2);
     await expect(inStandby).rejects.toThrow("mail is waiting");
     expect(tracker.totalSpawns).toBe(1);
+    // The released write asks the child for its delta before it commits.
+    await waitForUpstreamPayload(
+      first.supervisorToChild,
+      "substrate.delta.request",
+      (request) => request.data.requestId === "held-by-fence",
+    );
+    await firstSender.send({
+      type: "substrate.delta.response",
+      data: {
+        requestId: "held-by-fence",
+        result: { ok: true, puts: [], deletes: [] },
+      },
+    });
     const responses = await waitForUpstreamPayloads(
       first.supervisorToChild,
       "substrate.write.response",
@@ -9236,15 +9239,7 @@ describe("supervisor restored in standby", () => {
             return target.resolveRef(...args);
           };
         }
-        if (prop !== "writeTreePreservingPrefix") {
-          return Reflect.get(target, prop, receiver);
-        }
-        return async (
-          ...args: Parameters<RepoStore["writeTreePreservingPrefix"]>
-        ) => {
-          await args[3].merge(new Map());
-          return target.writeTreePreservingPrefix(...args);
-        };
+        return Reflect.get(target, prop, receiver);
       },
     });
   }

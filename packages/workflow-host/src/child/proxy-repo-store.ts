@@ -2,11 +2,11 @@
 //
 // Wraps a bare read-only substrate handle (the child constructs one
 // against the data dir in its injected runtime for `getRepoDir` + other
-// read paths) and intercepts `writeTreePreservingPrefix` and `writeTreeDelta`
-// so each write is proxied over the control IPC into the supervisor's
-// substrate. The supervisor is the sole writer of the workflow-run
-// repo's ref; the child has no write authority and would race the
-// supervisor's claim-check writes if it opened its own.
+// read paths) and intercepts `writeTreeDelta` so each write is proxied
+// over the control IPC into the supervisor's substrate. The supervisor is
+// the sole writer of the workflow-run repo's ref; the child has no write
+// authority and would race the supervisor's claim-check writes if it
+// opened its own.
 //
 // Subscription fan-out: `RepoStore.subscribe` is a local-process
 // in-memory subscriber pattern; the bare-store's `subscribe` only
@@ -21,11 +21,11 @@
 // `readBlobAtCommit` path) see the prospective tree's bytes.
 //
 // Methods that mutate state via other paths (`initRepo`, `writeTree`,
-// `receivePack`) throw on call. The workflow-host runtime body and
-// adapters do not invoke these against the workflow-run repo proxy
-// today; a future caller that tries to surfaces a structured failure
-// rather than a silent disk write that would corrupt the single-writer
-// invariant.
+// `writeTreePreservingPrefix`, `receivePack`) throw on call. The
+// workflow-host runtime body and adapters do not invoke these against the
+// workflow-run repo proxy today; a future caller that tries to surfaces a
+// structured failure rather than a silent disk write that would corrupt
+// the single-writer invariant.
 
 import type {
   InitRepoOpts,
@@ -165,7 +165,6 @@ export function createProxyWorkflowRunRepoStore(
     principal: Principal,
     repoId: RepoId,
     ref: string,
-    method: string,
     submit: () => Promise<{ commitSha: string }>,
   ): Promise<WriteResult> {
     if (
@@ -173,7 +172,7 @@ export function createProxyWorkflowRunRepoStore(
       repoId.id !== workflowRunRepoId.id
     ) {
       throw new Error(
-        `workflow-child proxy substrate: ${method} targeting ${repoId.kind}/${repoId.id} is not supported (proxy services ${workflowRunRepoId.kind}/${workflowRunRepoId.id})`,
+        `workflow-child proxy substrate: writeTreeDelta targeting ${repoId.kind}/${repoId.id} is not supported (proxy services ${workflowRunRepoId.kind}/${workflowRunRepoId.id})`,
       );
     }
     const key = refKey(repoId, ref);
@@ -239,6 +238,16 @@ export function createProxyWorkflowRunRepoStore(
         "workflow-child proxy substrate: writeTree is not supported (writes are proxied to the supervisor)",
       );
     },
+    writeTreePreservingPrefix: (
+      _principal: Principal,
+      _repoId: RepoId,
+      _ref: string,
+      _args: WriteTreePreservingPrefixArgs,
+    ): Promise<WriteResult> => {
+      throw new Error(
+        "workflow-child proxy substrate: writeTreePreservingPrefix is not supported (writes are proxied to the supervisor)",
+      );
+    },
     receivePack: (
       _principal: Principal,
       _repoId: RepoId,
@@ -257,7 +266,7 @@ export function createProxyWorkflowRunRepoStore(
       ref: string,
       args: WriteTreeDeltaArgs,
     ): Promise<WriteResult> {
-      return proxiedWrite(principal, repoId, ref, "writeTreeDelta", () =>
+      return proxiedWrite(principal, repoId, ref, () =>
         bridge.submitDelta({
           repoId: { kind: repoId.kind, id: repoId.id },
           ref,
@@ -269,27 +278,6 @@ export function createProxyWorkflowRunRepoStore(
               await priorReadsAt(principal, repoId, parentCommitSha),
             ),
         }),
-      );
-    },
-    writeTreePreservingPrefix(
-      principal: Principal,
-      repoId: RepoId,
-      ref: string,
-      args: WriteTreePreservingPrefixArgs,
-    ): Promise<WriteResult> {
-      return proxiedWrite(
-        principal,
-        repoId,
-        ref,
-        "writeTreePreservingPrefix",
-        () =>
-          bridge.submit({
-            repoId: { kind: repoId.kind, id: repoId.id },
-            ref,
-            preservePrefix: args.preservePrefix,
-            message: args.message,
-            merge: args.merge,
-          }),
       );
     },
     createPack: bareStore.createPack.bind(bareStore),
@@ -314,7 +302,7 @@ export function createProxyWorkflowRunRepoStore(
       // store's `subscribe` would only fire from its own writes, but
       // the writes for this ref happen in the supervisor's address
       // space. Subscribers attached here receive events whenever the
-      // proxy's `writeTreePreservingPrefix` returns successfully.
+      // proxy's `writeTreeDelta` returns successfully.
       //
       // `from: { seq }` replay against historical commits is not
       // emitted here. Every consumer attaches with `from: "head"`, and
