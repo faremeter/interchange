@@ -4,9 +4,8 @@
 // subscription, the connector router's pass-through default, lifecycle
 // teardown, and the pass-through surface exposed to consumers.
 // Behaviours that moved into `@intx/agent` as part of the harness
-// split (audit accumulation and flush, reactor lifecycle, source
-// rotation, env-validation field-by-field blame) are exercised by the
-// agent package's own tests.
+// split (reactor lifecycle, source rotation, env-validation
+// field-by-field blame) are exercised by the agent package's own tests.
 
 import {
   afterAll,
@@ -32,7 +31,7 @@ import {
   defineTool,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { type } from "arktype";
 import {
   setupHarness as setupInferenceHarness,
@@ -267,7 +266,6 @@ function mailEnv(opts: {
     defaultSource: SOURCE.id,
     storage: opts.storage,
     workdir: opts.workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     // Identity resolver: the mock adapter never sends the injected secret, so

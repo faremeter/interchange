@@ -23,7 +23,7 @@ import {
   type AgentDefinition,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type { ConversationTurn } from "@intx/types/conversation";
@@ -60,7 +60,6 @@ async function envFor(
     defaultSource: SOURCE.id,
     storage,
     workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     // Identity resolver: the mock adapter injects the returned secret verbatim,

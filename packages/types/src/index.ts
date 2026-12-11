@@ -38,7 +38,6 @@ export * from "./base64";
 export * from "./base64url";
 export * from "./concat";
 export * from "./has-code";
-export * from "./audit";
 export * from "./sidecar-allocation";
 export * from "./sidecar-capabilities";
 export * from "./workflow-lifecycle";

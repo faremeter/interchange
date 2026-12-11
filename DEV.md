@@ -241,20 +241,19 @@ It requires the same one-time Chromium installation as the admin UI suite.
 
 All scripts live in `bin/`. The bash scripts source the bundled [opsh](https://github.com/alexanderguy/opsh) framework as a library from `bin/opsh`, so opsh does not need to be installed separately.
 
-| Script             | Usage                                            | Description                                                                                          |
-| ------------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `bin/dev`          | `bin/dev [flags]`                                | Dev orchestrator (see above)                                                                         |
-| `bin/hub`          | `bin/hub`                                        | Run the hub server standalone (loads `.env` and `.env.hub`)                                          |
-| `bin/db-migrate`   | `bin/db-migrate`                                 | Generate and apply database migrations (loads `.env` and `.env.migrate`)                             |
-| `bin/db-reset`     | `bin/db-reset [--clean]`                         | Drop, recreate, migrate, and grant permissions. `--clean` also wipes Hub and local sidecar data.     |
-| `bin/seed`         | `bin/seed`                                       | Seed the database via the hub API (requires running hub, uses `HUB_URL`)                             |
-| `bin/add-package`  | `bin/add-package <name>`                         | Scaffold a new `@intx/<name>` package                                                                |
-| `bin/check-env`    | `bin/check-env`                                  | Verify git hooks are configured                                                                      |
-| `bin/audit`        | `bin/audit --dir <path> --session <id> [--json]` | Inspect an agent's tool authorization audit trail                                                    |
-| `bin/discover`     | `bin/discover --provider <name> [flags]`         | Run the wire-capture rig against a registered inference provider (needs provider credentials in env) |
-| `bin/gen-api-docs` | `bin/gen-api-docs`                               | Generate API documentation from route schemas                                                        |
-| `bin/posix-demo`   | `bin/posix-demo`                                 | Run the POSIX (alpha/beta) agent demo (auto-loads `.env`; reads `ALPHA_*`/`BETA_*`)                  |
-| `bin/ring-demo`    | `bin/ring-demo`                                  | Run the ring agent demo (auto-loads `.env`; reads `RING_*`)                                          |
+| Script             | Usage                                    | Description                                                                                          |
+| ------------------ | ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `bin/dev`          | `bin/dev [flags]`                        | Dev orchestrator (see above)                                                                         |
+| `bin/hub`          | `bin/hub`                                | Run the hub server standalone (loads `.env` and `.env.hub`)                                          |
+| `bin/db-migrate`   | `bin/db-migrate`                         | Generate and apply database migrations (loads `.env` and `.env.migrate`)                             |
+| `bin/db-reset`     | `bin/db-reset [--clean]`                 | Drop, recreate, migrate, and grant permissions. `--clean` also wipes Hub and local sidecar data.     |
+| `bin/seed`         | `bin/seed`                               | Seed the database via the hub API (requires running hub, uses `HUB_URL`)                             |
+| `bin/add-package`  | `bin/add-package <name>`                 | Scaffold a new `@intx/<name>` package                                                                |
+| `bin/check-env`    | `bin/check-env`                          | Verify git hooks are configured                                                                      |
+| `bin/discover`     | `bin/discover --provider <name> [flags]` | Run the wire-capture rig against a registered inference provider (needs provider credentials in env) |
+| `bin/gen-api-docs` | `bin/gen-api-docs`                       | Generate API documentation from route schemas                                                        |
+| `bin/posix-demo`   | `bin/posix-demo`                         | Run the POSIX (alpha/beta) agent demo (auto-loads `.env`; reads `ALPHA_*`/`BETA_*`)                  |
+| `bin/ring-demo`    | `bin/ring-demo`                          | Run the ring agent demo (auto-loads `.env`; reads `RING_*`)                                          |
 
 ## Seed Data
 
@@ -273,7 +272,7 @@ packages/
   mail-memory/  In-memory IMAP-like message transport
   storage-isogit/  Git-backed agent state (isomorphic-git)
   inference/    LLM inference reactor
-  harness/      Agent harness (tools, transport, audit)
+  harness/      Agent harness (tools, transport)
   hub-sessions/  Hub session library (sidecar router, event collection)
   ...
 bin/            Development and operational scripts

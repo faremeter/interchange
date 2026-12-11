@@ -15,11 +15,6 @@
       "types": "./dist/authz.d.ts",
       "default": "./dist/authz.js"
     },
-    "./audit": {
-      "intx-src": "./src/audit.ts",
-      "types": "./dist/audit.d.ts",
-      "default": "./dist/audit.js"
-    },
     "./content-type": {
       "intx-src": "./src/content-type.ts",
       "types": "./dist/content-type.d.ts",

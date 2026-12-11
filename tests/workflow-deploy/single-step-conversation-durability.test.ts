@@ -565,7 +565,6 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
             defaultSource: STUB_SOURCE.id,
             storage: store.storage,
             workdir: path.join(localDataDir, "workdir", runId),
-            audit: store.storage,
             directors: createDefaultDirectorRegistry(),
             readCurrentMaterial: () => ({ secret: "test-secret" }),
           },

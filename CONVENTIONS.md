@@ -723,7 +723,7 @@ A time source is often already a dependency of the code under test, so look for 
 
 Where a test genuinely must exercise a production duration, the number belongs in an injected seam that the rest of the suite overrides with a short value, and any bound the test asserts should be several times the duration it surrounds, so the test fails on the behavior rather than on the margin.
 
-For consuming a signal, the shape to copy is `waitForReactorDone` in `packages/agent/src/audit-integration.test.ts`: it consumes the event stream until the terminal event arrives, with no deadline and no polling, and throws if the stream ends first. Copy the shape, not the name — `waitFor` is reused across this tree and many of those helpers carry their own deadline, so read one before trusting it.
+For consuming a signal, the shape to copy is `waitForReactorDone` in `packages/agent/src/testing/reactor-waiters.ts`: it consumes the event stream until the terminal event arrives, with no deadline and no polling, and throws if the stream ends first. Copy the shape, not the name — `waitFor` is reused across this tree and many of those helpers carry their own deadline, so read one before trusting it.
 
 ### Test File Locations
 

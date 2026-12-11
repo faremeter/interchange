@@ -2,7 +2,6 @@ import type {
   ContextStore,
   TurnReplyTargetStore,
 } from "@intx/types/context-store";
-import type { AuditStore } from "@intx/types/audit";
 import {
   createAndSwitchBranch,
   currentBranch,
@@ -38,7 +37,7 @@ import {
   type NormalizedStorageRuntime,
 } from "./runtime";
 
-export type { ContextStore, AuditStore, CommitSigner };
+export type { ContextStore, CommitSigner };
 export type { StagedPack } from "./pack-receive";
 export type { IncludeShaPredicate } from "./pack-send";
 export type { DurableMirrorReads, ParkedReplyTargetBuffer };
@@ -96,7 +95,6 @@ export function createIsogitStorage(runtime: StorageRuntime) {
       signer?: CommitSigner,
     ): Promise<
       ContextStore &
-        AuditStore &
         DurableMirrorReads &
         ParkedReplyTargetBuffer &
         TurnReplyTargetStore

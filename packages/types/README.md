@@ -48,9 +48,6 @@ pull in the shapes they need:
   `resolveMailAcceptRelations`).
 - `@intx/types/mail-send` — the `mail.send` coordinate grammar and
   `mailSendResource`.
-- `@intx/types/audit` — the `AuditAuthz`, `AuditRecord`, and
-  `ErrorRecord` shapes for tool-authorization and error records, and the
-  `AuditStore` interface that persists them.
 - `@intx/types/content-type` — `detectResponseKind`, which classifies a
   response's `Headers` as an SSE stream or a JSON body.
 - `@intx/types/key-pair` — the Ed25519 `KeyPair`, `CryptoProvider`, and

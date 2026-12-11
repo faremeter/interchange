@@ -54,7 +54,6 @@ import {
 } from "../adapters/step-invoker";
 import { createDurableConversationStore } from "../conversation-state";
 import { createDefaultDirectorRegistry } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import type { Agent, SendResult } from "@intx/agent";
 import type { BlobReader } from "@intx/types/blob-reader";
 import type { ConversationTurn } from "@intx/types/conversation";
@@ -4133,7 +4132,6 @@ async function setUpOneStepDeployment(opts: {
         defaultSource: head.id,
         storage: store.storage,
         workdir: path.join(baseDir, "workdir", runId, String(attempt)),
-        audit: noopAuditStore(),
         directors: createDefaultDirectorRegistry(),
       },
       conversation: createStoreStepConversation(store, () =>

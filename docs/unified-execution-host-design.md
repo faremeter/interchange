@@ -1137,7 +1137,7 @@ definition is probed again.
   the connector router and its `snapshot()`/`restore()` surface from
   `packages/harness/src/harness.ts` (reused for conversation state, repointed
   to the substrate per §3a).
-- Storage/audit: `@intx/storage-isogit` stores, rooted per step/run.
+- Storage: `@intx/storage-isogit` stores, rooted per step/run.
 - The entire supervisor/child orchestration, IPC, substrate-write bridge,
   scheduler, recycle/drain/terminal machinery — already real, unchanged in
   shape.
@@ -1224,7 +1224,7 @@ non-deterministic).
   (`apps/sidecar/src/workflow-substrate-factory.ts`; the module lives at
   `packages/workflow-host/src/child/substrate-factory.ts`): replace the
   throwing-Proxy `StepEnvBase` slots in `createSidecarStepBuildEnv` with real
-  per-step storage/workdir/audit/directors; replace `baseInvokeStep`'s
+  per-step storage/workdir/directors; replace `baseInvokeStep`'s
   placeholder with a real `createWorkflowStepInvoker({ workflowAuthorize,
 buildEnv, agentFactory: createAgent })`. Tools empty for now.
 - **Verification.** Spawned-child integration test: a one-step workflow whose

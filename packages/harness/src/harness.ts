@@ -7,10 +7,9 @@
 // state persistence, the INBOX watch loop, and the outbound side of
 // `connector.reply` events.
 //
-// What this module does *not* own: reactor wrapping, audit accumulation
-// or flushing, source-registry hot-swap. Those live in `@intx/agent`
-// and are reached via `agent.deliver`, `agent.setSource`, and
-// `agent.stream()` respectively.
+// What this module does *not* own: reactor wrapping and source-registry
+// hot-swap. Those live in `@intx/agent` and are reached via
+// `agent.deliver`, `agent.setSource`, and `agent.stream()`.
 
 import {
   createAgent,

@@ -124,7 +124,7 @@ describe("runInference — Anthropic redacted_thinking round-trip", () => {
     );
 
     // The streaming event lands with the opaque data and the source
-    // index — downstream consumers (event collector, audit store) see
+    // index — downstream consumers (the event collector) see
     // it before inference.done.
     const redactedEvents = events.filter(
       (e) => e.type === "inference.thinking.redacted",

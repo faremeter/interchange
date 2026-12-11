@@ -29,7 +29,6 @@ import {
   defineTool,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type {
   ReactorCapabilities,
@@ -168,7 +167,6 @@ async function runOnce(
           defaultSource: SOURCE.id,
           storage,
           workdir,
-          audit: noopAuditStore(),
           directors: directorRegistry(),
         },
         conversation: undefined,

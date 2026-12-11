@@ -196,8 +196,6 @@ type TestReactorOverrides = {
     opts: InferenceHarnessOptions,
   ) => AsyncGenerator<InferenceEvent>;
   beforeToolExtensions?: BeforeToolExtension[];
-  afterCheckpoint?: () => Promise<void>;
-  onShutdown?: () => Promise<void>;
   sessionId?: string;
   gateTimeout?: number;
   shutdownTimeoutMs?: number;
@@ -242,12 +240,6 @@ function createTestReactor(
       : {}),
     ...(overrides.beforeToolExtensions !== undefined
       ? { beforeToolExtensions: overrides.beforeToolExtensions }
-      : {}),
-    ...(overrides.afterCheckpoint !== undefined
-      ? { afterCheckpoint: overrides.afterCheckpoint }
-      : {}),
-    ...(overrides.onShutdown !== undefined
-      ? { onShutdown: overrides.onShutdown }
       : {}),
     ...(overrides.gateTimeout !== undefined
       ? { gateTimeout: overrides.gateTimeout }

@@ -17,7 +17,6 @@ import {
   type Agent,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import type { ReactorEmittedEvent } from "@intx/inference";
 import { setupHarness, type Harness } from "@intx/inference-testing";
 import { createInboundMessage } from "@intx/mime";
@@ -127,7 +126,6 @@ async function buildAgent(
       defaultSource: SOURCE.id,
       storage,
       workdir,
-      audit: noopAuditStore(),
       authorize: async (resource) =>
         resource === "tool:charge_card"
           ? { effect: "ask", matchingGrants: [], resolvedBy: null }

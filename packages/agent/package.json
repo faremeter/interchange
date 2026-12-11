@@ -34,7 +34,8 @@
     "arktype": "catalog:"
   },
   "devDependencies": {
-    "@intx/storage-isogit": "workspace:*"
+    "@intx/storage-isogit": "workspace:*",
+    "isomorphic-git": "catalog:"
   },
   "files": [
     "dist",

@@ -15,7 +15,7 @@ import {
   defineAgent,
   defineTool,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createHarness, defineMailTools } from "@intx/harness";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 
@@ -48,7 +48,6 @@ const harness = await createHarness(def, {
   source,
   storage: await createIsogitStore(workdir),
   workdir,
-  audit: noopAuditStore(),
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
   transport,

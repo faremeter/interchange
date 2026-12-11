@@ -32,7 +32,6 @@ const BASE_ENV_KEYS = [
   "defaultSource",
   "storage",
   "workdir",
-  "audit",
   "authorize",
   "directors",
 ] as const;

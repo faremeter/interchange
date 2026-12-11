@@ -4,7 +4,6 @@
 import { join } from "node:path";
 
 import { createDefaultDirectorRegistry, type BaseEnv } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import type { Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type { InferenceSource } from "@intx/types/inference-config";
@@ -27,7 +26,6 @@ export async function localStepEnvBase(args: {
     defaultSource: args.source.id,
     storage: await createIsogitStore(join(args.baseDir, args.name, "ctx")),
     workdir: join(args.baseDir, args.name, "workspace"),
-    audit: noopAuditStore(),
     directors: createDefaultDirectorRegistry(),
     readCurrentMaterial: () => ({ secret: "test-secret" }),
     deps: args.harness.deps,

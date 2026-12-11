@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createDefaultDirectorRegistry } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type {
   BodyStructure,
@@ -177,7 +177,6 @@ beforeAll(async () => {
     defaultSource: SOURCE.id,
     storage,
     workdir: tmpDir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
     capabilities: createRuntimeCapabilities({

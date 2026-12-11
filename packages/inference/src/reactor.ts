@@ -188,8 +188,6 @@ export type ReactorConfig = {
   toolResultTransforms?: ToolResultTransform[];
   contextTransforms?: ContextTransform[];
   compactors?: Record<string, Compactor>;
-  afterCheckpoint?: () => Promise<void>;
-  onShutdown?: () => Promise<void>;
   gateTimeout?: number;
   shutdownTimeoutMs?: number;
   /**
@@ -393,8 +391,6 @@ export function createReactor(config: ReactorConfig): Reactor {
     toolResultTransforms = [],
     contextTransforms = [],
     compactors = {},
-    afterCheckpoint,
-    onShutdown,
     gateTimeout = DEFAULT_GATE_TIMEOUT_MS,
     shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
     // Resolve the optional failover hooks once here, at the reactor's
@@ -1799,19 +1795,6 @@ export function createReactor(config: ReactorConfig): Reactor {
         `Cycle commit failed: ${cause instanceof Error ? cause.message : String(cause)}`,
         false,
       );
-      return;
-    }
-
-    if (afterCheckpoint !== undefined) {
-      try {
-        await afterCheckpoint();
-      } catch (cause) {
-        logger.error`afterCheckpoint failed: ${cause}`;
-        emitError(
-          `afterCheckpoint failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          false,
-        );
-      }
     }
   }
 
@@ -2574,18 +2557,6 @@ export function createReactor(config: ReactorConfig): Reactor {
         setTimeout(resolve, shutdownTimeoutMs),
       );
       await Promise.race([Promise.allSettled([...inFlight]), deadline]);
-    }
-
-    if (onShutdown !== undefined) {
-      try {
-        await onShutdown();
-      } catch (cause) {
-        logger.error`onShutdown failed: ${cause}`;
-        emitError(
-          `onShutdown failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          false,
-        );
-      }
     }
 
     emit({

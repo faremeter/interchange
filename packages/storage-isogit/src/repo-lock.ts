@@ -5,11 +5,10 @@ import type { NormalizedStorageRuntime } from "./runtime";
  * mutations. Keyed by the lexically-resolved absolute path of the repo
  * working directory.
  *
- * On the sidecar a single store is written by several independent
- * drivers — the reactor's context commits and the audit commits — none
- * of which share a higher-level lock. This lock makes the storage layer the
- * single owner of their serialization: every mutator acquires it, so they run
- * one-at-a-time per directory.
+ * On the sidecar a single store can be written by more than one driver,
+ * and the drivers share no higher-level lock. This lock makes the storage
+ * layer the single owner of their serialization: every mutator acquires it,
+ * so they run one-at-a-time per directory.
  *
  * Single-process only — it serializes operations issued from one process,
  * not across a second process or an external git client touching the same

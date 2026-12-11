@@ -39,12 +39,11 @@ assembly.reactor.start();
 Provider selection is driven by `source.provider`; the assembly
 resolves the matching adapter internally. `ReactorAssemblyConfig`
 in `src/assembly.ts` documents the optional fields (`authorize`,
-`auditStore`, transforms, compactors, correlation, gate
-timeouts).
+transforms, compactors, correlation, gate timeouts).
 
 The package is the lower half of the agent stack: it knows how to
 talk to model providers, how to drive a multi-turn exchange to
-completion, and how to compose extensions (gates, audit,
+completion, and how to compose extensions (gates,
 correlation, authz) into the reactor pipeline. The higher-level
 agent surface — config validation, tool runners,
 runtime capabilities — lives in `@intx/harness`.

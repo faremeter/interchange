@@ -392,11 +392,9 @@ test("storage flushes after completed mutation boundaries", async () => {
 
   expect(flushes).toBe(3);
 
-  await fs.promises.rm(path.join(dir, "state"), { recursive: true });
   await storage.initAgentRepo(dir);
 
   expect(flushes).toBe(4);
-  await expect(fs.promises.stat(path.join(dir, "state"))).resolves.toBeTruthy();
 });
 
 test("flushes commit objects and the published branch ref exactly once", async () => {

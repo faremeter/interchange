@@ -1,5 +1,5 @@
-import type { AuditRecord } from "@intx/types/audit";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
+import git from "isomorphic-git";
+import { CycleRecord, emptyCycleRecord } from "@intx/types/cycle-record";
 import type { ConversationTurn } from "@intx/types/conversation";
 import { createBrowserIsogitStorage } from "@intx/storage-isogit/browser";
 
@@ -11,15 +11,22 @@ const turns: ConversationTurn[] = [
   },
 ];
 
-const auditRecord: AuditRecord = {
-  callId: "browser-call-1",
-  tool: "browser-smoke",
-  arguments: {},
-  authz: null,
-  result: { content: "ok", isError: false },
-  timestamp: "2026-08-10T00:00:00.000Z",
-  sessionId: "browser-session-1",
-  seq: 0,
+const cycle: CycleRecord = {
+  ...emptyCycleRecord(),
+  decisions: [
+    {
+      callId: "browser-call-1",
+      outcome: "allow",
+      approved: false,
+      authorization: {
+        resource: "tool:browser-smoke",
+        action: "invoke",
+        effect: "allow",
+        resolvedBy: null,
+        matchingGrants: [],
+      },
+    },
+  ],
 };
 
 type WriteResult = {
@@ -29,7 +36,7 @@ type WriteResult = {
 
 type ReadResult = {
   firstTurnText: string | null;
-  auditCallIds: string[];
+  cycleCallIds: string[];
   sourceCommitHashes: string[];
   targetCommitSha: string;
 };
@@ -56,9 +63,8 @@ async function writeAndFlush(databaseName: string): Promise<WriteResult> {
   await source.writeTurns(turns);
   const committed = await source.commit({
     message: "browser checkpoint",
-    cycle: emptyCycleRecord(),
+    cycle,
   });
-  await source.commitAudit([auditRecord]);
 
   const { pack, commitSha } = await storage.createDeployPack(
     "/source",
@@ -71,11 +77,12 @@ async function writeAndFlush(databaseName: string): Promise<WriteResult> {
     "browser-smoke-transfer",
   );
   await staged.publish(() => false);
-  // This package does not depend on isomorphic-git, so it writes the loose ref.
-  await storage.normalizedRuntime.fs.writeFile(
-    "/target/.git/refs/heads/deploy",
-    `${commitSha}\n`,
-  );
+  await git.writeRef({
+    fs: storage.normalizedRuntime.fs.git,
+    dir: "/target",
+    ref: "refs/heads/deploy",
+    value: commitSha,
+  });
 
   await storage.runtime.flush();
 
@@ -93,7 +100,18 @@ async function readInSession(databaseName: string): Promise<ReadResult> {
   const source = await storage.createIsogitStore("/source");
   const snapshot = await source.load();
   const firstBlock = snapshot.turns[0]?.content[0];
-  const audit = await source.loadAudit("browser-session-1");
+  const [head] = await storage.logHistory("/source", 1);
+  if (head === undefined)
+    throw new Error("The source repository has no commit");
+  const { blob } = await git.readBlob({
+    fs: storage.normalizedRuntime.fs.git,
+    dir: "/source",
+    oid: head.hash,
+    filepath: "cycle.json",
+  });
+  const committedCycle = CycleRecord.assert(
+    JSON.parse(new TextDecoder().decode(blob)),
+  );
   const sourceLog = await storage.logHistory("/source");
   const targetPack = await storage.createDeployPack(
     "/target",
@@ -102,7 +120,7 @@ async function readInSession(databaseName: string): Promise<ReadResult> {
 
   return {
     firstTurnText: firstBlock?.type === "text" ? firstBlock.text : null,
-    auditCallIds: audit.map((record) => record.callId),
+    cycleCallIds: committedCycle.decisions.map((decision) => decision.callId),
     sourceCommitHashes: sourceLog.map((entry) => entry.hash),
     targetCommitSha: targetPack.commitSha,
   };

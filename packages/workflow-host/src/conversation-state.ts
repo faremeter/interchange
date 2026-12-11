@@ -150,7 +150,6 @@ import {
   stepStateWalEntryPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions/substrate";
-import type { AuditStore } from "@intx/types/audit";
 import type { ContextStore } from "@intx/types/context-store";
 import type { InboundMessage, SendReceipt } from "@intx/types/mail-transport";
 import { emptyTokenUsage } from "@intx/types/conversation";
@@ -238,11 +237,10 @@ export interface DurableConversationStoreOpts {
  */
 export interface DurableConversationStore {
   /**
-   * The store the step agent's env binds as `storage` and `audit`. It is
-   * both `ContextStore` (conversation + connector state) and
-   * `AuditStore` (tool-authorization records).
+   * The store the step's env binds as `storage`: the conversation and
+   * connector state.
    */
-  readonly storage: ContextStore & AuditStore;
+  readonly storage: ContextStore;
   /**
    * Pull the prior conversation from the substrate (checkpoint + WAL-tail
    * replay) into the local store so the agent's reactor `load()` sees it.

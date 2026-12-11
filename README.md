@@ -157,7 +157,7 @@ import {
   createDefaultDirectorRegistry,
   defineAgent,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 
 const def = defineAgent({
@@ -174,7 +174,6 @@ const agent = await createAgent(def, {
   source, // resolved inference source: provider, model, and API key
   storage: await createIsogitStore(contextDir),
   workdir: contextDir,
-  audit: noopAuditStore(),
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
 });

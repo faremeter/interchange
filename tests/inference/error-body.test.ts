@@ -1,11 +1,10 @@
 // Behaviour of `InferenceError.message` and `InferenceError.raw` when
 // the upstream returns a non-OK HTTP response with various body shapes.
 //
-// Three consumers read `error.message` in production: the default
-// director synthesises it into the user-facing reply, the hub event
-// collector stores it as the timeline error part, and the reactor
-// harness writes it into the audit store. A meaningful message is the
-// difference between an actionable diagnostic and a generic
+// Two consumers read `error.message` in production: the default
+// director synthesises it into the user-facing reply, and the hub event
+// collector stores it as the timeline error part. A meaningful message is
+// the difference between an actionable diagnostic and a generic
 // `statusText` echo, so the extraction path needs explicit coverage —
 // especially for plain-text bodies (HTML error pages, raw exception
 // strings, load-balancer diagnostics) which were previously dropped on

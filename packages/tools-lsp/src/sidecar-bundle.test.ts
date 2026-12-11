@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createDefaultDirectorRegistry } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type { PosixToolEnv } from "@intx/tools-posix";
 import type { InferenceSource } from "@intx/types/inference-config";
@@ -45,7 +45,6 @@ beforeAll(async () => {
     storage,
     workdir: workDir,
     toolCwd: toolDir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
   };

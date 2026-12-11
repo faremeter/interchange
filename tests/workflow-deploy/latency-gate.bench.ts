@@ -80,7 +80,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { defineAgent, createDefaultDirectorRegistry } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createAgent, type Agent } from "@intx/agent";
 import type { BaseEnv } from "@intx/agent";
 import { generateKeyPair, createSSHSignature } from "@intx/crypto";
@@ -367,7 +367,6 @@ async function runBaseline(opts: {
       defaultSource: source.id,
       storage: await createIsogitStore(storeDir, signer),
       workdir: storeDir,
-      audit: noopAuditStore(),
       authorize: permissiveAuthorize(),
       directors: createDefaultDirectorRegistry(),
       // The mock inference server ignores the secret, but the harness asks

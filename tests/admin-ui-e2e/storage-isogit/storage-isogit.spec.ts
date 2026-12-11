@@ -21,7 +21,7 @@ test("keeps single-owner storage within a page and resets it on reload", async (
   }, filesystemName);
 
   expect(inSession.firstTurnText).toBe("stored for this browser session");
-  expect(inSession.auditCallIds).toEqual(["browser-call-1"]);
+  expect(inSession.cycleCallIds).toEqual(["browser-call-1"]);
   expect(inSession.sourceCommitHashes).toContain(written.sourceCommitSha);
   expect(inSession.targetCommitSha).toBe(written.deployCommitSha);
 

@@ -23,7 +23,7 @@ import {
   createDefaultDirectorRegistry,
   defineAgent,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 
 // `apiKey` and `model` come from the caller's env / config; pick the
@@ -56,7 +56,6 @@ const agent = await createAgent(def, {
   source,
   storage,
   workdir,
-  audit: noopAuditStore(),
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
 });
@@ -119,7 +118,6 @@ const agent = await createAgent(def, {
   source,
   storage,
   workdir,
-  audit: noopAuditStore(),
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
   compactors: { "tail-only": tailOnlyCompactor() },

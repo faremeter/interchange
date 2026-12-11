@@ -6,7 +6,6 @@ import { createInboundMessage } from "@intx/mime";
 import type { AuthzCallResult } from "./authz-extension";
 import type { ReactorEmittedEvent } from "./reactor";
 
-import type { AuditStore, AuditRecord } from "@intx/types/audit";
 import type {
   BeforeToolExtension,
   ReactorCapabilities,
@@ -102,11 +101,11 @@ function makeInboundMessage(): InboundMessage {
 }
 
 // Director that executes a single tool call on message.received and ends on
-// tool.done, optionally with a checkpoint to trigger afterCheckpoint flush.
+// tool.done.
 function makeToolExecDirector(
   toolName: string,
   toolArgs: Record<string, unknown> = {},
-  options: { checkpoint?: boolean; callId?: string } = {},
+  options: { callId?: string } = {},
 ): ReactorDirector {
   const callId = options.callId ?? `call-${toolName}`;
   return {
@@ -119,12 +118,6 @@ function makeToolExecDirector(
         return caps.executeTools([
           { id: callId, name: toolName, arguments: toolArgs },
         ]);
-      }
-      if (event.type === "tool.done") {
-        if (options.checkpoint === true) {
-          return [caps.checkpoint(), caps.done()];
-        }
-        return caps.done();
       }
       return caps.done();
     },
@@ -157,34 +150,6 @@ function source(): InferenceSource {
     credentialId: "test",
     model: "test-model",
   };
-}
-
-function makeRecordingAuditStore(): AuditStore & {
-  getCommitted(): AuditRecord[][];
-} {
-  const committed: AuditRecord[][] = [];
-  return {
-    async commitAudit(records: AuditRecord[]) {
-      committed.push([...records]);
-    },
-    async loadAudit() {
-      return committed.flat();
-    },
-    async commitErrors() {
-      /* noop */
-    },
-    getCommitted() {
-      return committed;
-    },
-  };
-}
-
-function allowAuthorize(): Promise<AuthzCallResult> {
-  return Promise.resolve({
-    effect: "allow" as const,
-    matchingGrants: [],
-    resolvedBy: null,
-  });
 }
 
 // A recording before-tool extension that captures every call and the order in
@@ -362,7 +327,6 @@ describe("createReactorAssembly", () => {
     // virtue of the assembly-built authz extension running first.
     const contextStore = makeContextStore();
     const events = collectEvents();
-    const auditStore = makeRecordingAuditStore();
 
     const { reactor } = createReactorAssembly({
       deps: defaultDeps,
@@ -378,7 +342,6 @@ describe("createReactorAssembly", () => {
           matchingGrants: [],
           resolvedBy: null,
         }),
-      auditStore,
       shutdownTimeoutMs: 100,
     });
 
@@ -386,14 +349,15 @@ describe("createReactorAssembly", () => {
     reactor.deliver(makeInboundMessage());
     await waitForDone(events.events);
 
-    const records = auditStore.getCommitted().flat();
-    expect(records.length).toBe(1);
-    const record = records[0];
-    if (record === undefined) throw new Error("expected record");
-    expect(record.tool).toBe("forbidden");
-    if (record.authz === null) throw new Error("expected authz");
-    expect(record.authz.blocked).toBe(true);
-    expect(record.authz.effect).toBe("deny");
+    const toolDone = events.events.find(
+      (e): e is Extract<ReactorEmittedEvent, { type: "tool.done" }> =>
+        e.type === "tool.done",
+    );
+    if (toolDone === undefined) throw new Error("expected tool.done");
+    expect(toolDone.data.result.isError).toBe(true);
+    expect(toolDone.data.result.content).toBe(
+      "Denied by policy: tool:forbidden/invoke",
+    );
   });
 
   test("with authorize + caller's beforeToolExtensions, authz runs first; caller's extensions follow in order", async () => {
@@ -441,184 +405,6 @@ describe("createReactorAssembly", () => {
     expect(trace).toEqual(["authz", "caller-ext"]);
   });
 
-  test("with auditStore set, an audit collector is returned and afterCheckpoint flushes records to the store", async () => {
-    const contextStore = makeContextStore();
-    const events = collectEvents();
-    const auditStore = makeRecordingAuditStore();
-
-    const { reactor, auditCollector } = createReactorAssembly({
-      deps: defaultDeps,
-      sessionId: "s6",
-      director: makeToolExecDirector(
-        "t",
-        { k: "v" },
-        {
-          checkpoint: true,
-          callId: "c6",
-        },
-      ),
-      source: source(),
-      toolRunner: makeToolRunner("ok"),
-      contextStore,
-      onEvent: events.onEvent,
-      auditStore,
-      authorize: () => allowAuthorize(),
-      shutdownTimeoutMs: 100,
-    });
-
-    expect(auditCollector).toBeDefined();
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitForDone(events.events);
-
-    const batches = auditStore.getCommitted();
-    // Director checkpoints then done — flush happens at checkpoint and again
-    // at shutdown. The shutdown flush finds an empty buffer and skips.
-    expect(batches.length).toBe(1);
-    expect(batches[0]?.length).toBe(1);
-    expect(batches[0]?.[0]?.callId).toBe("c6");
-  });
-
-  test("with auditStore + authorize, authz onDecision decisions appear in the audit collector's flushed records", async () => {
-    const contextStore = makeContextStore();
-    const events = collectEvents();
-    const auditStore = makeRecordingAuditStore();
-
-    const { reactor } = createReactorAssembly({
-      deps: defaultDeps,
-      sessionId: "s7",
-      director: makeToolExecDirector(
-        "t",
-        { x: 1 },
-        {
-          checkpoint: true,
-          callId: "c7",
-        },
-      ),
-      source: source(),
-      toolRunner: makeToolRunner("ok"),
-      contextStore,
-      onEvent: events.onEvent,
-      auditStore,
-      authorize: () => allowAuthorize(),
-      shutdownTimeoutMs: 100,
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitForDone(events.events);
-
-    const records = auditStore.getCommitted().flat();
-    expect(records.length).toBe(1);
-    const record = records[0];
-    if (record === undefined) throw new Error("expected record");
-    if (record.authz === null) throw new Error("expected authz on record");
-    expect(record.authz.effect).toBe("allow");
-    expect(record.authz.blocked).toBe(false);
-  });
-
-  test("caller's afterCheckpoint runs after the helper's audit flush", async () => {
-    const contextStore = makeContextStore();
-    const events = collectEvents();
-    const auditStore = makeRecordingAuditStore();
-
-    const trace: string[] = [];
-    // Wrap commitAudit so we can record the moment of the helper's flush.
-    const wrappedAuditStore: AuditStore & { getCommitted(): AuditRecord[][] } =
-      {
-        ...auditStore,
-        async commitAudit(records) {
-          trace.push("helper-flush");
-          await auditStore.commitAudit(records);
-        },
-      };
-
-    const { reactor } = createReactorAssembly({
-      deps: defaultDeps,
-      sessionId: "s8",
-      director: makeToolExecDirector(
-        "t",
-        {},
-        {
-          checkpoint: true,
-          callId: "c8",
-        },
-      ),
-      source: source(),
-      toolRunner: makeToolRunner("ok"),
-      contextStore,
-      onEvent: events.onEvent,
-      auditStore: wrappedAuditStore,
-      authorize: () => allowAuthorize(),
-      afterCheckpoint: async () => {
-        trace.push("caller-after-checkpoint");
-      },
-      shutdownTimeoutMs: 100,
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitForDone(events.events);
-
-    expect(trace).toEqual(["helper-flush", "caller-after-checkpoint"]);
-  });
-
-  test("caller's onShutdown runs after the helper's audit-flush-on-shutdown", async () => {
-    const contextStore = makeContextStore();
-    const events = collectEvents();
-    const auditStore = makeRecordingAuditStore();
-
-    const trace: string[] = [];
-    const wrappedAuditStore: AuditStore & { getCommitted(): AuditRecord[][] } =
-      {
-        ...auditStore,
-        async commitAudit(records) {
-          trace.push("helper-flush");
-          await auditStore.commitAudit(records);
-        },
-      };
-
-    // Director that does NOT checkpoint — only the shutdown path flushes.
-    const director: ReactorDirector = {
-      async decide(
-        event: { type: string },
-        _state: ReactorState,
-        caps: ReactorCapabilities,
-      ) {
-        if (event.type === "message.received") {
-          return caps.executeTools([{ id: "c9", name: "t", arguments: {} }]);
-        }
-        if (event.type === "tool.done") {
-          return caps.done();
-        }
-        return caps.done();
-      },
-    };
-
-    const { reactor } = createReactorAssembly({
-      deps: defaultDeps,
-      sessionId: "s9",
-      director,
-      source: source(),
-      toolRunner: makeToolRunner("ok"),
-      contextStore,
-      onEvent: events.onEvent,
-      auditStore: wrappedAuditStore,
-      authorize: () => allowAuthorize(),
-      onShutdown: async () => {
-        trace.push("caller-shutdown");
-      },
-      shutdownTimeoutMs: 100,
-    });
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitForDone(events.events);
-
-    expect(trace).toEqual(["helper-flush", "caller-shutdown"]);
-  });
-
   test("blobReader is wired against the supplied contextStore", async () => {
     const contextStore = makeContextStore();
     const { blobReader } = createReactorAssembly({
@@ -642,43 +428,6 @@ describe("createReactorAssembly", () => {
     await contextStore.writeBlob("k1", bytes, "text/plain");
     const out = await blobReader.read("tool-output:///k1");
     expect(new TextDecoder().decode(out)).toBe("hello-blob");
-  });
-
-  test("without auditStore, auditCollector is undefined and afterCheckpoint is only wired when caller provided one", async () => {
-    const contextStore = makeContextStore();
-    const events = collectEvents();
-    let callerAfterCheckpointCalls = 0;
-
-    const { auditCollector, reactor } = createReactorAssembly({
-      deps: defaultDeps,
-      sessionId: "s11",
-      director: makeToolExecDirector(
-        "t",
-        {},
-        {
-          checkpoint: true,
-          callId: "c11",
-        },
-      ),
-      source: source(),
-      toolRunner: makeToolRunner("ok"),
-      contextStore,
-      onEvent: events.onEvent,
-      afterCheckpoint: async () => {
-        callerAfterCheckpointCalls++;
-      },
-      shutdownTimeoutMs: 100,
-    });
-
-    expect(auditCollector).toBeUndefined();
-
-    reactor.start();
-    reactor.deliver(makeInboundMessage());
-    await waitForDone(events.events);
-
-    // Caller's afterCheckpoint still fires — the helper passes it through
-    // unchanged when there is no audit collector to chain in front of it.
-    expect(callerAfterCheckpointCalls).toBe(1);
   });
 
   test("without authorize, the reactor's beforeToolExtensions is exactly the caller's array", async () => {

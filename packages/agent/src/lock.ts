@@ -2,9 +2,8 @@
 //
 // The agent enforces a runtime singleton-per-workdir invariant: at most one
 // in-process agent may own a given workdir at a time. Holding two agents
-// against the same workdir simultaneously corrupts both the git state of
-// any isogit-backed `ContextStore` rooted there and the audit collector's
-// bookkeeping.
+// against the same workdir simultaneously corrupts the git state of any
+// isogit-backed `ContextStore` rooted there.
 //
 // This is a best-effort in-process check. It does not coordinate across OS
 // processes, and it compares lexically-resolved absolute paths — two paths

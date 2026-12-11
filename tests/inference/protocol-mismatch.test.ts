@@ -11,7 +11,7 @@
 // dispatch. This file pins the harness-level integration: a real
 // `runInference` call against a stub fetch sees the failure category
 // at the event boundary the way every downstream consumer (default
-// director's reply, hub event collector, audit store) will see it.
+// director's reply, hub event collector) will see it.
 
 import { describe, test, expect } from "bun:test";
 

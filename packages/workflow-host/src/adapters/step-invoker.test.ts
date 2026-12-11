@@ -24,7 +24,6 @@ import {
   type BaseEnv,
   type SendResult,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import { createDefaultDirectorRegistry } from "@intx/agent";
 import {
   createConnectorRouter,
@@ -121,7 +120,6 @@ function stubBuildEnv(): StepEnvBase {
     defaultSource: STUB_SOURCE.id,
     storage: stubContextStore(),
     workdir: "/tmp/workflow-step-invoker-stub",
-    audit: noopAuditStore(),
     directors: createDefaultDirectorRegistry(),
   };
 }

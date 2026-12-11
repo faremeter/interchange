@@ -20,7 +20,7 @@ import {
   type AgentDefinition,
   type BaseEnv,
 } from "@intx/agent";
-import { noopAuditStore, permissiveAuthorize } from "@intx/agent/testing";
+import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import type { InboundMessage } from "@intx/types/mail-transport";
 import type { InferenceSource } from "@intx/types/inference-config";
@@ -62,7 +62,6 @@ async function envFor(workdir: string): Promise<BaseEnv> {
     defaultSource: SOURCE.id,
     storage,
     workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: createDefaultDirectorRegistry(),
   };

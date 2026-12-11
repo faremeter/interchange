@@ -40,7 +40,6 @@ import { defineAgent } from "./definition";
 import { defineDirector } from "./director";
 import { createDirectorRegistry } from "./director-registry";
 import type { BaseEnv } from "./env";
-import { noopAuditStore } from "./testing/audit-noop";
 import { permissiveAuthorize } from "./testing/authorize-allow";
 import { waitForReactorDone } from "./testing";
 
@@ -171,7 +170,6 @@ async function buildEnv(opts: {
     readCurrentMaterial: (credentialId) => ({ secret: credentialId }),
     storage,
     workdir: opts.workdir,
-    audit: noopAuditStore(),
     authorize: permissiveAuthorize(),
     directors: opts.directors,
     ...(opts.compactors !== undefined ? { compactors: opts.compactors } : {}),

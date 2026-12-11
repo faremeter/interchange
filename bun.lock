@@ -278,6 +278,7 @@
       },
       "devDependencies": {
         "@intx/storage-isogit": "workspace:*",
+        "isomorphic-git": "catalog:",
       },
     },
     "packages/authz": {
@@ -685,6 +686,7 @@
         "@intx/types": "workspace:*",
         "@playwright/test": "^1.50.0",
         "arktype": "catalog:",
+        "isomorphic-git": "catalog:",
         "zx": "^8.8.5",
       },
     },

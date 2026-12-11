@@ -60,13 +60,7 @@ export { createCapabilities } from "./director";
 export { DefaultDirector, createDefaultDirector } from "./default-director";
 export type { DefaultDirectorPolicy } from "./default-director";
 export { createAuthzExtension } from "./authz-extension";
-export type {
-  AuthzCallResult,
-  AuthzDecision,
-  AuthzExtensionOptions,
-} from "./authz-extension";
-export { createAuditCollector } from "./audit-collector";
-export type { AuditCollector } from "./audit-collector";
+export type { AuthzCallResult, AuthzExtensionOptions } from "./authz-extension";
 export { createSizeCapTransform } from "./transforms";
 export type { SizeCapTransformOptions } from "./transforms";
 export { createReactorAssembly } from "./assembly";

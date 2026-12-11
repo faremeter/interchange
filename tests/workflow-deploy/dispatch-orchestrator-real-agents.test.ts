@@ -62,7 +62,6 @@ import {
   type BaseEnv,
   type ToolBundle,
 } from "@intx/agent";
-import { noopAuditStore } from "@intx/agent/testing";
 import { setupHarness, wire, type Harness } from "@intx/inference-testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
 import { createWorkflowStepInvoker } from "@intx/workflow-host";
@@ -910,7 +909,6 @@ describe("dispatch orchestrator with real agents", () => {
             defaultSource: SOURCE.id,
             storage,
             workdir: join(dir, "workspace"),
-            audit: noopAuditStore(),
             directors: createDefaultDirectorRegistry(),
             readCurrentMaterial: () => ({ secret: "test-secret" }),
             deps: harness.deps,
