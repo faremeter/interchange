@@ -306,11 +306,15 @@ export function createMailLedger() {
     },
 
     /**
-     * A replay's scan found these taken by a live run. The durable history
-     * wins over whatever stage the mail was in.
+     * A replay's scan found exactly these taken by a live run. The durable
+     * history wins over whatever stage the mail was in, and any other mail
+     * held as owned is no longer in `processing/` for a run to own.
      */
     replayOwned(identities: readonly string[]): void {
-      for (const identity of identities)
+      const owned = new Set(identities);
+      for (const [identity, { stage }] of [...records])
+        if (stage.kind === "owned" && !owned.has(identity)) leave(identity);
+      for (const identity of owned)
         enter(identity, { failures: 0, stage: { kind: "owned" } });
     },
 

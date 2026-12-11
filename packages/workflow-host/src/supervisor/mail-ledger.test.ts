@@ -197,6 +197,18 @@ describe("mail ledger", () => {
     expect(ledger.answered("r1", true)).toBeNull();
   });
 
+  test("a replay's scan drops owned mail it did not find", () => {
+    const ledger = createMailLedger();
+    const owner = {};
+    ledger.dequeued(mail(1), owner);
+    ledger.sent(owner, "r1", null);
+    ledger.answered("r1", true);
+    ledger.dispatchFailed(owner, true);
+    ledger.replayOwned(["id-2"]);
+    expect(ledger.stageOf("id-1")).toBeUndefined();
+    expect(ledger.takeOwned()).toEqual(["id-2"]);
+  });
+
   test("a failed consume leaves mail the run took with the run", () => {
     const ledger = createMailLedger();
     const owner = {};

@@ -5880,6 +5880,100 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
+  test("mail a respawn's replay put back is not consumed at the new child's park", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    const consumeCalls: string[] = [];
+    let arrivals = 0;
+    const {
+      supervisor,
+      firstSender,
+      first,
+      tracker,
+      ipcKeypair,
+      mailBus,
+      waits,
+    } = await setupLiveRun({
+      inboxPrimitives: {
+        ...inbox,
+        enqueueInbox: (store, principal, repoId, args) =>
+          inbox.enqueueInbox(store, principal, repoId, {
+            ...args,
+            receivedAt: (arrivals += 1),
+          }),
+        markConsumed: (...args) => {
+          consumeCalls.push(args[3].identity);
+          return inbox.markConsumed(...args);
+        },
+      },
+      dispatchRetryBackoffMs: 0,
+      dispatchWaitBackstopMs: 1,
+    });
+    await answerParkedQuery(first, firstSender, 1, [
+      { runId: RUN, correlationId: "corr-unanswered", parkKind: "input" },
+    ]);
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("turn one")),
+    );
+    const turnOne = await waitForUpstreamPayload(
+      first.supervisorToChild,
+      "signal.deliver",
+    );
+    // Turn two waits for an input channel only once turn one's dispatch has
+    // given up, so the answer below lands late and makes the mail the run's
+    // until the run next parks.
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("turn two")),
+    );
+    await waits.nth(1);
+    await confirmDelivery(first, firstSender, 1, true);
+    await firstSender.send({
+      type: "mailbox.call.request",
+      data: { requestId: "after-answer", runId: RUN, op: "listMailboxes" },
+    });
+    await waitForUpstreamPayload(
+      first.supervisorToChild,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "after-answer",
+    );
+
+    // The run's history shows no take, so the replay puts the mail back and
+    // the new child is sent it again.
+    const recycled = supervisor.recycle({ reason: "replay-owned-probe" });
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const secondSender = await driveReady(second, ipcKeypair);
+    await recycled;
+    await answerParkedQuery(second, secondSender, 1, [
+      { runId: RUN, correlationId: "corr-again", parkKind: "input" },
+    ]);
+    const again = await waitForUpstreamPayload(
+      second.supervisorToChild,
+      "signal.deliver",
+    );
+    expect(again.data.signalId).toBe(turnOne.data.signalId);
+
+    // A park before the new child answers says nothing about this mail.
+    await secondSender.send({
+      type: "park.notify",
+      data: { runId: RUN, correlationId: "corr-next", parkKind: "input" },
+    });
+    await secondSender.send({
+      type: "mailbox.call.request",
+      data: { requestId: "after-park", runId: RUN, op: "listMailboxes" },
+    });
+    await waitForUpstreamPayload(
+      second.supervisorToChild,
+      "mailbox.call.response",
+      (m) => m.data.requestId === "after-park",
+    );
+    expect(consumeCalls).toEqual([]);
+
+    await supervisor.shutdown();
+  });
+
   test("mail the run took before its dispatch gave up is consumed at the run's next park", async () => {
     const inbox = createMemoryInboxPrimitives();
     const consumed: string[] = [];
