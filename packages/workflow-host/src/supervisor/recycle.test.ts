@@ -5210,6 +5210,7 @@ describe("supervisor standby and wake", () => {
       inboundDelivery(new TextEncoder().encode("hello")),
     );
     await takeTrigger(first, firstSender);
+    await first.childToSupervisor.awaitReadCount(firstSender.seq);
     // Dispatch starts after the boot scan, so the boot sweep does not fold
     // this run.
     const eventsDir = path.join(
