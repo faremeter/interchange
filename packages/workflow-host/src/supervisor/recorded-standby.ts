@@ -13,9 +13,11 @@ import { ParkedCorrelation } from "../ipc/control-payloads";
  * which lays the steps out again with no child to report it. A `paused` one
  * is restored without the child whatever happened since, and its timer is
  * left to the wake that ends the pause.
+ * With `deferMail`, mail waits for another wake.
  */
 export const RecordedStandby = type({
   parked: ParkedCorrelation.array(),
+  "deferMail?": "true",
   "wakeAt?": "string.date.iso",
   tip: "string | null",
   definition: WorkflowProjectionDefinition,

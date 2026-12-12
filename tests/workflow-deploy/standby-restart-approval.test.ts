@@ -230,6 +230,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             parkKind: "approval",
           }),
         ],
+        deferMail: true,
         tip: expect.any(String),
         definition: expect.objectContaining({ id: "wf_single_step_mail_tool" }),
       });
