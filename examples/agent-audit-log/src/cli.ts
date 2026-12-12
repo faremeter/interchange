@@ -2,7 +2,7 @@
 // real git repository, so the audit story is just "git log + git
 // show". The example sends N prompts (defaulting to 2), then walks
 // the resulting commits with isomorphic-git and prints a summary per
-// commit so the reader can see exactly what gets persisted per cycle
+// commit so the reader can see exactly what gets persisted per commit
 // and how to navigate it from outside the agent.
 
 import {

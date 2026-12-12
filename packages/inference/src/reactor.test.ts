@@ -2505,72 +2505,623 @@ describe("createReactor — reply action", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 14. Checkpoint failure
+// 14. Cycle commit failure
 // ---------------------------------------------------------------------------
 
-describe("createReactor — checkpoint failure", () => {
-  test("checkpoint failure emits non-fatal error and reactor continues", async () => {
-    let checkpointCalled = false;
-    const failingStore: ContextStore = {
-      async load() {
+// A store whose commits fail after the first `okCommits`. With `lands`, a
+// failed commit records its cycle and then throws, as a write that reached
+// the store but reported a failure. `writes` names every store write in call
+// order.
+function commitFailingStore(
+  lands: boolean,
+  okCommits: number,
+): {
+  store: ContextStore;
+  writes: string[];
+  cycles: CycleRecord[];
+} {
+  const writes: string[] = [];
+  const cycles: CycleRecord[] = [];
+  let commits = 0;
+  const store: ContextStore = {
+    async load() {
+      return {
+        turns: [],
+        pendingOperations: [],
+        tokenUsage: emptyUsage(),
+        connectorState: null,
+      };
+    },
+    setConnectorState() {
+      /* noop */
+    },
+    async commit(options): Promise<ContextCommit> {
+      writes.push("commit");
+      commits += 1;
+      if (commits <= okCommits) {
+        cycles.push(options.cycle);
         return {
-          turns: [],
-          pendingOperations: [],
-          tokenUsage: emptyUsage(),
-          connectorState: null,
+          hash: `ok-${String(commits)}`,
+          message: options.message,
+          timestamp: Date.now(),
         };
-      },
-      setConnectorState() {
-        /* noop */
-      },
-      async commit(): Promise<ContextCommit> {
-        checkpointCalled = true;
-        throw new Error("storage full");
-      },
-      async writeBlob() {
-        /* noop */
-      },
-      async readBlob() {
-        throw new Error("not implemented");
-      },
-      async writeTurns() {
-        /* noop */
-      },
-      async writeMetadata() {
-        /* noop */
-      },
-    };
+      }
+      if (lands) cycles.push(options.cycle);
+      throw new Error("storage full");
+    },
+    async writeBlob() {
+      writes.push("writeBlob");
+    },
+    async readBlob() {
+      throw new Error("not implemented");
+    },
+    async writeTurns() {
+      writes.push("writeTurns");
+    },
+    async writeMetadata() {
+      writes.push("writeMetadata");
+    },
+  };
+  return { store, writes, cycles };
+}
 
-    let messageCount = 0;
-    const { reactor, events, waitFor } = createTestReactor({
-      contextStore: failingStore,
-      director: directorFromTable({
-        "message.received": (_e, _s, caps) => {
-          messageCount++;
-          if (messageCount === 1) return [caps.checkpoint(), caps.wait()];
-          return caps.done();
+// Suspends the call named "ask" on an approval gate once `askReady`
+// resolves, and allows every other call once `allowWhen` resolves.
+function heldAskExtension(
+  askReady: Promise<unknown>,
+  allowWhen: (signal: AbortSignal) => Promise<void>,
+): BeforeToolExtension {
+  const ask = askExtension();
+  return {
+    async beforeTool(call, state, signal, ctx) {
+      if (call.name === "ask") {
+        await askReady;
+        return ask.beforeTool(call, state, signal, ctx);
+      }
+      await allowWhen(signal);
+      return { type: "allow" };
+    },
+  };
+}
+
+function abortOf(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    signal.addEventListener("abort", () => resolve());
+  });
+}
+
+function expectCommitFailure(events: ReactorEmittedEvent[]): void {
+  const errors = events.filter((e) => e.type === "reactor.error");
+  expect(errors.map((e) => e.data)).toEqual([
+    { error: "Cycle commit failed: storage full", fatal: true },
+  ]);
+  expect(turnEnds(events)).toEqual([
+    {
+      turnId: "turn-a",
+      outcome: "failed",
+      error: {
+        message: "Cycle commit failed: storage full",
+        kind: "reactor_fatal",
+      },
+    },
+  ]);
+}
+
+// A store whose commits fail after the first `okCommits`, and that resolves
+// `commitStarted` as the first failing commit starts. A sibling that waits on
+// it resumes in the ticks between the commit failure and the abort of its
+// batch.
+function commitFailingStoreWithStart(okCommits: number): {
+  store: ContextStore;
+  writes: string[];
+  commitStarted: Promise<boolean>;
+} {
+  const failing = commitFailingStore(false, okCommits);
+  const commitStarted = Promise.withResolvers<boolean>();
+  let commits = 0;
+  const store: ContextStore = {
+    ...failing.store,
+    commit(options) {
+      commits += 1;
+      if (commits > okCommits) commitStarted.resolve(true);
+      return failing.store.commit(options);
+    },
+  };
+  return {
+    store,
+    writes: failing.writes,
+    commitStarted: commitStarted.promise,
+  };
+}
+
+function spillingTransform(): ToolResultTransform {
+  return {
+    name: "spill",
+    version: "1",
+    async apply(input, _ctx) {
+      return {
+        output: input.result,
+        record: {
+          strategy: "spill",
+          version: "1",
+          parameters: {},
+          reason: "size-cap",
+          decisions: {},
         },
+        blobs: [
+          {
+            key: `spill-${input.call.id}`,
+            bytes: new TextEncoder().encode("large"),
+          },
+        ],
+      };
+    },
+  };
+}
+
+describe("createReactor — cycle commit failure", () => {
+  test("a failed suspend commit fails the turn and announces no gate", async () => {
+    const { store } = commitFailingStore(false, 0);
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.suspend({ type: "approval", gateId: "g1", timeoutMs: 5000 }),
       }),
     });
 
     reactor.start();
-    reactor.deliver(makeInboundMessage());
-
-    // After checkpoint failure + wait, deliver another message. The
-    // non-fatal reactor.error the failed checkpoint emits is the signal that
-    // the first cycle got that far.
-    await waitFor("reactor.error");
-    reactor.deliver(makeInboundMessage());
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
     await waitFor("reactor.done");
 
-    expect(checkpointCalled).toBe(true);
+    expectCommitFailure(events);
+    expect(events.some((e) => e.type === "reactor.gate.blocked")).toBe(false);
+    expect(events.some((e) => e.type === "reactor.gate.cleared")).toBe(false);
+  });
 
-    const errorEvent = getEvent(events, "reactor.error");
-    expect(errorEvent.data.error).toMatch(/storage full/);
-    expect(errorEvent.data.fatal).toBe(false);
+  test("a failed commit before a reply sends no reply", async () => {
+    const { store } = commitFailingStore(false, 0);
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        // The checkpoint gives the reply's cycle a commit to make.
+        "message.received": (_e, _s, caps) => [
+          caps.checkpoint("before reply"),
+          caps.reply("hello back"),
+        ],
+      }),
+    });
 
-    // Reactor continued after the error — it processed the second message.
-    expect(messageCount).toBe(2);
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(events.some((e) => e.type === "connector.reply")).toBe(false);
+  });
+
+  test("a commit that lands and then throws is followed by no store write and no tool start", async () => {
+    const { store, writes, cycles } = commitFailingStore(true, 0);
+    const toolsRun: string[] = [];
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: makeToolRunner(async (call) => {
+        toolsRun.push(call.name);
+        return { callId: call.id, content: "ok" };
+      }),
+      // The sibling's extension decides only after the failed commit.
+      beforeToolExtensions: [heldAskExtension(Promise.resolve(), abortOf)],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(cycles).toHaveLength(1);
+    expect(cycles[0]?.decisions.map((d) => d.callId)).toEqual(["c-ask"]);
+    expect(writes.filter((w) => w === "commit")).toHaveLength(1);
+    expect(writes.at(-1)).toBe("commit");
+    expect(toolsRun).toEqual([]);
+    expect(events.some((e) => e.type === "tool.start")).toBe(false);
+    expect(events.some((e) => e.type === "reactor.gate.blocked")).toBe(false);
+  });
+
+  test("a failed write-ahead commit fails the turn and starts no tool", async () => {
+    const { store, cycles } = commitFailingStore(true, 0);
+    const toolsRun: string[] = [];
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([{ id: "c-run", name: "run", arguments: {} }]),
+      }),
+      toolRunner: makeToolRunner(async (call) => {
+        toolsRun.push(call.name);
+        return { callId: call.id, content: "ok" };
+      }),
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(cycles.map((c) => c.decisions)).toEqual([
+      [{ callId: "c-run", outcome: "allow", approved: false }],
+    ]);
+    expect(toolsRun).toEqual([]);
+    expect(events.some((e) => e.type === "tool.start")).toBe(false);
+  });
+
+  test("a failed commit in a parallel batch leaves no sibling tool running after done", async () => {
+    // The sibling's write-ahead commit lands; the ask call's suspend commit
+    // fails.
+    const { store } = commitFailingStore(false, 1);
+    const siblingStarted = Promise.withResolvers<boolean>();
+    // The events array index at which the sibling's tool returned.
+    let siblingReturnedAt: number | undefined;
+    const handle = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run(call, signal) {
+          siblingStarted.resolve(true);
+          await abortOf(signal);
+          siblingReturnedAt = handle.events.length;
+          return { callId: call.id, content: "stopped", isError: true };
+        },
+      },
+      // The ask call suspends only once the sibling's tool runs.
+      beforeToolExtensions: [
+        heldAskExtension(siblingStarted.promise, () => Promise.resolve()),
+      ],
+    });
+    const { reactor, events, waitFor } = handle;
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    const doneAt = events.findIndex((e) => e.type === "reactor.done");
+    expect(siblingReturnedAt).toBeDefined();
+    expect(siblingReturnedAt ?? Infinity).toBeLessThan(doneAt);
+    const errorAt = events.findIndex((e) => e.type === "reactor.error");
+    expect(events.slice(errorAt).some((e) => e.type === "tool.start")).toBe(
+      false,
+    );
+  });
+
+  test("a parallel-batch failure is bounded by the shutdown timeout when a sibling ignores abort", async () => {
+    const hangStarted = Promise.withResolvers<boolean>();
+    const release = Promise.withResolvers<boolean>();
+    const { reactor, events, waitFor } = createTestReactor({
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-bad", name: "bad", arguments: {} },
+            { id: "c-hang", name: "hang", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run(call) {
+          if (call.name === "bad") {
+            await hangStarted.promise;
+            throw new Error("tool exploded");
+          }
+          // Ignores the abort signal until the test ends.
+          hangStarted.resolve(true);
+          await release.promise;
+          return { callId: call.id, content: "late" };
+        },
+      },
+      shutdownTimeoutMs: 10,
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    try {
+      await waitFor("reactor.done");
+    } finally {
+      release.resolve(true);
+    }
+
+    expect(getEvent(events, "reactor.error").data.error).toMatch(
+      /tool exploded/,
+    );
+    expect(turnEnds(events).map((end) => end.outcome)).toEqual(["failed"]);
+  });
+
+  test("a failed commit with a sibling tool ignoring abort reports the failure promptly", async () => {
+    // The sibling's write-ahead commit lands; the ask call's suspend commit
+    // fails while the sibling's tool runs.
+    const { store } = commitFailingStore(false, 1);
+    const siblingStarted = Promise.withResolvers<boolean>();
+    const release = Promise.withResolvers<boolean>();
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run(call) {
+          // Ignores the abort signal until the test ends.
+          siblingStarted.resolve(true);
+          await release.promise;
+          return { callId: call.id, content: "late" };
+        },
+      },
+      beforeToolExtensions: [
+        heldAskExtension(siblingStarted.promise, () => Promise.resolve()),
+      ],
+      shutdownTimeoutMs: 10,
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    try {
+      await waitFor("reactor.done");
+    } finally {
+      release.resolve(true);
+    }
+
+    expectCommitFailure(events);
+  });
+
+  test("the batch reports the commit failure when a sibling earlier in call order rejects on abort", async () => {
+    // The sibling's write-ahead commit lands; the ask call's suspend commit
+    // fails while the sibling's tool runs.
+    const { store } = commitFailingStore(false, 1);
+    const siblingStarted = Promise.withResolvers<boolean>();
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-run", name: "run", arguments: {} },
+            { id: "c-ask", name: "ask", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run(_call, signal) {
+          siblingStarted.resolve(true);
+          await abortOf(signal);
+          throw new Error("tool aborted");
+        },
+      },
+      beforeToolExtensions: [
+        heldAskExtension(siblingStarted.promise, () => Promise.resolve()),
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+  });
+
+  test("a sibling that finishes after the failed commit writes no spill", async () => {
+    // The sibling's write-ahead commit lands; the ask call's suspend commit
+    // fails while the sibling's tool runs.
+    const { store, writes } = commitFailingStore(false, 1);
+    const siblingStarted = Promise.withResolvers<boolean>();
+    const { reactor, events, waitFor } = createDirectReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run(call, signal) {
+          siblingStarted.resolve(true);
+          await abortOf(signal);
+          return { callId: call.id, content: "stopped" };
+        },
+      },
+      toolResultTransforms: [spillingTransform()],
+      beforeToolExtensions: [
+        heldAskExtension(siblingStarted.promise, () => Promise.resolve()),
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(writes).toEqual([
+      "writeTurns",
+      "writeMetadata",
+      "commit",
+      "writeTurns",
+      "writeMetadata",
+      "commit",
+    ]);
+  });
+
+  test("a sibling tool that returns as the commit fails writes no spill", async () => {
+    // The sibling's write-ahead commit lands; the ask call's suspend commit
+    // fails while the sibling's tool waits on its start.
+    const { store, writes, commitStarted } = commitFailingStoreWithStart(1);
+    const siblingStarted = Promise.withResolvers<boolean>();
+    const { reactor, events, waitFor } = createDirectReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run(call) {
+          siblingStarted.resolve(true);
+          await commitStarted;
+          return { callId: call.id, content: "ok" };
+        },
+      },
+      toolResultTransforms: [spillingTransform()],
+      beforeToolExtensions: [
+        heldAskExtension(siblingStarted.promise, () => Promise.resolve()),
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(writes).toEqual([
+      "writeTurns",
+      "writeMetadata",
+      "commit",
+      "writeTurns",
+      "writeMetadata",
+      "commit",
+    ]);
+  });
+
+  test("the batch reports the commit failure when a sibling tool throws as the commit fails", async () => {
+    // The sibling's write-ahead commit lands; the ask call's suspend commit
+    // fails while the sibling's tool waits on its start.
+    const { store, commitStarted } = commitFailingStoreWithStart(1);
+    const siblingStarted = Promise.withResolvers<boolean>();
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: {
+        async run() {
+          siblingStarted.resolve(true);
+          await commitStarted;
+          throw new Error("tool exploded");
+        },
+      },
+      beforeToolExtensions: [
+        heldAskExtension(siblingStarted.promise, () => Promise.resolve()),
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+  });
+
+  test("a sibling allowed as the commit fails writes no write-ahead commit and starts no tool", async () => {
+    // No call is allowed before the ask call's suspend commit, so it is the
+    // first commit. The sibling's write-ahead commit waits behind it.
+    const { store, writes, commitStarted } = commitFailingStoreWithStart(0);
+    const toolsRun: string[] = [];
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-ask", name: "ask", arguments: {} },
+            { id: "c-run", name: "run", arguments: {} },
+          ]),
+      }),
+      toolRunner: makeToolRunner(async (call) => {
+        toolsRun.push(call.name);
+        return { callId: call.id, content: "ok" };
+      }),
+      beforeToolExtensions: [
+        heldAskExtension(Promise.resolve(), async () => {
+          await commitStarted;
+        }),
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(writes).toEqual(["writeTurns", "writeMetadata", "commit"]);
+    expect(toolsRun).toEqual([]);
+    expect(events.some((e) => e.type === "tool.start")).toBe(false);
+  });
+
+  test("a sibling suspend that decides as the commit fails writes nothing and gets no refusal", async () => {
+    // No call is allowed, so the first suspend commit is the first commit.
+    const { store, writes, commitStarted } = commitFailingStoreWithStart(0);
+    const ask = askExtension();
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.executeTools([
+            { id: "c-a1", name: "ask", arguments: {} },
+            { id: "c-a2", name: "ask", arguments: {} },
+          ]),
+      }),
+      beforeToolExtensions: [
+        {
+          async beforeTool(call, state, signal, ctx) {
+            if (call.id === "c-a2") await commitStarted;
+            return ask.beforeTool(call, state, signal, ctx);
+          },
+        },
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(writes).toEqual(["writeTurns", "writeMetadata", "commit"]);
+    expect(events.some((e) => e.type === "tool.done")).toBe(false);
+  });
+
+  test("a failed abandon commit announces no gate clear", async () => {
+    // The suspend commit lands and the abandon commit fails.
+    const { store } = commitFailingStore(false, 1);
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) =>
+          caps.suspend({ type: "approval", gateId: "g1", timeoutMs: 5000 }),
+      }),
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage(), { turnId: "turn-a" });
+    await waitFor("reactor.gate.blocked");
+    reactor.abandonTurn("turn-a");
+    await waitFor("reactor.done");
+
+    expectCommitFailure(events);
+    expect(events.some((e) => e.type === "reactor.gate.cleared")).toBe(false);
   });
 });
 
@@ -5798,10 +6349,14 @@ describe("createReactor — transform chain ordering and compact action", () => 
     reactor.deliver(makeInboundMessage());
     await waitFor("reactor.done");
 
-    // One commit; manifest carries both records in order.
-    expect(recording.commits.length).toBe(1);
-    expect(recording.manifests.length).toBe(1);
-    const records = recording.manifests[0];
+    // The write-ahead commit precedes the transforms; the results commit
+    // carries both records in order.
+    expect(recording.commits.map((c) => c.message)).toEqual([
+      "Cycle: tool calls allowed",
+      "Cycle: tool call results",
+    ]);
+    expect(recording.manifests[0]).toEqual([]);
+    const records = recording.manifests[1];
     if (records === undefined) throw new Error("expected manifest");
     expect(records.map((r) => r.strategy)).toEqual(["first", "second"]);
   });
@@ -9869,6 +10424,121 @@ describe("createReactor — turn lifecycle", () => {
     expect(stampedAfterEnd(events, "turn-r")).toEqual([]);
   });
 
+  test("no store commit lands after reactor.done when a dispatch failure ends a turn during its tool batch", async () => {
+    const releaseTool = Promise.withResolvers<boolean>();
+    const base = makeContextStore();
+    let eventsRef: ReactorEmittedEvent[] = [];
+    const commitsAfterDone: string[] = [];
+    const store: ContextStore = {
+      ...base,
+      async commit(options, signal) {
+        const commit = await base.commit(options, signal);
+        if (eventsRef.some((e) => e.type === "reactor.done")) {
+          commitsAfterDone.push(options.message);
+        }
+        return commit;
+      },
+    };
+    const { reactor, events, waitFor } = createTestReactor({
+      contextStore: store,
+      director: directorFromTable(
+        {
+          "message.received": (e, _s, caps) =>
+            e.message.content === "park"
+              ? caps.executeTools([
+                  { id: "call-ask", name: "charge_card", arguments: {} },
+                ])
+              : caps.executeTools([
+                  { id: "call-r", name: "bash", arguments: {} },
+                ]),
+        },
+        "wait",
+      ),
+      toolRunner: makeToolRunner(async (call) => {
+        if (call.name === "bash") await releaseTool.promise;
+        return { callId: call.id, content: "ok" };
+      }),
+      beforeToolExtensions: [askForCharge()],
+      shutdownTimeoutMs: 60_000,
+    });
+    eventsRef = events;
+    reactor.start();
+    reactor.deliver(makeTurnMessage("park"), { turnId: "turn-a" });
+    const correlationId = await correlationIdOf(waitFor);
+    reactor.deliver(makeTurnMessage("R"), { turnId: "turn-r" });
+    await waitUntil(() => events.some((e) => e.type === "tool.start"));
+    reactor.deliver(
+      createInboundMessage({
+        from: "signal@local",
+        to: "agent@example.com",
+        content: "not json",
+        correlationId,
+      }),
+      { turnId: "turn-d" },
+    );
+    await waitForEnd(events, "turn-r");
+    releaseTool.resolve(true);
+    await waitFor("reactor.done");
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(commitsAfterDone).toEqual([]);
+  });
+
+  test("a tool that returns after a dispatch failure stopped the reactor writes no spill", async () => {
+    const releaseTool = Promise.withResolvers<boolean>();
+    const base = makeContextStore();
+    const blobs: string[] = [];
+    const store: ContextStore = {
+      ...base,
+      async writeBlob(key, bytes) {
+        blobs.push(key);
+        return base.writeBlob(key, bytes);
+      },
+    };
+    const { reactor, events, waitFor } = createDirectReactor({
+      contextStore: store,
+      director: directorFromTable(
+        {
+          "message.received": (e, _s, caps) =>
+            e.message.content === "park"
+              ? caps.executeTools([
+                  { id: "call-ask", name: "charge_card", arguments: {} },
+                ])
+              : caps.executeTools([
+                  { id: "call-r", name: "bash", arguments: {} },
+                ]),
+        },
+        "wait",
+      ),
+      toolRunner: makeToolRunner(async (call) => {
+        if (call.name === "bash") await releaseTool.promise;
+        return { callId: call.id, content: "ok" };
+      }),
+      toolResultTransforms: [spillingTransform()],
+      beforeToolExtensions: [askForCharge()],
+    });
+    reactor.start();
+    reactor.deliver(makeTurnMessage("park"), { turnId: "turn-a" });
+    const correlationId = await correlationIdOf(waitFor);
+    reactor.deliver(makeTurnMessage("R"), { turnId: "turn-r" });
+    await waitUntil(() => events.some((e) => e.type === "tool.start"));
+    reactor.deliver(
+      createInboundMessage({
+        from: "signal@local",
+        to: "agent@example.com",
+        content: "not json",
+        correlationId,
+      }),
+      { turnId: "turn-d" },
+    );
+    await waitForEnd(events, "turn-r");
+    releaseTool.resolve(true);
+    await waitFor("reactor.done");
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(blobs).toEqual([]);
+  });
+
   test("the second of two same-tick approvals reaches the director as message.received", async () => {
     // No validator: the first approval verifies at once and holds its
     // correlation in progress until it is applied, so the second one is a
@@ -13242,6 +13912,30 @@ describe("createReactor — an approval passed to the re-run", () => {
   });
 });
 
+// The first inference asks for `calls`, every later one answers in text.
+function callsThenTextRunner(calls: ToolCall[]) {
+  let inferences = 0;
+  return async function* (
+    opts: InferenceHarnessOptions,
+  ): AsyncGenerator<InferenceEvent> {
+    inferences += 1;
+    const turn: AssistantTurn =
+      inferences === 1
+        ? {
+            role: "assistant",
+            content: calls.map((call) => ({ type: "tool_call", ...call })),
+            model: "test-model",
+            timestamp: 1,
+          }
+        : makeAssistantTurn("done");
+    yield {
+      type: "inference.done",
+      seq: opts.nextSeq(),
+      data: { turn, usage: emptyUsage(), source: TEST_SOURCE },
+    };
+  };
+}
+
 describe("createReactor — cycle record outcomes", () => {
   function newCell(): PersistedCell {
     return { turns: [], pendingOperations: [], tokenUsage: emptyUsage() };
@@ -13255,30 +13949,6 @@ describe("createReactor — cycle record outcomes", () => {
     const correlationId = blocked.data.correlationId;
     if (correlationId === undefined) throw new Error("expected correlationId");
     return correlationId;
-  }
-
-  // The first inference asks for `calls`, every later one answers in text.
-  function callsThenTextRunner(calls: ToolCall[]) {
-    let inferences = 0;
-    return async function* (
-      opts: InferenceHarnessOptions,
-    ): AsyncGenerator<InferenceEvent> {
-      inferences += 1;
-      const turn: AssistantTurn =
-        inferences === 1
-          ? {
-              role: "assistant",
-              content: calls.map((call) => ({ type: "tool_call", ...call })),
-              model: "test-model",
-              timestamp: 1,
-            }
-          : makeAssistantTurn("done");
-      yield {
-        type: "inference.done",
-        seq: opts.nextSeq(),
-        data: { turn, usage: emptyUsage(), source: TEST_SOURCE },
-      };
-    };
   }
 
   function decisionsOf(cycles: CycleRecord[]) {
@@ -13438,8 +14108,9 @@ describe("createReactor — cycle record outcomes", () => {
   });
 
   test("a decision made while a commit writes goes into the next record", async () => {
-    // The suspend's commit is held until the sibling call's tool runs, which
-    // is after the sibling's allow decision.
+    // The suspend's commit is held until the sibling call's extension
+    // decides. The allow lands while the held commit writes, and the
+    // sibling's write-ahead commit waits for that write.
     const commitEntered = Promise.withResolvers<boolean>();
     const releaseCommit = Promise.withResolvers<boolean>();
     const base = makePersistingContextStore(newCell());
@@ -13463,10 +14134,7 @@ describe("createReactor — cycle record outcomes", () => {
         { id: "call-ask", name: "charge_card", arguments: {} },
         { id: "call-2", name: "bash", arguments: {} },
       ]),
-      toolRunner: makeToolRunner(async (call) => {
-        releaseCommit.resolve(true);
-        return { callId: call.id, content: "ran" };
-      }),
+      toolRunner: chargeRunner(),
       beforeToolExtensions: [
         {
           async beforeTool(call, state, signal, ctx) {
@@ -13474,6 +14142,7 @@ describe("createReactor — cycle record outcomes", () => {
               return ask.beforeTool(call, state, signal, ctx);
             }
             await commitEntered.promise;
+            releaseCommit.resolve(true);
             return { type: "allow" };
           },
         },
@@ -13490,6 +14159,279 @@ describe("createReactor — cycle record outcomes", () => {
     );
     expect(perCommit[0]).toEqual(["call-ask:suspend"]);
     expect(perCommit.slice(1).flat()).toContain("call-2:allow");
+  });
+});
+
+// A store that logs each commit in `log`: its message, the tool call ids that
+// its turns name, and its decisions as `callId:outcome`.
+function commitLoggingStore(log: string[]): ContextStore {
+  const base = makePersistingContextStore({
+    turns: [],
+    pendingOperations: [],
+    tokenUsage: emptyUsage(),
+  });
+  let written: ConversationTurn[] = [];
+  return {
+    ...base,
+    async writeTurns(turns, signal) {
+      written = turns;
+      return base.writeTurns(turns, signal);
+    },
+    async commit(options, signal) {
+      const named = written.flatMap((turn) =>
+        turn.role === "assistant"
+          ? turn.content.flatMap((b) => (b.type === "tool_call" ? [b.id] : []))
+          : [],
+      );
+      const decisions = options.cycle.decisions.map(
+        (d) => `${d.callId}:${d.outcome}`,
+      );
+      log.push(
+        `commit ${options.message} named=[${named.join(",")}] decisions=[${decisions.join(",")}]`,
+      );
+      return base.commit(options, signal);
+    },
+  };
+}
+
+// A tool runner that logs each run in `log`.
+function runLoggingRunner(log: string[]) {
+  return makeToolRunner(async (call) => {
+    log.push(`run ${call.id}`);
+    return { callId: call.id, content: "ran" };
+  });
+}
+
+describe("createReactor — write-ahead commits", () => {
+  test("a tool runs only after its allow decision and the turn that names it are committed", async () => {
+    const log: string[] = [];
+    const { reactor, events } = createTestReactor({
+      contextStore: commitLoggingStore(log),
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-1", name: "bash", arguments: {} },
+      ]),
+      toolRunner: runLoggingRunner(log),
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(log.slice(0, 3)).toEqual([
+      "commit Cycle: tool calls allowed named=[call-1] decisions=[call-1:allow]",
+      "run call-1",
+      "commit Cycle: tool call results named=[call-1] decisions=[]",
+    ]);
+  });
+
+  test("a parallel batch shares a write-ahead commit, and each tool runs after its decision is committed", async () => {
+    const log: string[] = [];
+    const { reactor, events } = createTestReactor({
+      contextStore: commitLoggingStore(log),
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-1", name: "bash", arguments: {} },
+        { id: "call-2", name: "bash", arguments: {} },
+        { id: "call-3", name: "bash", arguments: {} },
+      ]),
+      toolRunner: runLoggingRunner(log),
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    const writeAhead = log.filter((l) =>
+      l.startsWith("commit Cycle: tool calls allowed"),
+    );
+    expect(writeAhead.length).toBeLessThan(3);
+    for (const id of ["call-1", "call-2", "call-3"]) {
+      const committedAt = log.findIndex(
+        (l) => l.startsWith("commit ") && l.includes(`${id}:allow`),
+      );
+      expect(committedAt).toBeGreaterThan(-1);
+      expect(committedAt).toBeLessThan(log.indexOf(`run ${id}`));
+    }
+  });
+
+  test("the commits of a parallel batch never overlap, and each tool starts after the commit that holds its allow lands", async () => {
+    const order: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const base = commitLoggingStore([]);
+    const store: ContextStore = {
+      ...base,
+      async commit(options, signal) {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 5));
+        const commit = await base.commit(options, signal);
+        active -= 1;
+        const allowed = options.cycle.decisions
+          .filter((d) => d.outcome === "allow")
+          .map((d) => d.callId);
+        order.push(`landed ${allowed.join(",")}`);
+        return commit;
+      },
+    };
+    const { reactor, events } = createTestReactor({
+      contextStore: store,
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-1", name: "bash", arguments: {} },
+        { id: "call-2", name: "bash", arguments: {} },
+        { id: "call-3", name: "bash", arguments: {} },
+      ]),
+      toolRunner: makeToolRunner(async (call) => {
+        order.push(`run ${call.id}`);
+        return { callId: call.id, content: "ran" };
+      }),
+      beforeToolExtensions: [
+        {
+          async beforeTool(call) {
+            // The later allows land while the first commit writes.
+            if (call.id === "call-2")
+              await new Promise((r) => setTimeout(r, 2));
+            if (call.id === "call-3")
+              await new Promise((r) => setTimeout(r, 3));
+            return { type: "allow" };
+          },
+        },
+      ],
+    });
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    expect(maxActive).toBe(1);
+    for (const id of ["call-1", "call-2", "call-3"]) {
+      const landed = order.findIndex(
+        (l) => l.startsWith("landed ") && l.slice(7).split(",").includes(id),
+      );
+      expect(landed).toBeGreaterThan(-1);
+      expect(landed).toBeLessThan(order.indexOf(`run ${id}`));
+    }
+  });
+
+  test("the results of a batch are committed before tool.done reaches the director", async () => {
+    const log: string[] = [];
+    const inner = turnDirector();
+    const director: ReactorDirector = {
+      async decide(event, state, caps) {
+        if (event.type === "tool.done") log.push(`decide ${event.type}`);
+        return inner.decide(event, state, caps);
+      },
+    };
+    const { reactor, events } = createTestReactor({
+      contextStore: commitLoggingStore(log),
+      director,
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-1", name: "bash", arguments: {} },
+      ]),
+      toolRunner: runLoggingRunner(log),
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitForEvent(events, (e) => e.type === "connector.reply");
+
+    const resultsAt = log.findIndex((l) =>
+      l.startsWith("commit Cycle: tool call results"),
+    );
+    expect(resultsAt).toBeGreaterThan(log.indexOf("run call-1"));
+    expect(resultsAt).toBeLessThan(log.indexOf("decide tool.done"));
+  });
+
+  test("an abandon during the write-ahead commit records the abandon after the allow and starts no tool", async () => {
+    const log: string[] = [];
+    const commitEntered = Promise.withResolvers<boolean>();
+    const releaseCommit = Promise.withResolvers<boolean>();
+    const base = commitLoggingStore(log);
+    let held = false;
+    const { reactor, events } = createTestReactor({
+      contextStore: {
+        ...base,
+        async commit(options, signal) {
+          if (!held) {
+            held = true;
+            commitEntered.resolve(true);
+            await releaseCommit.promise;
+          }
+          return base.commit(options, signal);
+        },
+      },
+      director: turnDirector(),
+      inferenceRunner: callsThenTextRunner([
+        { id: "call-1", name: "bash", arguments: {} },
+      ]),
+      toolRunner: runLoggingRunner(log),
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await commitEntered.promise;
+    reactor.abandonTurn("turn-a");
+    releaseCommit.resolve(true);
+    await waitUntil(() => turnEnds(events).length > 0);
+
+    expect(turnEnds(events)).toEqual([
+      { turnId: "turn-a", outcome: "abandoned" },
+    ]);
+    expect(log.some((l) => l.startsWith("run "))).toBe(false);
+    expect(events.some((e) => e.type === "tool.start")).toBe(false);
+    const decisions = log.flatMap((l) =>
+      [...l.matchAll(/call-1:(\w+)/g)].map((m) => m[1]),
+    );
+    expect(decisions).toEqual(["allow", "abandoned"]);
+
+    reactor.abort("admin_kill");
+    await waitUntil(() => events.some((e) => e.type === "reactor.done"));
+  });
+
+  test("the director's checkpoint message names the first write-ahead commit", async () => {
+    const log: string[] = [];
+    // call-2 decides only once call-1 runs, so each call has its own
+    // write-ahead commit.
+    const firstRan = Promise.withResolvers<boolean>();
+    const { reactor, waitFor } = createTestReactor({
+      contextStore: commitLoggingStore(log),
+      director: directorFromTable({
+        "message.received": (_e, _s, caps) => [
+          caps.checkpoint("before tools"),
+          caps.executeTools([
+            { id: "call-1", name: "bash", arguments: {} },
+            { id: "call-2", name: "bash", arguments: {} },
+          ]),
+        ],
+        "tool.done": (_e, _s, caps) => caps.done(),
+      }),
+      toolRunner: makeToolRunner(async (call) => {
+        log.push(`run ${call.id}`);
+        firstRan.resolve(true);
+        return { callId: call.id, content: "ran" };
+      }),
+      beforeToolExtensions: [
+        {
+          async beforeTool(call) {
+            if (call.id === "call-2") await firstRan.promise;
+            return { type: "allow" };
+          },
+        },
+      ],
+    });
+
+    reactor.start();
+    reactor.deliver(makeTurnMessage("go"), { turnId: "turn-a" });
+    await waitFor("reactor.done");
+
+    expect(log).toEqual([
+      "commit checkpoint: before tools named=[] decisions=[call-1:allow]",
+      "run call-1",
+      "commit Cycle: tool calls allowed named=[] decisions=[call-2:allow]",
+      "run call-2",
+      "commit Cycle: tool call results named=[] decisions=[]",
+    ]);
   });
 });
 

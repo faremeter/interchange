@@ -80,9 +80,9 @@ see [`agent-rewind`](../agent-rewind/README.md).
 
 ## What about audit?
 
-Each cycle's checkpoint also includes the audit record (the cycle
-record).
-Run `git log --oneline` inside `contextDir` to see one commit per
-turn pair, and `git show <hash>` to inspect a specific cycle's audit.
+Each checkpoint also includes the cycle record (the tool call
+decisions, the inferences and the transform records since the previous
+commit). Run `git log --oneline` inside `contextDir` to see the commits
+of each turn, and `git show <hash>` to inspect a specific commit.
 See [`agent-audit-log`](../agent-audit-log/README.md) for a focused
 example of that workflow.

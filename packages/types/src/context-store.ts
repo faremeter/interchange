@@ -178,9 +178,10 @@ export interface ContextStore {
   /**
    * Commit whatever currently lives in the working tree with `cycle`, the
    * facts the reactor learned since its previous commit, using the supplied
-   * commit message. The reactor's per-cycle checkpoint routes through this
-   * after writing the per-cycle files via `writeTurns`, `writeMetadata`, and
-   * any `writeBlob` calls produced by transforms.
+   * commit message. Each reactor commit routes through this after writing
+   * the files of that commit via `writeTurns`, `writeMetadata`, and any
+   * `writeBlob` calls produced by transforms. A cycle can make several
+   * commits.
    */
   commit(
     options: { message: string; cycle: CycleRecord },

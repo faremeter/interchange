@@ -596,11 +596,12 @@ export async function createAgent<EnvReq extends BaseEnv>(
       const cycle = activeCycle;
       switch (event.type) {
         case "reactor.error":
-          // Only fatal reactor errors terminate the active send. Non-fatal
-          // errors (e.g. transient write/commit failures the reactor is
-          // recovering from) are surfaced via stream() but must not
-          // resolve send() -- the turn is still running and may yet
-          // produce connector.reply or a fatal error.
+          // Only fatal reactor errors terminate the active send, a failed
+          // cycle commit among them. A non-fatal error (e.g. a refused
+          // director suspend or a before-tool extension that threw) is
+          // surfaced via stream() but must not resolve send() -- the turn
+          // is still running and may yet produce connector.reply or a
+          // fatal error.
           if (event.data.fatal) {
             rejectActive(new Error(`reactor error: ${event.data.error}`));
           }

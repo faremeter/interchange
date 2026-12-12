@@ -430,7 +430,7 @@ The reactor validates the action set returned by the director before executing:
 - **Multiple tool executions collapse** — Multiple `execute_tools` actions are merged into a single parallel batch.
 - **Suspend is exclusive** — `suspend` cannot appear alongside `infer` or `execute_tools`. You either do work or you wait.
 - **Reply is terminal for the cycle** — At most one `reply` action. It carries a `content` string. The reactor flushes any pending cycle work, emits a `connector.reply` event carrying the content (and the current checkpoint hash, when one exists), then returns to the event loop to await the next inbound message. Because `reply` ends the cycle by handing content back to the connector, it cannot appear alongside `infer`, `execute_tools`, `done`, `suspend`, or `wait` — the reactor will not both reply and continue doing work or terminate in the same set. It composes with the always-composable actions (`fork`, `emit`, `checkpoint`), which fire before the reply is emitted.
-- **Checkpoint is composable** — At most one `checkpoint` per action set; it can appear alongside any other action (it fires before the other action executes). The checkpoint carries a `message` string used as the git commit message.
+- **Checkpoint is composable** — At most one `checkpoint` per action set; it can appear alongside any other action (it fires before the other action executes). The checkpoint carries a `message` string used as the git commit message of the next commit. With `execute_tools`, that is the first commit of the batch, before the first tool call runs.
 - **Compact selects a registered compactor** — The `compact` action carries a `compactor` name (resolved against the reactor's compactor registry) and a `reason` string recorded in the commit's cycle record. Composition rules with other actions are defined in [Context Transforms and Compactors](#context-transforms-and-compactors). The reactor executes it via `executeCompact`, which runs the selected compactor and overwrites the durable turns (`turns.jsonl`, via `ContextStore.writeTurns`) with its output.
 - **Wait is exclusive** — `wait` returns to the event loop immediately. It cannot appear alongside `infer` or `execute_tools`.
 
@@ -519,13 +519,16 @@ A turn that **this process holds open** has not ended and is one of these:
 | Compaction failure           | The running turn                                                                                | `reactor_fatal` |
 | Doom loop                    | The running turn                                                                                | `doom_loop`     |
 | Loop throw                   | The running turn, if one runs                                                                   | `reactor_fatal` |
+| Cycle commit failure         | The running turn, or the turn whose abandon commits                                             | `reactor_fatal` |
 | External `abort`             | The turn whose cycle event is queued, if any                                                    | `aborted`       |
 | Correlation-dispatch failure | The delivered turn unless this process holds it open or it already ended, then the running turn | `reactor_fatal` |
 | `deliver()` after done       | The delivered turn, at once, unless this process holds it open                                  | `reactor_done`  |
 
-A parked or queued turn gets no end on these paths. A running turn that also holds a gate still ends `failed`; after a restart, that gate can still resume it. A `deliver()` after done that names a turn this process holds open (see Correlated deliveries) ends nothing: the reactor drops the delivery, and the turn survives for the restart. A `deliver()` that names a turn that already ended throws, also after done (see Ended turns). A correlated delivery whose validator settles after the reactor is done follows the same rules, except that a turn that ended while the validator ran gets nothing: it already has its end.
+The `reactor.error` of a loop throw has the message `Internal reactor error: <cause>`. The `reactor.error` and the end of a cycle commit failure have the message `Cycle commit failed: <cause>` (see Context Store Failures).
 
-No event that carries a turn's ID follows its `reactor.turn.ended`. A turn can end while work of it is still in flight, for example when a correlation-dispatch failure ends the running turn during its inference or its suspend commit. The reactor drops any later event that carries the ended turn's ID. Events that carry no turn ID (for example `tool.start`, `tool.done`, the inference deltas, `inference.error` and `reactor.gate.cleared`) are not dropped by this rule. During the fatal shutdown that follows such a failure, they can still follow the turn's failed end, up to `reactor.done`. The reactor also queues no event for an ended turn. After done it drops the event. Before done it emits a non-fatal `reactor.error` and drops the event.
+A parked or queued turn gets no end on these paths, except a parked turn whose abandon commit fails. A running turn that also holds a gate still ends `failed`; after a restart, that gate can still resume it. A `deliver()` after done that names a turn this process holds open (see Correlated deliveries) ends nothing: the reactor drops the delivery, and the turn survives for the restart. A `deliver()` that names a turn that already ended throws, also after done (see Ended turns). A correlated delivery whose validator settles after the reactor is done follows the same rules, except that a turn that ended while the validator ran gets nothing: it already has its end.
+
+No event that carries a turn's ID follows its `reactor.turn.ended`. A turn can end while work of it is still in flight, for example when a correlation-dispatch failure ends the running turn during its inference or its suspend commit. The reactor drops any later event that carries the ended turn's ID. Events that carry no turn ID (for example `tool.start`, `tool.done`, the inference deltas, `inference.error` and `reactor.gate.cleared`) are not dropped by this rule. During the fatal shutdown that follows such a failure, they can still follow the turn's failed end, up to `reactor.done`. A failed abandon commit is the exception for `reactor.gate.cleared`: the abandon announces its gate clears only after its commit, so none precedes or follows the failed end. The reactor also queues no event for an ended turn. After done it drops the event. Before done it emits a non-fatal `reactor.error` and drops the event.
 
 Only `reactor.turn.ended` follows `reactor.done`. Work that the shutdown does not wait for, for example a director suspend whose commit outlives the shutdown, can settle after `reactor.done`, and the reactor drops its events. A delivery after done still ends its turn, so that event passes.
 
@@ -550,9 +553,9 @@ A dropped event already has its sequence number, so a drop can leave a gap in th
 `reactor.abandonTurn(turnId)` abandons a turn whose caller gave up. It follows a `joined` turn to the turn it joined. It is idempotent, never throws, does nothing for an ended turn or after the reactor is done, and emits no event during the call: it records the turn as abandoned, aborts the operation in flight when the turn runs (a fresh signal serves the next turn), and queues an internal abandon event under the turn. The director never sees that event. The loop handles it without a director call:
 
 1. It drops every queued event of the turn. An approval travels on its `resume.execute_tools` event, so a dropped re-dispatch takes its approval with it: nothing remains to revoke, and a later call that reuses the call ID still hits the ask gate.
-2. It clears each gate of the turn and emits `reactor.gate.cleared` with reason `abandoned` for each, and removes the gate's operation when it belongs to the turn. A gate whose `reactor.gate.blocked` was dropped, because the abandon landed while its suspend committed, gets no `reactor.gate.cleared` either.
+2. It clears each gate of the turn and removes the gate's operation when it belongs to the turn.
 3. It answers each open call of the turn with an error result (`turn abandoned`) in one tool-result turn: the calls of its inferences that have no result, the calls that an approval re-dispatched (open from the admission), and the parked calls of its operations.
-4. It commits, then emits `reactor.turn.ended` with outcome `abandoned`.
+4. It commits, then emits `reactor.gate.cleared` with reason `abandoned` for each cleared gate, then `reactor.turn.ended` with outcome `abandoned`. A gate whose `reactor.gate.blocked` was dropped, because the abandon landed while its suspend committed, gets no `reactor.gate.cleared` either. When the commit fails, the abandon emits no `reactor.gate.cleared`, and the turn ends `failed` (see Context Store Failures). The store still holds the gates, so a restart re-arms them.
 
 | Phase when abandoned                                     | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -716,9 +719,8 @@ A refusal never changes when the turn ends:
 
 **Effect on doom-loop detection.** A refused call did not run, so it does not count toward doom-loop detection. When a batch holds N identical gated calls and the model asks again for each refused call, the same single call runs N times in a row: one park, approval and re-run at a time, each time as the only call that runs in its batch. Three such runs trip the default `doomLoopThreshold` of 3, which ends the turn `failed` with kind `doom_loop`.
 
-To raise the limit, the reactor and its consumers need:
+To raise the limit, the reactor and its consumers need the items below. The reactor already runs its commits one at a time (see [Working State and Commits](#working-state-and-commits)).
 
-- `commitCycle` serialized across concurrent suspends.
 - A per-gate in-flight map in place of the single in-flight suspend slot.
 - A `send()` result that reports every parked correlation of its turn, not only one.
 - A rule for a director suspend while the turn holds a gate.
@@ -817,7 +819,7 @@ The director also provides:
 - **Gate definitions** — Which gates to check before which actions. Can be static or dynamic.
 - **Model selection** — Which model for each inference call. Per-call, not per-session. Enables cost-based routing, fallback, and capability matching.
 - **Fork policy** — How to initialize a new fork's director state. Called when a fork action is executed.
-- **Commit policy** — When to auto-commit to the context store. Default: lifecycle boundaries (suspension, compaction, shutdown). Can be configured to per-cycle or per-message for agents that need more granularity.
+- **Commit messages** — The reactor commits at fixed points (see [Working State and Commits](#working-state-and-commits)). The `checkpoint` action names the next commit, and forces it when the cycle has no other work.
 
 ### Extension Hooks
 
@@ -921,7 +923,7 @@ Tools that mutate state should support transactional semantics: checkpoint befor
 - **API state** — Record the prior state; issue compensating calls on failure
 - **Configuration** — Copy-on-write; restore the copy on failure
 
-These are application-level transactions, managed by the tool implementation. The reactor's `checkpoint` action (described in Suspension, Checkpoint, and Resumption) is a separate concern: it commits the conversation state (message history, async state, token accounting) to the context store. A reactor checkpoint does not create a savepoint of the external system being mutated. Combining `[checkpoint, execute_tools]` means the reactor can resume the conversation from a known state if the process crashes — but rolling back the external mutation (the database, the filesystem, the API) is the tool's responsibility, not the reactor's.
+These are application-level transactions, managed by the tool implementation. The reactor's `checkpoint` action (described in Suspension, Checkpoint, and Resumption) is a separate concern: it commits the conversation state (message history, async state, token accounting) to the context store. A reactor checkpoint does not create a savepoint of the external system being mutated. The reactor commits the conversation before each tool call runs (see [Working State and Commits](#working-state-and-commits)), so the conversation is always checkpointed before a mutation: after a crash, the committed state names the call and its allow decision. Rolling back the external mutation (the database, the filesystem, the API) is the tool's responsibility, not the reactor's.
 
 Transaction granularity is the tool's decision. Per-call transactions maximize safety but add overhead. Batch transactions (one savepoint before a sequence of mutations) balance safety and performance. The inference layer provides conversation checkpointing; tools provide mutation rollback. The two are orthogonal.
 
@@ -947,7 +949,9 @@ The reactor accepts any implementation that satisfies the interface. This keeps 
 
 If the context store fails to read on reactor startup, the reactor cannot initialize. It emits `reactor.error` and terminates.
 
-If the context store fails to write during a checkpoint or commit, the reactor continues operating with in-memory state. The failure is reported as an event (`reactor.error` with a non-fatal flag). The director decides whether to retry the commit, continue without persistence, or shut down. The reactor does not silently lose data — if a commit fails, the director knows.
+If the context store fails to write during a cycle commit, the turn fails. The reactor emits a fatal `reactor.error` with the message `Cycle commit failed: <cause>`, ends the running turn `failed` with kind `reactor_fatal`, and shuts down. A parked or queued turn gets no end, except a parked turn whose abandon commit fails: that turn ends `failed`. The work that the failed commit holds does not continue: a suspend does not emit `reactor.gate.blocked`, a reply does not emit `connector.reply`, and no tool call of the batch starts after the failure. The turn fails at once: the shutdown waits for a tool of the batch that still runs only up to the shutdown timeout. A tool that returns after the failure gets no result transforms, so it writes no spill. A tool call whose write-ahead commit fails does not start.
+
+The failure is sticky. After a failed commit, every later commit in the same reactor fails with the same error and writes nothing. A commit that throws can still have landed, so a later commit could store its facts again or conflict with them. The reactor takes the cycle record before the write starts, so it does not retry the facts of a failed commit.
 
 For the in-memory git backend with remote sync: if the sync fails, the commit succeeds locally (data is not lost) and the sync failure is reported. The reactor continues. The next commit retries the sync.
 
@@ -967,7 +971,25 @@ The message history is stored in the agent's git-backed local storage. This is n
 
 During active operation, the reactor works with an in-memory representation of the message history for performance. Git captures snapshots at commit points. On resume after suspension, the reactor reconstructs state from the last git commit.
 
-Commit frequency is controlled by the director's commit policy. The default commits on lifecycle boundaries (suspension, compaction, shutdown), matching the commit policy described in ARCHITECTURE.md's Change History section. Directors can configure more frequent commits (per-cycle, per-message) when durability requirements are higher.
+The reactor commits at these points:
+
+| Point                                    | What the commit makes durable                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Before each tool call runs (write-ahead) | The assistant turn that names the call and the call's `allow` decision. The tool starts only after this commit.                      |
+| After each batch of tool results         | The tool-result turn, the decisions and the transform records of the batch. The director gets `tool.done` only after this commit.    |
+| Suspend, and a refused director suspend  | The gate and its pending operation.                                                                                                  |
+| `reply`, `wait`, `done` and `compact`    | The work of the cycle.                                                                                                               |
+| Abandon                                  | The answers of the turn's open calls and the removal of its gates. A failed abandon commit fails the turn with kind `reactor_fatal`. |
+
+An inference alone does not commit. Its assistant turn goes into the next commit, which is the write-ahead commit when the model asks for a tool call. A commit with no work and no `checkpoint` message writes nothing, for example the result commit of a batch whose calls all suspended.
+
+An abort or an abandon can land while a write-ahead commit writes. The tool then does not start, and the call gets an `aborted` or `abandoned` decision after its committed `allow`. A reader takes the last decision for a call ID.
+
+A failure that stops the reactor while a batch runs, such as a correlation-dispatch failure, ends the turn failed. The batch then makes no result commit, and no commit follows `reactor.done`.
+
+The calls of a parallel batch commit at the same time. The commits run one at a time, and each takes the cycle record when it starts to write. The calls that wait behind a write share the next commit, so a batch can make fewer write-ahead commits than it has calls. Each call's `allow` decision is still in a commit that lands before its tool starts.
+
+A director can return `execute_tools` with no inference before it. No assistant turn then names the call, and the write-ahead commit holds only the call ID in its decision. The workflow default director always infers before it runs a tool call.
 
 ### Cycle Records
 
@@ -977,7 +999,7 @@ Each commit the reactor makes carries a cycle record (`CycleRecord` in `@intx/ty
 - **`inferences`** — the source (`LastCycleSource`) and token usage of each inference call.
 - **`transforms`** — the `TransformRecord` of each tool-result transform, context transform and compactor invocation.
 
-The reactor takes the record before the commit's first await, so a fact that arrives while a commit writes goes to the next commit. A commit that another component makes outside the reactor carries an empty record.
+The reactor takes the record when a commit starts to write, before its first await, so a fact that arrives while a commit writes goes to the next commit. A commit that another component makes outside the reactor carries an empty record.
 
 ### Context Window Tracking
 

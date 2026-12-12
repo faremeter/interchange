@@ -1630,7 +1630,7 @@ refs/heads/
 
 The harness uses a hybrid commit strategy:
 
-- **Auto-commits** - The reactor commits automatically at every cycle boundary: after each inference, each batch of tool calls, and each compaction. Each commit carries its cycle record in `cycle.json`: the authorization and outcome of each tool call, the inference calls, and the transform records since the previous commit.
+- **Auto-commits** - The reactor commits automatically at fixed points: before each tool call runs, after each batch of tool results, and at each suspend, `reply`, `wait`, `done`, `compact` and abandon. An inference alone does not commit. [INFERENCE.md § Working State and Commits](./INFERENCE.md#working-state-and-commits) gives what each commit makes durable. Each commit carries its cycle record in `cycle.json`: the authorization and outcome of each tool call, the inference calls, and the transform records since the previous commit.
 
 - **Agent checkpoints** - Agents explicitly create checkpoints when they want to mark meaningful points in their work. The agent controls the commit message, making history readable and intentional. This is the primary mechanism for building useful change history.
 
