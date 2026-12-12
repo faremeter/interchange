@@ -5724,6 +5724,7 @@ function createDirectReactor(opts: {
   toolResultTransforms?: ToolResultTransform[];
   contextTransforms?: ContextTransform[];
   compactors?: Record<string, Compactor>;
+  beforeToolExtensions?: BeforeToolExtension[];
 }): {
   reactor: Reactor;
   events: ReactorEmittedEvent[];
@@ -5758,6 +5759,9 @@ function createDirectReactor(opts: {
       ? { contextTransforms: opts.contextTransforms }
       : {}),
     ...(opts.compactors !== undefined ? { compactors: opts.compactors } : {}),
+    ...(opts.beforeToolExtensions !== undefined
+      ? { beforeToolExtensions: opts.beforeToolExtensions }
+      : {}),
   });
 
   function waitForType(
@@ -5800,6 +5804,113 @@ describe("createReactor — transform chain ordering and compact action", () => 
     const records = recording.manifests[0];
     if (records === undefined) throw new Error("expected manifest");
     expect(records.map((r) => r.strategy)).toEqual(["first", "second"]);
+  });
+
+  test("a commit that carries a tool result transform record follows the write of its spill", async () => {
+    const recording = makeRecordingContextStore();
+    const log: string[] = [];
+    const spillWriteStarted = Promise.withResolvers<boolean>();
+    const releaseSpillWrite = Promise.withResolvers<boolean>();
+
+    const store: ContextStore = {
+      ...recording.store,
+      async writeBlob(key, bytes, contentType) {
+        spillWriteStarted.resolve(true);
+        await releaseSpillWrite.promise;
+        await recording.store.writeBlob(key, bytes, contentType);
+        log.push(`blob:${key}`);
+      },
+      async commit(options) {
+        log.push(
+          `commit:${options.cycle.transforms.map((r) => r.strategy).join(",")}`,
+        );
+        // The suspend commit of the sibling call must be able to run while
+        // the spill write is held, or the race cannot occur.
+        releaseSpillWrite.resolve(true);
+        return recording.store.commit(options);
+      },
+    };
+
+    const spilling: ToolResultTransform = {
+      name: "spill",
+      version: "1",
+      async apply(input, _ctx) {
+        return {
+          output: input.result,
+          record: {
+            strategy: "spill",
+            version: "1",
+            parameters: {},
+            reason: "size-cap",
+            decisions: {},
+          },
+          blobs: [
+            {
+              key: `spill-${input.call.id}`,
+              bytes: new TextEncoder().encode("large"),
+            },
+          ],
+        };
+      },
+    };
+
+    // The ask call suspends only once the allowed call's spill write is in
+    // flight, so its suspend commit lands while that write is held.
+    const ext = createAuthzExtension({
+      authorize: async (resource) => {
+        if (resource === "tool:charge_card") {
+          await spillWriteStarted.promise;
+          return {
+            effect: "ask" as const,
+            matchingGrants: [],
+            resolvedBy: null,
+          };
+        }
+        return {
+          effect: "allow" as const,
+          matchingGrants: [],
+          resolvedBy: null,
+        };
+      },
+      approvalTimeoutMs: 60_000,
+    });
+
+    const { reactor, waitFor } = createDirectReactor({
+      contextStore: store,
+      toolRunner: makeToolRunner(async (call) => ({
+        callId: call.id,
+        content: "result",
+      })),
+      director: directorFromTable(
+        {
+          "message.received": (_e, _s, caps) =>
+            caps.executeTools(
+              [
+                { id: "call-read", name: "read_file", arguments: {} },
+                { id: "call-ask", name: "charge_card", arguments: {} },
+              ],
+              true,
+            ),
+        },
+        "wait",
+      ),
+      toolResultTransforms: [spilling],
+      beforeToolExtensions: [ext],
+    });
+
+    reactor.start();
+    reactor.deliver(makeInboundMessage());
+    await waitFor("reactor.gate.blocked");
+    await waitUntil(() => log.includes("blob:spill-call-read"));
+    reactor.abort("admin_kill");
+    await waitFor("reactor.done");
+
+    const blobAt = log.indexOf("blob:spill-call-read");
+    const commitAt = log.findIndex(
+      (entry) => entry.startsWith("commit:") && entry.includes("spill"),
+    );
+    expect(commitAt).toBeGreaterThan(-1);
+    expect(blobAt).toBeLessThan(commitAt);
   });
 
   test("context transforms run before inference and feed the materialized prompt", async () => {

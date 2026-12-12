@@ -1309,8 +1309,8 @@ export function createReactor(config: ReactorConfig): Reactor {
       const ctx = buildStrategyContext("pre-inference");
       const result = await transform.apply(prompt, ctx);
       prompt = result.output;
-      cycleTransforms.push(result.record);
       await persistBlobs(result.blobs);
+      cycleTransforms.push(result.record);
     }
 
     // Tripwire: a malformed tool sequence is invalid in a coherent tool
@@ -1595,13 +1595,15 @@ export function createReactor(config: ReactorConfig): Reactor {
 
       // Apply the tool-result transform chain. Each transform's output is fed
       // into the next; emitted blobs are persisted immediately so downstream
-      // transforms can rely on the spill being available.
+      // transforms can rely on the spill being available. The record is
+      // pushed only after its spill is written: a sibling's commit can take
+      // the record during the write, and that commit must hold the spill.
       let current = rawResult;
       for (const transform of toolResultTransforms) {
         const ctx = buildStrategyContext("tool-result-ingest");
         const tr = await transform.apply({ call, result: current }, ctx);
-        cycleTransforms.push(tr.record);
         await persistBlobs(tr.blobs);
+        cycleTransforms.push(tr.record);
         current = tr.output;
       }
 
