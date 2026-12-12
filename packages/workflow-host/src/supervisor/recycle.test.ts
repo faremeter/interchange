@@ -9522,30 +9522,39 @@ describe("supervisor restored in standby", () => {
     await supervisor.shutdown();
   });
 
-  test("the first child of a restored standby whose boot replay went through does not replay again", async () => {
-    const inbox = createMemoryInboxPrimitives();
-    let replays = 0;
-    const { supervisor, restoring, tracker, ipcKeypair } = await restore(
-      recorded,
-      {
-        inbox,
-        inboxPrimitives: {
-          async replayProcessingToInbox(...args) {
-            replays += 1;
-            return inbox.replayProcessingToInbox(...args);
+  test.each([false, true])(
+    "a successful restore replays once and checks the inbox only if mail can wake the child (deferMail: %p)",
+    async (deferMail) => {
+      const inbox = createMemoryInboxPrimitives();
+      let replays = 0;
+      let inboxChecks = 0;
+      const { supervisor, restoring, tracker, ipcKeypair } = await restore(
+        deferMail ? { ...recorded, deferMail: true } : recorded,
+        {
+          inbox,
+          inboxPrimitives: {
+            async replayProcessingToInbox(...args) {
+              replays += 1;
+              return inbox.replayProcessingToInbox(...args);
+            },
+            async hasInboxEntries(...args) {
+              inboxChecks += 1;
+              return inbox.hasInboxEntries(...args);
+            },
           },
         },
-      },
-    );
-    expect(await restoring).toEqual({ inStandby: true });
+      );
+      expect(await restoring).toEqual({ inStandby: true });
 
-    const woken = supervisor.wake();
-    await driveStartedChild(tracker, ipcKeypair, 1);
-    await woken;
-    expect(replays).toBe(1);
+      const woken = supervisor.wake();
+      await driveStartedChild(tracker, ipcKeypair, 1);
+      await woken;
+      expect(replays).toBe(1);
+      expect(inboxChecks).toBe(deferMail ? 0 : 1);
 
-    await supervisor.shutdown();
-  });
+      await supervisor.shutdown();
+    },
+  );
 
   test("a wake that reaches its replay after a shutdown began does not replay", async () => {
     const inbox = createMemoryInboxPrimitives();
@@ -9831,6 +9840,7 @@ describe("supervisor restored in standby", () => {
   test("a paused standby restored with mail a dispatch took puts it back in the inbox, and only the wake hands it over", async () => {
     const memory = createMemoryInboxPrimitives();
     const replayed = Promise.withResolvers<undefined>();
+    let inboxChecks = 0;
     const wakes: string[] = [];
     const { restoring, tracker, ipcKeypair, supervisor } = await restore(
       { ...recorded, paused: true },
@@ -9846,10 +9856,14 @@ describe("supervisor restored in standby", () => {
             new TextEncoder().encode("Subject: held\r\n\r\ninput"),
           ),
         inboxPrimitives: {
-          async hasInboxEntries(...args) {
-            const waiting = await memory.hasInboxEntries(...args);
+          async replayProcessingToInbox(...args) {
+            const result = await memory.replayProcessingToInbox(...args);
             replayed.resolve(undefined);
-            return waiting;
+            return result;
+          },
+          async hasInboxEntries(...args) {
+            inboxChecks += 1;
+            return memory.hasInboxEntries(...args);
           },
         },
       },
@@ -9867,33 +9881,37 @@ describe("supervisor restored in standby", () => {
     const { child, sender } = await driveStartedChild(tracker, ipcKeypair, 1);
     await woken;
     await takeTrigger(child, sender);
+    expect(inboxChecks).toBe(0);
     expect(wakes).toEqual(["wake"]);
     expect(tracker.totalSpawns).toBe(1);
 
     await supervisor.shutdown();
   });
 
-  test("a restored standby whose boot replay fails wakes in case it left mail behind", async () => {
-    const woke = Promise.withResolvers<string>();
-    const { restoring, tracker, ipcKeypair, supervisor } = await restore(
-      recorded,
-      {
-        onWake: (info) => woke.resolve(info.reason),
-        inboxPrimitives: {
-          async replayProcessingToInbox() {
-            throw new Error("the claim-check tree is unreadable");
+  test.each([false, true])(
+    "a failed boot replay wakes a restored standby even if it defers mail (deferMail: %p)",
+    async (deferMail) => {
+      const woke = Promise.withResolvers<string>();
+      const { restoring, tracker, ipcKeypair, supervisor } = await restore(
+        deferMail ? { ...recorded, deferMail: true } : recorded,
+        {
+          onWake: (info) => woke.resolve(info.reason),
+          inboxPrimitives: {
+            async replayProcessingToInbox() {
+              throw new Error("the claim-check tree is unreadable");
+            },
           },
         },
-      },
-    );
-    expect(await restoring).toEqual({ inStandby: true });
-    await driveStartedChild(tracker, ipcKeypair, 1);
-    expect(await woke.promise).toBe(
-      "its restart, which could not recover its mail",
-    );
+      );
+      expect(await restoring).toEqual({ inStandby: true });
+      await driveStartedChild(tracker, ipcKeypair, 1);
+      expect(await woke.promise).toBe(
+        "its restart, which could not recover its mail",
+      );
 
-    await supervisor.shutdown();
-  });
+      await supervisor.shutdown();
+    },
+  );
 
   test("a credential update while restored reaches the first child's authority.set", async () => {
     const { restoring, tracker, ipcKeypair, supervisor } =

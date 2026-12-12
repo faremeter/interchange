@@ -404,20 +404,20 @@ re-registers the correlations the child reported, without asking it.
 
 `restoreInStandby(opts, standby)` restores a deployment its host recorded in
 standby. With no child to report the definition, the recorded one lays the
-steps out, once it hashes to the approved one as a child's report must. While
-the run's history tip is still the recorded one, nothing has changed what the
-runs wait on: the supervisor takes the deployment's mail,
-re-sends the recorded correlations on each hub re-establishment, and arms the
+steps out, once it hashes to the approved one as a child's report must. If
+the history tip changed and the record has `deferMail`, the supervisor
+compares both committed trees. The recorded waits remain valid when the
+trees are identical or differ only under `mailbox/`. The supervisor takes
+the deployment's mail, re-sends the correlations on reconnect and arms the
 recorded timer, waking at once for one already due, all without a child. The
-boot replay of `processing/` runs as on a spawn, and mail it puts back or that
-waits in the inbox wakes the child unless the record has `deferMail`.
-A failed replay always wakes an unpaused child. Mail a live
-run took stays with the run. The first wake starts the child through the
-recycle path, from `standby`, after the boot replay. A tip that moved, from a
-child that ran again or a cancellation committed while it was stopped, a tip
-that cannot be read, or a recorded definition that is not the approved one,
-starts the child as `spawn` does, and the result says why, so the host can
-report the deployment woken.
+boot replay of `processing/` runs as on a spawn. After a successful replay,
+the supervisor checks for queued mail only when mail can wake the child.
+A failed replay wakes an unpaused child. Mail a live run took stays with
+the run. The first wake starts the child through the recycle path after the
+boot replay. Other history changes, such as a cancellation, start the child
+as on `spawn`. The same applies if the tip cannot be read or the recorded
+definition is no longer approved. The result says why so the host can
+report the wake.
 
 ### Host wiring
 

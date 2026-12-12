@@ -48,7 +48,8 @@ import {
   waitForWorkflowRunComplete,
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
-import { putInStandby } from "./standby-helpers";
+import { waitForConsumedEntries } from "./fifo-mail-helpers";
+import { putInStandby, sendMailAndWaitForReceipt } from "./standby-helpers";
 import { MAIL_TOOL_NAME } from "./fixtures/mail-tool";
 import { singleStepMailToolEntry } from "./fixtures/single-step-mail-tool";
 
@@ -133,7 +134,7 @@ afterAll(async () => {
 describe.skipIf(!harnessDbEnvAvailable())(
   "sidecar restart of a deployment in standby on an approval",
   () => {
-    test("the restore re-registers the approval without a child, and its decision resumes the run", async () => {
+    test("queued mail survives the restart without waking the child, and the approval decision resumes the run", async () => {
       const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
@@ -235,7 +236,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
         definition: expect.objectContaining({ id: "wf_single_step_mail_tool" }),
       });
 
-      // ---- kill the sidecar, and start a fresh one on its data dir ----
+      const followUp = "<standby-restart-approval-2@integration.interchange>";
+      await sendMailAndWaitForReceipt(env, address, {
+        messageId: followUp,
+        grants: [ASK_GRANT],
+      });
+      expect(listWorkflowHostChildren(env)).toEqual([]);
+
       const dataDir = env.sidecar.dataDir;
       await terminateSidecarSubprocess(env.sidecar);
       await waitFor(
@@ -289,6 +296,16 @@ describe.skipIf(!harnessDbEnvAvailable())(
           reason: "Woken by signal",
         });
         expect(await standbyMark()).toBeUndefined();
+        const consumed = await waitForConsumedEntries(
+          restarted,
+          handle.workflowRunRepoId,
+          address,
+          [followUp],
+          { diagnostics: env.sidecarDiagnostics },
+        );
+        expect(
+          consumed.filter((entry) => entry.messageId === followUp),
+        ).toMatchObject([{ rejection: { code: "workflow_run_terminal" } }]);
       } finally {
         unsubscribe();
       }
