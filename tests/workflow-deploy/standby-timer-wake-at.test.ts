@@ -189,6 +189,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ).toEqual({
         parked: [],
         wakeAt,
+        deferMail: true,
         tip: expect.any(String),
         definition: expect.objectContaining({ id: `wf_${DEPLOYMENT_ID}` }),
       });

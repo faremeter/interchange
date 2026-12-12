@@ -202,10 +202,10 @@ export interface WorkflowSupervisor {
    * `StandbyAbandonedError` when `wake`, `abandonStandby`, a cancellation,
    * shutdown or (for a conditional attempt) an explicit `enterStandby` calls
    * it off, and with `StandbyRefusedError` when the child restarts, the run
-   * ends, or mail waits in the inbox.
+   * ends, or mail needs the child.
    *
-   * A child in standby is respawned for mail, a signal, a cancellation, its
-   * earliest timer, or `wake`.
+   * A signal, cancellation, the earliest timer or `wake` respawns the child.
+   * Mail also wakes it unless its run is parked without a mail input.
    *
    * With `pause`, the standby is recorded paused: inbox mail and mail taken
    * but not yet handed to the child stay for the wake. Unsettled
@@ -637,8 +637,8 @@ export function createWorkflowSupervisor(
       }
       throw cause;
     }
-    // The mail is durable in the inbox; the respawned child dispatches it. A
-    // redelivery of mail a run already took leaves nothing to wake for.
+    // Standby decides whether to wake for queued mail. A redelivery of mail
+    // the run already took leaves nothing to wake for.
     if (waiting && state.phase === "standby") {
       void wakeFromStandby("mail").catch((cause: unknown) => {
         logger.error`waking a child in standby for mail failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -888,10 +888,9 @@ export function createWorkflowSupervisor(
   // A spawn's replay of `processing/` still running: mail it moves to the
   // inbox after a standby attempt stopped the child would reach no child.
   let processingReplayPending = false;
-  // Every mail held in processing/, or whose dispatch failed. A standby
-  // attempt is refused while any of it is neither committed by the child nor
-  // back in the inbox: the stop reads only the inbox, so nothing would wake
-  // the child for it. A pause keeps it; its wake's respawn requeues it.
+  // Unsettled mail from a failed dispatch blocks both standby and pause.
+  // A pause can leave untaken mail in `processing/` for replay on wake.
+  // Standby can do so only with `deferMail` while the dispatch waits for input.
   const mailLedger = createMailLedger();
   // A failed replay can leave mail in processing/ until the next respawn. A
   // standby stop would end those respawns, so standby is refused until then;

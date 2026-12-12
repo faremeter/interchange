@@ -3794,7 +3794,7 @@ async function answerQuiet(
   count: number,
   answer:
     | { ended: true }
-    | { quiet: true; quietForMs?: number; wakeAt?: string }
+    | { quiet: true; quietForMs?: number; wakeAt?: string; deferMail?: true }
     | { quiet: false; wakeAt?: string; error?: string },
 ): Promise<{ wait: boolean; probe?: true }> {
   const queries = await waitForUpstreamPayloads(
@@ -3812,6 +3812,7 @@ async function answerQuiet(
             requestId: query.data.requestId,
             quiet: true as const,
             quietForMs: answer.quietForMs ?? 0,
+            ...(answer.deferMail ? { deferMail: true as const } : {}),
             ...(answer.wakeAt !== undefined ? { wakeAt: answer.wakeAt } : {}),
           }
         : {
@@ -6454,6 +6455,118 @@ describe("supervisor standby and wake", () => {
       ),
     ).toEqual([]);
 
+    await supervisor.shutdown();
+  });
+
+  test("an approval lets the child stop with mail waiting and its decision releases the queue in order", async () => {
+    const inbox = createMemoryInboxPrimitives();
+    const recording = Promise.withResolvers<RecordedStandby>();
+    const release = Promise.withResolvers<undefined>();
+    const drained = Promise.withResolvers<undefined>();
+    const waits = dispatchWaits();
+    const wakes: string[] = [];
+    let arrivals = 0;
+    const { supervisor, firstSender, first, tracker, mailBus, ipcKeypair } =
+      await setup({
+        beforeSpawn: (dir) => writeWorkingRunLog(dir, [runStarted()]),
+        onDispatchWait: waits.onDispatchWait,
+        onDispatchIdle() {
+          if (inbox.messageIds(ADDRESS).consumed.length === 3)
+            drained.resolve(undefined);
+        },
+        recordStandby: async (record) => {
+          recording.resolve(record);
+          await release.promise;
+        },
+        onWake: ({ reason }) => wakes.push(reason),
+        inboxPrimitives: {
+          ...inbox,
+          enqueueInbox: (store, principal, repoId, args) =>
+            inbox.enqueueInbox(store, principal, repoId, {
+              ...args,
+              receivedAt: ++arrivals,
+            }),
+        },
+      });
+    const sendMail = async (body: string) => {
+      const raw = new TextEncoder().encode(body);
+      await mailBus.deliverSettled(ADDRESS, inboundDelivery(raw, SENDER));
+      return deriveMessageId(raw);
+    };
+    await answerParkedQuery(first, firstSender, 1, [GATE_PARK]);
+    const before = await sendMail("before standby");
+    await waits.nth(1);
+
+    const quiet = { quiet: true, quietForMs: 60_000 } as const;
+    const idle = supervisor.checkIdle(1_000);
+    await answerQuiet(first, firstSender, 1, quiet);
+    await idle;
+    const stopping = supervisor.enterStandby({ minQuietMs: 1_000 });
+    await answerQuiet(first, firstSender, 2, quiet);
+    await answerQuiet(first, firstSender, 3, { ...quiet, deferMail: true });
+    await answerParkedQuery(first, firstSender, 2, [GATE_PARK]);
+    await waitForUpstreamPayload(first.supervisorToChild, "shutdown");
+    first.eventChildToSupervisor.close();
+    first.childToSupervisor.close();
+    first.resolveExit?.(0);
+    expect((await recording.promise).deferMail).toBe(true);
+    const during = await sendMail("during standby");
+    release.resolve(undefined);
+    await stopping;
+    const after = await sendMail("after standby");
+    expect(inbox.messageIds(ADDRESS)).toEqual({
+      processing: [before],
+      inbox: [during, after],
+      consumed: [],
+    });
+    expect(tracker.totalSpawns).toBe(1);
+
+    const decision = supervisor.deliverSignal({
+      runId: RUN,
+      signalName: signalName(GATE_PARK.correlationId),
+      signalId: "decision",
+      payload: { outcome: "approved" },
+    });
+    await tracker.awaitChildren(2);
+    const second = tracker.children[1];
+    if (second === undefined) throw new Error("second child missing");
+    const sender = await driveReady(second, ipcKeypair);
+    await answerParkedQuery(second, sender, 1, [GATE_PARK]);
+    await decision;
+    await confirmDelivery(second, sender, 1, true);
+    await waits.nth(2);
+    const input = (n: number) =>
+      sender.send({
+        type: "park.notify",
+        data: {
+          runId: RUN,
+          parkKind: "input",
+          correlationId: `next-${String(n)}`,
+        },
+      });
+    for (const n of [1, 2, 3]) {
+      await input(n);
+      await confirmDelivery(second, sender, n + 1, true);
+    }
+    await input(4);
+    await drained.promise;
+    expect(wakes).toEqual(["signal"]);
+    expect(inbox.messageIds(ADDRESS)).toEqual({
+      processing: [],
+      inbox: [],
+      consumed: [before, during, after],
+    });
+    expect(
+      readPayloadsOfType(
+        second.supervisorToChild.flushed(),
+        "signal.deliver",
+      ).map((frame) => frame.data.signalId),
+    ).toEqual([
+      "decision",
+      await keyOf(before),
+      await keyOf(during),
+      await keyOf(after),
+    ]);
     await supervisor.shutdown();
   });
 
