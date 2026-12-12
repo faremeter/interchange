@@ -339,8 +339,7 @@ describe("readParkedApprovalSnapshot", () => {
 
       expect(
         await collectParkedApprovalCorrelations({
-          substrate: at.substrate,
-          repoId: WORKFLOW_RUN_REPO_ID,
+          topLevelRunId: RUN_ID,
           runtimeRepoStore,
           loadParkedApproval: hooks.loadParkedApproval,
           readParkedApprovalOps: hooks.readParkedApprovalOps,
@@ -1200,7 +1199,6 @@ describe("createParkedApprovalHooks at a place too long to hold state", () => {
   // an in-flight action at a place too long to hold state, so the relay walk
   // reads that place for a park it stored but did not log.
   async function relayedBodyPark(): Promise<{
-    substrate: RepoStore;
     hooks: ReturnType<typeof createParkedApprovalHooks>;
     runtimeRepoStore: RuntimeRepoStore;
     bodyLog: WorkflowEvent[];
@@ -1286,14 +1284,7 @@ describe("createParkedApprovalHooks at a place too long to hold state", () => {
       [pendingApproval("corr-1", snapshot)],
       ["spawn", "s"],
     );
-    // Self-discovery lists the run ids under the repo's `runs/` directory.
-    const runsDir = path.join(
-      substrate.getRepoDir(WORKFLOW_RUN_REPO_ID),
-      "runs",
-    );
-    await fs.mkdir(path.join(runsDir, RUN_ID), { recursive: true });
-    await fs.mkdir(path.join(runsDir, "run-body"), { recursive: true });
-    return { substrate, hooks, runtimeRepoStore, bodyLog };
+    return { hooks, runtimeRepoStore, bodyLog };
   }
 
   test("a body's log for relays reads the in-flight step's place and adds no park", async () => {
@@ -1313,12 +1304,11 @@ describe("createParkedApprovalHooks at a place too long to hold state", () => {
   });
 
   test("the parked correlations of a relayed park are found past the in-flight step", async () => {
-    const { substrate, hooks, runtimeRepoStore } = await relayedBodyPark();
+    const { hooks, runtimeRepoStore } = await relayedBodyPark();
 
     expect(
       await collectParkedApprovalCorrelations({
-        substrate,
-        repoId: WORKFLOW_RUN_REPO_ID,
+        topLevelRunId: RUN_ID,
         runtimeRepoStore,
         loadParkedApproval: hooks.loadParkedApproval,
         readParkedApprovalOps: hooks.readParkedApprovalOps,

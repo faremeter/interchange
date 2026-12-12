@@ -483,13 +483,17 @@ forking a process.
    `bindings.scheduler`).
 4. Read the first control frame, which must be `authority.set`, and
    apply its grants snapshot and credential material.
-5. Self-discover in-flight runs by enumerating `runs/<runId>/` and
-   resuming any whose log lacks a terminal event.
+5. Enumerate `runs/<runId>/` at startup to distinguish the deployment's
+   top-level run from the bodies it spawned. Resume the top-level run if
+   it is still live.
 6. Emit `ready` and then `resumed.runs` on the control channel.
    Every other upstream control frame waits until both are out.
 7. Loop on `trigger.fire`, `authority.set`, `grants-updated`,
-   `credentials-updated`, `drain`, `shutdown`, `signal.deliver`, and
-   `quiet.request` frames.
+   `credentials-updated`, `drain`, `shutdown`, `signal.deliver`,
+   `quiet.request` and `parked-correlations.request` frames. For standby
+   and reconnect, read the known top-level run's committed log. Its steps
+   expose the input and approval waits. Follow a relayed approval into a
+   live body only to recover its snapshot.
 
 ### Authorize Closure
 

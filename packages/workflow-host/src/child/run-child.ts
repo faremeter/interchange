@@ -2118,19 +2118,10 @@ async function handleControlPayload(
       );
     }
     case "parked-correlations.request": {
-      // Answer the supervisor's re-registration enumeration from durable
-      // state. Awaiting inline is safe -- unlike `signal.deliver`, this
-      // reads (self-discovery + the snapshot binding) and sends one upstream
-      // reply without awaiting any downstream frame, so it cannot deadlock
-      // the iterator against a response it is itself blocking. A store
-      // inconsistency (an enumerated park with no durable snapshot, or no
-      // binding to recover one) throws out of the loop like the other
-      // invariant-violation arms rather than dropping a correlation the hub
-      // is waiting to register.
+      // These reads wait on no supervisor frame, so the loop can await them.
       const read = ctx.parkReleases.beginRead();
       const parked = await collectParkedApprovalCorrelations({
-        substrate: ctx.bindings.substrate,
-        repoId: ctx.bindings.workflowRunRepoId,
+        topLevelRunId: ctx.bindings.topLevelRunId,
         runtimeRepoStore: ctx.runtimeRepoStore,
         ...(ctx.bindings.loadParkedApproval !== undefined
           ? { loadParkedApproval: ctx.bindings.loadParkedApproval }

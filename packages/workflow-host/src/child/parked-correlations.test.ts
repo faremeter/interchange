@@ -1,23 +1,14 @@
-import { afterAll, describe, test, expect } from "bun:test";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { describe, test, expect } from "bun:test";
 
 import { signalName } from "@intx/types";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
-import type {
-  RepoId,
-  RepoStore as SubstrateRepoStore,
-} from "@intx/hub-sessions/substrate";
 import {
   createInMemoryRepoStore,
   resumeFromLog,
   type LoadParkedApproval,
-  type RepoStore as RuntimeRepoStore,
+  type RepoStore,
   type WorkflowEvent,
 } from "@intx/workflow";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
-import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import {
   collectParkedApprovalCorrelations,
@@ -25,21 +16,6 @@ import {
 } from "./parked-correlations";
 
 const at = new Date().toISOString();
-const repoId: RepoId = { kind: "workflow-run", id: "dep-1" };
-
-const tempDirs: string[] = [];
-
-async function makeTempDir(): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "parked-corr-"));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterAll(async () => {
-  for (const dir of tempDirs.splice(0)) {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
 
 const snapshot: ApprovalSnapshot = {
   name: "charge_card",
@@ -48,28 +24,7 @@ const snapshot: ApprovalSnapshot = {
   arguments: { amount: 100 },
 };
 
-/**
- * A durable log that reduces to a single step parked on `signalName`. Mirrors
- * the post-flush crash window a real park leaves behind: RunStarted, the
- * step's StepStarted, then the SignalAwaited that reduces the step to
- * `awaiting-signal`.
- */
-function parkedSeed(
-  runId: string,
-  stepId: string,
-  name: string,
-): WorkflowEvent[] {
-  return parkedSeedSteps(runId, [{ stepId, name }]);
-}
-
-/**
- * A durable log that reduces to several concurrently-parked steps in one run:
- * RunStarted, a StepStarted per step, then a SignalAwaited per step.
- */
-function parkedSeedSteps(
-  runId: string,
-  steps: { stepId: string; name: string; parkKind?: "input" }[],
-): WorkflowEvent[] {
+function startedRun(runId: string, ...stepIds: string[]): WorkflowEvent[] {
   const events: WorkflowEvent[] = [
     {
       kind: "RunStarted",
@@ -80,21 +35,36 @@ function parkedSeedSteps(
       trigger: { type: "manual", payload: undefined },
     },
   ];
-  let seq = 2;
-  for (const step of steps) {
+  for (const stepId of stepIds) {
     events.push({
       kind: "StepStarted",
-      seq: seq++,
+      seq: events.length + 1,
       at,
-      stepId: step.stepId,
+      stepId,
       attempt: 1,
       input: { ref: "inline:null" },
     });
   }
+  return events;
+}
+
+function parkedSeed(
+  runId: string,
+  stepId: string,
+  name: string,
+): WorkflowEvent[] {
+  return parkedSeedSteps(runId, [{ stepId, name }]);
+}
+
+function parkedSeedSteps(
+  runId: string,
+  steps: { stepId: string; name: string; parkKind?: "input" }[],
+): WorkflowEvent[] {
+  const events = startedRun(runId, ...steps.map((step) => step.stepId));
   for (const step of steps) {
     events.push({
       kind: "SignalAwaited",
-      seq: seq++,
+      seq: events.length + 1,
       at,
       stepId: step.stepId,
       signalName: step.name,
@@ -126,32 +96,14 @@ describe("mail for a quiet run", () => {
   });
 });
 
-/**
- * A durable log whose container step `stepId` spawned `childRunId` and relays
- * the child's park on `corr-deep`.
- */
 function relayingRun(
   runId: string,
   stepId: string,
   childRunId: string,
+  correlationId: string,
 ): WorkflowEvent[] {
   return [
-    {
-      kind: "RunStarted",
-      seq: 1,
-      at,
-      runId,
-      definitionHash: "x",
-      trigger: { type: "manual", payload: undefined },
-    },
-    {
-      kind: "StepStarted",
-      seq: 2,
-      at,
-      stepId,
-      attempt: 1,
-      input: { ref: "inline:null" },
-    },
+    ...startedRun(runId, stepId),
     {
       kind: "ChildSpawned",
       seq: 3,
@@ -165,67 +117,31 @@ function relayingRun(
       seq: 4,
       at,
       stepId,
-      signalName: signalName("corr-deep"),
+      signalName: signalName(correlationId),
       parkKind: "approval",
     },
   ];
 }
 
-/**
- * A substrate stub that resolves `getRepoDir` the way the real substrate does
- * -- `<baseDir>/<kind>/<id>` -- and surfaces any other method as a precise
- * failure. `getRepoDir` is the only method the enumeration exercises.
- */
-function createStubSubstrate(baseDir: string): SubstrateRepoStore {
-  const stub: Partial<SubstrateRepoStore> = {
-    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
-    getRepoDir(id: RepoId): string {
-      return path.join(baseDir, id.kind, id.id);
+async function setup(events: WorkflowEvent[]) {
+  const start = events[0];
+  if (start?.kind !== "RunStarted") throw new Error("Missing run start");
+  const store = createInMemoryRepoStore();
+  await store.appendBatch(start.runId, events);
+  const reads: string[] = [];
+  const runtimeRepoStore: RepoStore = {
+    ...store,
+    read(runId, afterSeq) {
+      reads.push(runId);
+      return store.read(runId, afterSeq);
     },
   };
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub; missing methods surface as a precise failure via the proxy
-  return new Proxy(stub as SubstrateRepoStore, {
-    get(target, prop, receiver) {
-      const value = Reflect.get(target, prop, receiver);
-      if (value !== undefined) return value;
-      return () => {
-        throw new Error(
-          `stub substrate: ${String(prop)} not implemented for this test`,
-        );
-      };
-    },
-  });
-}
-
-/**
- * Build a substrate stub and a runtime repo store seeded with the given parked
- * runs. `discoverInFlightRuns` reads run ids from the substrate repo dir's
- * `runs/` listing and events from the runtime repo store, so both are seeded
- * for the same run ids.
- */
-async function setup(
-  runs: { runId: string; stepId: string; name: string }[],
-): Promise<{
-  substrate: SubstrateRepoStore;
-  runtimeRepoStore: RuntimeRepoStore;
-}> {
-  const baseDir = await makeTempDir();
-  const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
-  const runtimeRepoStore = createInMemoryRepoStore();
-  for (const run of runs) {
-    await fs.mkdir(path.join(runsDir, run.runId), { recursive: true });
-    for (const event of parkedSeed(run.runId, run.stepId, run.name)) {
-      await runtimeRepoStore.append(run.runId, event);
-    }
-  }
-  return { substrate: createStubSubstrate(baseDir), runtimeRepoStore };
+  return { run: { topLevelRunId: start.runId, runtimeRepoStore }, reads };
 }
 
 describe("collectParkedApprovalCorrelations", () => {
   test("enumerates a parked control-plane correlation and loads its snapshot", async () => {
-    const { substrate, runtimeRepoStore } = await setup([
-      { runId: "run-1", stepId: "s", name: signalName("corr-1") },
-    ]);
+    const { run } = await setup(parkedSeed("run-1", "s", signalName("corr-1")));
     const calls: unknown[] = [];
     const loadParkedApproval: LoadParkedApproval = async (args) => {
       calls.push(args);
@@ -233,9 +149,7 @@ describe("collectParkedApprovalCorrelations", () => {
     };
 
     const result = await collectParkedApprovalCorrelations({
-      substrate,
-      repoId,
-      runtimeRepoStore,
+      ...run,
       loadParkedApproval,
     });
 
@@ -258,56 +172,79 @@ describe("collectParkedApprovalCorrelations", () => {
     ]);
   });
 
-  test("enumerates parked correlations across multiple runs and steps", async () => {
-    const baseDir = await makeTempDir();
-    const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
-    const runtimeRepoStore = createInMemoryRepoStore();
-    // run-a parks two steps concurrently; run-b parks one. The enumeration
-    // must report every park across both the run loop and the step loop.
-    await fs.mkdir(path.join(runsDir, "run-a"), { recursive: true });
-    for (const event of parkedSeedSteps("run-a", [
-      { stepId: "s1", name: signalName("corr-a1") },
-      { stepId: "s2", name: signalName("corr-a2") },
-    ])) {
-      await runtimeRepoStore.append("run-a", event);
-    }
-    await fs.mkdir(path.join(runsDir, "run-b"), { recursive: true });
-    for (const event of parkedSeedSteps("run-b", [
-      { stepId: "s1", name: signalName("corr-b1") },
-    ])) {
-      await runtimeRepoStore.append("run-b", event);
-    }
-    const substrate = createStubSubstrate(baseDir);
-    const calls: string[] = [];
-    const loadParkedApproval: LoadParkedApproval = async (args) => {
-      calls.push(args.correlationId);
-      return snapshot;
-    };
-
-    const result = await collectParkedApprovalCorrelations({
-      substrate,
-      repoId,
-      runtimeRepoStore,
-      loadParkedApproval,
-    });
-
-    // Enumeration order follows directory and map iteration, so assert as a
-    // set: every parked correlation is reported exactly once, each with its
-    // snapshot.
-    expect(result.map((r) => r.correlationId).sort()).toEqual([
-      "corr-a1",
-      "corr-a2",
-      "corr-b1",
+  test("returns all concurrent parks without reading completed bodies", async () => {
+    const runId = "parent";
+    const stepId = "section";
+    const { run, reads } = await setup([
+      ...startedRun(runId, "gate", stepId),
+      {
+        kind: "ChildSpawned",
+        seq: 4,
+        at,
+        stepId,
+        childRunId: "done",
+        childDefinitionRef: "body",
+      },
+      {
+        kind: "ChildCompleted",
+        seq: 5,
+        at,
+        childRunId: "done",
+        terminalStatus: "completed",
+      },
+      {
+        kind: "SignalAwaited",
+        seq: 6,
+        at,
+        stepId: "gate",
+        signalName: signalName("approve"),
+      },
+      {
+        kind: "SignalAwaited",
+        seq: 7,
+        at,
+        stepId,
+        signalName: signalName("next"),
+        parkKind: "input",
+      },
     ]);
-    expect(result.every((r) => r.parkKind === "approval")).toBe(true);
-    expect(result.every((r) => r.snapshot === snapshot)).toBe(true);
-    expect(calls.sort()).toEqual(["corr-a1", "corr-a2", "corr-b1"]);
+    const result = await collectParkedApprovalCorrelations({
+      ...run,
+      loadParkedApproval: async () => snapshot,
+    });
+    expect(reads).toEqual([runId]);
+    expect(result).toHaveLength(2);
+    expect(result).toContainEqual({
+      runId,
+      correlationId: "approve",
+      parkKind: "approval",
+      snapshot,
+    });
+    expect(result).toContainEqual({
+      runId,
+      correlationId: "next",
+      parkKind: "input",
+    });
+  });
+
+  test("reports no parks before the first trigger or after a run fails while parked", async () => {
+    const runId = "run";
+    const runtimeRepoStore = createInMemoryRepoStore();
+    const query = () =>
+      collectParkedApprovalCorrelations({
+        topLevelRunId: runId,
+        runtimeRepoStore,
+      });
+    expect(await query()).toEqual([]);
+    await runtimeRepoStore.appendBatch(runId, [
+      ...parkedSeed(runId, "gate", signalName("approval")),
+      { kind: "RunFailed", seq: 4, at, error: { message: "failed" } },
+    ]);
+    expect(await query()).toEqual([]);
   });
 
   test("skips a step parked on an author-chosen signal name", async () => {
-    const { substrate, runtimeRepoStore } = await setup([
-      { runId: "run-2", stepId: "g", name: "human-approval" },
-    ]);
+    const { run } = await setup(parkedSeed("run-2", "g", "human-approval"));
     let called = false;
     const loadParkedApproval: LoadParkedApproval = async () => {
       called = true;
@@ -315,9 +252,7 @@ describe("collectParkedApprovalCorrelations", () => {
     };
 
     const result = await collectParkedApprovalCorrelations({
-      substrate,
-      repoId,
-      runtimeRepoStore,
+      ...run,
       loadParkedApproval,
     });
 
@@ -325,55 +260,17 @@ describe("collectParkedApprovalCorrelations", () => {
     expect(called).toBe(false);
   });
 
-  test("skips an input park on a reserved channel without touching the binding", async () => {
-    // An `"input"` park (an onTrigger section awaiting its next event) reduces to
-    // the same `awaiting-signal` on a reserved channel as an approval, but it
-    // carries no snapshot and is never hub-registered. Enumeration must skip it
-    // BEFORE the snapshot lookup -- so it does not throw even with NO
-    // loadParkedApproval binding wired. Were it not skipped, its mere presence
-    // would take the whole deployment's approval re-registration down on every
-    // reconnect.
-    const baseDir = await makeTempDir();
-    const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
-    const runtimeRepoStore = createInMemoryRepoStore();
-    await fs.mkdir(path.join(runsDir, "run-input"), { recursive: true });
-    const seed: WorkflowEvent[] = [
-      {
-        kind: "RunStarted",
-        seq: 1,
-        at,
-        runId: "run-input",
-        definitionHash: "x",
-        trigger: { type: "manual", payload: undefined },
-      },
-      {
-        kind: "StepStarted",
-        seq: 2,
-        at,
-        stepId: "section",
-        attempt: 1,
-        input: { ref: "inline:null" },
-      },
-      {
-        kind: "SignalAwaited",
-        seq: 3,
-        at,
-        stepId: "section",
-        signalName: signalName("corr-input"),
-        parkKind: "input",
-      },
-    ];
-    for (const event of seed) await runtimeRepoStore.append("run-input", event);
-    const substrate = createStubSubstrate(baseDir);
-
-    // No loadParkedApproval binding: a control-plane APPROVAL park here would
-    // throw "no loadParkedApproval binding is wired". An input park is collected
-    // without a snapshot and without touching the binding.
-    const result = await collectParkedApprovalCorrelations({
-      substrate,
-      repoId,
-      runtimeRepoStore,
-    });
+  test("reports an input park without an approval snapshot binding", async () => {
+    const { run } = await setup(
+      parkedSeedSteps("run-input", [
+        {
+          stepId: "section",
+          name: signalName("corr-input"),
+          parkKind: "input",
+        },
+      ]),
+    );
+    const result = await collectParkedApprovalCorrelations(run);
     expect(result).toEqual([
       {
         runId: "run-input",
@@ -384,89 +281,21 @@ describe("collectParkedApprovalCorrelations", () => {
   });
 
   test("throws when a control-plane park is found but no binding is wired", async () => {
-    const { substrate, runtimeRepoStore } = await setup([
-      { runId: "run-3", stepId: "s", name: signalName("corr-3") },
-    ]);
+    const { run } = await setup(parkedSeed("run-3", "s", signalName("corr-3")));
 
-    await expect(
-      collectParkedApprovalCorrelations({
-        substrate,
-        repoId,
-        runtimeRepoStore,
-      }),
-    ).rejects.toThrow(/no loadParkedApproval binding is wired/);
+    await expect(collectParkedApprovalCorrelations(run)).rejects.toThrow(
+      /no loadParkedApproval binding is wired/,
+    );
   });
 
   test("a relayed approval loads the snapshot from the child step", async () => {
-    const baseDir = await makeTempDir();
-    const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
-    const runtimeRepoStore = createInMemoryRepoStore();
-    await fs.mkdir(path.join(runsDir, "parent-run"), { recursive: true });
-    await fs.mkdir(path.join(runsDir, "child-run"), { recursive: true });
-    const parent: WorkflowEvent[] = [
-      {
-        kind: "RunStarted",
-        seq: 1,
-        at,
-        runId: "parent-run",
-        definitionHash: "x",
-        trigger: { type: "manual", payload: undefined },
-      },
-      {
-        kind: "StepStarted",
-        seq: 2,
-        at,
-        stepId: "spawn",
-        attempt: 1,
-        input: { ref: "inline:null" },
-      },
-      {
-        kind: "ChildSpawned",
-        seq: 3,
-        at,
-        stepId: "spawn",
-        childRunId: "child-run",
-        childDefinitionRef: "child",
-      },
-      {
-        kind: "SignalAwaited",
-        seq: 4,
-        at,
-        stepId: "spawn",
-        signalName: signalName("corr-body"),
-        parkKind: "approval",
-      },
-    ];
-    const child: WorkflowEvent[] = [
-      {
-        kind: "RunStarted",
-        seq: 1,
-        at,
-        runId: "child-run",
-        definitionHash: "y",
-        trigger: { type: "manual", payload: undefined },
-      },
-      {
-        kind: "StepStarted",
-        seq: 2,
-        at,
-        stepId: "hold",
-        attempt: 1,
-        input: { ref: "inline:null" },
-      },
-      {
-        kind: "SignalAwaited",
-        seq: 3,
-        at,
-        stepId: "hold",
-        signalName: signalName("corr-body"),
-        parkKind: "approval",
-      },
-    ];
-    for (const event of parent)
-      await runtimeRepoStore.append("parent-run", event);
-    for (const event of child)
-      await runtimeRepoStore.append("child-run", event);
+    const { run } = await setup(
+      relayingRun("parent-run", "spawn", "child-run", "corr-body"),
+    );
+    await run.runtimeRepoStore.appendBatch(
+      "child-run",
+      parkedSeed("child-run", "hold", signalName("corr-body")),
+    );
     const calls: unknown[] = [];
     const loadParkedApproval: LoadParkedApproval = async (args) => {
       calls.push(args);
@@ -475,9 +304,7 @@ describe("collectParkedApprovalCorrelations", () => {
     };
 
     const result = await collectParkedApprovalCorrelations({
-      substrate: createStubSubstrate(baseDir),
-      repoId,
-      runtimeRepoStore,
+      ...run,
       loadParkedApproval,
     });
 
@@ -507,22 +334,21 @@ describe("collectParkedApprovalCorrelations", () => {
     ]);
   });
 
-  test("a park two levels down is loaded at the place its container chain names", async () => {
+  test("a park two levels down reads only the top run and its live relay path once", async () => {
     // The top-level onTrigger section relays its body's park. The body's
     // childWorkflow step relays its child's park. The child's agent step
     // holds the snapshot.
-    const baseDir = await makeTempDir();
-    const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
-    const runtimeRepoStore = createInMemoryRepoStore();
-    const runs = {
-      "top-run": relayingRun("top-run", "section", "body-run"),
-      "body-run": relayingRun("body-run", "spawn", "child-run"),
-      "child-run": parkedSeed("child-run", "ask", signalName("corr-deep")),
-    };
-    for (const [runId, events] of Object.entries(runs)) {
-      await fs.mkdir(path.join(runsDir, runId), { recursive: true });
-      for (const event of events) await runtimeRepoStore.append(runId, event);
-    }
+    const { run, reads } = await setup(
+      relayingRun("top-run", "section", "body-run", "corr-deep"),
+    );
+    await run.runtimeRepoStore.appendBatch(
+      "body-run",
+      relayingRun("body-run", "spawn", "child-run", "corr-deep"),
+    );
+    await run.runtimeRepoStore.appendBatch(
+      "child-run",
+      parkedSeed("child-run", "ask", signalName("corr-deep")),
+    );
     const places: unknown[] = [];
     const loadParkedApproval: LoadParkedApproval = async (args) => {
       places.push([args.runId, args.place]);
@@ -530,12 +356,11 @@ describe("collectParkedApprovalCorrelations", () => {
     };
 
     const result = await collectParkedApprovalCorrelations({
-      substrate: createStubSubstrate(baseDir),
-      repoId,
-      runtimeRepoStore,
+      ...run,
       loadParkedApproval,
     });
 
+    expect(reads).toEqual(["top-run", "body-run", "child-run"]);
     expect(result).toEqual([
       {
         runId: "top-run",
@@ -552,75 +377,19 @@ describe("collectParkedApprovalCorrelations", () => {
   });
 
   test("a relayed approval whose body stored the park but has not logged it is found", async () => {
-    const baseDir = await makeTempDir();
-    const runsDir = path.join(baseDir, repoId.kind, repoId.id, "runs");
-    const runtimeRepoStore = createInMemoryRepoStore();
-    await fs.mkdir(path.join(runsDir, "parent-run"), { recursive: true });
-    await fs.mkdir(path.join(runsDir, "child-run"), { recursive: true });
-    const parent: WorkflowEvent[] = [
-      {
-        kind: "RunStarted",
-        seq: 1,
-        at,
-        runId: "parent-run",
-        definitionHash: "x",
-        trigger: { type: "manual", payload: undefined },
-      },
-      {
-        kind: "StepStarted",
-        seq: 2,
-        at,
-        stepId: "spawn",
-        attempt: 1,
-        input: { ref: "inline:null" },
-      },
-      {
-        kind: "ChildSpawned",
-        seq: 3,
-        at,
-        stepId: "spawn",
-        childRunId: "child-run",
-        childDefinitionRef: "child",
-      },
-      {
-        kind: "SignalAwaited",
-        seq: 4,
-        at,
-        stepId: "spawn",
-        signalName: signalName("corr-body"),
-        parkKind: "approval",
-      },
-    ];
+    const { run } = await setup(
+      relayingRun("parent-run", "spawn", "child-run", "corr-body"),
+    );
     // The body step stored its park and crashed before logging it.
-    const child: WorkflowEvent[] = [
-      {
-        kind: "RunStarted",
-        seq: 1,
-        at,
-        runId: "child-run",
-        definitionHash: "y",
-        trigger: { type: "manual", payload: undefined },
-      },
-      {
-        kind: "StepStarted",
-        seq: 2,
-        at,
-        stepId: "hold",
-        attempt: 1,
-        input: { ref: "inline:null" },
-      },
-    ];
-    for (const event of parent)
-      await runtimeRepoStore.append("parent-run", event);
-    for (const event of child)
-      await runtimeRepoStore.append("child-run", event);
+    await run.runtimeRepoStore.appendBatch(
+      "child-run",
+      startedRun("child-run", "hold"),
+    );
     const storedInBody = (args: { runId: string; stepId: string }): boolean =>
       args.runId === "child-run" && args.stepId === "hold";
 
     const result = await collectParkedApprovalCorrelations({
-      substrate: createStubSubstrate(baseDir),
-      repoId,
-      runtimeRepoStore,
+      ...run,
       loadParkedApproval: async (args) =>
         storedInBody(args) ? snapshot : undefined,
       readParkedApprovalOps: async (args) =>
@@ -638,16 +407,12 @@ describe("collectParkedApprovalCorrelations", () => {
   });
 
   test("throws when the binding has no snapshot for an enumerated park", async () => {
-    const { substrate, runtimeRepoStore } = await setup([
-      { runId: "run-4", stepId: "s", name: signalName("corr-4") },
-    ]);
+    const { run } = await setup(parkedSeed("run-4", "s", signalName("corr-4")));
     const loadParkedApproval: LoadParkedApproval = async () => undefined;
 
     await expect(
       collectParkedApprovalCorrelations({
-        substrate,
-        repoId,
-        runtimeRepoStore,
+        ...run,
         loadParkedApproval,
       }),
     ).rejects.toThrow(/the run log and the step store disagree/);
