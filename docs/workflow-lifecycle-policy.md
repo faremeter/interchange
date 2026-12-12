@@ -474,7 +474,9 @@ the child.
 A child in standby stays so across a sidecar restart. The sidecar restores it
 without starting the child while the run's history is where the stopped child
 left it and the recorded definition still hashes to the approved one, and
-reports it in standby. History written since starts the child,
+reports it in standby. When the child left mail for another wake, a new
+commit with identical contents or changes confined to the mailbox preserves
+standby. Other history changes start the child,
 which the sidecar reports as a wake. Replacement capacity starts awake: a
 deployment in standby, or entering it for a standby request, is put in standby
 again there once it is deployed and every run waits, a pending pause is
