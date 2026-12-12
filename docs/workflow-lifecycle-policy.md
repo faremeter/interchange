@@ -111,7 +111,7 @@ every run has only waited on input from outside for that long. The workflow
 child tracks how long every run has been quiet, and the Hub's lifecycle sweep
 asks the sidecar about eligible deployments once that interval has elapsed.
 Asking stops nothing and leaves the deployment's status as it was: if the child
-is still working, has not been quiet long enough yet, or has mail waiting, the
+is still working, has not been quiet long enough yet, or needs to take mail, the
 deployment stays running and the Hub schedules its next check from the remaining
 wait. The same holds while the child's next timer is due within `standbyAfter`:
 the child would wake again before it stayed stopped that long, so a run that
@@ -123,7 +123,7 @@ input held back and stops the child. The Hub records `standby` once it holds
 its history, with `standby.reason` noting that the Hub put the deployment in
 standby because every run waited for `standbyAfter`. Whatever keeps an
 explicit standby request waiting, such as a map or a step with a timeout, also
-keeps the wait from ending. Mail, a signal,
+keeps the wait from ending. Mail the run can take, a signal,
 an approval decision, a due timer, a wake request, or a cancellation wakes the
 child as from any standby, and the wait starts over. The child measures the
 wait, so one that restarts for any other reason, such as a crash, starts it
@@ -440,7 +440,7 @@ when the child ran again first. The Hub records `standby` only once it holds
 that history, together with the earliest timer the child wakes for. Until it
 does, the sweep keeps asking, however long that takes: history that never
 arrives means the Hub or the sidecar is broken, which giving up on the request
-cannot fix. Mail, a signal, an approval decision, a due timer, or
+cannot fix. Mail the run can take, a signal, an approval decision, a due timer, or
 cancellation runs the child again, and the sidecar reports why. Standby keeps
 the deployment on its sidecar, so the sidecar wakes the child itself and the Hub
 only checks that it holds the history; a pause, below, relies on that history to
@@ -462,13 +462,21 @@ input that woke the child, for an automatic `standbyAfter` standby, or for a
 cancellation or replacement capacity that ended the standby. A command that
 gets no answer goes out again after a wait that doubles up to 30 seconds, and
 the reason says why, unless all it waits
-for is history still on its way. The sidecar refuses a standby request while mail
-waits for the child: mail in the deployment's inbox would wake the child at
-once, and nothing would wake it for mail taken but not yet committed. A
-child in standby stays so across a sidecar restart: the sidecar restores it
+for is history still on its way.
+
+Mail wakes the child for a first trigger or an open input, even when another
+step waits for approval. If the deployment run waits on a signal, approval or
+timer with no open mail input, queued mail can wait through standby. The
+sidecar keeps it in arrival order for the next wake. When the child cannot
+confirm this from its history, pending mail still prevents standby or wakes
+the child.
+
+A child in standby stays so across a sidecar restart. The sidecar restores it
 without starting the child while the run's history is where the stopped child
 left it and the recorded definition still hashes to the approved one, and
-reports it in standby. History written since starts the child,
+reports it in standby. When the child left mail for another wake, a new
+commit with identical contents or changes confined to the mailbox preserves
+standby. Other history changes start the child,
 which the sidecar reports as a wake. Replacement capacity starts awake: a
 deployment in standby, or entering it for a standby request, is put in standby
 again there once it is deployed and every run waits, a pending pause is

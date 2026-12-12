@@ -85,6 +85,7 @@ import { createCrashPolicy } from "./crash-policy";
 import { createDispatchTelemetry } from "./dispatch-telemetry";
 import { createMailLedger, type LedgerMail } from "./mail-ledger";
 import { createMailDispatcher, trackRun } from "./mail-dispatcher";
+import { standbyHistoryMatches } from "./recorded-standby";
 import {
   createMailboxService,
   type MailboxCallRequest,
@@ -202,10 +203,10 @@ export interface WorkflowSupervisor {
    * `StandbyAbandonedError` when `wake`, `abandonStandby`, a cancellation,
    * shutdown or (for a conditional attempt) an explicit `enterStandby` calls
    * it off, and with `StandbyRefusedError` when the child restarts, the run
-   * ends, or mail waits in the inbox.
+   * ends, or mail needs the child.
    *
-   * A child in standby is respawned for mail, a signal, a cancellation, its
-   * earliest timer, or `wake`.
+   * A signal, cancellation, the earliest timer or `wake` respawns the child.
+   * Mail also wakes it unless its run is parked without a mail input.
    *
    * With `pause`, the standby is recorded paused: inbox mail and mail taken
    * but not yet handed to the child stay for the wake. Unsettled
@@ -637,8 +638,8 @@ export function createWorkflowSupervisor(
       }
       throw cause;
     }
-    // The mail is durable in the inbox; the respawned child dispatches it. A
-    // redelivery of mail a run already took leaves nothing to wake for.
+    // Standby decides whether to wake for queued mail. A redelivery of mail
+    // the run already took leaves nothing to wake for.
     if (waiting && state.phase === "standby") {
       void wakeFromStandby("mail").catch((cause: unknown) => {
         logger.error`waking a child in standby for mail failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -888,10 +889,9 @@ export function createWorkflowSupervisor(
   // A spawn's replay of `processing/` still running: mail it moves to the
   // inbox after a standby attempt stopped the child would reach no child.
   let processingReplayPending = false;
-  // Every mail held in processing/, or whose dispatch failed. A standby
-  // attempt is refused while any of it is neither committed by the child nor
-  // back in the inbox: the stop reads only the inbox, so nothing would wake
-  // the child for it. A pause keeps it; its wake's respawn requeues it.
+  // Unsettled mail from a failed dispatch blocks both standby and pause.
+  // A pause can leave untaken mail in `processing/` for replay on wake.
+  // Standby can do so only with `deferMail` while the dispatch waits for input.
   const mailLedger = createMailLedger();
   // A failed replay can leave mail in processing/ until the next respawn. A
   // standby stop would end those respawns, so standby is refused until then;
@@ -1526,23 +1526,24 @@ export function createWorkflowSupervisor(
       });
       throw cause;
     }
-    // Mail the replay put back or that already waited wakes the child, and so
-    // does a replay that failed, which can leave mail behind.
+    // A failed replay can leave mail behind even if the inbox looks empty.
     void replayed
       .then(async (ok) => {
         // A shutdown during the replay leaves nothing to wake.
         if (state.phase !== "standby") return;
-        const mailWaiting =
-          !ok ||
-          (await inboxHoldsMail().catch((cause: unknown) => {
-            if (state.phase !== "standby") return false;
-            logger.error`reading the inbox of a deployment restored in standby failed; waking it in case mail waits there: ${cause instanceof Error ? cause.message : String(cause)}`;
-            return true;
-          }));
-        if (!mailWaiting) return;
-        await wakeFromStandby(
-          ok ? "mail" : "its restart, which could not recover its mail",
-        );
+        if (!ok) {
+          await wakeFromStandby(
+            "its restart, which could not recover its mail",
+          );
+          return;
+        }
+        if (standby.deferMail || standby.paused) return;
+        const mailWaiting = await inboxHoldsMail().catch((cause: unknown) => {
+          if (state.phase !== "standby") return false;
+          logger.error`reading the inbox of a deployment restored in standby failed; requesting a wake in case mail waits there: ${cause instanceof Error ? cause.message : String(cause)}`;
+          return true;
+        });
+        if (mailWaiting) await wakeFromStandby("mail");
       })
       .catch((cause: unknown) => {
         logger.error`waking a deployment restored in standby for its mail failed: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -1550,16 +1551,23 @@ export function createWorkflowSupervisor(
     return { inStandby: true };
   }
 
-  // Why a restored standby must start its child, or null while its record
-  // holds. History written since the recorded tip, by a child that ran again
-  // or a cancellation, can make the recorded parks stale; the child reads its
-  // own. The recorded definition gets the check a child's report gets.
+  async function readHistoryRoot(commit: string) {
+    const reads = await bindings.repoStore.openCommittedReadsAtCommit(
+      supervisorPrincipal,
+      bindings.workflowRunRepoId,
+      commit,
+    );
+    return reads === null ? null : reads.listDir("");
+  }
+
+  // A child that ran again or a cancellation can make the recorded parks stale.
   async function whyRestoreStartsChild(
     opts: SpawnOpts,
     standby: RecordedStandby,
   ): Promise<string | null> {
     try {
-      if ((await readHistoryTip()) !== standby.tip) {
+      const tip = await readHistoryTip();
+      if (!(await standbyHistoryMatches(standby, tip, readHistoryRoot))) {
         return "its restart, which found history written after it stopped";
       }
     } catch (cause) {

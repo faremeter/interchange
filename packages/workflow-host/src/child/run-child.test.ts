@@ -2943,7 +2943,7 @@ describe("runWorkflowChild", () => {
       ref: child.bindings.workflowRunRef,
     });
     const at = "2026-01-01T00:00:00.000Z";
-    const runId = "run-parked";
+    const runId = child.bindings.topLevelRunId;
     await history.appendBatch(runId, [
       {
         kind: "RunStarted",
@@ -3767,7 +3767,11 @@ describe("a signal for a park a resumed run holds", () => {
       child.childToSupervisor,
       "quiet.response",
     );
-    expect(parked.data).toMatchObject({ requestId: "parked", quiet: true });
+    expect(parked.data).toMatchObject({
+      requestId: "parked",
+      quiet: true,
+      deferMail: true,
+    });
 
     await child.shutDown();
     await whenRealmSettled();

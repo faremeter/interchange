@@ -63,7 +63,6 @@ import {
   createWorkflowLifecycleService,
   createWorkflowRunReader,
   WorkflowControlHistoryPendingError,
-  WorkflowControlRejectedError,
   type EventCollectorRegistry,
   type RepoId,
   type SessionService,
@@ -78,7 +77,6 @@ import {
   injectSignal,
   listRunIds,
   listWorkflowHostChildren,
-  readClaimCheckDir,
   readWorkflowRunEvents,
   startDeployFlowEnv,
   waitFor,
@@ -86,6 +84,7 @@ import {
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
 import { signalGateEntry } from "./fixtures/signal-gate";
+import { putInStandby, sendMailAndWaitForReceipt } from "./standby-helpers";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_drain-roundtrip-1";
@@ -94,7 +93,7 @@ const CONTROL_DEPLOYMENT_ID = "run_control-roundtrip";
 const STOP_DEPLOYMENT_ID = "run_stop-roundtrip";
 const STANDBY_DEPLOYMENT_ID = "run_standby-roundtrip";
 const ROUTE_STANDBY_DEPLOYMENT_ID = "run_standby-route-roundtrip";
-const REFUSED_STANDBY_DEPLOYMENT_ID = "run_standby-refused-roundtrip";
+const QUEUED_STANDBY_DEPLOYMENT_ID = "run_standby-queued-roundtrip";
 // Longer than the test's budget, so the worker's acknowledgement, not the
 // clock, settles the control request.
 const CONTROL_TIMEOUT_MS = 120_000;
@@ -119,7 +118,7 @@ const DEFINITION_ASSET_IDS: Record<string, string> = {
   [STOP_DEPLOYMENT_ID]: "ast_stop_roundtrip",
   [STANDBY_DEPLOYMENT_ID]: "ast_standby_roundtrip",
   [ROUTE_STANDBY_DEPLOYMENT_ID]: "ast_standby_route_roundtrip",
-  [REFUSED_STANDBY_DEPLOYMENT_ID]: "ast_standby_refused_roundtrip",
+  [QUEUED_STANDBY_DEPLOYMENT_ID]: "ast_standby_queued_roundtrip",
   [DEPLOYMENT_ID]: "ast_drain_roundtrip_cancel_wf",
   [WAIT_DEPLOYMENT_ID]: "ast_drain_roundtrip_wait_wf",
 };
@@ -605,7 +604,7 @@ test.skipIf(!harnessDbEnvAvailable())(
 // anyway once the child has taken the trigger. It runs before the stop test,
 // whose stop fences the allocation identity every deployment here shares.
 test.skipIf(!harnessDbEnvAvailable())(
-  "Hub puts a real child in standby and wakes it, and mail wakes one in standby",
+  "the Hub can wake a child parked on a signal, and queued mail waits for the signal",
   async () => {
     const { address, handle } = await deployParkedOnSignal({
       anchorRunId: STANDBY_DEPLOYMENT_ID,
@@ -617,37 +616,15 @@ test.skipIf(!harnessDbEnvAvailable())(
       address,
     );
     const inStandbyMark = () => readInStandbyMark(handle);
-    // The standby attempt can overtake the child's last pushes; a repeated
-    // standby attempt answers again once that history has landed.
-    const enterStandby = () =>
-      waitFor(
-        async () => {
-          try {
-            await env.hub.router.putAllocationInStandby(
-              target,
-              "standby",
-              CONTROL_TIMEOUT_MS,
-            );
-            return true;
-          } catch (error) {
-            if (error instanceof WorkflowControlHistoryPendingError)
-              return false;
-            throw error;
-          }
-        },
-        { diagnostics: env.sidecarDiagnostics },
-      );
-
-    await enterStandby();
+    await putInStandby(env, target);
     expect(await inStandbyMark()).toBeDefined();
-    // A deployment in standby keeps its routes, so mail can still wake it.
     expect(env.hub.router.getRoutableAddresses()).toContain(address);
 
     // The sidecar answers a wake once the cleared mark is on disk.
     await env.hub.router.wakeAllocation(target, CONTROL_TIMEOUT_MS);
     expect(await inStandbyMark()).toBeUndefined();
 
-    await enterStandby();
+    await putInStandby(env, target);
     const reported =
       Promise.withResolvers<SidecarEventMap["deployment.standby"]>();
     const unsubscribe = env.hub.router.events.on(
@@ -657,13 +634,21 @@ test.skipIf(!harnessDbEnvAvailable())(
       },
     );
     try {
-      await fireMailTrigger(env, address, {
-        messageId: `<${STANDBY_DEPLOYMENT_ID}-wake@integration.interchange>`,
+      await sendMailAndWaitForReceipt(env, address, {
+        messageId: `<${STANDBY_DEPLOYMENT_ID}-waiting@integration.interchange>`,
       });
+      expect(await inStandbyMark()).toBeDefined();
+      await injectSignal(
+        env,
+        STANDBY_DEPLOYMENT_ID,
+        STANDBY_DEPLOYMENT_ID,
+        "never-arrives",
+        null,
+      );
       expect(await reported.promise).toEqual({
         ...target,
         inStandby: false,
-        reason: "Woken by mail",
+        reason: "Woken by signal",
       });
       expect(await inStandbyMark()).toBeUndefined();
     } finally {
@@ -785,64 +770,24 @@ test.skipIf(!harnessDbEnvAvailable())(
   },
 );
 
-// Mail waiting behind the run would wake the child as soon as it stopped, so
-// the sidecar refuses the standby and the child keeps running.
 test.skipIf(!harnessDbEnvAvailable())(
-  "Hub's standby for a real child is refused while mail waits for it",
+  "a child waiting on a named signal can enter standby with mail already queued",
   async () => {
-    const anchorRunId = REFUSED_STANDBY_DEPLOYMENT_ID;
+    const anchorRunId = QUEUED_STANDBY_DEPLOYMENT_ID;
     const { address, handle } = await deployParkedOnSignal({
       anchorRunId,
-      definitionAssetId: "ast_standby_refused_roundtrip",
-      workflowId: "standby-refused-workflow",
+      definitionAssetId: "ast_standby_queued_roundtrip",
+      workflowId: "standby-queued-workflow",
     });
     const target = env.hub.prepareAllocationIdentity(anchorRunId, address);
-    const { messageId } = await fireMailTrigger(env, address, {
+    await sendMailAndWaitForReceipt(env, address, {
       messageId: `<${anchorRunId}-waiting@integration.interchange>`,
     });
-    // The sidecar writes its inbox and pushes it to the Hub, so mail the Hub
-    // holds there is mail the sidecar has.
-    await waitFor(
-      async () => {
-        for (const subdir of ["inbox", "processing"] as const) {
-          const entries = await readClaimCheckDir(
-            env,
-            handle.workflowRunRepoId,
-            address,
-            subdir,
-          );
-          if (
-            entries.some((entry) =>
-              new TextDecoder().decode(entry.bytes).includes(messageId),
-            )
-          )
-            return true;
-        }
-        return false;
-      },
-      { diagnostics: env.sidecarDiagnostics },
-    );
     const running = listWorkflowHostChildren(env);
-    expect(running.length).toBeGreaterThan(0);
-
-    const refusal = await env.hub.router
-      .putAllocationInStandby(target, "standby", CONTROL_TIMEOUT_MS)
-      .then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-    expect(refusal).toBeInstanceOf(WorkflowControlRejectedError);
-    // Mail still in the inbox or already taken by the dispatch, depending on
-    // how far the dispatch got.
-    expect(refusal instanceof Error ? refusal.message : "").toContain(
-      "The deployment was not put in standby: mail ",
-    );
-    expect(await readInStandbyMark(handle)).toBeUndefined();
+    await putInStandby(env, target);
+    expect(await readInStandbyMark(handle)).toMatchObject({ deferMail: true });
     expect(env.hub.router.getRoutableAddresses()).toContain(address);
-    // A child stopped for the attempt and started again would have a new pid.
-    expect(listWorkflowHostChildren(env)).toEqual(
-      expect.arrayContaining(running),
-    );
+    expect(listWorkflowHostChildren(env)).toHaveLength(running.length - 1);
   },
 );
 

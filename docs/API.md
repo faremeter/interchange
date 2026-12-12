@@ -573,7 +573,7 @@ Body: RecoverWorkflowCapacityRequest
 ### POST /api/tenants/:tenantId/workflows/runs/:runId/standby
 Put a deployment in standby
 
-Durably requests that a live top-level run's workflow child stop once every run of the deployment only waits on input from outside. Work in progress goes on until then, and the deployment keeps its capacity. Mail, a signal, an approval decision, or a due timer runs the child again, as does `POST .../wake`. Poll the Location header for progress; a standby request the sidecar refuses returns to `awake` with its reason.
+Durably requests that a live top-level run's workflow child stop once every run of the deployment only waits on input from outside. Work in progress goes on until then, and the deployment keeps its capacity. A signal, an approval decision, a due timer or `POST .../wake` runs the child again. Mail also wakes it unless the run is waiting on a signal, approval or timer with no open mail input. Poll the Location header for progress; a standby request the sidecar refuses returns to `awake` with its reason.
 
 202: (no content) -- Standby requested
 204: (no content) -- The deployment is already in standby

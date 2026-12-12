@@ -338,13 +338,12 @@ address registration, and history stay as they are.
 3. The supervisor then holds dispatch and signals back and asks once
    more. If the child is still quiet, the supervisor holds the child's
    further writes and records the correlations the child is parked on.
-   Mail waiting in the inbox refuses the standby attempt, since it
-   would wake the child as soon as it stopped. So does mail the dispatch
-   took that the child has not committed (one behind a run that waits),
-   since nothing would wake the child for it, mail a failed dispatch
-   left in `processing/` that is not yet back in the inbox or with its
-   run (see Failed dispatch), and mail a failed replay left there, which
-   only a respawn puts back. Otherwise the supervisor sends
+   The child checks the deployment run's durable state. If it waits on
+   a signal, approval or timer and no step waits on mail, it reports
+   `deferMail`. Mail in the inbox or held for the next input can then
+   wait for another wake. A first trigger or any open mail input still
+   needs a child. Unanswered deliveries, unsettled dispatch failures
+   and failed replays still prevent standby. Otherwise the supervisor sends
    `shutdown`, and kills the child if it does not exit. A write after
    the quiet answer means the child is working again: before the stop
    the standby attempt goes back to waiting for quiet, and after it the
@@ -358,9 +357,9 @@ child verified. A failure there runs the child again and refuses the standby
 attempt.
 
 `enterStandby()` resolves with the earliest timer the child had queued, if
-any. It rejects with `StandbyRefusedError` when the run ends, mail waits
-in the inbox, for the child to commit it, or in `processing/`, the run's
-history or the inbox cannot be read, the child does not report what it is
+any. It rejects with `StandbyRefusedError` when the run ends, mail
+needs the child, the run's history or the inbox cannot be read,
+the child does not report what it is
 parked on, the standby cannot be recorded, or the child reports that its
 quiet check failed. Its subclass `StandbyAbandonedError` is used when
 `wake()`, `abandonStandby()`, a cancellation, a shutdown or, for a conditional
@@ -374,13 +373,14 @@ that abandon one run the child themselves.
 `enterStandby({ minQuietMs })` makes the attempt conditional: instead of
 waiting for work in progress to finish, it refuses immediately with
 `StandbyNotIdleError` (carrying `quietForMs`, 0 while working, while mail
-waits, or while a timer is due) unless the child is already in standby or has
-been quiet for at least `minQuietMs` with no timer due within it. A child
+needs the child, or while a timer is due) unless the child is already in
+standby or has been quiet for at least `minQuietMs` with no timer due within it. A child
 stopped for a timer due sooner would wake before it stayed stopped as long as
 its runs had to wait. Its first check looks at the supervisor's own activity
 and held mail, asks the child with a memory-only quiet probe (`probe: true`),
-and then reads the inbox. It holds nothing back. Only then does the attempt
-run the frozen final check, which applies the same rules, and stop. An explicit `enterStandby()` calls off a
+and checks the inbox unless a live run has no known input. It holds
+nothing back. The final check holds input back and confirms whether mail
+can wait before stopping the child. An explicit `enterStandby()` calls off a
 conditional attempt before the stop begins and defers with
 `StandbyDeferredError` so the host can ask again once it settles, and shares a
 stop that has already begun.
@@ -395,27 +395,29 @@ A supervisor in standby respawns its child through the recycle path for mail,
 a signal (delivered to the new child), a cancellation (committed first),
 its earliest pending timer, or `wake()`, and then calls `onWake`, with
 `requested` set when `wake()` started it. That respawn waits for a cancellation being committed, since the new child
-applies it from its log. Mail that reaches the inbox after the last read
-before the stop wakes the child as arriving mail does; a redelivery of mail a
-run already took does not. A hub
+applies it from its log. With `deferMail`, mail arriving during or after the
+stop waits for the next wake. Replay returns undelivered mail from
+`processing/` to the queue in its original order. A redelivery of mail a
+run already took does not wake it. A hub
 re-establishment while in standby, or while the child stops for it,
 re-registers the correlations the child reported, without asking it.
 
 `restoreInStandby(opts, standby)` restores a deployment its host recorded in
 standby. With no child to report the definition, the recorded one lays the
-steps out, once it hashes to the approved one as a child's report must. While
-the run's history tip is still the recorded one, nothing has changed what the
-runs wait on: the supervisor takes the deployment's mail,
-re-sends the recorded correlations on each hub re-establishment, and arms the
+steps out, once it hashes to the approved one as a child's report must. If
+the history tip changed and the record has `deferMail`, the supervisor
+compares both committed trees. The recorded waits remain valid when the
+trees are identical or differ only under `mailbox/`. The supervisor takes
+the deployment's mail, re-sends the correlations on reconnect and arms the
 recorded timer, waking at once for one already due, all without a child. The
-boot replay of `processing/` runs as on a spawn, and mail it puts back or that
-waits in the inbox wakes the child, as does a replay that fails. Mail a live
-run took stays with the run. The first wake starts the child through the
-recycle path, from `standby`, after the boot replay. A tip that moved, from a
-child that ran again or a cancellation committed while it was stopped, a tip
-that cannot be read, or a recorded definition that is not the approved one,
-starts the child as `spawn` does, and the result says why, so the host can
-report the deployment woken.
+boot replay of `processing/` runs as on a spawn. After a successful replay,
+the supervisor checks for queued mail only when mail can wake the child.
+A failed replay wakes an unpaused child. Mail a live run took stays with
+the run. The first wake starts the child through the recycle path after the
+boot replay. Other history changes, such as a cancellation, start the child
+as on `spawn`. The same applies if the tip cannot be read or the recorded
+definition is no longer approved. The result says why so the host can
+report the wake.
 
 ### Host wiring
 
@@ -481,13 +483,17 @@ forking a process.
    `bindings.scheduler`).
 4. Read the first control frame, which must be `authority.set`, and
    apply its grants snapshot and credential material.
-5. Self-discover in-flight runs by enumerating `runs/<runId>/` and
-   resuming any whose log lacks a terminal event.
+5. Enumerate `runs/<runId>/` at startup to distinguish the deployment's
+   top-level run from the bodies it spawned. Resume the top-level run if
+   it is still live.
 6. Emit `ready` and then `resumed.runs` on the control channel.
    Every other upstream control frame waits until both are out.
 7. Loop on `trigger.fire`, `authority.set`, `grants-updated`,
-   `credentials-updated`, `drain`, `shutdown`, `signal.deliver`, and
-   `quiet.request` frames.
+   `credentials-updated`, `drain`, `shutdown`, `signal.deliver`,
+   `quiet.request` and `parked-correlations.request` frames. For standby
+   and reconnect, read the known top-level run's committed log. Its steps
+   expose the input and approval waits. Follow a relayed approval into a
+   live body only to recover its snapshot.
 
 ### Authorize Closure
 
