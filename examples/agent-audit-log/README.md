@@ -2,12 +2,12 @@
 
 Show that an `@intx/agent` audit record is not a separate
 artifact you have to query through a special API — it is a real git
-repository at `contextDir`, with one commit per reactor cycle, and
-the audit data is stored in plain JSON-lines files in each commit's
-tree.
+repository at `contextDir`, with a commit at each reactor commit
+point, and the audit data is stored in plain JSON and JSON-lines files
+in each commit's tree.
 
-This example accepts one or more prompts, drives the agent through a
-cycle per prompt, and then walks the resulting commits with
+This example accepts one or more prompts, sends each one to the
+agent, and then walks the resulting commits with
 `isomorphic-git` to print a summary of each. The same data is
 reachable from the command line with `git log` and `git show` — the
 example just uses `isomorphic-git` so the demonstration is
@@ -16,7 +16,9 @@ self-contained.
 ## What it shows
 
 - The `contextDir` is initialised as a real git repository on first
-  use. Every `agent.send()` cycle produces one commit.
+  use. Each `agent.send()` adds the commits of its turn: one when the
+  reply is sent, and, when the model asks for a tool call, one before
+  the call runs and one after its result.
 - Each commit's tree contains a fixed set of files:
   - `turns.jsonl` — the durable conversation history (one
     `ConversationTurn` per line).
@@ -55,10 +57,8 @@ assistant: Roughly 3°C lower per 1000 m of elevation.
 audit log (3 commit(s), newest first):
   3f4a2b1c  2026-05-18T05:55:01.234Z  checkpoint: inference-done
     files: .gitignore, cycle.json, metadata.json, turns.jsonl
-    transforms: size-cap
   82a3df11  2026-05-18T05:54:58.100Z  checkpoint: inference-done
     files: .gitignore, cycle.json, metadata.json, turns.jsonl
-    transforms: size-cap
   19c0b7e0  2026-05-18T05:54:55.000Z  initial
     files: .gitignore
 
@@ -79,9 +79,10 @@ rm -rf ../../tmp/agent-audit-log
 `main()` does two passes:
 
 1. **Drive the agent.** One `agent.send()` per CLI argument. Each
-   `send()` triggers a reactor cycle that ends with `commit()` on the
-   isogit store; the commit's tree contains the four JSONL files plus
-   any `tool-output/` blobs from this cycle.
+   `send()` runs one turn, and the reactor calls `commit()` on the
+   isogit store at each commit point of that turn. Each commit's tree
+   contains the files listed above plus any `tool-output/` blobs that
+   the commit stores.
 
 2. **Walk the resulting commits.** After `agent.close()` the
    `contextDir` is fully quiesced. `summarizeAuditLog(contextDir)` in

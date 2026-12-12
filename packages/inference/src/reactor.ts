@@ -92,6 +92,14 @@ function assertNever(x: never): never {
   throw new Error(`Unhandled resume case: ${JSON.stringify(x)}`);
 }
 
+class CycleCommitError extends Error {
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(`Cycle commit failed: ${detail}`, { cause });
+    this.name = "CycleCommitError";
+  }
+}
+
 /**
  * Layer director-named options over per-send ones; a director key wins over
  * the per-send value for that same key. The merge is shallow: a director that
@@ -1482,6 +1490,10 @@ export function createReactor(config: ReactorConfig): Reactor {
     // in a batch, and only its first run takes the approval.
     const unusedApprovals = new Set(approved);
 
+    // Set when a run of the parallel batch rejects. The turn fails, so the
+    // results of the siblings go nowhere.
+    let batchFailed = false;
+
     const runOne = async (
       call: ToolCall,
     ): Promise<ToolResult | typeof SUSPENDED> => {
@@ -1566,6 +1578,14 @@ export function createReactor(config: ReactorConfig): Reactor {
       if (signal.aborted) return aborted();
 
       decide("allow");
+      // Write ahead: the assistant turn that names the call and its allow
+      // decision are durable before the tool runs, so a crash during the
+      // run leaves a record of the call.
+      await commitCycle("write-ahead");
+      // An abort can land while the commit writes. The tool does not start,
+      // and the abort decision follows the committed allow: a reader takes
+      // the last decision for a call id.
+      if (signal.aborted) return aborted();
       emit({ type: "tool.start", seq: nextSeq(), data: { call } });
       const rawResult = await toolRunner.run(call, signal);
       emit({ type: "tool.done", seq: nextSeq(), data: { result: rawResult } });
@@ -1593,6 +1613,12 @@ export function createReactor(config: ReactorConfig): Reactor {
         stateManager.addPendingOperation(op);
       }
 
+      // A sibling whose tool returns after the batch failed, or after the
+      // reactor stopped, writes no spill: no commit holds its result. The
+      // commit failure is checked too, as it is set some ticks before the
+      // failed run rejects.
+      if (batchFailed || commitFailure !== null || done) return rawResult;
+
       // Apply the tool-result transform chain. Each transform's output is fed
       // into the next; emitted blobs are persisted immediately so downstream
       // transforms can rely on the spill being available. The record is
@@ -1612,9 +1638,28 @@ export function createReactor(config: ReactorConfig): Reactor {
 
     let outcomes: (ToolResult | typeof SUSPENDED)[];
     if (parallel) {
-      const p = Promise.all(calls.map((c) => runOne(c)));
-      void track(p);
-      outcomes = await p;
+      // A failed call fails the turn at once. Its siblings are aborted at
+      // the failure, so none starts a tool after it. Each run is tracked on
+      // its own, so the wait of the shutdown that follows covers a sibling
+      // that ignores the abort, up to the shutdown timeout. A commit
+      // failure is the root cause of an abort error of a sibling, so the
+      // batch reports it over the first rejection.
+      const runs = calls.map((c) =>
+        track(
+          runOne(c).catch((cause: unknown) => {
+            if (!batchFailed) {
+              batchFailed = true;
+              abortOperations();
+            }
+            throw cause;
+          }),
+        ),
+      );
+      try {
+        outcomes = await Promise.all(runs);
+      } catch (cause) {
+        throw commitFailure ?? cause;
+      }
     } else {
       outcomes = [];
       for (const call of calls) {
@@ -1671,6 +1716,17 @@ export function createReactor(config: ReactorConfig): Reactor {
       stateManager.appendTurn(createToolResultTurn(results));
     }
 
+    // A failure that ends this turn and stops the reactor while the batch
+    // runs leaves the results unstored: the shutdown waits for the runs and
+    // not for this commit, so the commit would land after `reactor.done`.
+    // An abandon aborts the batch too, but the reactor runs on, and its
+    // answered calls commit here.
+    if (done) return;
+
+    // The results are durable before the director sees them. A batch whose
+    // calls all suspended has no work left here: each suspend committed.
+    await commitCycle("results");
+
     for (const result of results) {
       enqueue({ type: "tool.done", result }, turnId);
     }
@@ -1707,12 +1763,22 @@ export function createReactor(config: ReactorConfig): Reactor {
   // Cycle boundary commit
   // -------------------------------------------------------------------------
 
-  function buildCycleMessage(): string {
+  // The commits inside a tool batch. Each has its own message, unless the
+  // director set one.
+  type CommitPoint = "write-ahead" | "results";
+  const COMMIT_POINT_MESSAGES: Record<CommitPoint, string> = {
+    "write-ahead": "Cycle: tool calls allowed",
+    results: "Cycle: tool call results",
+  };
+
+  function buildCycleMessage(point: CommitPoint | undefined): string {
     if (pendingMessage !== null) {
       const msg = pendingMessage;
       pendingMessage = null;
       return msg;
     }
+
+    if (point !== undefined) return COMMIT_POINT_MESSAGES[point];
 
     if (cycleCompactorName !== null) {
       return `Cycle: compaction by ${cycleCompactorName}`;
@@ -1754,8 +1820,30 @@ export function createReactor(config: ReactorConfig): Reactor {
     await commitCycle();
   }
 
-  async function commitCycle(): Promise<void> {
+  // A failed commit fails the turn, and every later commit throws the same
+  // error. A commit that throws can still have landed, so a later commit
+  // could store its facts twice or conflict with them. The failed commit
+  // took the record, so a later commit would not retry its facts either.
+  let commitFailure: CycleCommitError | null = null;
+
+  // The calls of a parallel tool batch commit at the same time. The commits
+  // run one at a time, and each takes the record when it starts to write, so
+  // the callers that wait behind a write share the next commit. A caller
+  // whose facts an earlier commit took finds no work, and returns after that
+  // commit.
+  let commitQueue: Promise<void> = Promise.resolve();
+
+  function commitCycle(point?: CommitPoint): Promise<void> {
+    const run = commitQueue.then(() => commitCycleNow(point));
+    commitQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  async function commitCycleNow(point: CommitPoint | undefined): Promise<void> {
     if (stateManager === null) return;
+    // A sibling call of a parallel batch can suspend after a commit failed
+    // and before the batch aborts it. Its commit writes nothing.
+    if (commitFailure !== null) throw commitFailure;
 
     // Only commit when the cycle did real work or the director set an
     // override message. An empty cycle (no inference, no tools, no compact,
@@ -1776,9 +1864,8 @@ export function createReactor(config: ReactorConfig): Reactor {
     }
 
     // Take the message and the record before the first await, so a fact that
-    // lands while this commit writes goes to the next commit, not nowhere. A
-    // commit that fails loses the record it took.
-    const message = buildCycleMessage();
+    // lands while this commit writes goes to the next commit, not nowhere.
+    const message = buildCycleMessage(point);
     const cycle: CycleRecord = {
       decisions: cycleDecisions,
       inferences: cycleInferences,
@@ -1792,11 +1879,8 @@ export function createReactor(config: ReactorConfig): Reactor {
       const commit = await contextStore.commit({ message, cycle });
       lastCheckpointHash = commit.hash;
     } catch (cause) {
-      logger.error`Cycle commit failed: ${cause}`;
-      emitError(
-        `Cycle commit failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        false,
-      );
+      commitFailure = new CycleCommitError(cause);
+      throw commitFailure;
     }
   }
 
@@ -2033,7 +2117,17 @@ export function createReactor(config: ReactorConfig): Reactor {
 
     // Commit before the loop continues so the suspended state is durable
     // across restart.
-    await commitCycle();
+    try {
+      await commitCycle();
+    } catch (cause) {
+      // The park is not durable and is never announced. The suspend ends
+      // here, so a later suspend does not see this one in flight, and the
+      // gate goes away silently, so the shutdown that follows does not
+      // announce the clear of a gate that no observer saw blocked.
+      suspendingGate = null;
+      gates.clearSilently(gateId);
+      throw cause;
+    }
 
     // A delivery admitted during the commit already resolved this park, so
     // the park is over before anyone saw it: announce neither its block nor
@@ -2156,17 +2250,14 @@ export function createReactor(config: ReactorConfig): Reactor {
     }
 
     let changed = false;
+    // Announced after the commit: a failed commit leaves the gates in the
+    // store, and a restart re-arms them.
+    const clearedGates: string[] = [];
     for (const gate of gates.listForTurn(turnId)) {
       gates.clearSilently(gate.gateId);
       changed = true;
       // A gate whose gate.blocked was dropped gets no gate.cleared either.
-      if (!unannouncedGates.delete(gate.gateId)) {
-        emit({
-          type: "reactor.gate.cleared",
-          seq: nextSeq(),
-          data: { gateId: gate.gateId, reason: "abandoned" },
-        });
-      }
+      if (!unannouncedGates.delete(gate.gateId)) clearedGates.push(gate.gateId);
       const op =
         gate.correlationId !== undefined
           ? correlations.lookup(gate.correlationId)
@@ -2201,9 +2292,18 @@ export function createReactor(config: ReactorConfig): Reactor {
       }
     }
 
-    // Persist before the end settles, as a suspend does.
+    // Persist before the end settles, as a suspend does. A failed commit
+    // throws past endTurn, so the turn fails reactor_fatal and does not end
+    // abandoned.
     if (changed) cycleAbandonedTurn = turnId;
     await commitCycle();
+    for (const gateId of clearedGates) {
+      emit({
+        type: "reactor.gate.cleared",
+        seq: nextSeq(),
+        data: { gateId, reason: "abandoned" },
+      });
+    }
     endTurn({ turnId, outcome: "abandoned" });
   }
 
@@ -2640,19 +2740,18 @@ export function createReactor(config: ReactorConfig): Reactor {
 
         await loop();
       } catch (cause) {
-        const msg = cause instanceof Error ? cause.message : String(cause);
+        const error =
+          cause instanceof CycleCommitError
+            ? cause.message
+            : `Internal reactor error: ${cause instanceof Error ? cause.message : String(cause)}`;
         done = true;
         startupDeliveries = null;
-        logger.error`Reactor loop threw unexpectedly: ${cause}`;
-        emitError(`Internal reactor error: ${msg}`, true);
+        logger.error`Reactor loop failed: ${cause}`;
+        emitError(error, true);
         // A throw from rehydrateGates comes before any turn runs, and the
         // startup deliveries it holds are dropped with no end.
         if (cycleTurnId !== null) {
-          failTurn(
-            cycleTurnId,
-            `Internal reactor error: ${msg}`,
-            "reactor_fatal",
-          );
+          failTurn(cycleTurnId, error, "reactor_fatal");
         }
         if (!shutdownStarted) {
           await initiateShutdown();

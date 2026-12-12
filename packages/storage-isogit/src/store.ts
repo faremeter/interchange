@@ -477,9 +477,8 @@ export class IsogitStore
   /**
    * Write `metadata.json` containing pending operations, token usage, and the
    * currently-buffered connector state and parked and turn reply targets. The reactor
-   * calls this once per cycle
-   * before issuing the working-tree commit so the file is staged atomically
-   * with the per-cycle conversation data.
+   * calls this before each commit, so the file is staged atomically with
+   * the conversation data of that commit.
    *
    * The reactor and a durable-conversation mirror can write and read this
    * file concurrently, so it is written atomically.

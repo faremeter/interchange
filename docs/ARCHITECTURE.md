@@ -495,7 +495,7 @@ Payments between agents in different tenants work through standard x402 flows. T
 
 A run's durable state lives in the deployment's workflow-run repository: its event log and each step's checkpoint and write-ahead log. Per-cycle commits stay in a per-step store on the sidecar, which undeploy reclaims.
 
-The reactor auto-commits at every cycle boundary (after each inference completes, after a batch of tool calls completes, after a compaction runs). The director's `checkpoint` action no longer decides _whether_ a commit happens; it supplies the human-meaningful message for the next auto-commit. Each commit records the authorization and outcome of each tool call in its cycle record (`cycle.json`). The agent has no awareness of or control over when commits occur (see Trust Boundary).
+The reactor commits automatically at its commit points: before each tool call runs, after each batch of tool results, and at each suspend, reply, wait, done, compaction and abandon; an inference alone does not commit (see [Working State and Commits](./INFERENCE.md#working-state-and-commits)). The director's `checkpoint` action no longer decides _whether_ a commit happens; it supplies the human-meaningful message for the next auto-commit. Each commit records the authorization and outcome of each tool call in its cycle record (`cycle.json`). The agent has no awareness of or control over when commits occur (see Trust Boundary).
 
 ### Per-Cycle Working Tree
 
@@ -512,7 +512,7 @@ tool-output/             spill blobs from oversized tool results, keyed by conte
 
 Per-cycle files are overwritten each cycle; prior versions live in git commits. `git log -- turns.jsonl` shows when the durable history changed. The model's response for each cycle is the newest assistant turn in `turns.jsonl`; the materialized prompt is not stored. Spill blobs live in `tool-output/` and migrate with the conversation; the read tool reaches them through the `BlobReader` capability that resolves `tool-output:///{key}` URIs to the working-tree path.
 
-`ContextStore` exposes per-cycle writers (`writeTurns`, `writeBlob`, `writeMetadata`) and a single `commit({ message, cycle })` that snapshots the working tree with the cycle record. The reactor writes through each transform's output immediately so the working tree is the live state, then issues one commit per cycle. The legacy `commit(turns, ops, usage, message)` signature and the `state/context.json` serializer are gone.
+`ContextStore` exposes per-cycle writers (`writeTurns`, `writeBlob`, `writeMetadata`) and a single `commit({ message, cycle })` that snapshots the working tree with the cycle record. The reactor writes through each transform's output immediately so the working tree is the live state, then commits at the reactor's commit points (see INFERENCE.md § Working State and Commits). The legacy `commit(turns, ops, usage, message)` signature and the `state/context.json` serializer are gone.
 
 ### Operator Inspection
 
