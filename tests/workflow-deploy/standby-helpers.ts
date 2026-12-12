@@ -10,7 +10,12 @@ import {
 } from "@intx/hub-sessions";
 import type { TestDb } from "@intx/test-harness/db-harness";
 
-import { waitFor, type DeployFlowEnv } from "../hub-agent/lib/deploy-flow-env";
+import {
+  fireMailTrigger,
+  waitFor,
+  type DeployFlowEnv,
+  type FireMailTriggerOpts,
+} from "../hub-agent/lib/deploy-flow-env";
 
 // Longer than any test's budget, so the worker's acknowledgement, not the
 // clock, settles a control request.
@@ -19,6 +24,28 @@ export const CONTROL_TIMEOUT_MS = 300_000;
 const MANIFEST_DIGEST = "1".repeat(64);
 
 type AllocationTarget = { allocationId: string; generation: number };
+
+export async function sendMailAndWaitForReceipt(
+  env: DeployFlowEnv,
+  address: string,
+  options: FireMailTriggerOpts & { messageId: string },
+): Promise<void> {
+  const received = Promise.withResolvers<undefined>();
+  const unsubscribe = env.hub.router.events.on(
+    "mail.inbound.acknowledged",
+    (ack) => {
+      if (ack.agentAddress === address && ack.messageId === options.messageId) {
+        received.resolve(undefined);
+      }
+    },
+  );
+  try {
+    await fireMailTrigger(env, address, { ...options, trackDelivery: true });
+    await received.promise;
+  } finally {
+    unsubscribe();
+  }
+}
 
 // The standby attempt can overtake the child's last pushes; a repeated one
 // answers again once that history has landed.

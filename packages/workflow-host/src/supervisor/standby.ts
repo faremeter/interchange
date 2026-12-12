@@ -133,7 +133,7 @@ export function createStandby(deps: {
   >;
   dispatch: Pick<
     ReturnType<typeof createMailDispatcher>,
-    "dispatchIdle" | "wakeDispatch"
+    "dispatchIdle" | "waitingForInput" | "wakeDispatch"
   >;
   proxy: Pick<
     ReturnType<typeof createSubstrateProxy<Child>>,
@@ -143,7 +143,7 @@ export function createStandby(deps: {
 }) {
   const { bindings, mailLedger, host } = deps;
   const { drainNow, readySetTimer, readyClearTimer } = deps.config;
-  const { dispatchIdle, wakeDispatch } = deps.dispatch;
+  const { dispatchIdle, waitingForInput, wakeDispatch } = deps.dispatch;
   const { detachedWrites, hasQueuedFolds, startQueuedFolds, submitWrite } =
     deps.proxy;
   const { readHistoryTip, inboxHoldsMail, queryParkedCorrelations } = host;
@@ -189,6 +189,7 @@ export function createStandby(deps: {
   // on a hub re-establishment, and the timer for its earliest pending timer.
   let inStandby: {
     correlations: ParkedCorrelation[];
+    deferMail: boolean;
     outcome: StandbyOutcome;
     wakeTimer: unknown;
     // What the host recorded for this standby, rewritten when it is paused.
@@ -524,7 +525,11 @@ export function createStandby(deps: {
     if (!isStandbyQuiet() || hasQueuedFolds()) {
       throw new StandbyNotIdleError(0, "the deployment is busy");
     }
-    refuseForHeldMail(check);
+    // The probe only admits a candidate. The frozen check needs the child's
+    // durable waits before it can actually leave mail for a later wake.
+    const mayDeferMail =
+      check.child.runs.get(runId)?.inputCorrelationId === null;
+    refuseForHeldMail(check, mayDeferMail);
     const deadline = waitDeadline(readySetTimer, QUIET_CHECK_WATCHDOG_MS);
     try {
       const first = await askChildQuiet(check, runId, {
@@ -544,7 +549,7 @@ export function createStandby(deps: {
     } finally {
       readyClearTimer(deadline.handle);
     }
-    await refuseForInboxMail(check);
+    if (!mayDeferMail) await refuseForInboxMail(check);
     currentStandbyCohort(check);
   }
 
@@ -563,17 +568,17 @@ export function createStandby(deps: {
     }
   }
 
-  // Mail the dispatch cannot hand over yet, such as mail behind a run that
-  // waits on an approval or a signal. Nothing would wake a stopped child for
-  // mail the dispatch took that the child has not committed.
-  function refuseForHeldMail(attempt: QuietCheck): void {
+  function refuseForHeldMail(attempt: QuietCheck, deferMail: boolean): void {
     const fail = (message: string): never => {
       throw attempt.minQuietMs !== undefined
         ? new StandbyNotIdleError(0, message)
         : new StandbyRefusedError(message);
     };
-    const child = childOf(host.lifecycle());
-    if (child !== null && mailLedger.holdsUntaken(child)) {
+    const { child } = attempt;
+    if (
+      mailLedger.holdsUntaken(child) &&
+      !(deferMail && waitingForInput(child))
+    ) {
       fail("mail the dispatch took is still waiting for the child");
     }
     const failed = failedDispatchMail();
@@ -628,6 +633,7 @@ export function createStandby(deps: {
       return await stopChildForStandby(
         attempt,
         final.wakeAt === undefined ? {} : { wakeAt: final.wakeAt },
+        final.deferMail === true,
       );
     } finally {
       readyClearTimer(deadline.handle);
@@ -804,7 +810,7 @@ export function createStandby(deps: {
     for (const request of held) submitWrite(attempt.child, request, "standby");
   }
 
-  // Mail still in the inbox would wake the child as soon as it stopped.
+  // When mail can wake this run, a nonempty inbox would undo the stop.
   async function refuseForInboxMail(attempt: QuietCheck): Promise<void> {
     const mailQueued = await inboxHoldsMail().catch((cause: unknown) => {
       throw new StandbyRefusedError(
@@ -825,6 +831,7 @@ export function createStandby(deps: {
   async function stopChildForStandby(
     attempt: StandbyAttempt,
     outcome: StandbyOutcome,
+    deferMail: boolean,
   ): Promise<StandbyOutcome> {
     const cohort = currentStandbyCohort(attempt);
     const record = bindings.recordStandby;
@@ -857,17 +864,15 @@ export function createStandby(deps: {
       );
     }
     attempt.correlations = correlations;
-    // A pause keeps the mail it finds for the wake: every respawn or restart
-    // that ends a pause replays processing/, which puts mail no run took back
-    // in the inbox. Mail a failed dispatch left is settled first, since the
-    // replay would skip its backoff and a restart would forget its failed
-    // tries. A pause can join while the inbox is read, so the plain
-    // standby's refusal does not settle it.
+    // The next wake replays mail the dispatch held for an input channel.
+    // A pause can join while the inbox is read and keep that mail too.
     if (!attempt.pause) {
-      refuseForHeldMail(attempt);
-      await refuseForInboxMail(attempt).catch((cause: unknown) => {
-        if (!attempt.pause) throw cause;
-      });
+      refuseForHeldMail(attempt, deferMail);
+      if (!deferMail) {
+        await refuseForInboxMail(attempt).catch((cause: unknown) => {
+          if (!attempt.pause) throw cause;
+        });
+      }
     }
     if (attempt.pause) {
       const failed = failedDispatchMail();
@@ -919,6 +924,7 @@ export function createStandby(deps: {
       try {
         recorded = {
           parked: correlations,
+          ...(deferMail ? { deferMail: true as const } : {}),
           ...(outcome.wakeAt !== undefined ? { wakeAt: outcome.wakeAt } : {}),
           tip,
           definition: live.deployment.definition,
@@ -930,6 +936,7 @@ export function createStandby(deps: {
         if (inStandbyPhase()) {
           inStandby = {
             correlations,
+            deferMail: false,
             outcome,
             wakeTimer: null,
             recorded: null,
@@ -956,6 +963,7 @@ export function createStandby(deps: {
     }
     const entered = {
       correlations,
+      deferMail,
       outcome,
       wakeTimer:
         outcome.wakeAt === undefined || paused
@@ -966,11 +974,10 @@ export function createStandby(deps: {
       pausing: null,
     };
     inStandby = entered;
-    // Mail enqueued after the check before the stop waits in the inbox; mail
-    // enqueued after this read finds the child in standby and wakes it. A
-    // pause keeps it for its wake, also one that joins after the stop recorded
-    // the standby, while the inbox is read too: `holdStandby` marks that one.
+    // Cover mail that arrived between the last check and the stop. Later
+    // arrivals see standby directly. A pause can join during this read.
     const mailWaiting =
+      !deferMail &&
       !attempt.pause &&
       (await inboxHoldsMail().catch((cause: unknown) => {
         logger.error`reading the inbox of the child in standby failed; waking it in case mail waits there: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -1068,6 +1075,8 @@ export function createStandby(deps: {
     if (waking !== null) return waking;
     const prior = host.lifecycle();
     if (prior.phase !== "standby") return;
+    // An arrival during the stop has to use the decision that actually landed.
+    if (reason === "mail" && inStandby?.deferMail === true) return;
     // Input that reaches a paused child waits for the wake that ends the pause.
     if (inStandby?.paused === true && !WAKES_A_PAUSED_CHILD.has(reason)) {
       logger.info`a paused workflow child stays stopped: ${reason} does not wake it`;
@@ -1109,6 +1118,7 @@ export function createStandby(deps: {
     const paused = standby.paused === true;
     inStandby = {
       correlations: standby.parked,
+      deferMail: standby.deferMail === true,
       outcome: standby.wakeAt === undefined ? {} : { wakeAt: standby.wakeAt },
       wakeTimer:
         standby.wakeAt === undefined || paused

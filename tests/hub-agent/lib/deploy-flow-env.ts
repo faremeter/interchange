@@ -2770,6 +2770,8 @@ export async function waitForWorkflowRunComplete(
  * without colliding on the dedup index.
  */
 export type FireMailTriggerOpts = {
+  /** Ask the sidecar to acknowledge durable receipt to the Hub. */
+  trackDelivery?: boolean;
   /**
    * RFC 2822 `Message-Id` of the synthesized mail. The fixture
    * supplies a stable default when omitted; the FIFO crash-replay
@@ -2865,6 +2867,7 @@ export type RoutedMail = {
   address: string;
   base64: string;
   authenticatedSender: string;
+  messageId?: string;
   runGrants: {
     runId: string;
     stepGrants: WireGrantRule[];
@@ -2955,6 +2958,7 @@ export async function fireMailTrigger(
     address,
     base64,
     authenticatedSender: from,
+    ...(opts.trackDelivery ? { messageId } : {}),
     runGrants: { runId, stepGrants: opts.grants ?? [], senderIdentities },
   };
   await replayMail(env, routed);
@@ -2978,7 +2982,7 @@ export async function replayMail(
     routed.address,
     routed.base64,
     routed.authenticatedSender,
-    undefined,
+    routed.messageId,
     routed.runGrants,
   );
   if (!delivered) {

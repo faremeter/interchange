@@ -202,6 +202,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // The child workflow's gate has no deadline, so only the signal wakes it.
       expect(await standbyMark()).toEqual({
         parked: [],
+        deferMail: true,
         tip: expect.any(String),
         definition: expect.objectContaining({ id: `wf_${DEPLOYMENT_ID}` }),
       });

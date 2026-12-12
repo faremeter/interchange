@@ -209,6 +209,11 @@ export function createMailDispatcher(deps: {
     return dispatching === null || dispatchWaiting === dispatching;
   }
 
+  // Standby can defer mail here because the run has no open input yet.
+  function waitingForInput(child: DispatchChild): boolean {
+    return dispatching === child && inputChannelWaiters.size > 0;
+  }
+
   /** Forward one dequeued entry to the child as `trigger.fire` and track the run. */
   async function forwardDispatchedEntry(
     child: DispatchChild,
@@ -601,9 +606,7 @@ export function createMailDispatcher(deps: {
   ): Promise<DispatchVerdict | null> {
     const { runId } = mail;
     const { cohortAbort } = child;
-    // The mail waits here undelivered, and a standby attempt is refused
-    // until the child takes it. A re-registration can show the input
-    // channel instead of a park notice.
+    // A re-registration can show the input channel instead of a park notice.
     const channelShown = new AbortController();
     return withRunWatch(child, runId, async (watch) => {
       inputChannelWaiters.set(runId, () => channelShown.abort());
@@ -862,9 +865,8 @@ export function createMailDispatcher(deps: {
       takenInputs.delete(input.runId);
   }
 
-  // A dispatch sends no input during a standby attempt's final check. The
-  // attempt refuses while the dispatch holds mail the child has not taken, so
-  // the input goes out once the check ends.
+  // Mail here is ready to send, so ordinary standby is refused and delivery
+  // resumes after the final check. A pause keeps the mail for replay on wake.
   async function deliveryAllowed(child: DispatchChild) {
     const { signal } = child.cohortAbort;
     for (;;) {
@@ -984,6 +986,7 @@ export function createMailDispatcher(deps: {
     wakeDispatch,
     runDispatchLoop,
     dispatchIdle,
+    waitingForInput,
     isDispatching,
     keepOwnedMessages,
     consumeOwnedMessages,

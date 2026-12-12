@@ -194,6 +194,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       };
       expect(await standbyMark()).toEqual({
         parked: [],
+        deferMail: true,
         tip: expect.any(String),
         definition: expect.objectContaining({ id: `wf_${DEPLOYMENT_ID}` }),
       });

@@ -221,6 +221,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         expect(listWorkflowHostChildren(env)).toEqual([]);
         expect(await standbyMark()).toEqual({
           parked: [],
+          deferMail: true,
           tip: expect.any(String),
           definition: expect.objectContaining({ id: `wf_${DEPLOYMENT_ID}` }),
         });
