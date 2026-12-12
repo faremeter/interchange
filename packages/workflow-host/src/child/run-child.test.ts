@@ -3767,7 +3767,11 @@ describe("a signal for a park a resumed run holds", () => {
       child.childToSupervisor,
       "quiet.response",
     );
-    expect(parked.data).toMatchObject({ requestId: "parked", quiet: true });
+    expect(parked.data).toMatchObject({
+      requestId: "parked",
+      quiet: true,
+      deferMail: true,
+    });
 
     await child.shutDown();
     await whenRealmSettled();

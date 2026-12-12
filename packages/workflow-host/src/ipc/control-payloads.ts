@@ -1123,6 +1123,8 @@ const controlPayloadFactories = defineControlPayloadFactories({
           requestId: "string > 0",
           quiet: "true",
           quietForMs: "number >= 0",
+          // Only a full quiet check reads the durable waits of the addressed run.
+          "deferMail?": "true",
           "wakeAt?": "string.date.iso",
         })
         .or({

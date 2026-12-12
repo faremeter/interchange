@@ -11,6 +11,7 @@ import type {
 } from "@intx/hub-sessions/substrate";
 import {
   createInMemoryRepoStore,
+  resumeFromLog,
   type LoadParkedApproval,
   type RepoStore as RuntimeRepoStore,
   type WorkflowEvent,
@@ -18,7 +19,10 @@ import {
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
-import { collectParkedApprovalCorrelations } from "./parked-correlations";
+import {
+  collectParkedApprovalCorrelations,
+  mailCanWait,
+} from "./parked-correlations";
 
 const at = new Date().toISOString();
 const repoId: RepoId = { kind: "workflow-run", id: "dep-1" };
@@ -64,7 +68,7 @@ function parkedSeed(
  */
 function parkedSeedSteps(
   runId: string,
-  steps: { stepId: string; name: string }[],
+  steps: { stepId: string; name: string; parkKind?: "input" }[],
 ): WorkflowEvent[] {
   const events: WorkflowEvent[] = [
     {
@@ -94,10 +98,33 @@ function parkedSeedSteps(
       at,
       stepId: step.stepId,
       signalName: step.name,
+      ...(step.parkKind === undefined ? {} : { parkKind: step.parkKind }),
     });
   }
   return events;
 }
+
+describe("mail for a quiet run", () => {
+  test("an unstarted run still needs its first mail", () => {
+    expect(mailCanWait(resumeFromLog("run", []))).toBe(false);
+  });
+
+  test("mail waits behind approvals and named signals", () => {
+    const log = parkedSeedSteps("run", [
+      { stepId: "approve", name: signalName("approval") },
+      { stepId: "gate", name: "ready" },
+    ]);
+    expect(mailCanWait(resumeFromLog("run", log))).toBe(true);
+  });
+
+  test("an input alongside an approval still needs mail", () => {
+    const log = parkedSeedSteps("run", [
+      { stepId: "approve", name: signalName("approval") },
+      { stepId: "receive", name: signalName("next"), parkKind: "input" },
+    ]);
+    expect(mailCanWait(resumeFromLog("run", log))).toBe(false);
+  });
+});
 
 /**
  * A durable log whose container step `stepId` spawned `childRunId` and relays

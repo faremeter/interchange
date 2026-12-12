@@ -31,6 +31,7 @@ import {
   type LoadParkedApproval,
   type ReadParkedApprovalOps,
   type RepoStore as RuntimeRepoStore,
+  type RunState,
 } from "@intx/workflow";
 import type {
   ApprovalSnapshot,
@@ -39,6 +40,24 @@ import type {
 import { correlationIdFromSignalName } from "@intx/types/signals";
 
 import { discoverInFlightRuns } from "./self-discovery";
+
+// An empty log needs its first trigger. A single open input can take mail
+// even while another step waits on a gate or timer.
+export function mailCanWait(state: RunState): boolean {
+  if (state.phase !== "running") return false;
+  let waiting = false;
+  for (const step of state.steps.values()) {
+    if (step.phase === "awaiting-timer") waiting = true;
+    if (step.phase !== "awaiting-signal") continue;
+    if (
+      step.awaitingSignal === undefined ||
+      controlParkKindOf(step.awaitingSignal) === "input"
+    )
+      return false;
+    waiting = true;
+  }
+  return waiting;
+}
 
 /**
  * One parked control-plane correlation: the child-supplied half of a

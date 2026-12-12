@@ -178,7 +178,10 @@ import {
   loadWorkflowLoopFnsFromClosure,
 } from "../workflow-definition-loader";
 import { discoverInFlightRuns } from "./self-discovery";
-import { collectParkedApprovalCorrelations } from "./parked-correlations";
+import {
+  collectParkedApprovalCorrelations,
+  mailCanWait,
+} from "./parked-correlations";
 import { createParkReleases, type ParkReleases } from "./park-releases";
 import type { ChildOutboundMailBridge } from "./outbound-mail-bridge";
 import type { ChildMailComposeBridge } from "./mail-compose-bridge";
@@ -1478,15 +1481,13 @@ async function answerQuiet(
   let quiet = false;
   let quietForMs = 0;
   let ended = false;
+  let deferMail = false;
   let wakeAt: Date | undefined;
   let error: string | undefined;
   try {
-    const runEnded = async (): Promise<boolean> =>
-      isTerminalRunPhase(
-        resumeFromLog(data.runId, await ctx.runtimeRepoStore.read(data.runId))
-          .phase,
-      );
-    ended = await runEnded();
+    const readRun = async () =>
+      resumeFromLog(data.runId, await ctx.runtimeRepoStore.read(data.runId));
+    ended = isTerminalRunPhase((await readRun()).phase);
     for (let looks = 1; !ended; looks += 1) {
       if (data.wait) await whenQuiet(superseded.signal);
       const decision = await settleActivity();
@@ -1496,11 +1497,15 @@ async function answerQuiet(
       // is still reported, and wakes the deployment at once.
       wakeAt = ctx.bindings.earliestQueuedTimer();
       // The run can end while the check waits or makes its events durable.
-      ended = await runEnded();
+      const run = await readRun();
+      ended = isTerminalRunPhase(run.phase);
       // Work that started meanwhile, such as a step a timer began, may
       // already have written history, so the decision no longer holds.
       if (!decision.stillHolds()) quiet = false;
-      if (quiet) break;
+      if (quiet) {
+        deferMail = mailCanWait(run);
+        break;
+      }
       // A check that does not wait gives up on a working child at once. What
       // started may only have been the delivery of what this check's own
       // flush wrote, which leaves the child quiet with nothing more to
@@ -1523,7 +1528,11 @@ async function answerQuiet(
       : {
           requestId: data.requestId,
           ...(quiet
-            ? { quiet: true as const, quietForMs }
+            ? {
+                quiet: true as const,
+                quietForMs,
+                ...(deferMail ? { deferMail: true as const } : {}),
+              }
             : {
                 quiet: false as const,
                 ...(error !== undefined ? { error } : {}),
