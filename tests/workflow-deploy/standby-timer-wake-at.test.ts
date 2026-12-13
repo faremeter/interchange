@@ -1,14 +1,6 @@
-// A deployment in standby records the time its earliest timer fires, on the
-// sidecar and on the Hub.
-//
-// The run sleeps for an hour before its agent step, so its only queued timer
-// is the sleep's. The Hub's lifecycle service puts the deployment in standby,
-// which stops the child. The sidecar's standby record and the Hub's stored
-// standby then both carry the sleep's `fireAt` as the wake time.
-//
-// The test does not wait for the timer to wake the child: the sidecar
-// subprocess arms that wake on its real clock and offers no seam to drive it.
-//
+// A manual wake must not restart a sleep. The sidecar and the Hub must
+// record the same original deadline each time the child enters standby.
+
 // Harness justification: SPAWN-REAL: real hub, real sidecar subprocess, real
 // workflow-process child, mock inference.
 
@@ -38,6 +30,7 @@ import {
   deployWorkflowSourceForTest,
   fireMailTrigger,
   listWorkflowHostChildren,
+  readWorkflowRunEvents,
   startDeployFlowEnv,
   waitFor,
   waitForFirstRunId,
@@ -90,13 +83,10 @@ afterAll(async () => {
   if (h !== undefined) await h.close();
 });
 
-// The allocation the fixture's router binds this deployment to, as the Hub
-// records it when it places the deployment, so the lifecycle service can reach
-// the deployment's sidecar.
 describe.skipIf(!harnessDbEnvAvailable())(
   "a deployment in standby with a queued timer",
   () => {
-    test("records the timer's fire time as its wake time on the sidecar and the Hub", async () => {
+    test("keeps the original wake time on the sidecar and Hub across a manual wake", async () => {
       const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
@@ -156,44 +146,54 @@ describe.skipIf(!harnessDbEnvAvailable())(
         address,
         env.identity.primary.sidecarId,
       );
-      const { lifecycle, standby, untilInStandby } = await startStandbySweep(
-        env,
-        h.db,
-        {
-          tenantId: TENANT_ID,
-          deploymentId: DEPLOYMENT_ID,
-          target,
-        },
-      );
-      expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(
+      const { lifecycle, settled } = await startStandbySweep(env, h.db, {
+        tenantId: TENANT_ID,
+        deploymentId: DEPLOYMENT_ID,
+        target,
+      });
+      const enterStandby = async () => {
+        expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(
+          "pending",
+        );
+        expect(await settled()).toMatchObject({ state: "standby", wakeAt });
+        expect(listWorkflowHostChildren(env)).toEqual([]);
+
+        const record: unknown = JSON.parse(
+          await fs.promises.readFile(
+            path.join(
+              env.sidecar.dataDir,
+              "workflow-runs",
+              handle.workflowRunRepoId.id,
+              "deployment.json",
+            ),
+            "utf8",
+          ),
+        );
+        expect(
+          typeof record === "object" && record !== null && "standby" in record
+            ? record.standby
+            : undefined,
+        ).toEqual({
+          parked: [],
+          wakeAt,
+          deferMail: true,
+          tip: expect.any(String),
+          definition: expect.objectContaining({ id: `wf_${DEPLOYMENT_ID}` }),
+        });
+      };
+
+      await enterStandby();
+      expect(await lifecycle.requestWake(TENANT_ID, DEPLOYMENT_ID)).toBe(
         "pending",
       );
-      await untilInStandby();
-      expect(listWorkflowHostChildren(env)).toEqual([]);
+      expect(await settled()).toMatchObject({ state: "awake", wakeAt: null });
+      expect(listWorkflowHostChildren(env)).toHaveLength(1);
+      await enterStandby();
 
-      const record: unknown = JSON.parse(
-        await fs.promises.readFile(
-          path.join(
-            env.sidecar.dataDir,
-            "workflow-runs",
-            handle.workflowRunRepoId.id,
-            "deployment.json",
-          ),
-          "utf8",
-        ),
-      );
-      expect(
-        typeof record === "object" && record !== null && "standby" in record
-          ? record.standby
-          : undefined,
-      ).toEqual({
-        parked: [],
-        wakeAt,
-        deferMail: true,
-        tip: expect.any(String),
-        definition: expect.objectContaining({ id: `wf_${DEPLOYMENT_ID}` }),
-      });
-      expect(await standby()).toMatchObject({ state: "standby", wakeAt });
+      const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
+      expect(events.filter((e) => e.type === "TimerSet")).toHaveLength(1);
+      expect(events.filter((e) => e.type === "TimerFired")).toEqual([]);
+      expect(env.inference.requests).toHaveLength(0);
     });
   },
 );
