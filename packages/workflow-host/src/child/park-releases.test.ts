@@ -52,6 +52,12 @@ describe("createParkReleases", () => {
         log.push(`write ${events.map((event) => event.kind).join(",")}`);
         return Promise.resolve();
       },
+      appendBatchWithStepState: (_runId, events) => {
+        log.push(
+          `write ${events.map((event) => event.kind).join(",")} with step state`,
+        );
+        return Promise.resolve();
+      },
       subscribe: () => {
         throw new Error("not subscribed in this test");
       },
@@ -65,6 +71,18 @@ describe("createParkReleases", () => {
     expect(log).toEqual([
       `release ${JSON.stringify({ runId: "run-1", correlationId: "corr-retired" })}`,
       "write SignalAwaitAbandoned",
+    ]);
+  });
+
+  test("releases a run's waits before the write that ends it with a step-state change", async () => {
+    const { store, log } = recording();
+    await store.appendBatchWithStepState("run-1", [ended], {
+      changedPathPrefixes: [],
+      compute: () => Promise.resolve({ puts: {}, deletes: [] }),
+    });
+    expect(log).toEqual([
+      `release ${JSON.stringify({ runId: "run-1" })}`,
+      "write RunCancelled with step state",
     ]);
   });
 
@@ -92,6 +110,10 @@ describe("createParkReleases", () => {
         if (fail) throw new Error("write failed");
       },
       appendBatch: async () => {
+        await landed.promise;
+        if (fail) throw new Error("write failed");
+      },
+      appendBatchWithStepState: async () => {
         await landed.promise;
         if (fail) throw new Error("write failed");
       },
@@ -205,6 +227,8 @@ describe("createParkReleases", () => {
         log.push(`${tag} write ${events.map((event) => event.kind).join(",")}`);
         return Promise.resolve();
       },
+      appendBatchWithStepState: () =>
+        Promise.reject(new Error("this store holds no step state")),
       subscribe: () => {
         throw new Error("not subscribed in this test");
       },

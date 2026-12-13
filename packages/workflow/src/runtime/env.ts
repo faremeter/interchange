@@ -63,6 +63,24 @@ export interface RepoStore {
    */
   appendBatch(runId: string, events: readonly WorkflowEvent[]): Promise<void>;
   /**
+   * Append a contiguous run of events, as `appendBatch` does, together
+   * with a change to a step's state, in ONE durable commit: either the
+   * events and the state change land, or neither does. The step state
+   * may belong to another run of the repo than `runId`. `delta.compute`
+   * runs against the parent tree of the commit, after the store has
+   * checked the events' seqs, and may throw to abort the commit. Its
+   * puts and deletes must lie under `delta.changedPathPrefixes`, and
+   * each prefix must lie under some run's `runs/<runId>/steps/`. An
+   * empty `events` array is an error: a step-state change always lands
+   * with the event that records it. A store that holds no step state
+   * rejects every call.
+   */
+  appendBatchWithStepState(
+    runId: string,
+    events: readonly WorkflowEvent[],
+    delta: StepStateDelta,
+  ): Promise<void>;
+  /**
    * Tail the run's event log. Returns an async iterator yielding one
    * `{ seq, event }` entry per committed `WorkflowEvent` on the run's
    * ref, in commit order. `seq` is the workflow-event `seq` (the
@@ -107,6 +125,32 @@ export interface RepoStore {
     opts: SubscribeOpts,
   ): AsyncIterableIterator<{ seq: number; event: WorkflowEvent }>;
 }
+
+/**
+ * Reads of the parent tree of a commit, by object id. `listDirOids`
+ * lists the children of a repo-relative directory, and returns no
+ * entries for a path the tree does not hold.
+ */
+export type StepStatePriorReads = {
+  readBlobByOid: (oid: string) => Promise<Uint8Array>;
+  listDirOids: (path: string) => Promise<{ name: string; oid: string }[]>;
+};
+
+/**
+ * A change to a step's state that commits with workflow events.
+ * `changedPathPrefixes` names the directories the change touches, each
+ * repo-relative with a trailing slash. `compute` returns the files to
+ * put, keyed by repo-relative path, and the paths to delete (a path
+ * ending in `/` deletes that directory); it can throw to abort the
+ * commit.
+ */
+export type StepStateDelta = {
+  readonly changedPathPrefixes: readonly string[];
+  readonly compute: (prior: StepStatePriorReads) => Promise<{
+    puts: Record<string, string | Uint8Array>;
+    deletes: readonly string[];
+  }>;
+};
 
 export interface SubscribeOpts {
   signal: AbortSignal;

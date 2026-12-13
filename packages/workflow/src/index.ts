@@ -98,6 +98,8 @@ export {
   type StepInvokeRequest,
   type StepInvokeResult,
   type StepInvoker,
+  type StepStateDelta,
+  type StepStatePriorReads,
   type SuspendableChildHandle,
   type SuspendableChildPark,
   type SuspendableChildSettlement,

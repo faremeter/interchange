@@ -57,3 +57,20 @@ test("a read after a seq the log does not hold rejects", async () => {
     "repo_store_read_after_unknown_seq",
   );
 });
+
+test("a step-state change rejects and appends nothing", async () => {
+  const store = createInMemoryRepoStore();
+  const runId = "run-step-state";
+  let computed = false;
+  await expect(
+    store.appendBatchWithStepState(runId, log(runId), {
+      changedPathPrefixes: [`runs/${runId}/steps/a/state/`],
+      compute: () => {
+        computed = true;
+        return Promise.resolve({ puts: {}, deletes: [] });
+      },
+    }),
+  ).rejects.toThrow("holds no step state");
+  expect(computed).toBe(false);
+  expect(await store.read(runId)).toEqual([]);
+});

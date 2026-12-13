@@ -47,7 +47,7 @@ import {
   type WorkflowEvent,
 } from "../state-machine/index";
 
-import type { RepoStore } from "./env";
+import type { RepoStore, StepStateDelta } from "./env";
 
 const commitChains = new Map<string, Promise<unknown>>();
 
@@ -178,11 +178,6 @@ async function readStateWithPending(
   return state;
 }
 
-/**
- * Flush the pending buffer in ONE durable `appendBatch`. Called under
- * the per-runId chain lock so the flushed seqs are contiguous on the
- * durable tip. No-op when the buffer is empty.
- */
 const repoWriteFailure = Symbol("repoWriteFailure");
 
 /**
@@ -312,13 +307,30 @@ function followChain<T>(runId: string, body: () => Promise<T>): Promise<T> {
   return next;
 }
 
-async function flushBuffer(env: CommitEnv, runId: string): Promise<void> {
+/**
+ * Flush the pending buffer in ONE durable store write: `appendBatch`,
+ * or `appendBatchWithStepState` when `stepState` is set, so the change
+ * lands in the same commit as the buffered events. Called under the
+ * per-runId chain lock so the flushed seqs are contiguous on the
+ * durable tip. No-op when the buffer is empty and there is no
+ * step-state change. A throw from the store records a sticky flush
+ * failure for the run.
+ */
+async function flushBuffer(
+  env: CommitEnv,
+  runId: string,
+  stepState: StepStateDelta | null,
+): Promise<void> {
   const buf = pendingBuffers.get(runId);
-  if (buf === undefined || buf.length === 0) return;
-  const events = buf.slice();
-  buf.length = 0;
+  const events = buf === undefined ? [] : buf.slice();
+  if (events.length === 0 && stepState === null) return;
+  if (buf !== undefined) buf.length = 0;
   try {
-    await env.repoStore.appendBatch(runId, events);
+    if (stepState === null) {
+      await env.repoStore.appendBatch(runId, events);
+    } else {
+      await env.repoStore.appendBatchWithStepState(runId, events, stepState);
+    }
   } catch (cause) {
     markRepoWriteFailure(cause);
     if (!failedFlushes.has(runId)) {
@@ -409,11 +421,45 @@ export async function commitFrom(
   runId: string,
   build: (fresh: RunState) => readonly WorkflowEvent[],
 ): Promise<RunState> {
+  return commitDurablyFrom(env, runId, build, null);
+}
+
+/**
+ * Like `commitFrom`, but `stepState` lands in the same durable commit as
+ * the pending buffer and the built events, through
+ * `appendBatchWithStepState`. `build` must return at least one event,
+ * since a step-state change lands with the event that records it. An
+ * empty build throws before anything is buffered or flushed, and does
+ * not mark the run's flush failed.
+ */
+export async function commitFromWithStepState(
+  env: CommitEnv,
+  runId: string,
+  build: (fresh: RunState) => readonly WorkflowEvent[],
+  stepState: StepStateDelta,
+): Promise<RunState> {
+  return commitDurablyFrom(env, runId, build, stepState);
+}
+
+function commitDurablyFrom(
+  env: CommitEnv,
+  runId: string,
+  build: (fresh: RunState) => readonly WorkflowEvent[],
+  stepState: StepStateDelta | null,
+): Promise<RunState> {
   return followChain(runId, async () => {
     const fresh = await readStateWithPending(env, runId);
     const { state, events } = applyBuilt(fresh, build);
+    // The change must land with an event of its own. The store sees only
+    // the flushed batch, so it cannot tell that event from unrelated
+    // buffered events that the change would otherwise ride on.
+    if (stepState !== null && events.length === 0) {
+      throw new Error(
+        `step-state commit for run ${runId} built no event to record it`,
+      );
+    }
     getBuffer(runId).push(...events);
-    await flushBuffer(env, runId);
+    await flushBuffer(env, runId, stepState);
     return state;
   });
 }
@@ -440,7 +486,7 @@ export async function commit(
     if (signalAlreadyRecorded(fresh, event)) {
       // This event is not appended. Events already buffered still have
       // to land: immediate commit drains the buffer either way.
-      await flushBuffer(env, runId);
+      await flushBuffer(env, runId, null);
       return fresh;
     }
     const adjustedEvent: WorkflowEvent = { ...event, seq: fresh.lastSeq + 1 };
@@ -450,7 +496,7 @@ export async function commit(
     // transition function refuses to replay.
     const nextState = applyEvent(fresh, adjustedEvent);
     getBuffer(runId).push(adjustedEvent);
-    await flushBuffer(env, runId);
+    await flushBuffer(env, runId, null);
     return nextState;
   });
 }
@@ -465,7 +511,7 @@ export async function commit(
  */
 export async function flushChain(env: CommitEnv, runId: string): Promise<void> {
   await followChain(runId, async () => {
-    await flushBuffer(env, runId);
+    await flushBuffer(env, runId, null);
   });
 }
 
@@ -493,7 +539,7 @@ export function withRunCommitBarrier<T>(
   write: () => Promise<T>,
 ): Promise<T> {
   const next = followChain(runId, async () => {
-    await flushBuffer(env, runId);
+    await flushBuffer(env, runId, null);
     return write();
   });
   return next.finally(() => {

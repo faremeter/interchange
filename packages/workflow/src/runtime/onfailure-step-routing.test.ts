@@ -292,6 +292,8 @@ describe("onFailure step routing", () => {
           durable = [...(await inner.read(id))];
         }
       },
+      appendBatchWithStepState: (id, events, delta) =>
+        inner.appendBatchWithStepState(id, events, delta),
       subscribe: (id, opts) => inner.subscribe(id, opts),
     };
     const flushOnStart = (): void => {

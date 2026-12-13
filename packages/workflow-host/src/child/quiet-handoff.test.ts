@@ -222,6 +222,10 @@ async function childStack(
       await adapter.appendBatch(runId, events);
       record(runId, events);
     },
+    async appendBatchWithStepState(runId, events, delta) {
+      await adapter.appendBatchWithStepState(runId, events, delta);
+      record(runId, events);
+    },
   };
 
   const channels: SignalChannelHandle[] = [];

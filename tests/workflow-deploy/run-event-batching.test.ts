@@ -131,7 +131,10 @@ async function makeSubstrate(repoId: RepoId) {
 }
 
 interface CountingStore extends RepoStore {
-  /** Number of durable `appendBatch`/`append` commits issued so far. */
+  /**
+   * Number of durable `appendBatch`/`append`/`appendBatchWithStepState`
+   * commits issued so far.
+   */
   durableWrites(): number;
   /** The events written by each durable commit, in commit order. */
   batches(): readonly (readonly WorkflowEvent[])[];
@@ -164,6 +167,13 @@ function countingStore(
       }
       batches.push(events.slice());
       await inner.appendBatch(runId, events);
+    },
+    async appendBatchWithStepState(runId, events, delta) {
+      if (opts?.crashOn?.(events) === true) {
+        throw new InjectedCrash();
+      }
+      batches.push(events.slice());
+      await inner.appendBatchWithStepState(runId, events, delta);
     },
     durableWrites: () => batches.length,
     batches: () => batches,

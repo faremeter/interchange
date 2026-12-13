@@ -43,6 +43,7 @@ async function startParkedRun() {
     },
     append: inner.append.bind(inner),
     appendBatch: inner.appendBatch.bind(inner),
+    appendBatchWithStepState: inner.appendBatchWithStepState.bind(inner),
     subscribe: inner.subscribe.bind(inner),
   };
   const parked = Promise.withResolvers<undefined>();

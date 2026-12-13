@@ -59,22 +59,47 @@ export async function appendRunEvents(args: {
   ref: string;
   runId: string;
   message: string;
-  // Set when `compute` also writes a file of the run's own directory, not
-  // only its events: the write then names the run's directory as changed.
-  alsoChangesRunDir?: true;
   compute: (
     events: readonly PriorRunEvent[],
     prior: SubstrateDeltaReads,
   ) => Promise<Record<string, string | Uint8Array>>;
 }): Promise<WriteResult> {
+  const { compute, ...rest } = args;
+  return appendRunEventsDelta({
+    ...rest,
+    alsoChanges: [],
+    compute: async (events, prior) => ({
+      puts: await compute(events, prior),
+      deletes: [],
+    }),
+  });
+}
+
+/**
+ * `appendRunEvents` for a commit that also changes paths outside the
+ * run's events directory. `alsoChanges` names the other directories the
+ * commit touches, each with a trailing slash, and `compute` returns the
+ * deletes as well as the puts.
+ */
+export async function appendRunEventsDelta(args: {
+  substrate: SubstrateRepoStore;
+  principal: Principal;
+  repoId: RepoId;
+  ref: string;
+  runId: string;
+  message: string;
+  alsoChanges: readonly string[];
+  compute: (
+    events: readonly PriorRunEvent[],
+    prior: SubstrateDeltaReads,
+  ) => Promise<{
+    puts: Record<string, string | Uint8Array>;
+    deletes: readonly string[];
+  }>;
+}): Promise<WriteResult> {
   const dir = `${WORKFLOW_RUN_RUNS_PREFIX}/${args.runId}/${WORKFLOW_RUN_EVENTS_DIR}`;
   return args.substrate.writeTreeDelta(args.principal, args.repoId, args.ref, {
-    changedPathPrefixes: new Set([
-      `${dir}/`,
-      ...(args.alsoChangesRunDir === true
-        ? [`${WORKFLOW_RUN_RUNS_PREFIX}/${args.runId}/`]
-        : []),
-    ]),
+    changedPathPrefixes: new Set([`${dir}/`, ...args.alsoChanges]),
     message: args.message,
     computeDelta: async (_parentCommitSha, prior) => {
       const events: PriorRunEvent[] = [];
@@ -83,7 +108,7 @@ export async function appendRunEvents(args: {
         if (seq !== null) events.push({ seq, oid: entry.oid });
       }
       events.sort((a, b) => a.seq - b.seq);
-      return { puts: await args.compute(events, prior), deletes: [] };
+      return args.compute(events, prior);
     },
   });
 }

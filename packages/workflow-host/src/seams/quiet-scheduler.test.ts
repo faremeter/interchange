@@ -127,7 +127,6 @@ async function childWithScheduler(
     durable.set(runId, [...(durable.get(runId) ?? []), ...kinds]);
   };
   const runtimeStore: typeof adapter = {
-    ...adapter,
     read: (runId) => adapter.read(runId),
     subscribe: (runId, opts) => adapter.subscribe(runId, opts),
     async append(runId, event) {
@@ -136,6 +135,13 @@ async function childWithScheduler(
     },
     async appendBatch(runId, events) {
       await adapter.appendBatch(runId, events);
+      record(
+        runId,
+        events.map((event) => event.kind),
+      );
+    },
+    async appendBatchWithStepState(runId, events, delta) {
+      await adapter.appendBatchWithStepState(runId, events, delta);
       record(
         runId,
         events.map((event) => event.kind),
