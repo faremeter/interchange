@@ -1,16 +1,13 @@
-// A due timer wakes a deployment in standby, and the sleep it belongs to ends.
-//
-// The run sleeps before its agent step. The Hub's lifecycle service puts the
-// deployment in standby, which stops the child, and the sidecar wakes the child
-// when the sleep's timer is due. The new child fires the timer and the run goes
-// on to its agent step.
-//
+// The sidecar must wake the child on its own and report the wake to the Hub.
+// A Hub-requested wake skips that report.
+
 // Harness justification: SPAWN-REAL: real hub, real sidecar subprocess, real
 // workflow-process child, mock inference.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { tenant as tenantTable } from "@intx/db/schema";
+import type { SidecarEventMap } from "@intx/hub-sessions";
 import type {
   HarnessConfig,
   InferenceSource,
@@ -38,6 +35,7 @@ import {
   waitForWorkflowRunComplete,
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
+import { waitForTimerSet } from "./sleep-restart-helpers";
 import { startStandbySweep } from "./standby-helpers";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
@@ -45,9 +43,8 @@ const DEPLOYMENT_ID = "run_standby-sleep-wake";
 const TENANT_ID = "tnt_standby_sleep_wake";
 const CALLER_PRINCIPAL_ID = "prn_standby_sleep_wake";
 const DEFINITION_ASSET_ID = "ast_standby_sleep_wake_wf";
-// Long enough for standby to land before the timer is due, also when the
-// test's lane runs other files alongside it.
-const SLEEP_MS = 20_000;
+// Allow the child to enter standby before the real sidecar timer fires.
+const SLEEP_MS = 5_000;
 
 let env: DeployFlowEnv;
 let h: TestDb;
@@ -106,9 +103,6 @@ export const workflow = defineWorkflow({
 `;
 }
 
-// The allocation the fixture's router binds this deployment to, as the Hub
-// records it when it places the deployment, so the lifecycle service can reach
-// the deployment's sidecar.
 describe.skipIf(!harnessDbEnvAvailable())(
   "a deployment in standby on a sleep",
   () => {
@@ -149,46 +143,48 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const runId = await waitForFirstRunId(env, handle.workflowRunRepoId, {
         diagnostics: env.sidecarDiagnostics,
       });
-      await waitFor(
-        async () =>
-          (await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId)).some(
-            (e) => e.type === "TimerSet",
-          ),
-        { diagnostics: env.sidecarDiagnostics },
-      );
+      await waitForTimerSet(env, DEPLOYMENT_ID, runId, "hold");
 
+      const target = env.hub.prepareAllocationIdentity(
+        DEPLOYMENT_ID,
+        address,
+        env.identity.primary.sidecarId,
+      );
       const { lifecycle, untilInStandby } = await startStandbySweep(env, h.db, {
         tenantId: TENANT_ID,
         deploymentId: DEPLOYMENT_ID,
-        target: env.hub.prepareAllocationIdentity(
-          DEPLOYMENT_ID,
-          address,
-          env.identity.primary.sidecarId,
-        ),
+        target,
       });
-      const wakeReasons: (string | undefined)[] = [];
+      const reported =
+        Promise.withResolvers<SidecarEventMap["deployment.standby"]>();
       const unsubscribe = env.hub.router.events.on(
         "deployment.standby",
         (report) => {
-          wakeReasons.push(report.reason);
+          if (!report.inStandby) reported.resolve(report);
         },
       );
-      expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(
-        "pending",
-      );
-      await untilInStandby();
-      expect(listWorkflowHostChildren(env)).toEqual([]);
+      try {
+        expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(
+          "pending",
+        );
+        await untilInStandby();
+        expect(listWorkflowHostChildren(env)).toEqual([]);
 
-      const terminal = await waitForWorkflowRunComplete(
-        env,
-        DEPLOYMENT_ID,
-        runId,
-      );
-      expect(terminal.type).toBe("RunCompleted");
-      await waitFor(() => wakeReasons.includes("Woken by timer"), {
-        diagnostics: env.sidecarDiagnostics,
-      });
-      unsubscribe();
+        const terminal = await waitForWorkflowRunComplete(
+          env,
+          DEPLOYMENT_ID,
+          runId,
+          { diagnostics: env.sidecarDiagnostics },
+        );
+        expect(terminal.type).toBe("RunCompleted");
+        expect(await reported.promise).toEqual({
+          ...target,
+          inStandby: false,
+          reason: "Woken by timer",
+        });
+      } finally {
+        unsubscribe();
+      }
 
       const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
       expect(events.filter((e) => e.type === "TimerSet")).toHaveLength(1);

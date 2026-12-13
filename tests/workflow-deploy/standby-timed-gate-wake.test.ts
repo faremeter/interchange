@@ -1,13 +1,6 @@
-// A due timer wakes a deployment in standby, and the timed gate it belongs to
-// times out.
-//
-// The run parks on a timed `awaitSignal` gate. The Hub's lifecycle service puts
-// the deployment in standby, which stops the child, and the sidecar wakes the
-// child when the gate's timer is due. The new child's scheduler fires the timer
-// while the resumed run is still on its way back to the gate, so the gate has to
-// find that `TimerFired` in the log; the run then goes on to the gate's
-// `onTimeout` step.
-//
+// A signal wakes the child before its gate expires. The restored gate must
+// take the signal once and skip its timeout handler.
+
 // Harness justification: SPAWN-REAL: real hub, real sidecar subprocess, real
 // workflow-process child, mock inference.
 
@@ -33,6 +26,7 @@ import { formatRunAddress } from "@intx/types/agent-address";
 import {
   deployWorkflowSourceForTest,
   fireMailTrigger,
+  injectSignal,
   listWorkflowHostChildren,
   readWorkflowRunEvents,
   startDeployFlowEnv,
@@ -41,6 +35,7 @@ import {
   waitForWorkflowRunComplete,
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
+import { timerFireAt, waitForTimerSet } from "./sleep-restart-helpers";
 import { startStandbySweep } from "./standby-helpers";
 
 const DEPLOYMENT_DOMAIN = "integration.interchange";
@@ -48,9 +43,7 @@ const DEPLOYMENT_ID = "run_standby-timed-gate-wake";
 const TENANT_ID = "tnt_standby_timed_gate_wake";
 const CALLER_PRINCIPAL_ID = "prn_standby_timed_gate_wake";
 const DEFINITION_ASSET_ID = "ast_standby_timed_gate_wake_wf";
-// Long enough for standby to land before the timer is due, also when the
-// test's lane runs other files alongside it.
-const GATE_MS = 20_000;
+const GATE_MS = 60 * 60 * 1000;
 
 let env: DeployFlowEnv;
 let h: TestDb;
@@ -109,13 +102,10 @@ export const workflow = defineWorkflow({
 `;
 }
 
-// The allocation the fixture's router binds this deployment to, as the Hub
-// records it when it places the deployment, so the lifecycle service can reach
-// the deployment's sidecar.
 describe.skipIf(!harnessDbEnvAvailable())(
   "a deployment in standby on a timed gate",
   () => {
-    test("runs past the gate's timeout once its due timer wakes the child", async () => {
+    test("takes a signal in standby and skips the timeout handler", async () => {
       const address = formatRunAddress(DEPLOYMENT_ID, DEPLOYMENT_DOMAIN);
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
@@ -152,15 +142,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const runId = await waitForFirstRunId(env, handle.workflowRunRepoId, {
         diagnostics: env.sidecarDiagnostics,
       });
-      await waitFor(
-        async () =>
-          (await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId)).some(
-            (e) => e.type === "TimerSet",
-          ),
-        { diagnostics: env.sidecarDiagnostics },
-      );
+      await waitForTimerSet(env, DEPLOYMENT_ID, runId, "hold");
+      const wakeAt = new Date(
+        await timerFireAt(env, DEPLOYMENT_ID, runId, "hold"),
+      ).toISOString();
 
-      const { lifecycle, untilInStandby } = await startStandbySweep(env, h.db, {
+      const { lifecycle, settled } = await startStandbySweep(env, h.db, {
         tenantId: TENANT_ID,
         deploymentId: DEPLOYMENT_ID,
         target: env.hub.prepareAllocationIdentity(
@@ -169,38 +156,29 @@ describe.skipIf(!harnessDbEnvAvailable())(
           env.identity.primary.sidecarId,
         ),
       });
-      const wakeReasons: (string | undefined)[] = [];
-      const unsubscribe = env.hub.router.events.on(
-        "deployment.standby",
-        (report) => {
-          wakeReasons.push(report.reason);
-        },
-      );
       expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(
         "pending",
       );
-      await untilInStandby();
+      expect(await settled()).toMatchObject({ state: "standby", wakeAt });
       expect(listWorkflowHostChildren(env)).toEqual([]);
 
+      const { signalId } = await injectSignal(env, DEPLOYMENT_ID, runId, "go", {
+        resumed: true,
+      });
       const terminal = await waitForWorkflowRunComplete(
         env,
         DEPLOYMENT_ID,
         runId,
       );
       expect(terminal.type).toBe("RunCompleted");
-      await waitFor(() => wakeReasons.includes("Woken by timer"), {
-        diagnostics: env.sidecarDiagnostics,
-      });
-      unsubscribe();
 
       const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
       expect(events.filter((e) => e.type === "TimerSet")).toHaveLength(1);
-      expect(events.filter((e) => e.type === "TimerFired")).toHaveLength(1);
-      expect(
-        events.some(
-          (e) => e.type === "StepCompleted" && e.body["stepId"] === "settle",
-        ),
-      ).toBe(true);
+      expect(events.filter((e) => e.type === "TimerFired")).toEqual([]);
+      expect(events.filter((e) => e.type === "SignalReceived")).toMatchObject([
+        { body: { signalId, signalName: "go" } },
+      ]);
+      expect(env.inference.requests).toHaveLength(0);
     }, 120_000);
   },
 );
