@@ -110,10 +110,10 @@ export async function startStandbySweep(
     tenantId: string;
     deploymentId: string;
     target: AllocationTarget;
-    realClock?: boolean;
+    sidecarQuietMs?: number;
   },
 ) {
-  const { tenantId, deploymentId, target, realClock = false } = opts;
+  const { tenantId, deploymentId, target } = opts;
   await seedAllocation(
     db,
     { tenantId, deploymentId, sidecarId: env.identity.primary.sidecarId },
@@ -122,8 +122,7 @@ export async function startStandbySweep(
   // The commands sent and not yet settled, and the next one to settle.
   let inFlight = 0;
   let commandSettled = Promise.withResolvers<undefined>();
-  // The sweep pauses between passes on this clock, which `settled` moves,
-  // unless `realClock` is set.
+  // The sweep pauses between passes on this clock.
   let nowMs = Date.now();
   type Sent = "standby" | "idle-check" | "idle-standby" | "wake";
   const sent: Sent[] = [];
@@ -143,13 +142,21 @@ export async function startStandbySweep(
         send("standby");
         return router.putAllocationInStandby(...args);
       },
-      putAllocationInStandbyIfIdle: (...args) => {
+      putAllocationInStandbyIfIdle: (allocation, minQuietMs, ...rest) => {
         send("idle-standby");
-        return router.putAllocationInStandbyIfIdle(...args);
+        return router.putAllocationInStandbyIfIdle(
+          allocation,
+          opts.sidecarQuietMs ?? minQuietMs,
+          ...rest,
+        );
       },
-      checkAllocationIdle: (...args) => {
+      checkAllocationIdle: (allocation, minQuietMs, timeoutMs) => {
         send("idle-check");
-        return router.checkAllocationIdle(...args);
+        return router.checkAllocationIdle(
+          allocation,
+          opts.sidecarQuietMs ?? minQuietMs,
+          timeoutMs,
+        );
       },
       wakeAllocation: (...args) => {
         send("wake");
@@ -163,7 +170,7 @@ export async function startStandbySweep(
       commandSettled.resolve(undefined);
       commandSettled = Promise.withResolvers<undefined>();
     },
-    now: () => new Date(realClock ? Date.now() : nowMs),
+    now: () => new Date(nowMs),
   });
   const standby = async () =>
     (await lifecycle.getStatus(tenantId, deploymentId))?.standby;
@@ -178,10 +185,7 @@ export async function startStandbySweep(
         return current;
       if (inFlight > 0) await commandSettled.promise;
       // The sweep selects nothing while it pauses between passes.
-      else if (!(await lifecycle.reconcileNext())) {
-        if (realClock) await new Promise((resolve) => setTimeout(resolve, 50));
-        else nowMs += 1_000;
-      }
+      else if (!(await lifecycle.reconcileNext())) nowMs += 1_000;
     }
   };
   const drainInFlight = async (): Promise<void> => {
@@ -202,6 +206,9 @@ export async function startStandbySweep(
     settled,
     drainInFlight,
     untilInStandby,
+    advanceBy(ms: number) {
+      nowMs += ms;
+    },
     commands: () => [...sent],
   };
 }
