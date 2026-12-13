@@ -370,6 +370,8 @@ describe("childWorkflow signal relay", () => {
         }
         await inner.appendBatch(id, events);
       },
+      appendBatchWithStepState: (id, events, delta) =>
+        inner.appendBatchWithStepState(id, events, delta),
       subscribe: (id, opts) => inner.subscribe(id, opts),
     };
     let injected = false;
@@ -1133,6 +1135,8 @@ describe("park-release watch", () => {
         },
         append: (id, event) => inner.append(id, event),
         appendBatch: (id, events) => inner.appendBatch(id, events),
+        appendBatchWithStepState: (id, events, delta) =>
+          inner.appendBatchWithStepState(id, events, delta),
         subscribe: (id, opts) => inner.subscribe(id, opts),
       };
       const { run } = startRelayed({
@@ -1205,6 +1209,8 @@ describe("park-release watch", () => {
       },
       append: (runId, event) => inner.append(runId, event),
       appendBatch: (runId, events) => inner.appendBatch(runId, events),
+      appendBatchWithStepState: (runId, events, delta) =>
+        inner.appendBatchWithStepState(runId, events, delta),
       subscribe: (runId, opts) => {
         if (!armStale) return inner.subscribe(runId, opts);
         subscribes += 1;
@@ -1382,6 +1388,8 @@ async function raceLoggedSignalAgainstRelease(
     },
     append: (id, event) => inner.append(id, event),
     appendBatch: (id, events) => inner.appendBatch(id, events),
+    appendBatchWithStepState: (id, events, delta) =>
+      inner.appendBatchWithStepState(id, events, delta),
     subscribe: (id, opts) => inner.subscribe(id, opts),
   };
   const { run } = startRelayed({

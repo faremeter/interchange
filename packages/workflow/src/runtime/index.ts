@@ -24,6 +24,8 @@ export type {
   StepInvokeRequest,
   StepInvokeResult,
   StepInvoker,
+  StepStateDelta,
+  StepStatePriorReads,
   SuspendableChildHandle,
   SuspendableChildPark,
   SuspendableChildSettlement,

@@ -86,6 +86,11 @@ export function createInMemoryRepoStore(): RepoStore {
         appendOne(logs, notify, runId, event);
       }
     },
+    async appendBatchWithStepState(runId) {
+      throw new Error(
+        `runLocal repo store holds no step state; cannot commit a step-state change for run ${runId}`,
+      );
+    },
     subscribe(runId, opts) {
       return createSubscription(runId, opts, logs, subscribers);
     },

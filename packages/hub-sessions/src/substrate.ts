@@ -120,6 +120,7 @@ export type { SubscribeKindEntry } from "./repo-store/subscribe-kind";
 export type {
   CommittedReads,
   CommittedTreeEntry,
+  PriorDeltaReads,
   Principal,
   RepoId,
   RepoStore,

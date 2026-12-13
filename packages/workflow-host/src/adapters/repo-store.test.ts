@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import git from "isomorphic-git";
+
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/key-pair";
 import {
@@ -18,8 +20,16 @@ import type {
   RepoId,
   ValidatePushResult,
 } from "@intx/hub-sessions";
-import { workflowRunGrantsPath } from "@intx/hub-sessions/substrate";
-import type { WorkflowEvent } from "@intx/workflow";
+import {
+  serializeStepStateWalEntry,
+  stepStateWalBucket,
+  stepStateWalBucketPrefix,
+  stepStateWalEntryPath,
+  workflowRunGrantsPath,
+  workflowRunStepStatePrefix,
+  type StepStateMetadata,
+} from "@intx/hub-sessions/substrate";
+import type { StepStateDelta, WorkflowEvent } from "@intx/workflow";
 import { isQuiet, whenDelivered } from "@intx/workflow/testing";
 
 import {
@@ -31,8 +41,10 @@ import {
   createWorkflowRunRepoStore,
   readRunEventSummary,
   readStagedRunGrants,
+  RunEventSeqConflictError,
   stageRunGrants,
 } from "./repo-store";
+import { readStepState } from "../conversation-state";
 import { readRunGrants } from "../run-grants";
 import { compactRunEvents } from "../supervisor/run-event-compaction";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
@@ -1093,6 +1105,23 @@ describe("workflow-host RepoStore adapter — read cache", () => {
     expect(blobReads).toHaveLength(2);
   });
 
+  test("an append that ends a run with a step-state change drops its cached log", async () => {
+    const { adapter, blobReads } = await countingSubstrate();
+    const runId = "run-7";
+    await adapter.append(runId, freshRunStarted(runId, 1));
+    expect(await adapter.read(runId)).toHaveLength(1);
+
+    const stateDir = workflowRunStepStatePrefix(runId, "s");
+    await adapter.appendBatchWithStepState(runId, [freshRunCompleted(2)], {
+      changedPathPrefixes: [stateDir],
+      compute: () =>
+        Promise.resolve({ puts: { [`${stateDir}note`]: "x" }, deletes: [] }),
+    });
+    blobReads.length = 0;
+    expect(await adapter.read(runId)).toHaveLength(2);
+    expect(blobReads).toHaveLength(2);
+  });
+
   test("a read that finds a run sealed drops its cached log", async () => {
     const { store, adapter, blobReads } = await countingSubstrate();
     const runId = "run-6";
@@ -1239,5 +1268,312 @@ describe("readRunEventSummary", () => {
       expect(summary.terminal).toBe(true);
       expect(ended.read).toEqual(["end"]);
     }
+  });
+});
+
+const STEP_METADATA: StepStateMetadata = {
+  pendingOperations: [],
+  tokenUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0 },
+  connectorState: null,
+};
+
+function userTurn(text: string) {
+  return {
+    role: "user" as const,
+    content: [{ type: "text" as const, text }],
+    timestamp: 0,
+  };
+}
+
+// The step-state change a mirror makes: one WAL entry.
+function walEntryDelta(
+  stateDir: string,
+  seq: number,
+  turns: readonly unknown[],
+): StepStateDelta & { computed: () => boolean } {
+  let computed = false;
+  return {
+    computed: () => computed,
+    changedPathPrefixes: [
+      stepStateWalBucketPrefix(stateDir, stepStateWalBucket(seq)),
+    ],
+    compute: async () => {
+      computed = true;
+      return {
+        puts: {
+          [stepStateWalEntryPath(stateDir, seq)]: serializeStepStateWalEntry(
+            seq,
+            turns,
+            STEP_METADATA,
+          ),
+        },
+        deletes: [],
+      };
+    },
+  };
+}
+
+describe("workflow-host RepoStore adapter — events with a step-state change", () => {
+  const TOP_RUN = "deployment-step-state";
+  const STEP_ID = "converse";
+  const STATE_DIR = workflowRunStepStatePrefix(TOP_RUN, STEP_ID);
+  const repoId: RepoId = { kind: "workflow-run", id: TOP_RUN };
+  // The principal is anchored on the top-level run.
+  const principalShape = { kind: "workflow-process", anchorRunId: TOP_RUN };
+  const principal: Principal = principalShape;
+
+  async function setup(prefix: string) {
+    const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir: await makeTempDir(prefix),
+      signingKey,
+      handlers: { "workflow-run": workflowRunKindHandler },
+      authorize: allowAll,
+    });
+    await store.writeTree({ kind: "hub" }, repoId, REF, {
+      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
+      message: "genesis",
+    });
+    let writes = 0;
+    const substrate: typeof store = {
+      ...store,
+      writeTreeDelta: (...args) => {
+        writes += 1;
+        return store.writeTreeDelta(...args);
+      },
+    };
+    const adapter = createWorkflowRunRepoStore({
+      substrate,
+      repoId,
+      principal,
+      ref: REF,
+    });
+    const head = async (): Promise<string> => {
+      const sha = await store.resolveRef({ kind: "hub" }, repoId, REF);
+      if (sha === null) throw new Error("no head");
+      return sha;
+    };
+    const parentsOf = async (sha: string): Promise<string[]> =>
+      (
+        await git.readCommit({
+          fs,
+          dir: store.getRepoDir(repoId),
+          oid: sha,
+        })
+      ).commit.parent;
+    const state = () =>
+      readStepState({
+        substrate: store,
+        workflowRunRepoId: repoId,
+        workflowRunRef: REF,
+        principal,
+        runId: TOP_RUN,
+        stepId: STEP_ID,
+      });
+    return {
+      store,
+      substrate,
+      adapter,
+      head,
+      parentsOf,
+      state,
+      writes: () => writes,
+    };
+  }
+
+  test("one commit holds the events and the step-state change", async () => {
+    const { adapter, head, parentsOf, state, writes } = await setup(
+      "repo-store-adapter-step-state-",
+    );
+    await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
+    const before = await head();
+    const writesBefore = writes();
+
+    await adapter.appendBatchWithStepState(
+      TOP_RUN,
+      [freshStepStarted(2), freshRunCompleted(3)],
+      walEntryDelta(STATE_DIR, 0, [userTurn("hello")]),
+    );
+
+    expect(writes() - writesBefore).toBe(1);
+    expect(await parentsOf(await head())).toEqual([before]);
+    expect((await adapter.read(TOP_RUN)).map((e) => e.seq)).toEqual([1, 2, 3]);
+    const committed = await state();
+    expect(committed?.turns).toEqual([userTurn("hello")]);
+    expect(committed?.boundaryCount).toBe(1);
+  });
+
+  test("a child run's events land with the top-level run's step state", async () => {
+    const { adapter, head, parentsOf, state } = await setup(
+      "repo-store-adapter-step-state-child-",
+    );
+    const childRun = "child-run";
+    await adapter.append(childRun, freshRunStarted(childRun, 1));
+    const before = await head();
+
+    await adapter.appendBatchWithStepState(
+      childRun,
+      [freshStepStarted(2)],
+      walEntryDelta(STATE_DIR, 0, [userTurn("from a child")]),
+    );
+
+    expect(await parentsOf(await head())).toEqual([before]);
+    expect((await adapter.read(childRun)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+    ]);
+    expect(await adapter.read(TOP_RUN)).toEqual([]);
+    expect((await state())?.turns).toEqual([userTurn("from a child")]);
+  });
+
+  test("events that conflict on seq leave neither the events nor the state", async () => {
+    const { adapter, head, state } = await setup(
+      "repo-store-adapter-step-state-seq-",
+    );
+    await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
+    const before = await head();
+    const delta = walEntryDelta(STATE_DIR, 0, [userTurn("x")]);
+
+    const conflict = await adapter
+      .appendBatchWithStepState(TOP_RUN, [freshStepStarted(1)], delta)
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+    if (!(conflict instanceof RunEventSeqConflictError)) {
+      throw new Error(`expected a seq conflict, got ${String(conflict)}`);
+    }
+    expect(conflict.expected).toBe(2);
+    expect(conflict.supplied).toBe(1);
+    expect(delta.computed()).toBe(false);
+
+    expect(await head()).toBe(before);
+    expect(await adapter.read(TOP_RUN)).toHaveLength(1);
+    expect(await state()).toBeNull();
+  });
+
+  test("a change that writes outside its own prefixes fails and nothing lands", async () => {
+    const { adapter, head, state } = await setup(
+      "repo-store-adapter-step-state-scope-",
+    );
+    await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
+    const before = await head();
+    const inner = walEntryDelta(STATE_DIR, 0, [userTurn("x")]);
+    const escaping: StepStateDelta = {
+      changedPathPrefixes: inner.changedPathPrefixes,
+      compute: async (prior) => {
+        const change = await inner.compute(prior);
+        return {
+          puts: {
+            ...change.puts,
+            [runEventPath(TOP_RUN, 3)]: JSON.stringify(
+              workflowEventToOnDisk(freshRunCompleted(3), 3),
+            ),
+          },
+          deletes: change.deletes,
+        };
+      },
+    };
+
+    await expect(
+      adapter.appendBatchWithStepState(
+        TOP_RUN,
+        [freshStepStarted(2)],
+        escaping,
+      ),
+    ).rejects.toThrow("under none of its prefixes");
+
+    expect(await head()).toBe(before);
+    expect(await adapter.read(TOP_RUN)).toHaveLength(1);
+    expect(await state()).toBeNull();
+  });
+
+  for (const [name, prefix] of [
+    ["the run directory", `runs/${TOP_RUN}/`],
+    ["the events directory", `runs/${TOP_RUN}/events/`],
+  ] as const) {
+    test(`a change whose prefix is ${name} fails before the write and nothing lands`, async () => {
+      const { adapter, head, state, writes } = await setup(
+        "repo-store-adapter-step-state-prefix-",
+      );
+      await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
+      const before = await head();
+      const writesBefore = writes();
+      const inner = walEntryDelta(STATE_DIR, 0, [userTurn("x")]);
+      const broad: StepStateDelta = {
+        changedPathPrefixes: [prefix],
+        compute: async (prior) => {
+          const change = await inner.compute(prior);
+          return {
+            puts: {
+              ...change.puts,
+              [runEventPath(TOP_RUN, 2)]: JSON.stringify(
+                workflowEventToOnDisk(freshRunCompleted(2), 2),
+              ),
+            },
+            deletes: change.deletes,
+          };
+        },
+      };
+
+      await expect(
+        adapter.appendBatchWithStepState(TOP_RUN, [freshStepStarted(2)], broad),
+      ).rejects.toThrow("not under a run's steps/ directory");
+
+      expect(inner.computed()).toBe(false);
+      expect(writes()).toBe(writesBefore);
+      expect(await head()).toBe(before);
+      expect(await adapter.read(TOP_RUN)).toHaveLength(1);
+      expect(await state()).toBeNull();
+    });
+  }
+
+  test("a change with no events throws and writes nothing", async () => {
+    const { adapter, head, state, writes } = await setup(
+      "repo-store-adapter-step-state-empty-",
+    );
+    await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
+    const before = await head();
+    const writesBefore = writes();
+
+    await expect(
+      adapter.appendBatchWithStepState(
+        TOP_RUN,
+        [],
+        walEntryDelta(STATE_DIR, 0, [userTurn("x")]),
+      ),
+    ).rejects.toThrow("must commit with at least one event");
+
+    expect(writes()).toBe(writesBefore);
+    expect(await head()).toBe(before);
+    expect(await state()).toBeNull();
+  });
+
+  test("a run's staged grants land in a commit with a step-state change", async () => {
+    const { substrate, adapter, head, parentsOf, state } = await setup(
+      "repo-store-adapter-step-state-grants-",
+    );
+    const childRun = "child-grants";
+    const grants = [{ resource: "thing", action: "read" }];
+    stageRunGrants(substrate, repoId, childRun, grants);
+    await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
+    const before = await head();
+
+    await adapter.appendBatchWithStepState(
+      childRun,
+      [freshRunStarted(childRun, 1), freshStepStarted(2)],
+      walEntryDelta(STATE_DIR, 0, [userTurn("granted")]),
+    );
+
+    expect(await parentsOf(await head())).toEqual([before]);
+    expect(
+      await readRunGrants({
+        repoStore: substrate,
+        anchorRunId: repoId.id,
+        runId: childRun,
+      }),
+    ).toEqual(grants);
+    expect(readStagedRunGrants(substrate, repoId, childRun)).toBeUndefined();
+    expect((await state())?.turns).toEqual([userTurn("granted")]);
   });
 });

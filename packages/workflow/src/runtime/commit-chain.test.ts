@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 
 import { createInMemoryRepoStore } from "../runlocal/repo-store";
 import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
-import type { RepoStore } from "./env";
+import type { RepoStore, StepStateDelta } from "./env";
 import {
   commit,
   commitBuffered,
+  commitFromWithStepState,
   dropChain,
   flushChain,
   reloadState,
@@ -125,6 +126,147 @@ test("a failed barrier flush rejects the run's next flush with the same error", 
     ).rejects.toBe(boom);
     expect(appendBatches).toBe(afterBarrier);
     expect(await env.repoStore.read(runId)).toEqual([]);
+  } finally {
+    dropChain(runId);
+  }
+});
+
+test("a step-state commit lands the buffer, its events and the change in one call, and its failure is sticky", async () => {
+  const runId = "run_step_state_commit";
+  const inner = createInMemoryRepoStore();
+  const boom = new Error("step-state commit failed");
+  const delta: StepStateDelta = {
+    changedPathPrefixes: [`runs/${runId}/steps/work/state/`],
+    compute: () => Promise.resolve({ puts: {}, deletes: [] }),
+  };
+  const calls: { events: string[]; delta: StepStateDelta | null }[] = [];
+  let fail = false;
+  const env = {
+    repoStore: {
+      ...inner,
+      async appendBatch(id: string, events: readonly WorkflowEvent[]) {
+        calls.push({ events: events.map((e) => e.kind), delta: null });
+        await inner.appendBatch(id, events);
+      },
+      async appendBatchWithStepState(
+        id: string,
+        events: readonly WorkflowEvent[],
+        change: StepStateDelta,
+      ) {
+        calls.push({ events: events.map((e) => e.kind), delta: change });
+        if (fail) throw boom;
+        await inner.appendBatch(id, events);
+      },
+    },
+  };
+  const at = "2026-01-01T00:00:00.000Z";
+  const stepCompleted: WorkflowEvent = {
+    kind: "StepCompleted",
+    seq: 0,
+    at,
+    stepId: "work",
+    attempt: 1,
+    output: { ref: "inline:null" },
+  };
+  try {
+    await commitBuffered(env, runId, {
+      kind: "RunStarted",
+      seq: 0,
+      at,
+      runId,
+      definitionHash: "definition",
+      trigger: { type: "manual", payload: null },
+    });
+    await commitBuffered(env, runId, {
+      kind: "StepStarted",
+      seq: 0,
+      at,
+      stepId: "work",
+      attempt: 1,
+      input: { ref: "inline:null" },
+    });
+    await commitFromWithStepState(env, runId, () => [stepCompleted], delta);
+    expect(calls).toEqual([
+      { events: ["RunStarted", "StepStarted", "StepCompleted"], delta },
+    ]);
+
+    await commitBuffered(env, runId, {
+      kind: "StepStarted",
+      seq: 0,
+      at,
+      stepId: "other",
+      attempt: 1,
+      input: { ref: "inline:null" },
+    });
+    fail = true;
+    await expect(
+      commitFromWithStepState(
+        env,
+        runId,
+        () => [{ ...stepCompleted, stepId: "other" }],
+        delta,
+      ),
+    ).rejects.toBe(boom);
+    const afterFailure = calls.length;
+    await expect(flushChain(env, runId)).rejects.toBe(boom);
+    await expect(
+      commit(env, runId, { kind: "RunCompleted", seq: 0, at }),
+    ).rejects.toBe(boom);
+    expect(calls).toHaveLength(afterFailure);
+    expect((await env.repoStore.read(runId)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+      "StepCompleted",
+    ]);
+  } finally {
+    dropChain(runId);
+  }
+});
+
+test("a step-state commit whose build returns no event throws before any write, and is not sticky", async () => {
+  const runId = "run_step_state_empty_build";
+  const inner = createInMemoryRepoStore();
+  const delta: StepStateDelta = {
+    changedPathPrefixes: [`runs/${runId}/steps/work/state/`],
+    compute: () => Promise.resolve({ puts: {}, deletes: [] }),
+  };
+  const calls: string[][] = [];
+  const env = {
+    repoStore: {
+      ...inner,
+      async appendBatch(id: string, events: readonly WorkflowEvent[]) {
+        calls.push(events.map((e) => e.kind));
+        await inner.appendBatch(id, events);
+      },
+      async appendBatchWithStepState(
+        id: string,
+        events: readonly WorkflowEvent[],
+      ) {
+        calls.push(events.map((e) => e.kind));
+        await inner.appendBatch(id, events);
+      },
+    },
+  };
+  const at = "2026-01-01T00:00:00.000Z";
+  try {
+    await commitBuffered(env, runId, {
+      kind: "RunStarted",
+      seq: 0,
+      at,
+      runId,
+      definitionHash: "definition",
+      trigger: { type: "manual", payload: null },
+    });
+    await expect(
+      commitFromWithStepState(env, runId, () => [], delta),
+    ).rejects.toThrow(/built no event/);
+    expect(calls).toEqual([]);
+
+    await flushChain(env, runId);
+    expect(calls).toEqual([["RunStarted"]]);
+    expect((await env.repoStore.read(runId)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+    ]);
   } finally {
     dropChain(runId);
   }

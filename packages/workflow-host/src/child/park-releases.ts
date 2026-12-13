@@ -108,6 +108,14 @@ export function createParkReleases(
             settle();
           }
         },
+        async appendBatchWithStepState(runId, events, delta) {
+          const settle = release(runId, events);
+          try {
+            await store.appendBatchWithStepState(runId, events, delta);
+          } finally {
+            settle();
+          }
+        },
         subscribe: (runId, opts) => store.subscribe(runId, opts),
       };
     },

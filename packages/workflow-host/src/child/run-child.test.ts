@@ -1562,6 +1562,8 @@ describe("runWorkflowChild", () => {
         await inner.appendBatch(id, events);
         if (id === "run-chained-from") await buffer("run-chained-to");
       },
+      appendBatchWithStepState: (id, events, delta) =>
+        inner.appendBatchWithStepState(id, events, delta),
       subscribe: (id, opts) => inner.subscribe(id, opts),
     };
     const answerTo = async (requestId: string) =>

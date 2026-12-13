@@ -21,8 +21,9 @@
 //     runtime body is the single writer to the run's event log; a
 //     mismatch here means a parallel writer landed in between the
 //     caller's read and the append under the substrate's per-repo lock.
-//     Translated into a thrown Error naming the run and the diverging
-//     seqs. No retries: the runtime decides higher up.
+//     Thrown as `RunEventSeqConflictError` inside the delta
+//     computation, naming the run and the diverging seqs, so the commit
+//     writes nothing. No retries: the runtime decides higher up.
 //   - `validate_failed`: the substrate's kind handler rejected the
 //     prospective tree via `validatePush`. Translated into a thrown
 //     Error carrying the handler's `reason` text. No retries.
@@ -30,20 +31,28 @@
 import { type } from "arktype";
 
 import type {
+  PriorDeltaReads,
   Principal,
   RepoId,
   RepoStore as SubstrateRepoStore,
 } from "@intx/hub-sessions/substrate";
+import type { AssertEqual } from "@intx/types/type-equality";
 import {
   parseEventSeq,
   subscribeKind,
   WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_EVENTS_FILE,
   WORKFLOW_RUN_RUNS_PREFIX,
+  WORKFLOW_RUN_STEPS_DIR,
   workflowRunGrantsPath,
   splitCombinedEventLog,
 } from "@intx/hub-sessions/substrate";
-import type { RepoStore, WorkflowEvent } from "@intx/workflow";
+import type {
+  RepoStore,
+  StepStateDelta,
+  StepStatePriorReads,
+  WorkflowEvent,
+} from "@intx/workflow";
 import { beginDelivery } from "@intx/workflow/runtime";
 import {
   classifyTerminalEvent,
@@ -51,7 +60,7 @@ import {
 } from "@intx/workflow/state-machine";
 
 import {
-  appendRunEvents,
+  appendRunEventsDelta,
   runEventPath,
   workflowEventToOnDisk,
   type PriorRunEvent,
@@ -82,6 +91,14 @@ const OnDiskEnvelope = type({
   type: "string",
   "[string]": "unknown",
 });
+
+// The runtime declares the prior-tree reads of a step-state change itself,
+// so it does not import the substrate; the adapter passes the substrate's
+// reads to it unchanged, which holds only while the two types agree.
+const _stepStateReadsMatchSubstrate: AssertEqual<
+  StepStatePriorReads,
+  PriorDeltaReads
+> = true;
 
 export type WorkflowRunRepoStoreOpts = {
   /**
@@ -140,10 +157,13 @@ export function createWorkflowRunRepoStore(
       return readEventsForRun(opts, runId, afterSeq);
     },
     async append(runId, event) {
-      await appendBatchEvents(opts, runId, [event]);
+      await appendBatchEvents(opts, runId, [event], null);
     },
     async appendBatch(runId, events) {
-      await appendBatchEvents(opts, runId, events);
+      await appendBatchEvents(opts, runId, events, null);
+    },
+    async appendBatchWithStepState(runId, events, delta) {
+      await appendBatchEvents(opts, runId, events, delta);
     },
     subscribe(runId, subOpts) {
       return subscribeRun(opts, runId, subOpts);
@@ -609,21 +629,54 @@ async function committedFileEquals(
 }
 
 /**
+ * The events of an append do not continue the run's log in the parent
+ * tree: another writer appended since the caller read the log, or the
+ * caller assigned a wrong seq. Thrown inside the delta computation, so
+ * the commit writes nothing, neither the events nor a step-state change
+ * that rides with them.
+ */
+export class RunEventSeqConflictError extends Error {
+  readonly runId: string;
+  readonly expected: number;
+  readonly supplied: number;
+
+  constructor(args: { runId: string; expected: number; supplied: number }) {
+    super(
+      `workflow-runtime: seq conflict on append to ${args.runId}; single-writer invariant violated (expected seq ${String(args.expected)} from prior tree, caller supplied ${String(args.supplied)})`,
+    );
+    this.name = "RunEventSeqConflictError";
+    this.runId = args.runId;
+    this.expected = args.expected;
+    this.supplied = args.supplied;
+  }
+}
+
+/**
  * Append one or more contiguous events to a run's event log in a
- * SINGLE durable commit. The events must carry strictly-monotonic,
- * gap-free seqs continuing the prior tree's tip (the first event's seq
- * is `priorLastSeq + 1`); N events cost one commit instead of N. An
- * empty `events` array is a no-op. The seq-contiguity check is
- * performed against the supplied events themselves so a caller that
- * buffered a gap surfaces a single-writer conflict rather than a silent
- * gap in the tree.
+ * SINGLE durable commit, with `stepState` in the same commit when it is
+ * set. The events must carry strictly-monotonic, gap-free seqs
+ * continuing the prior tree's tip (the first event's seq is
+ * `priorLastSeq + 1`); N events cost one commit instead of N. An empty
+ * `events` array is a no-op without a step-state change and an error
+ * with one. The seq-contiguity check is performed against the supplied
+ * events themselves so a caller that buffered a gap surfaces a
+ * single-writer conflict rather than a silent gap in the tree.
  */
 async function appendBatchEvents(
   opts: WorkflowRunRepoStoreOpts,
   runId: string,
   events: readonly WorkflowEvent[],
+  stepState: StepStateDelta | null,
 ): Promise<void> {
-  if (events.length === 0) return;
+  if (events.length === 0) {
+    if (stepState === null) return;
+    throw new Error(
+      `workflow-runtime: a step-state change for run ${runId} must commit with at least one event`,
+    );
+  }
+  if (stepState !== null) {
+    requireStepsPrefixes(runId, stepState.changedPathPrefixes);
+  }
   const firstEvent = events[0];
   if (firstEvent === undefined) throw new Error("unreachable");
   const lastEvent = events[events.length - 1];
@@ -638,21 +691,29 @@ async function appendBatchEvents(
     events.every((event) => event.kind === "CancelRequested")
       ? opts.controlPlanePrincipal
       : opts.principal;
-  let seqConflict: { expected: number; supplied: number } | null = null;
   const grants = stagedGrantsOf(opts.substrate, opts.repoId, runId);
   let grantsCommitted = false;
+  const eventsMessage =
+    events.length === 1
+      ? `append workflow event ${firstEvent.kind} for run ${runId}`
+      : `append ${String(events.length)} workflow events ${firstEvent.kind}..${lastEvent.kind} for run ${runId}`;
   try {
-    await appendRunEvents({
+    await appendRunEventsDelta({
       substrate: opts.substrate,
       principal,
       repoId: opts.repoId,
       ref: opts.ref,
       runId,
-      ...(grants !== undefined ? { alsoChangesRunDir: true } : {}),
+      alsoChanges: [
+        ...(grants !== undefined
+          ? [`${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/`]
+          : []),
+        ...(stepState?.changedPathPrefixes ?? []),
+      ],
       message:
-        events.length === 1
-          ? `append workflow event ${firstEvent.kind} for run ${runId}`
-          : `append ${String(events.length)} workflow events ${firstEvent.kind}..${lastEvent.kind} for run ${runId}`,
+        stepState === null
+          ? eventsMessage
+          : `${eventsMessage}, with a step-state change`,
       compute: async (existing, prior) => {
         // The runtime body emits events at `state.lastSeq + 1` and
         // `emptyState.lastSeq = 0`, so the first append on an empty
@@ -660,20 +721,21 @@ async function appendBatchEvents(
         // convention: the prior tree's lastSeq is the highest seq under
         // the run's events, or 0 when no events exist yet; the expected
         // next seq is `priorLastSeq + 1`. Every event in the batch must
-        // continue contiguously from there.
+        // continue contiguously from there. The check comes before the
+        // step-state change is computed, so a conflict aborts the whole
+        // commit.
         const priorLastSeq = existing.at(-1)?.seq ?? 0;
-        const files: Record<string, string | Uint8Array> = {};
+        const puts: Record<string, string | Uint8Array> = {};
         let expectedSeq = priorLastSeq + 1;
         for (const event of events) {
           if (event.seq !== expectedSeq) {
-            // Capture the divergence and write nothing, so the commit
-            // leaves the log unchanged; the throw happens outside the
-            // delta callback so the adapter's error carries the full
-            // context.
-            seqConflict = { expected: expectedSeq, supplied: event.seq };
-            return {};
+            throw new RunEventSeqConflictError({
+              runId,
+              expected: expectedSeq,
+              supplied: event.seq,
+            });
           }
-          files[runEventPath(runId, expectedSeq)] = JSON.stringify(
+          puts[runEventPath(runId, expectedSeq)] = JSON.stringify(
             workflowEventToOnDisk(event, expectedSeq),
           );
           expectedSeq += 1;
@@ -681,7 +743,7 @@ async function appendBatchEvents(
         if (grants !== undefined) {
           const grantsPath = workflowRunGrantsPath(runId);
           if (priorLastSeq === 0) {
-            files[grantsPath] = grants.file;
+            puts[grantsPath] = grants.file;
           } else if (
             !(await committedFileEquals(prior, grantsPath, grants.file))
           ) {
@@ -691,7 +753,16 @@ async function appendBatchEvents(
           }
           grantsCommitted = true;
         }
-        return files;
+        if (stepState === null) return { puts, deletes: [] };
+        const change = await stepState.compute(prior);
+        requireUnderPrefixes(runId, stepState.changedPathPrefixes, [
+          ...Object.keys(change.puts),
+          ...change.deletes,
+        ]);
+        return {
+          puts: { ...puts, ...change.puts },
+          deletes: change.deletes,
+        };
       },
     });
   } catch (cause) {
@@ -702,21 +773,51 @@ async function appendBatchEvents(
     }
     throw cause;
   }
-  if (seqConflict === null && grantsCommitted) {
+  if (grantsCommitted) {
     unstageGrants(opts.substrate, opts.repoId, runId);
   }
-  if (
-    seqConflict === null &&
-    events.some((event) => classifyTerminalEvent(event.kind).terminal)
-  ) {
+  if (events.some((event) => classifyTerminalEvent(event.kind).terminal)) {
     forgetRunEventSummary(opts.substrate, opts.repoId, runId);
     forgetRunLog(opts.substrate, opts.repoId, runId);
   }
-  if (seqConflict !== null) {
-    const conflict: { expected: number; supplied: number } = seqConflict;
-    throw new Error(
-      `workflow-runtime: seq conflict on append to ${runId}; single-writer invariant violated (expected seq ${String(conflict.expected)} from prior tree, caller supplied ${String(conflict.supplied)})`,
-    );
+}
+
+// A step-state change writes only under some run's `steps/` directory.
+// A prefix anywhere else could overlap the events or grants file of the
+// same commit, and the change's puts replace those files in the merge.
+function requireStepsPrefixes(
+  runId: string,
+  prefixes: readonly string[],
+): void {
+  for (const prefix of prefixes) {
+    const [root, run, steps, ...rest] = prefix.split("/");
+    const valid =
+      root === WORKFLOW_RUN_RUNS_PREFIX &&
+      run !== undefined &&
+      steps === WORKFLOW_RUN_STEPS_DIR &&
+      rest.length > 0;
+    if (!valid) {
+      throw new Error(
+        `workflow-runtime: the step-state change committed with run ${runId}'s events names prefix ${JSON.stringify(prefix)}, which is not under a run's ${WORKFLOW_RUN_STEPS_DIR}/ directory`,
+      );
+    }
+  }
+}
+
+// Each put and delete of a step-state change must lie under one of the
+// prefixes the change names, and the commit scopes its validation to
+// them. `requireStepsPrefixes` bounds the prefixes themselves.
+function requireUnderPrefixes(
+  runId: string,
+  prefixes: readonly string[],
+  paths: readonly string[],
+): void {
+  for (const p of paths) {
+    if (!prefixes.some((prefix) => p.startsWith(prefix))) {
+      throw new Error(
+        `workflow-runtime: the step-state change committed with run ${runId}'s events writes ${JSON.stringify(p)}, which is under none of its prefixes ${JSON.stringify(prefixes)}`,
+      );
+    }
   }
 }
 

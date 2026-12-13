@@ -130,6 +130,8 @@ function durableAfterUnitFailed(
     },
     append: (id, event) => inner.append(id, event),
     appendBatch: (id, events) => inner.appendBatch(id, events),
+    appendBatchWithStepState: (id, events, delta) =>
+      inner.appendBatchWithStepState(id, events, delta),
     subscribe: (id, opts) => inner.subscribe(id, opts),
   };
   return () => {
