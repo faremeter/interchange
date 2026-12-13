@@ -5,6 +5,9 @@ import path from "node:path";
 import ssri from "ssri";
 import * as tar from "tar";
 
+import { base64Decode } from "@intx/types/base64";
+import { hexEncode } from "@intx/types/hex";
+
 import {
   TarballIntegrityMismatchError,
   createTarballCache as createCache,
@@ -262,6 +265,35 @@ describe("LRU eviction when over cap", () => {
       await cache.size();
       spy.mockRestore();
     }
+  });
+
+  test("entries whose base64 payloads start with case-folded equal characters stay distinct while held", async () => {
+    const [a, b] = await packCaseClashingFixtures(scratch);
+    const c = await packFixtureTarball(scratch, {
+      "package.json": JSON.stringify({ name: "c", version: "1.0.0" }),
+      "payload.txt": "c".repeat(1500),
+    });
+    const maxBytes = 2000;
+    const cache = createTarballCache({
+      rootDir: path.join(scratch, "cache"),
+      maxBytes,
+    });
+    const handles: { dir: string; release: () => void }[] = [];
+    try {
+      for (const fixture of [a, b, c]) {
+        await cache.put(fixture.integrity, fixture.bytes);
+        handles.push(await cache.extractTarball(fixture.integrity));
+      }
+      expect(await cache.has(a.integrity)).toBe(true);
+      expect(await cache.has(b.integrity)).toBe(true);
+      for (const handle of handles) {
+        await fs.access(path.join(path.dirname(handle.dir), "tarball.tgz"));
+        await fs.access(path.join(handle.dir, "payload.txt"));
+      }
+    } finally {
+      for (const handle of handles) handle.release();
+    }
+    expect(await cache.size()).toBeLessThanOrEqual(maxBytes);
   });
 
   test("getting an entry updates atime so it survives eviction", async () => {
@@ -724,12 +756,55 @@ async function packFixtureTarball(
     await fs.writeFile(abs, contents);
   }
   const tarballPath = path.join(staging, "out.tgz");
-  await tar.create({ cwd: staging, gzip: true, file: tarballPath }, [
-    "package",
-  ]);
+  // A fixed mtime makes the bytes, and so the integrity, depend only on
+  // `files`.
+  await tar.create(
+    {
+      cwd: staging,
+      gzip: true,
+      file: tarballPath,
+      portable: true,
+      mtime: new Date(0),
+    },
+    ["package"],
+  );
   const bytes = await fs.readFile(tarballPath);
   const integrity = ssri.fromData(bytes, { algorithms: ["sha512"] }).toString();
   return { bytes, integrity };
+}
+
+/**
+ * Pack two fixtures whose integrities' first two base64 payload characters
+ * differ only in case. The fixed mtime in `packFixtureTarball` makes the
+ * search find the same pair on every run.
+ */
+async function packCaseClashingFixtures(
+  cwd: string,
+): Promise<
+  [
+    { bytes: Uint8Array; integrity: string },
+    { bytes: Uint8Array; integrity: string },
+  ]
+> {
+  const prefix = "sha512-".length;
+  const byFolded = new Map<string, { bytes: Uint8Array; integrity: string }>();
+  for (let n = 0; n < 1000; n++) {
+    const fixture = await packFixtureTarball(cwd, {
+      "package.json": JSON.stringify({
+        name: `clash-${String(n)}`,
+        version: "1.0.0",
+      }),
+      "payload.txt": "z".repeat(1500),
+    });
+    const shard = fixture.integrity.slice(prefix, prefix + 2);
+    const prior = byFolded.get(shard.toLowerCase());
+    if (prior === undefined) {
+      byFolded.set(shard.toLowerCase(), fixture);
+    } else if (prior.integrity.slice(prefix, prefix + 2) !== shard) {
+      return [prior, fixture];
+    }
+  }
+  throw new Error("no case-clashing fixture pair found");
 }
 
 describe("extractTarball", () => {
@@ -980,27 +1055,53 @@ describe("extractTarball", () => {
 });
 
 describe("on-disk layout", () => {
-  test("entries land under algorithm/<2-char>/<rest>/tarball.tgz", async () => {
-    const cache = createTarballCache({ rootDir: scratch, maxBytes: 10_000 });
-    const { bytes, integrity } = makeBytes("layout-check");
-    await cache.put(integrity, bytes);
+  test("entries land under algorithm/<hex[0:2]>/<hex[2:]>/tarball.tgz", async () => {
+    const maxBytes = 2000;
+    const cache = createTarballCache({ rootDir: scratch, maxBytes });
+    const a = await packFixtureTarball(scratch, {
+      "package.json": JSON.stringify({ name: "a", version: "1.0.0" }),
+      "payload.txt": "a".repeat(1500),
+    });
+    const b = await packFixtureTarball(scratch, {
+      "package.json": JSON.stringify({ name: "b", version: "1.0.0" }),
+      "payload.txt": "b".repeat(1500),
+    });
+    await cache.put(a.integrity, a.bytes);
+    expect(await cache.size()).toBe(a.bytes.length);
+    const held = await cache.extractTarball(a.integrity);
 
     const sha512Dir = path.join(scratch, "sha512");
-    const algEntries = await fs.readdir(sha512Dir);
-    expect(algEntries).toHaveLength(1);
-    const shard = algEntries[0];
-    expect(typeof shard).toBe("string");
-    if (typeof shard !== "string") throw new Error("unreachable");
-    expect(shard.length).toBe(2);
+    const shard = (await fs.readdir(sha512Dir))[0];
+    if (shard === undefined) throw new Error("expected a shard directory");
+    expect(shard).toMatch(/^[0-9a-f]{2}$/);
+    const leaf = (await fs.readdir(path.join(sha512Dir, shard)))[0];
+    if (leaf === undefined) throw new Error("expected an entry directory");
+    expect(leaf).toMatch(/^[0-9a-f]{126}$/);
+    expect(shard + leaf).toBe(
+      hexEncode(base64Decode(a.integrity.slice("sha512-".length))),
+    );
+    expect(path.dirname(held.dir)).toBe(path.join(sha512Dir, shard, leaf));
+    const stat = await fs.stat(
+      path.join(sha512Dir, shard, leaf, "tarball.tgz"),
+    );
+    expect(stat.size).toBe(a.bytes.length);
 
-    const shardDir = path.join(sha512Dir, shard);
-    const leafEntries = await fs.readdir(shardDir);
-    expect(leafEntries).toHaveLength(1);
-    const leaf = leafEntries[0];
-    if (typeof leaf !== "string") throw new Error("unreachable");
-    const file = path.join(shardDir, leaf, "tarball.tgz");
-    const stat = await fs.stat(file);
-    expect(stat.size).toBe(bytes.length);
+    // The sweep finds the held entry under the integrity the caller passed,
+    // so it keeps it; after the release it evicts it.
+    await cache.put(b.integrity, b.bytes);
+    (await cache.extractTarball(b.integrity)).release();
+    expect(await cache.has(a.integrity)).toBe(true);
+    held.release();
+    expect(await cache.size()).toBeLessThanOrEqual(maxBytes);
+    expect(await cache.has(a.integrity)).toBe(false);
+    expect(await cache.has(b.integrity)).toBe(true);
+
+    for (const name of await fs.readdir(sha512Dir)) {
+      expect(name).toMatch(/^[0-9a-f]{2}$/);
+      for (const entry of await fs.readdir(path.join(sha512Dir, name))) {
+        expect(entry).toMatch(/^[0-9a-f]{126}$/);
+      }
+    }
   });
 });
 
@@ -1072,37 +1173,40 @@ describe("sweepOrphans", () => {
 });
 
 describe("integrity-encoding rejection", () => {
-  test("operations refuse a base64url-encoded integrity payload", async () => {
-    // The cache's shard layout reserves `-` as an internal escape for
-    // standard-base64's `/`. A base64url-encoded payload (using `-`
-    // and `_` in place of `+` and `/`) would either collide with the
-    // escape or write under a shard whose first two characters no
-    // longer carry their standard-base64 meaning. Every operation
-    // that runs the integrity through the path-deriving parser must
-    // refuse the encoding loudly rather than producing colliding
-    // on-disk paths.
-    //
-    // The check fires in `entryDir`, which `get`, `evict`, and
-    // `extractTarball` all run before they touch the filesystem. Use
-    // `get` here because it is the simplest entry point that hits
-    // the parser without first matching the bytes against the
-    // integrity (which the `put` path also does, and which would
-    // fail first on synthesized input).
+  // The cache keys entries by the exact integrity string, so it accepts only
+  // the canonical `<algorithm>-<standard base64>` form of a known digest.
+  // `entryDir` runs the check, and `get` reaches it without first matching
+  // bytes against the integrity, as `put` does.
+  const canonical = makeBytes("rejection").integrity;
+  test.each([
+    [
+      "a base64url payload",
+      `sha512-${"A".repeat(86)}_-`,
+      /not standard base64/,
+    ],
+    ["an options suffix", `${canonical}?foo`, /not standard base64/],
+    [
+      "an unpadded payload",
+      canonical.replace(/=+$/, ""),
+      /not canonical base64/,
+    ],
+    [
+      "a payload of the wrong length",
+      `sha512-${"A".repeat(43)}=`,
+      /decodes to 32 bytes; sha512 digests are 64 bytes/,
+    ],
+    ["an unsupported algorithm", `md5-${"A".repeat(22)}==`, /not supported/],
+  ])("operations refuse %s", async (_label, integrity, reason) => {
     const cache = createTarballCache({ rootDir: scratch, maxBytes: 10_000 });
-    // A literal base64url payload: real ssri output is standard
-    // base64, so the input has to be synthesized. Embed `_` and `-`
-    // (the base64url-only characters) so the digit-shape check on
-    // the payload fires.
-    const base64urlIntegrity = `sha512-${"A".repeat(86)}_-`;
     let caught: unknown;
     try {
-      await cache.get(base64urlIntegrity);
+      await cache.get(integrity);
     } catch (err) {
       caught = err;
     }
     expect(caught).toBeInstanceOf(Error);
     if (caught instanceof Error) {
-      expect(caught.message).toMatch(/not standard base64/);
+      expect(caught.message).toMatch(reason);
     }
   });
 });
