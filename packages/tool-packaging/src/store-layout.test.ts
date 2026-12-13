@@ -1203,7 +1203,7 @@ describe("materialization error categories", () => {
                 package: {
                   format: "tarball",
                   path: "does/not/exist.tgz",
-                  integrity: "sha512-AAAA",
+                  integrity: `sha512-${"A".repeat(86)}==`,
                 },
               },
             },
@@ -1255,7 +1255,7 @@ describe("materialization error categories", () => {
                 package: {
                   format: "tarball",
                   path: "../../../../etc/passwd",
-                  integrity: "sha512-AAAA",
+                  integrity: `sha512-${"A".repeat(86)}==`,
                 },
               },
             },
@@ -1309,7 +1309,7 @@ describe("materialization error categories", () => {
                 package: {
                   format: "tarball",
                   path: "tarballs/m-1.0.0.tgz",
-                  integrity: "sha512-AAAA",
+                  integrity: `sha512-${"A".repeat(86)}==`,
                 },
               },
             },

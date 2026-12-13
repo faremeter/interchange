@@ -2,7 +2,8 @@
 // the sidecar.
 //
 // Tarballs are immutable bytes addressed by their SRI integrity. The
-// cache lives at `rootDir/sha512/<2-char>/<rest>/tarball.tgz`. Get
+// cache lives at `rootDir/<algorithm>/<hex[0:2]>/<hex[2:]>/tarball.tgz`,
+// where hex is the lowercase hex of the digest bytes. Get
 // returns cached bytes or null; put verifies bytes against the
 // integrity, writes them atomically, and evicts least-recently-used
 // entries until the total cache size is under maxBytes. Evict removes
@@ -34,7 +35,8 @@ import ssri from "ssri";
 import * as tar from "tar";
 
 import { getLogger } from "@intx/log";
-import { hexEncode } from "@intx/types/hex";
+import { base64Decode, base64Encode } from "@intx/types/base64";
+import { hexDecode, hexEncode } from "@intx/types/hex";
 
 import { extractTarballPackageJSONBytes } from "./package-json-extract";
 
@@ -45,13 +47,30 @@ const logger = getLogger(["sidecar", "tool-packaging", "cache"]);
 // trees would otherwise spin until the process is killed.
 const DIR_SIZE_MAX_DEPTH = 20;
 
-// The on-disk layout shards by the first two characters of the
-// integrity's base64 payload; entries with shorter payloads cannot
-// produce a deterministic shard path. SRI integrities for sha512
-// payloads are 88 characters base64, so this bound is purely
-// defensive — but it keeps the shard layout's invariant explicit
-// rather than implicit in the slice indices.
-const MIN_INTEGRITY_PAYLOAD = 2;
+// Hex characters of the digest that name the shard directory.
+const SHARD_CHARS = 2;
+
+// Digest sizes in bytes for the SRI hash algorithms the cache accepts.
+const DIGEST_BYTES = new Map([
+  ["sha1", 20],
+  ["sha256", 32],
+  ["sha384", 48],
+  ["sha512", 64],
+]);
+
+const LOWER_HEX_PATTERN = /^[0-9a-f]+$/;
+
+// Whether `<alg>/<shard>/<leaf>` is a name this cache writes.
+function isEntryName(alg: string, shard: string, leaf: string): boolean {
+  const digestBytes = DIGEST_BYTES.get(alg);
+  const hex = shard + leaf;
+  return (
+    digestBytes !== undefined &&
+    shard.length === SHARD_CHARS &&
+    hex.length === digestBytes * 2 &&
+    LOWER_HEX_PATTERN.test(hex)
+  );
+}
 
 export interface TarballCacheConfig {
   readonly rootDir: string;
@@ -313,15 +332,13 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
   }
 
   function entryDir(integrity: string): string {
-    const { algorithm, encoded } = parseIntegrity(integrity);
-    if (encoded.length < MIN_INTEGRITY_PAYLOAD) {
-      throw new Error(`integrity payload too short to shard: ${integrity}`);
-    }
+    const { algorithm, digest } = parseIntegrity(integrity);
+    const hex = hexEncode(digest);
     return path.join(
       rootDir,
       algorithm,
-      encoded.slice(0, MIN_INTEGRITY_PAYLOAD),
-      encoded.slice(MIN_INTEGRITY_PAYLOAD),
+      hex.slice(0, SHARD_CHARS),
+      hex.slice(SHARD_CHARS),
     );
   }
 
@@ -382,12 +399,16 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
 
     const algorithms = await fs.readdir(rootDir);
     for (const alg of algorithms) {
+      if (!DIGEST_BYTES.has(alg)) continue;
       const algDir = path.join(rootDir, alg);
       const shardEntries = await fs.readdir(algDir).catch(() => []);
       for (const shard of shardEntries) {
         const shardDir = path.join(algDir, shard);
         const leafEntries = await fs.readdir(shardDir).catch(() => []);
         for (const leaf of leafEntries) {
+          // Only a name this cache writes maps back to an integrity.
+          if (!isEntryName(alg, shard, leaf)) continue;
+          const hex = shard + leaf;
           const entryDir = path.join(shardDir, leaf);
           const file = path.join(entryDir, "tarball.tgz");
           try {
@@ -406,13 +427,7 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
             } catch (err) {
               logger.warn`dirSize failed for ${extractedPath}; accounting that entry as 0 extracted bytes: ${err instanceof Error ? err.message : String(err)}`;
             }
-            // Recover the integrity from the on-disk path. The layout
-            // writes `<algorithm>/<sharded payload>` with `/` → `-`
-            // substitution at write time (parseIntegrity sanitization);
-            // reverse the substitution to land back on the SRI form
-            // the caller passed. Standard base64 never produces `-`
-            // organically, so reversing `-` → `/` is unambiguous.
-            const integrity = `${alg}-${(shard + leaf).replace(/-/g, "/")}`;
+            const integrity = `${alg}-${base64Encode(hexDecode(hex))}`;
             out.push({
               integrity,
               entryDir,
@@ -916,7 +931,7 @@ export function createTarballCache(config: TarballCacheConfig): TarballCache {
     },
 
     async sweepOrphans() {
-      // The shard layout is `<rootDir>/<algorithm>/<2-char>/<rest>/`.
+      // The shard layout is `<rootDir>/<algorithm>/<hex[0:2]>/<hex[2:]>/`.
       // Orphan tmp paths live at the leaf entry directory level — both
       // `put` and `extractTarball` stage siblings of the canonical
       // `tarball.tgz` / `extracted` paths. Walk down to the entry-dir
@@ -1061,45 +1076,47 @@ function errCode(err: unknown): string | null {
   return typeof c === "string" ? c : null;
 }
 
-// Standard base64 alphabet (`A-Z`, `a-z`, `0-9`, `+`, `/`, `=`). The
-// shard layout assumes this alphabet; see parseIntegrity below for
-// why.
+// Standard base64 alphabet (`A-Z`, `a-z`, `0-9`, `+`, `/`, `=`).
 const STANDARD_BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
 
+// Accept only the canonical SRI form `<algorithm>-<standard base64>`,
+// so the cache keys every entry by one exact string.
 function parseIntegrity(integrity: string): {
   algorithm: string;
-  encoded: string;
+  digest: Uint8Array;
 } {
-  // SRI form: "<algorithm>-<base64>[?<options>]" (per W3C SRI). We
-  // accept the basic form; ssri.parse normalizes more elaborate input
-  // but we want a stable on-disk layout independent of options.
   const dash = integrity.indexOf("-");
   if (dash === -1) {
     throw new Error(`integrity is not in SRI form: ${integrity}`);
   }
   const algorithm = integrity.slice(0, dash);
-  const rest = integrity.slice(dash + 1);
-  const queryAt = rest.indexOf("?");
-  const encoded = queryAt === -1 ? rest : rest.slice(0, queryAt);
-  // `/` is the only base64 alphabet character that would create
-  // accidental nested directories on disk; escape it with `-`, which
-  // is not in standard base64. `+` and `=` are filesystem-safe and
-  // kept intact so the shard's first two characters carry their
-  // original meaning and `entryPath` is injective on integrity input.
-  //
-  // Assumes standard base64 (`A-Z`, `a-z`, `0-9`, `+`, `/`, `=`) on
-  // input. Base64url-encoded integrities (which use `-` and `_` in
-  // place of `+` and `/`) would break injectivity because a literal
-  // `-` already appears in the input. The npm registry uses standard
-  // base64 for `dist.integrity`; if a registry ever serves
-  // base64url, the cache layout has to change before this parser
-  // will round-trip — fail loudly here rather than producing
-  // colliding shard paths on disk.
-  if (!STANDARD_BASE64_PATTERN.test(encoded)) {
+  const encoded = integrity.slice(dash + 1);
+  const digestBytes = DIGEST_BYTES.get(algorithm);
+  if (digestBytes === undefined) {
     throw new Error(
-      `integrity payload ${JSON.stringify(encoded)} is not standard base64; non-standard-base64 (e.g. base64url) integrities are not supported. If migrating to base64url, update the cache layout first.`,
+      `integrity algorithm ${JSON.stringify(algorithm)} is not supported: ${integrity}`,
     );
   }
-  const sanitized = encoded.replace(/\//g, "-");
-  return { algorithm, encoded: sanitized };
+  if (!STANDARD_BASE64_PATTERN.test(encoded)) {
+    throw new Error(
+      `integrity payload ${JSON.stringify(encoded)} is not standard base64; non-standard-base64 (e.g. base64url) integrities are not supported`,
+    );
+  }
+  let digest: Uint8Array | undefined;
+  try {
+    digest = base64Decode(encoded);
+  } catch {
+    digest = undefined;
+  }
+  if (digest === undefined || base64Encode(digest) !== encoded) {
+    throw new Error(
+      `integrity payload ${JSON.stringify(encoded)} is not canonical base64: ${integrity}`,
+    );
+  }
+  if (digest.length !== digestBytes) {
+    throw new Error(
+      `integrity payload decodes to ${String(digest.length)} bytes; ${algorithm} digests are ${String(digestBytes)} bytes: ${integrity}`,
+    );
+  }
+  return { algorithm, digest };
 }
