@@ -168,9 +168,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           approvals: "approve-probed",
           config,
         });
-        // The shortest the policy allows, so the test spends little time idle.
-        // Every wait below is for a report or a recorded state, never for this
-        // duration.
         await h.db
           .update(workflowRun)
           .set({ lifecyclePolicy: { standbyAfter: "10s" } })
@@ -180,12 +177,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
           address,
           env.identity.primary.sidecarId,
         );
-        const { lifecycle, standby, drainInFlight, commands } =
+        const { lifecycle, standby, drainInFlight, commands, advanceBy } =
           await startStandbySweep(env, h.db, {
             tenantId: TENANT_ID,
             deploymentId: DEPLOYMENT_ID,
             target,
-            realClock: true,
+            // The Hub owns the 10s policy. The real child only needs to be quiet.
+            sidecarQuietMs: 1,
           });
 
         const enqueue = (report: StandbyReport): Promise<void> => {
@@ -208,6 +206,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           await waitFor(
             async () => {
               if (reportFailure !== undefined) throw reportFailure;
+              advanceBy(10_000);
               await lifecycle.reconcileNext();
               await drainInFlight();
               current = await standby();
