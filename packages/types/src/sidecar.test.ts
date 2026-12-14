@@ -156,6 +156,37 @@ describe("PackRejectFrame reason forward-compat", () => {
       false,
     );
   });
+
+  test.each([
+    "incorrect_old_value",
+    "reference_already_exists",
+    "reference_does_not_exist",
+  ])("PackRejectReason names the ref-transaction failure %s", (reason) => {
+    expect(PackRejectReason(reason) instanceof type.errors).toBe(false);
+  });
+
+  test.each([
+    ["absent", {}, undefined],
+    ["null", { refTip: null }, null],
+    ["a tip", { refTip: "a".repeat(40) }, "a".repeat(40)],
+  ])("accepts a reject whose refTip is %s", (_label, refTip, expected) => {
+    const result = PackRejectFrame({
+      ...base,
+      reason: "incorrect_old_value",
+      ...refTip,
+    });
+    if (result instanceof type.errors) throw new Error(result.summary);
+    expect(result.refTip).toBe(expected);
+  });
+
+  test("rejects a reject whose refTip is not a string or null", () => {
+    const result = PackRejectFrame({
+      ...base,
+      reason: "incorrect_old_value",
+      refTip: 7,
+    });
+    expect(result instanceof type.errors).toBe(true);
+  });
 });
 
 describe("repo.pack.done old tip", () => {

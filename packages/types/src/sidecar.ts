@@ -1139,10 +1139,18 @@ export type PackAckFrame = typeof PackAckFrame.infer;
 // `unavailable` is a fault in the receiver itself (its database or its
 // filesystem), not a verdict on the pack, so the same pack may succeed once
 // the receiver recovers.
+//
+// `incorrect_old_value`, `reference_already_exists` and
+// `reference_does_not_exist` are git's ref-transaction failures: the ref does
+// not hold the old tip the sender named, a create names a ref that exists,
+// and an update names a ref that does not exist.
 export const PackRejectReason = type.enumerated(
   "path_violation",
   "conflict",
   "non_fast_forward",
+  "incorrect_old_value",
+  "reference_already_exists",
+  "reference_does_not_exist",
   "corrupt",
   "sha_mismatch",
   "missing_objects",
@@ -1172,6 +1180,11 @@ export const PackRejectFrame = type({
   // sender's operator sees WHY (e.g. "symlink at X is not supported") instead of
   // only the coarse reason. Absent on rejects that have no extra detail.
   "detail?": "string",
+  // The tip of the ref the receiver holds, null when it holds none, sent with
+  // the ref-transaction reasons (`incorrect_old_value`,
+  // `reference_already_exists`, `reference_does_not_exist`) so the sender can
+  // name it as the old tip of its next push. Absent on other rejects.
+  "refTip?": "string | null",
 });
 export type PackRejectFrame = typeof PackRejectFrame.infer;
 

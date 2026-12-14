@@ -48,7 +48,9 @@ export type WorkflowRunPackClient = {
    * longer holds what it acked, so the push forgets the acked tip and
    * ships the full history once before it gives up. A pack built from a
    * cursor that `current` no longer vouches for is not sent: the push
-   * throws `StalePackError` instead.
+   * throws `StalePackError` instead. A refusal of the old tip that brings
+   * a different tip of the ref sets the cursor to that tip, and the push
+   * throws `HubRefTipAdoptedError`.
    */
   push(opts: {
     agentAddress: string;
@@ -84,6 +86,35 @@ export class StalePackError extends Error {
     );
     this.name = "StalePackError";
   }
+}
+
+/**
+ * A push the Hub refused because its ref does not hold the old tip the push
+ * named. The refusal gave the tip the Hub holds, and the push set its cursor
+ * to it, so a push built again from that cursor names the Hub's tip.
+ */
+export class HubRefTipAdoptedError extends Error {
+  constructor(repoId: RepoId, ref: string, refTip: string | null) {
+    super(
+      `the hub refused the old tip of ${repoId.id} ${ref}; its tip is ${refTip ?? "none"}`,
+    );
+    this.name = "HubRefTipAdoptedError";
+  }
+}
+
+// git's ref-transaction failures: the Hub's ref does not hold the old tip a
+// push named.
+const REF_TIP_REJECT_REASONS: readonly PackRejectReason[] = [
+  "incorrect_old_value",
+  "reference_already_exists",
+  "reference_does_not_exist",
+];
+
+function isRefTipReject(err: PackRejectedError): boolean {
+  const reason = PackRejectReason(err.reason);
+  return (
+    !(reason instanceof type.errors) && REF_TIP_REJECT_REASONS.includes(reason)
+  );
 }
 
 export type CreateWorkflowRunPackClientOpts = {
@@ -154,6 +185,29 @@ export function createWorkflowRunPackClient(
       // names no old tip and adopts the Hub's tip from the refusal.
       const oldSha = substrate.packedTip(repoId, ref);
       if (tip === null || tip === oldSha) return;
+      // A ref-transaction refusal says the Hub's ref does not hold `oldSha`.
+      // When it gives a different tip, that tip is news: the cursor takes it,
+      // and the caller pushes again from there. The repeat has no cap: it
+      // rests on the Hub reporting its live tip, so it repeats only while
+      // that tip moves between the refusal and the next push's compare, as
+      // when another writer wins each time. A refusal that names the tip the
+      // push sent holds.
+      const adoptRefusedRefTip = (err: unknown) => {
+        if (
+          !(err instanceof PackRejectedError) ||
+          !isRefTipReject(err) ||
+          err.refTip === undefined ||
+          err.refTip === oldSha ||
+          pushTokens.get(repoId.id) !== token ||
+          !current()
+        ) {
+          return;
+        }
+        logger.warn`The hub holds ${err.refTip ?? "no tip"} at ${repoId.id} ${ref}, not ${oldSha ?? "no tip"}; pushing from its tip`;
+        if (err.refTip === null) substrate.forgetPackedTip(repoId, ref);
+        else substrate.commitPackedTip(repoId, ref, err.refTip);
+        throw new HubRefTipAdoptedError(repoId, ref, err.refTip);
+      };
       const ship = async () => {
         const { pack, commitSha } = await substrate.createPack(
           principal,
@@ -165,15 +219,20 @@ export function createWorkflowRunPackClient(
         // crash cannot leave the sidecar behind the tip the Hub accepts.
         await substrate.resolveRef(principal, repoId, ref, { durable: true });
         if (!current()) throw new StalePackError(repoId, ref);
-        await hubLink.pushWorkflowRunPack({
-          agentAddress,
-          generation,
-          repoId,
-          pack,
-          ref,
-          commitSha,
-          oldSha,
-        });
+        try {
+          await hubLink.pushWorkflowRunPack({
+            agentAddress,
+            generation,
+            repoId,
+            pack,
+            ref,
+            commitSha,
+            oldSha,
+          });
+        } catch (err) {
+          adoptRefusedRefTip(err);
+          throw err;
+        }
         return commitSha;
       };
       let commitSha: string;
@@ -620,10 +679,13 @@ export type PushRetryScheduler = (
  * history is durable on the sidecar, and the Hub copy catches up later.
  * The push stays due and waits:
  *
- * - When the Hub refused the pack, sending the same pack again soon is not
- *   expected to help, so the slot holds until a `welcome` routes the
- *   address again or the sidecar reports the address's tips, as it does
- *   for a stop and in each answer to a stop or standby request.
+ * - When the Hub refused the old tip the push named and gave a different
+ *   tip of its ref, the cursor takes that tip and the push starts again at
+ *   once, with that tip as its old tip.
+ * - When the Hub refused the pack otherwise, sending the same pack again
+ *   soon is not expected to help, so the slot holds until a `welcome`
+ *   routes the address again or the sidecar reports the address's tips, as
+ *   it does for a stop and in each answer to a stop or standby request.
  * - Any other failure retries on a backoff timer: `unavailable` (the Hub
  *   failed on its own database or filesystem), `conflict` (another
  *   transfer of the address was in flight), and failures before the Hub
@@ -655,8 +717,10 @@ export const PUSH_RETRY_MAX_DELAY_MS = 30_000;
 
 // Whether a push failure is worth sending again on a timer. A refusal is
 // not: `path_violation`, `non_fast_forward`, `corrupt`, `sha_mismatch`, a
-// `missing_objects` after the full-history resend, and a reason this build
-// does not know.
+// `missing_objects` after the full-history resend, an `incorrect_old_value`,
+// `reference_already_exists` or `reference_does_not_exist` that gives no tip
+// other than the old tip the push named, and a reason this build does not
+// know.
 // Each waits for the next `welcome` or tips report instead.
 // `conflict` is in the retry class on purpose: the Hub takes one transfer
 // per address at a time, so the two branches a `welcome` pushes together
@@ -843,10 +907,14 @@ export function createWorkflowRunPackPushingRepoStore(
           slot.lastError = null;
           slot.retryDelayMs = PUSH_RETRY_INITIAL_DELAY_MS;
         } catch (cause) {
-          // Built from cursors that moved: build again from where they are
+          // Built from cursors that moved, or refused for an old tip the
+          // Hub's ref does not hold: build again from where the cursors are
           // now, once the address is routable. A forgotten deployment's
           // pack is dropped, as the loop then stops.
-          if (cause instanceof StalePackError) {
+          if (
+            cause instanceof StalePackError ||
+            cause instanceof HubRefTipAdoptedError
+          ) {
             slot.dirty = true;
             continue;
           }

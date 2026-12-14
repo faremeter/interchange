@@ -24,6 +24,7 @@ import {
   createMultistepCredentialsRouter,
   createWorkflowRunPackClient,
   createWorkflowRunPackPushingRepoStore,
+  HubRefTipAdoptedError,
   PUSH_RETRY_INITIAL_DELAY_MS,
   PUSH_RETRY_MAX_DELAY_MS,
   StalePackError,
@@ -512,6 +513,95 @@ describe("createWorkflowRunPackClient", () => {
     ack.resolve(undefined);
     await push();
     expect(sent).toBe(2);
+  });
+
+  test("a refusal of the old tip that gives the Hub's tip sets the cursor to it", async () => {
+    const { store } = createRecordingUnderlyingRepoStore();
+    const repoId: RepoId = { kind: "workflow-run", id: "agent-example-com" };
+    store.commitPackedTip(repoId, "refs/heads/main", "hub-old");
+    const client = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        pushWorkflowRunPack: () =>
+          Promise.reject(
+            new PackRejectedError("t", "incorrect_old_value", "hub-tip"),
+          ),
+      },
+    });
+
+    await expect(
+      client.push({
+        agentAddress: "agent@example.com",
+        generation: 1,
+        repoId,
+        ref: "refs/heads/main",
+        current: () => true,
+      }),
+    ).rejects.toBeInstanceOf(HubRefTipAdoptedError);
+    expect(store.packedTip(repoId, "refs/heads/main")).toBe("hub-tip");
+  });
+
+  test("a refusal of the old tip that lands after its repository was forgotten moves no cursor", async () => {
+    const { store, packedTipCommits, forgottenTips } =
+      createRecordingUnderlyingRepoStore();
+    const repoId: RepoId = { kind: "workflow-run", id: "agent-example-com" };
+    const pushed = Promise.withResolvers<undefined>();
+    const refuse = Promise.withResolvers<undefined>();
+    const client = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        pushWorkflowRunPack: async () => {
+          pushed.resolve(undefined);
+          await refuse.promise;
+          throw new PackRejectedError("t", "incorrect_old_value", "hub-tip");
+        },
+      },
+    });
+
+    const inFlight = client.push({
+      agentAddress: "agent@example.com",
+      generation: 1,
+      repoId,
+      ref: "refs/heads/main",
+      current: () => true,
+    });
+    await pushed.promise;
+    client.forget(repoId);
+    refuse.resolve(undefined);
+
+    const rejection: unknown = await inFlight.catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(PackRejectedError);
+    expect(packedTipCommits).toHaveLength(0);
+    expect(forgottenTips).toHaveLength(0);
+  });
+
+  test("a refusal of the old tip that lands after the cursor moved adopts nothing", async () => {
+    const { store, packedTipCommits, forgottenTips } =
+      createRecordingUnderlyingRepoStore();
+    let vouched = true;
+    const client = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        pushWorkflowRunPack: async () => {
+          vouched = false;
+          throw new PackRejectedError("t", "incorrect_old_value", "hub-tip");
+        },
+      },
+    });
+
+    const rejection: unknown = await client
+      .push({
+        agentAddress: "agent@example.com",
+        generation: 1,
+        repoId: { kind: "workflow-run", id: "agent-example-com" },
+        ref: "refs/heads/main",
+        current: () => vouched,
+      })
+      .catch((error: unknown) => error);
+
+    expect(rejection).toBeInstanceOf(PackRejectedError);
+    expect(packedTipCommits).toHaveLength(0);
+    expect(forgottenTips).toHaveLength(0);
   });
 
   test("push rejects when given a non-workflow-run repoId", async () => {
@@ -1963,6 +2053,48 @@ describe("createWorkflowRunPackPushingRepoStore push failures", () => {
     expect(retries.delays).toEqual([PUSH_RETRY_INITIAL_DELAY_MS]);
   });
 
+  // A pushing store over a real client whose cursor names `hub-old` as the
+  // Hub's tip and whose local tip is `local-tip`. `reply` answers each send
+  // the fake Hub gets on `main`, counted from 1: an error refuses it, null
+  // acks it. The Hub acks every other ref, such as the ones a welcome
+  // re-drives.
+  function createRefusingFacade(
+    reply: (send: number) => Error | null | Promise<Error | null>,
+  ) {
+    const retries = createManualRetries();
+    const { store, forgottenTips } = createRecordingUnderlyingRepoStore({
+      [MAIN]: "local-tip",
+    });
+    store.commitPackedTip(repoId, MAIN, "hub-old");
+    const registry = createDeploymentAddressRegistry();
+    registry.record(repoId.id, { agentAddress, generation: 1 });
+    const oldShas: (string | null)[] = [];
+    const packClient = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        async pushWorkflowRunPack({ oldSha, ref }) {
+          if (ref !== MAIN) return;
+          oldShas.push(oldSha);
+          const failure = await reply(oldShas.length);
+          if (failure !== null) throw failure;
+        },
+      },
+    });
+    const facade = createWorkflowRunPackPushingRepoStore({
+      isConnectionLost,
+      scheduleRetry: retries.schedule,
+      underlying: store,
+      packClient,
+      registry,
+    });
+    const write = () =>
+      facade.writeTreePreservingPrefix({ kind: "supervisor" }, repoId, MAIN, {
+        preservePrefix: "runs/r/events/",
+        merge: async () => ({ "runs/r/events/0.json": "{}" }),
+        message: "append",
+      });
+    return { facade, retries, store, forgottenTips, oldShas, write };
+  }
   test.each([
     "path_violation",
     "non_fast_forward",
@@ -1982,6 +2114,162 @@ describe("createWorkflowRunPackPushingRepoStore push failures", () => {
     await drainPushSettle();
     expect(attempts).toEqual([MAIN]);
     expect(retries.delays).toEqual([]);
+  });
+
+  describe.each([
+    "incorrect_old_value",
+    "reference_already_exists",
+    "reference_does_not_exist",
+  ])("a %s refusal of the old tip", (reason) => {
+    const refusal = (refTip?: string | null) =>
+      new PackRejectedError("t", reason, refTip);
+
+    test("that gives the local tip, as after a lost ack, ships nothing more", async () => {
+      const { facade, retries, store, oldShas, write } = createRefusingFacade(
+        (send) => (send === 1 ? refusal("local-tip") : null),
+      );
+      await write();
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(store.packedTip(repoId, MAIN)).toBe("local-tip");
+
+      await write();
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(oldShas).toEqual(["hub-old"]);
+      expect(retries.delays).toEqual([]);
+    });
+
+    test("that gives an older tip pushes again at once from that tip", async () => {
+      const { facade, retries, store, oldShas, write } = createRefusingFacade(
+        (send) => (send === 1 ? refusal("ancestor") : null),
+      );
+      await write();
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(oldShas).toEqual(["hub-old", "ancestor"]);
+      expect(store.packedTip(repoId, MAIN)).toBe("stub-pack-sha");
+      expect(retries.delays).toEqual([]);
+    });
+
+    test("that gives no tip pushes the full history at once", async () => {
+      const { facade, retries, forgottenTips, oldShas, write } =
+        createRefusingFacade((send) => (send === 1 ? refusal(null) : null));
+      await write();
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(oldShas).toEqual(["hub-old", null]);
+      expect(forgottenTips).toEqual([{ repoId, ref: MAIN }]);
+      expect(retries.delays).toEqual([]);
+    });
+
+    test("pushes again for each new tip the Hub gives", async () => {
+      const { facade, retries, oldShas, write } = createRefusingFacade(
+        (send) => {
+          if (send === 1) return refusal("tip-1");
+          if (send === 2) return refusal("tip-2");
+          return null;
+        },
+      );
+      await write();
+      await facade.flushWorkflowRunPushes(repoId, MAIN);
+      expect(oldShas).toEqual(["hub-old", "tip-1", "tip-2"]);
+      expect(retries.delays).toEqual([]);
+    });
+
+    test.each([
+      ["gives no refTip", refusal()],
+      ["gives the old tip the push named", refusal("hub-old")],
+    ])("that %s is held with no timer", async (_label, failure) => {
+      const { retries, store, oldShas, write } = createRefusingFacade(
+        () => failure,
+      );
+      await write();
+      await drainPushSettle();
+      await write();
+      await drainPushSettle();
+      expect(oldShas).toEqual(["hub-old"]);
+      expect(store.packedTip(repoId, MAIN)).toBe("hub-old");
+      expect(retries.delays).toEqual([]);
+    });
+  });
+
+  test.each([
+    ["a non_fast_forward", "non_fast_forward"],
+    ["an unknown", "a_reason_from_a_newer_hub"],
+  ])(
+    "%s reject that gives a refTip adopts nothing and is held with no timer",
+    async (_label, reason) => {
+      const { retries, store, oldShas, write } = createRefusingFacade(
+        () => new PackRejectedError("t", reason, "hub-new"),
+      );
+      await write();
+      await drainPushSettle();
+      expect(oldShas).toEqual(["hub-old"]);
+      expect(store.packedTip(repoId, MAIN)).toBe("hub-old");
+      expect(retries.delays).toEqual([]);
+    },
+  );
+
+  test("a refusal of the old tip on the full-history resend pushes again from the Hub's tip", async () => {
+    const { facade, retries, store, forgottenTips, oldShas, write } =
+      createRefusingFacade((send) => {
+        if (send === 1) return new PackRejectedError("t", "missing_objects");
+        if (send === 2) {
+          return new PackRejectedError("t", "incorrect_old_value", "hub-new");
+        }
+        return null;
+      });
+    await write();
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(oldShas).toEqual(["hub-old", "hub-old", "hub-new"]);
+    expect(forgottenTips).toHaveLength(1);
+    expect(store.packedTip(repoId, MAIN)).toBe("stub-pack-sha");
+    expect(retries.delays).toEqual([]);
+  });
+
+  test("a welcome during a push that is then refused with a tip wins over that tip", async () => {
+    const sent = Promise.withResolvers<boolean>();
+    const refuse = Promise.withResolvers<boolean>();
+    const { facade, store, oldShas, write } = createRefusingFacade(
+      async (send) => {
+        if (send !== 1) return null;
+        sent.resolve(true);
+        await refuse.promise;
+        return new PackRejectedError("t", "incorrect_old_value", "stale-tip");
+      },
+    );
+    await write();
+    await sent.promise;
+
+    facade.markAddressUnroutable(agentAddress);
+    facade.adoptHubRefTips(agentAddress, { [MAIN]: "welcome-tip" });
+    facade.notifyAddressRoutable(agentAddress);
+    refuse.resolve(true);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(oldShas).toEqual(["hub-old", "welcome-tip"]);
+    expect(store.packedTip(repoId, MAIN)).toBe("stub-pack-sha");
+  });
+
+  test("a refusal with a tip that lands after the address went unroutable adopts nothing, and the welcome re-drives it", async () => {
+    const sent = Promise.withResolvers<boolean>();
+    const refuse = Promise.withResolvers<boolean>();
+    const { facade, store, oldShas, write } = createRefusingFacade(
+      async (send) => {
+        if (send !== 1) return null;
+        sent.resolve(true);
+        await refuse.promise;
+        return new PackRejectedError("t", "incorrect_old_value", "stale-tip");
+      },
+    );
+    await write();
+    await sent.promise;
+
+    facade.markAddressUnroutable(agentAddress);
+    refuse.resolve(true);
+    await drainPushSettle();
+    expect(store.packedTip(repoId, MAIN)).toBeNull();
+
+    facade.adoptHubRefTips(agentAddress, { [MAIN]: "welcome-tip" });
+    facade.notifyAddressRoutable(agentAddress);
+    await facade.flushWorkflowRunPushes(repoId, MAIN);
+    expect(oldShas).toEqual(["hub-old", "welcome-tip"]);
   });
 
   test("a welcome re-drives a held push", async () => {

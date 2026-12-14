@@ -10,6 +10,7 @@ import {
   type WsHandle,
 } from "@intx/hub-sessions";
 import { permitAllMailSend } from "@intx/hub-sessions/testing";
+import { PackRejectedError } from "@intx/pack-transport";
 import { createInMemoryTransport } from "@intx/mail-memory";
 import { createEd25519Crypto, generateKeyPair } from "@intx/crypto";
 import { base64Encode } from "@intx/types";
@@ -1798,6 +1799,65 @@ describe("sidecar↔hub integration", () => {
       }
     },
   );
+
+  test("a push the Hub refuses for its old tip carries the Hub's ref tip", async () => {
+    const hub = startWelcomingHub();
+    const welcomed = Promise.withResolvers<boolean>();
+    const client = createHubLink({
+      capacity: DEFAULT_SIDECAR_CAPACITY,
+      hubURL: `ws://localhost:${hub.server.port}/ws`,
+      sidecarId: "sc-wfr-ref-tip",
+      token: "test-token",
+      transport: createInMemoryTransport(),
+      sessions: createMockSessionManager(),
+      ...withTestDeployBindings(),
+      onWorkflowAddressesRoutable: () => {
+        welcomed.resolve(true);
+      },
+    });
+    const agentAddress = "ref-tip-agent@test.interchange";
+    const repoId: RepoId = {
+      kind: "workflow-run",
+      id: "ref-tip-agent-test-interchange",
+    };
+
+    client.connect();
+    try {
+      await welcomed.promise;
+      const pushed = client.pushWorkflowRunPack({
+        agentAddress,
+        generation: 1,
+        repoId,
+        pack: new Uint8Array([1, 2, 3]),
+        ref: "refs/heads/events",
+        commitSha: "b".repeat(40),
+        oldSha: "a".repeat(40),
+      });
+      const done = () =>
+        hub.frames
+          .map((raw): { type: string; transferId?: string } => JSON.parse(raw))
+          .find((frame) => frame.type === "repo.pack.done");
+      await waitUntil(() => done() !== undefined);
+      hub.send({
+        type: "repo.pack.reject",
+        agentAddress,
+        repoId,
+        transferId: done()?.transferId,
+        reason: "incorrect_old_value",
+        refTip: "c".repeat(40),
+      });
+
+      const rejection: unknown = await pushed.catch((error: unknown) => error);
+      expect(rejection).toBeInstanceOf(PackRejectedError);
+      expect(rejection).toMatchObject({
+        reason: "incorrect_old_value",
+        refTip: "c".repeat(40),
+      });
+    } finally {
+      client.close();
+      await hub.server.stop(true);
+    }
+  });
 });
 
 describe("initial handshake on connect", () => {
