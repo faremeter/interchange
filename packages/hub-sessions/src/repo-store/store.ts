@@ -44,6 +44,7 @@ import type {
 } from "./types";
 import {
   HeldCommitMovedOffError,
+  IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
   RepoRemovedDuringReceiveError,
@@ -2629,11 +2630,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
             );
           }
           if (mode.kind === "expected" && priorTip !== mode.expectedOldSha) {
-            const expected =
-              mode.expectedOldSha === null ? "null" : mode.expectedOldSha;
-            const observed = priorTip === null ? "null" : priorTip;
-            throw new Error(
-              `non_fast_forward: ref ${ref} expected ${expected} but found ${observed}`,
+            throw new IncorrectOldValueError(
+              ref,
+              mode.expectedOldSha,
+              priorTip,
             );
           }
           // A pack may carry more than one new commit (e.g. supervisor

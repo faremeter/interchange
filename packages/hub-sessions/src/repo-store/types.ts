@@ -535,8 +535,10 @@ export interface RepoStore {
    * `expectedOldSha` is a compare-and-set guard the substrate runs
    * under the per-repo lock. Pass a SHA string to require the ref
    * currently points there; pass `null` to require the ref does not
-   * yet exist. On mismatch the call throws with a `non_fast_forward:`
-   * prefix and leaves the ref untouched.
+   * yet exist. On mismatch the call throws `IncorrectOldValueError`
+   * and leaves the ref untouched. The error covers three cases: the
+   * caller required no ref but the ref exists, the caller expected a SHA
+   * but the ref does not exist, and the ref points at a different SHA.
    *
    * Callers that do not have the old SHA in hand should resolve it
    * via `resolveRef` first; the substrate exposes no force-write
@@ -839,6 +841,34 @@ export class HeldCommitMovedOffError extends Error {
       `path_violation: commit ${commitSha} is no longer on ${ref}, which moved to ${String(liveTip)} while the receive was checked; a workflow-run history only grows`,
     );
     this.name = "HeldCommitMovedOffError";
+  }
+}
+
+/**
+ * A receive's compare-and-set found the ref at a different value than
+ * the caller expected, so the ref does not move. `expected` is null when
+ * the caller required the ref not to exist; `observed` is null when the
+ * ref does not exist.
+ */
+export class IncorrectOldValueError extends Error {
+  readonly ref: string;
+  readonly expected: string | null;
+  readonly observed: string | null;
+
+  constructor(
+    ref: string,
+    expected: string | null,
+    observed: string | null,
+    options?: ErrorOptions,
+  ) {
+    super(
+      `incorrect_old_value: ref ${ref} expected ${String(expected)} but found ${String(observed)}`,
+      options,
+    );
+    this.name = "IncorrectOldValueError";
+    this.ref = ref;
+    this.expected = expected;
+    this.observed = observed;
   }
 }
 

@@ -21,14 +21,20 @@
  *   ...
  *   0000
  *
- * Substrate error prefixes are translated to the report-status
- * `ng <ref> <reason>` vocabulary. The substrate's `non_fast_forward:`
- * prefix covers both stale-oldSha CAS failures and pure
- * non-fast-forward rejections, both of which surface to the client as
- * `non-fast-forward`.
+ * Substrate errors are translated to the report-status
+ * `ng <ref> <reason>` vocabulary. A ref-update failure uses the string
+ * git's own receive-pack reports: `reference already exists`,
+ * `reference does not exist` and `incorrect old value provided` for a
+ * failed compare-and-set on the ref, and `missing necessary objects`
+ * for a pack that does not complete the new tip's history.
  */
 
-import type { Principal, RepoId, RepoStore } from "@intx/hub-sessions";
+import {
+  IncorrectOldValueError,
+  type Principal,
+  type RepoId,
+  type RepoStore,
+} from "@intx/hub-sessions";
 
 import { writePktLine, writeFlush } from "./pkt-line";
 
@@ -132,7 +138,6 @@ type RefStatus =
   | { readonly kind: "ng"; readonly ref: string; readonly reason: string };
 
 const ERROR_PREFIXES = [
-  "non_fast_forward:",
   "path_violation:",
   "authorize_denied:",
   "sha_mismatch:",
@@ -156,13 +161,20 @@ function classifyError(err: unknown): {
 }
 
 function translateError(err: unknown, ref: string): RefStatus {
+  if (err instanceof IncorrectOldValueError) {
+    if (err.expected === null) {
+      return { kind: "ng", ref, reason: "reference already exists" };
+    }
+    if (err.observed === null) {
+      return { kind: "ng", ref, reason: "reference does not exist" };
+    }
+    return { kind: "ng", ref, reason: "incorrect old value provided" };
+  }
   const classified = classifyError(err);
   if (classified === null) {
     throw err;
   }
   switch (classified.prefix) {
-    case "non_fast_forward:":
-      return { kind: "ng", ref, reason: "non-fast-forward" };
     case "path_violation:":
       return {
         kind: "ng",
@@ -174,7 +186,7 @@ function translateError(err: unknown, ref: string): RefStatus {
     case "sha_mismatch:":
       return { kind: "ng", ref, reason: "sha-mismatch" };
     case "missing_objects:":
-      return { kind: "ng", ref, reason: "missing-objects" };
+      return { kind: "ng", ref, reason: "missing necessary objects" };
   }
 }
 

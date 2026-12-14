@@ -1,7 +1,7 @@
 // Concurrent-push race: two pushes against the same ref are launched
-// in parallel. One wins; the other observes a non-fast-forward
-// rejection on stderr. The remote tip after the race matches the
-// winner's commit.
+// in parallel. One wins; the other observes the ref rejected with
+// `incorrect old value provided` on stderr, since its old id is stale.
+// The remote tip after the race matches the winner's commit.
 
 import { describe, test, expect, afterEach } from "bun:test";
 import fs from "node:fs/promises";
@@ -88,7 +88,7 @@ async function setupWorker(
 }
 
 describe.skipIf(!harnessHubEnvAvailable())("concurrent push race", () => {
-  test("one push wins; the other reports non-fast-forward", async () => {
+  test("one push wins; the other reports incorrect old value provided", async () => {
     const hub = await startHubTracked();
     const user = await signUpUser(hub.url);
     const tenant = await createTenant(hub.url, user);
@@ -137,7 +137,9 @@ describe.skipIf(!harnessHubEnvAvailable())("concurrent push race", () => {
     const loser = aOk ? bRes : aRes;
     const winnerCloneDir = aOk ? alpha.cloneDir : beta.cloneDir;
     const combined = `${loser.stdout}\n${loser.stderr}`;
-    expect(combined).toMatch(/non-fast-forward|remote rejected/);
+    expect(combined).toMatch(
+      /\[remote rejected\] main -> main \(incorrect old value provided\)/,
+    );
 
     const winnerHead = await runGit(["rev-parse", "HEAD"], {
       cwd: winnerCloneDir,

@@ -170,7 +170,7 @@ describe("deploy-flow-env helpers smoke tests", () => {
     // signal through the child preserves the workflow-run repo's
     // single-writer invariant on the sidecar side -- without it, a
     // host-side substrate write would race against the next pack push
-    // from the child and surface `non_fast_forward` on the hub. The
+    // from the child, and the hub would refuse one of the two. The
     // smoke env has no sidecar registered against the deployment
     // address, so the helper surfaces the routing error verbatim.
     await expect(
