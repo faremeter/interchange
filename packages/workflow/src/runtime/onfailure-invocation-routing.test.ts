@@ -112,7 +112,11 @@ describe("onFailure action / childWorkflow routing", () => {
       trigger: { type: "manual" },
       steps: {
         unit: action({ handler: "do", onFailure: "rescue" }),
-        rescue: step({ agent: agent("rescue"), after: ["unit"] }),
+        rescue: step({
+          agent: agent("rescue"),
+          after: ["unit"],
+          input: { from: "steps.unit.output" },
+        }),
         normal: step({ agent: agent("normal"), after: ["unit"] }),
       },
     });
@@ -124,12 +128,18 @@ describe("onFailure action / childWorkflow routing", () => {
     // Track only agent steps; the action has no agent.
     env.invokeStep = async (req) => {
       invoked.push(req.agent.id);
-      return { output: null };
+      return { output: req.input };
     };
     const res = await runtimeRun(def, env, { runId: "r", triggerPayload: null })
       .complete;
 
     expect(res.terminalStatus).toBe("completed");
+    expect(res.outputs.unit).toEqual({
+      failed: true,
+      stepId: "unit",
+      error: { message: "action boom" },
+    });
+    expect(res.outputs.rescue).toEqual(res.outputs.unit);
     expect(invoked).toContain("rescue");
     expect(invoked).not.toContain("normal");
     expect(routedTo(await repoStore.read("r"), "unit")).toBe("rescue");

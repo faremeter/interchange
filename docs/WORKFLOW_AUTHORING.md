@@ -187,9 +187,11 @@ one-step body named `shorten` yields `{ shorten: <that step's output> }`.
 `final` publishes that record unchanged, so a downstream selector must go
 through the body step id.
 
-Where it lives today: the `final` bullet of the `LoopPrimitive` doc comment,
-`packages/workflow/src/definition/primitives.ts` (built by
-`hydrateChildOutputs`, `packages/workflow/src/runtime/run.ts`)
+Where it lives today: the `final` bullet of the `LoopPrimitive` doc comment
+in `packages/workflow/src/definition/primitives.ts`. In
+`packages/workflow/src/runtime/run.ts`, `runLoop` builds each new iteration's
+output from the child log with `readStepOutputs`. On resume it uses
+`resolveIterationOutput` to recover completed iterations from the parent log.
 
 **8.** The loop's step output shape is
 `{ outcome: "converged" | "exhausted", iterations: number, carry: unknown, final: unknown }`.

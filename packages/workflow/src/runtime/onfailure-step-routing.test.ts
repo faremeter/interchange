@@ -91,10 +91,8 @@ function abortedDrain(): WorkflowRuntimeEnv["drain"] {
   return { signal: controller.signal, behaviorFor: () => "cancel" };
 }
 
-// A pruned step reaches a terminal StepCompleted carrying a skip sentinel, but
-// that sentinel is committed straight to the log -- it never rides the drive
-// loop's in-process stepOutputs, so it is read back from the log, not the live
-// RunResult.outputs.
+// Skipped steps have no live runner to publish their output. Read the
+// recorded marker directly, as recovery does.
 async function skipSentinelOf(
   repoStore: ReturnType<typeof createInMemoryRepoStore>,
   env: WorkflowRuntimeEnv,

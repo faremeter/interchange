@@ -1,12 +1,5 @@
-// The single runtime body.
-//
-// `runtimeRun` is the only entry point both `runLocal` and the
-// future child-process entry point invoke. The body switches on env
-// keys -- never on which host process it is running in. An explicit
-// source-level test in `run.test.ts` asserts that this file contains
-// no environment-shaped discriminator references; the discipline lets
-// us swap the env implementations underneath without re-validating the
-// body.
+// Keep host-specific behavior in the environment so runLocal and the
+// workflow child exercise the same execution and recovery code.
 
 import type { StepPlace } from "@intx/types";
 import { correlationIdFromSignalName, signalName } from "@intx/types/signals";
@@ -121,35 +114,14 @@ export interface RuntimeRunOptions {
   consumedMail?: ConsumedMailIdentity;
   runId?: string;
   /**
-   * Pre-existing event log to resume from. The runtime re-applies the
-   * log via `resumeFromLog` and continues from the resulting state.
+   * Seed the run with prior events. Existing events at the same sequence
+   * must match. The store may already hold a longer history.
    *
-   * Resume is supported for seed logs that are either
-   * complete-or-cancelled or aligned on step boundaries -- every
-   * non-terminal entry in `state.steps` must be schedulable by the
-   * DAG's `nextSchedulable` set. The resumable carve-outs on top of the
-   * step-boundary base are: an in-flight `loop` container (runLoop
-   * re-derives its cursor), an `awaitSignal` step still `awaiting-signal`
-   * (runAwaitSignal re-parks on the signal channel for a signal delivered
-   * later), and an `awaitSignal` step left `in-flight` by a mover -- a
-   * received signal or, for a timed gate, a fired timeout -- which
-   * runAwaitSignal reconstructs from the log to complete (or, on timeout,
-   * route or fail) without parking (the crash-after-move-before-StepCompleted
-   * window). A seed log whose tail leaves an invocation-boundary step -- an
-   * agent `step` or a deterministic `action` -- `in-flight` is a crash
-   * mid-invocation: the runtime settles it as a terminal `StepFailed`
-   * (at-most-once refusal) instead of re-invoking it. A step left
-   * `awaiting-timer`, mid-`map`, or otherwise `in-flight` with no
-   * resumable carve-out stays unsupported and surfaces as
-   * `RuntimeResumeUnsupportedError`. A `childWorkflow` spawn step is one
-   * of the carve-outs.
-   *
-   * When omitted, the runtime reduces canonical state from the durable
-   * log for `runId`: an empty log starts fresh and emits `RunStarted`;
-   * a non-terminal log is adopted and driven to terminal -- the same
-   * recovery the seed path performs, for a seedless recovery call; an
-   * already-terminal log is returned as-is without
-   * re-driving.
+   * Recovery uses the stored log whether or not a seed was supplied.
+   * An empty log starts a run. A terminal log supplies the result without
+   * invoking any steps. To resume a seed with blob-backed outputs, use a
+   * durable blob store that can resolve the recorded references.
+   * An ephemeral store rejects such a seed with `EphemeralResumeSeedError`.
    */
   resumeFromEvents?: readonly WorkflowEvent[];
   /**
@@ -205,36 +177,14 @@ type ResolvedRunOptions = RuntimeRunOptions & {
 };
 
 /**
- * Run a workflow against a `WorkflowRuntimeEnv`. The function is the
- * single runtime body invoked by both `runLocal` and the (future)
- * child-process entry point.
+ * Start or resume a workflow. A resumed run restores completed outputs
+ * before scheduling dependents. See `resumeResidualOf` for the step
+ * phases the scheduler can resume, including a sleep with a pending timer.
  *
- * Resume contract: recovery runs against canonical state, whether it
- * arrived as an `options.resumeFromEvents` seed or was reduced from a
- * durable log this call adopts (a seedless recovery call). A supplied seed log
- * must satisfy two constraints:
- *
- *   1. The env's `BlobSubstrate` either holds the blob: refs the seed
- *      log references, or is durable enough that the refs are
- *      resolvable by the same substrate that minted them. The
- *      `runLocal` in-memory substrate is `ephemeral` and starts empty
- *      per instance; resume against a fresh one with a seed log that
- *      contains blob: refs fails fast with a targeted error.
- *   2. The seed log is either complete-or-cancelled, aligned on step
- *      boundaries, or left in one of the resumable carve-outs: an
- *      in-flight `loop` container, or an `awaitSignal` step (still
- *      `awaiting-signal`, or `in-flight` from a received signal or a
- *      fired timeout). An invocation-boundary step -- an agent `step`
- *      or a deterministic `action` -- left `in-flight` is a crash
- *      mid-invocation and settles as a terminal `StepFailed` rather
- *      than re-invoking. A step left `awaiting-timer`, mid-`map`, or
- *      otherwise `in-flight` is unsupported. A `childWorkflow` left
- *      `in-flight` or `awaiting-signal` is a carve-out: resume reattaches
- *      the child from its log. The runtime body has no surface for
- *      re-arming the timer scheduler entry or the inner-map iteration
- *      state from the log alone, so those throw
- *      `RuntimeResumeUnsupportedError`. That throw is recorded as
- *      `RunFailed`, and the run is terminal.
+ * An agent waiting for approval resumes from its `SignalAwaited` event.
+ * Recovery fails an agent or action left in flight because retrying it
+ * could repeat its effects. Unsupported work such as a partially completed
+ * map raises `RuntimeResumeUnsupportedError` and is recorded as `RunFailed`.
  */
 export function runtimeRun(
   definition: WorkflowDefinition,
@@ -449,35 +399,16 @@ function childCancelEvents(state: RunState, at: string): EventDraft[] {
   return events;
 }
 
-/**
- * The log is already terminal. Strict output resolution can still
- * throw. Discovery skips a terminal log, so that throw would leave
- * the host without the event. Unreadable outputs are omitted.
- */
+// Discovery skips terminal runs. Retry once in case a read failed transiently.
+// If the log is readable, a missing blob must not hide its terminal event.
 async function resultFromDurableTerminal(
   env: WorkflowRuntimeEnv,
-  runId: string,
   state: RunState,
 ): Promise<RunResult> {
   try {
-    return await buildResultFromLog(env, runId, state);
+    return await buildResultFromLog(env, state, "strict");
   } catch {
-    const events = await env.repoStore.read(runId);
-    const outputs: Record<string, unknown> = {};
-    for (const event of events) {
-      if (event.kind !== "StepCompleted") continue;
-      try {
-        outputs[event.stepId] = await env.blobs.resolveRef(event.output.ref);
-      } catch {
-        // This output is unreadable. Omit it.
-      }
-    }
-    return {
-      runId,
-      terminalStatus: decideTerminalRunFlip(state.phase),
-      outputs,
-      events,
-    };
+    return buildResultFromLog(env, state, "omit-unreadable");
   }
 }
 
@@ -494,7 +425,7 @@ async function appendEvents(
   } catch (failure) {
     const again = await durableState(env, runId);
     if (isTerminalRunPhase(again.phase)) {
-      return resultFromDurableTerminal(env, runId, again);
+      return resultFromDurableTerminal(env, again);
     }
     // A cancel written on the supervisor store can land while this
     // append is in flight. The phase is then `cancelling` and nothing
@@ -507,7 +438,7 @@ async function appendEvents(
     }
     rethrowOriginal(cause, failure);
   }
-  return resultFromDurableTerminal(env, runId, next);
+  return resultFromDurableTerminal(env, next);
 }
 
 async function appendRunFailed(
@@ -528,7 +459,7 @@ async function appendRunFailed(
   } catch (failure) {
     const again = await durableState(env, runId);
     if (isTerminalRunPhase(again.phase)) {
-      return resultFromDurableTerminal(env, runId, again);
+      return resultFromDurableTerminal(env, again);
     }
     if (again.phase === "cancelling") {
       return appendCancellingTerminal(env, runId, again, cause);
@@ -554,7 +485,7 @@ async function appendCancellingTerminal(
   } catch (failure) {
     const again = await durableState(env, runId);
     if (isTerminalRunPhase(again.phase)) {
-      return resultFromDurableTerminal(env, runId, again);
+      return resultFromDurableTerminal(env, again);
     }
     rethrowOriginal(cause, failure);
   }
@@ -566,11 +497,8 @@ async function settleThrownBody(
   runId: string,
   cause: unknown,
 ): Promise<RunResult> {
-  // The store rejected the write. The durable prefix is what recovery
-  // adopts; appending RunFailed here would hide that crash. A seeded
-  // resume that names blob refs on an ephemeral substrate is the same
-  // kind of refusal: the seed is still runnable once those blobs are
-  // present.
+  // A failed write or missing seed blobs can be retried from the durable
+  // history. Appending RunFailed would prevent that recovery.
   if (isRepoWriteFailure(cause) || cause instanceof EphemeralResumeSeedError) {
     throw cause;
   }
@@ -578,11 +506,9 @@ async function settleThrownBody(
     const state = await durableState(env, runId);
     if (isTerminalRunPhase(state.phase)) {
       try {
-        return await buildResultFromLog(env, runId, state);
+        return await buildResultFromLog(env, state, "strict");
       } catch (failure) {
-        // The seed is already terminal, and rebuilding its result failed
-        // (a fresh ephemeral substrate cannot resolve the seed's blob
-        // refs). Surface the error the body threw.
+        // Keep the original error if rebuilding the result also fails.
         rethrowOriginal(cause, failure);
       }
     }
@@ -641,18 +567,8 @@ async function executeRunBody(
     }
   }
 
-  // Seed-contract guard, before any blob resolution. A resume that
-  // supplied `resumeFromEvents` referencing blob: refs requires the
-  // BlobSubstrate that recorded them; the runLocal in-memory substrate
-  // is ephemeral and starts empty, so it cannot serve them. Fail with a
-  // targeted error naming the contract rather than a deep
-  // `resolveRef`-miss surfacing downstream. This must run BEFORE the
-  // terminal short-circuit's `buildResultFromLog` and the canonical-log
-  // hydration below -- both call `resolveRef`, and either would otherwise
-  // hit the raw "unknown blob ref" failure first. Keyed on
-  // `initialEvents` because it is the seed contract: it fires for a
-  // seeded resume whether the seeded log is terminal or not, and is a
-  // no-op for a seedless recovery call.
+  // Diagnose missing seed storage before either result reconstruction
+  // or a downstream selector tries to resolve the first blob.
   const seedBlobRefs = initialEvents.filter(
     (e): e is typeof e & { kind: "StepCompleted" } =>
       e.kind === "StepCompleted" && e.output.ref.startsWith("blob:"),
@@ -661,95 +577,24 @@ async function executeRunBody(
     throw new EphemeralResumeSeedError(seedBlobRefs.length);
   }
 
-  // Establish canonical state from the durable log itself, not from the
-  // seed array. The seed may have arrived two ways -- as a
-  // `resumeFromEvents` array this process just wrote, or as a log a
-  // prior (crashed) process left on disk that this process adopts without an
-  // explicit `resumeFromEvents` seed.
-  // Reducing the durable
-  // log answers the only question that matters for recovery -- "does the
-  // canonical log carry residual work?" -- identically for both, so
-  // every decision below (terminal short-circuit, crashed-in-flight
-  // settling, the RunStarted emit) keys on canonical state rather than
-  // on how the events reached this process.
+  // A later commit in the store takes precedence over the end of the seed.
   let state = await reloadState(env, runId);
 
-  // Terminal short-circuit. A recovery call whose canonical log is already
-  // terminal (`completed`/`failed`/`cancelled`) must NOT emit a fresh
-  // `RunStarted` -- that throws `TransitionError("terminal-phase")`,
-  // uncaught, and rejects the run. Return the existing terminal result
-  // reconstructed from the durable log, matching the shape the live
-  // terminal path below produces (`emitTerminalEvent` and the child
-  // entry point walk `events` for the terminal event and read
-  // `terminalStatus`).
   if (isTerminalRunPhase(state.phase)) {
-    return buildResultFromLog(env, runId, state);
+    return buildResultFromLog(env, state, "strict");
   }
 
-  // Classify residual steps the canonical log leaves in a non-terminal
-  // phase the runtime body cannot re-arm. The DAG's `nextSchedulable`
-  // skips any step that already appears in `state.steps` (the safe-runner
-  // needs a fresh `StepStarted` to advance one), so a step left
-  // `in-flight`, `awaiting-signal`, or `awaiting-timer` would stall the
-  // main loop with no schedulable primitive. Cancellation paths are
-  // exempt -- the cleanup branch owns settling steps whose phase is
-  // `cancelling`.
-  //
-  // A residual `in-flight` step whose primitive is an invocation
-  // boundary (`isCrashedInvocationStep`: an agent `step` or an `action`)
-  // is a crash mid-invocation: its `StepStarted` is durable but no
-  // `StepCompleted` landed, and the invoked primitive is
-  // non-deterministic and unrecorded, so it cannot be replayed
-  // exactly-once. Rather than re-invoke it (at-most-once refusal), settle
-  // it as a terminal `StepFailed`. Every OTHER non-terminal residual -- an
-  // `in-flight` `map`, or an `awaiting-signal`/`awaiting-timer` step with
-  // no carve-out -- still surfaces `RuntimeResumeUnsupportedError`. The
-  // log alone cannot re-arm that step, so the throw is recorded as
-  // `RunFailed`.
-  //
-  // The pass runs whenever canonical state is `running`, whether the
-  // residual arrived via a `resumeFromEvents` seed OR was adopted from a
-  // durable log this process is adopting without a seed. Keying on
-  // `state.phase === "running"` (not on whether a seed was supplied) is
-  // what settles a crashed step under seedless recovery; the
-  // RunStarted emit below is skipped in that case because the canonical
-  // phase is already `running`.
+  // Resolve interrupted invocations before scheduling. The cancellation
+  // path handles unfinished steps itself when the run is cancelling.
   const crashedInFlight: { stepId: string; attempt: number }[] = [];
+  // Classify all steps before settling any. Each commit replaces state,
+  // so committing here would leave the loop iterating the old step map.
   if (state.phase === "running") {
     for (const [stepId, stepState] of state.steps) {
-      // Resumable carve-outs, each re-offered by `nextSchedulable` on the
-      // SAME predicate:
-      //   - a mid-loop container (or its in-flight synthetic iteration
-      //     step): runLoop re-derives its cursor from the log;
-      //   - an `awaitSignal` step still `awaiting-signal`: runAwaitSignal
-      //     skips its already-emitted markers and re-parks on the signal
-      //     channel, holding a live awaiter for a later signal;
-      //   - an `awaitSignal` step left `in-flight` by a mover -- a received
-      //     signal or, for a timed gate, a fired timeout: runAwaitSignal
-      //     reconstructs the outcome from the log and short-circuits to
-      //     completion (or, on timeout, routes or fails) without parking
-      //     (the crash-after-move-before-StepCompleted window);
-      //   - a `sleep` step still `awaiting-timer` (runSleep re-adopts its
-      //     unfired durable timer and re-parks) or left `in-flight` by its
-      //     fired timer (runSleep completes it without re-parking -- the
-      //     crash-after-TimerFired-before-StepCompleted window);
-      //   - a `childWorkflow` spawn step `in-flight` or `awaiting-signal`
-      //     (runChildWorkflow reattaches the recorded child and
-      //     reestablishes its relay).
       const residual = resumeResidualOf(definition, stepId, stepState.phase);
       if (residual === "continue") {
-        // The onTrigger container carries no crash-mid-invocation risk (it never
-        // self-completes); `runOnTrigger` re-derives its cursor from the log and
-        // re-links a body parked mid-approval. Leave it for `nextSchedulable` to
-        // re-offer, the same as the other coordination carve-outs.
         continue;
       }
-      // A crashed-mid-invocation step (inference step or action). It settles
-      // after this loop: committing inline would leave `state` stale and
-      // merely relocate the stall to the main loop. A step whose conversation
-      // state holds an approval park that never reached the log as a
-      // `SignalAwaited` settles here too; its next invocation rolls that
-      // parked turn back as state another invocation wrote.
       if (residual === "crashed-invocation") {
         crashedInFlight.push({
           stepId,
@@ -856,45 +701,15 @@ async function executeRunBody(
     onStarted(state.definitionHash !== undefined);
   }
 
-  const stepOutputs: Record<string, unknown> = {};
-  // Hydrate stepOutputs from the canonical log's StepCompleted events so
-  // downstream steps can resolve `{ from: "steps.<id>.output" }`
-  // selectors against work that completed before this process took over
-  // -- whether that work arrived as a `resumeFromEvents` seed or was
-  // adopted from a durable log this process recovered without a seed (the
-  // adopt-by-skip frontier). Without hydration, the runtime starts with
-  // an empty stepOutputs and any selector referencing a
-  // previously-completed step's output throws, landing as a spurious
-  // StepFailed. The ephemeral-substrate seed-contract guard that
-  // protects these `resolveRef` calls runs up front, before any blob
-  // resolution.
   const canonicalLog = await env.repoStore.read(runId);
-  // Selectors read the trigger payload the log's RunStarted recorded, so a
-  // resume, which is given none, reads what the run started with.
-  let triggerPayload = options.triggerPayload;
-  for (const event of canonicalLog) {
-    if (event.kind === "RunStarted") triggerPayload = event.trigger.payload;
-    if (event.kind !== "StepCompleted") continue;
-    stepOutputs[event.stepId] = await env.blobs.resolveRef(event.output.ref);
-  }
+  const started = canonicalLog.find((event) => event.kind === "RunStarted");
+  const triggerPayload =
+    started === undefined ? options.triggerPayload : started.trigger.payload;
+  const stepOutputs = await readStepOutputs(env, canonicalLog, "strict");
 
-  // onFailure resume reconciliation, after the log hydration above and before
-  // the first `nextSchedulable`. A routed unit records no StepCompleted, so its
-  // live failure sentinel -- held only in the in-process `stepOutputs` map --
-  // is lost on resume; the hydration above cannot rebuild it, and its handler
-  // reads `steps.<unit>.output.error.message`. Rebuild it from the routed
-  // StepFailed's reduced error so the selector resolves the same value it saw
-  // before the crash. The pass also completes the branch prune for each routed
-  // onFailure unit. A live route writes its prune with its terminal, so its
-  // skips are already present. Crash classification above writes the routed
-  // failure first; this pass completes its prune before scheduling. A completed unit
-  // needs no pass: a success writes its prune in the same batch as its
-  // StepCompleted, and a unit a branch skipped is completed too, so pruning
-  // there would skip a handler the branch kept, such as a gate's pick. A
-  // prune left by an interrupted recovery is completed idempotently. Skip the
-  // pass unless the run is `running` -- a cancelling/terminal
-  // resume is owned by the drive loop's settlement, and a skip StepStarted
-  // would throw against a non-running run.
+  // Restore handler inputs from routed failures and finish interrupted pruning.
+  // Only running workflows can write skips. A completed unit may itself
+  // have been skipped while its handler stayed live.
   if (state.phase === "running") {
     for (const [stepId, primitive] of Object.entries(definition.steps)) {
       const onFailure = onFailureOf(primitive);
@@ -915,11 +730,7 @@ async function executeRunBody(
             `routed unit ${stepId} has no lastError to reconstruct its onFailure sentinel`,
           );
         }
-        stepOutputs[stepId] = {
-          failed: true,
-          stepId,
-          error: { message: lastError.message },
-        };
+        stepOutputs[stepId] = routedOutput(stepId, lastError.message);
       }
     }
     state = await reloadState(env, runId);
@@ -1160,46 +971,54 @@ async function executeRunBody(
     }
   }
 
-  const events = await env.repoStore.read(runId);
-  const terminalStatus = decideTerminalRunFlip(state.phase);
+  return runResult(state, await env.repoStore.read(runId), stepOutputs);
+}
+
+function routedOutput(stepId: string, message: string) {
+  return { failed: true, stepId, error: { message } };
+}
+
+function runResult(
+  state: RunState,
+  events: readonly WorkflowEvent[],
+  outputs: Record<string, unknown>,
+): RunResult {
   return {
-    runId,
-    terminalStatus,
-    outputs: stepOutputs,
+    runId: state.runId,
+    terminalStatus: decideTerminalRunFlip(state.phase),
+    outputs,
     events,
   };
 }
 
-/**
- * Reconstruct the terminal `RunResult` for a run whose canonical log is
- * already terminal, without re-driving it. Used by the seedless-recovery
- * terminal short-circuit: a recovery call against an already-terminal durable
- * log must return the existing result rather than emit a fresh
- * `RunStarted` (which would throw `terminal-phase`).
- *
- * The shape matches the live terminal path at the tail of
- * `executeRunBody`: `terminalStatus` derived from the (already terminal)
- * `state.phase` through the shared `decideTerminalRunFlip` helper,
- * `events` read from the durable log
- * (so it carries the terminal event `emitTerminalEvent` and the child
- * entry point walk for), and `outputs` hydrated from the log's
- * `StepCompleted` refs (the live path threads in-process `stepOutputs`,
- * which for a run driven end to end holds exactly those completed-step
- * outputs).
- */
-async function buildResultFromLog(
+type OutputPolicy = "strict" | "omit-unreadable";
+
+// Skips record StepCompleted without a runner. Routed failures have no
+// StepCompleted, so resuming a handler also needs its unit's StepFailed.
+async function readStepOutputs(
   env: WorkflowRuntimeEnv,
-  runId: string,
-  state: ReturnType<typeof resumeFromLog>,
-): Promise<RunResult> {
-  const events = await env.repoStore.read(runId);
+  events: readonly WorkflowEvent[],
+  policy: OutputPolicy,
+): Promise<Record<string, unknown>> {
   const outputs: Record<string, unknown> = {};
   for (const event of events) {
     if (event.kind !== "StepCompleted") continue;
-    outputs[event.stepId] = await env.blobs.resolveRef(event.output.ref);
+    try {
+      outputs[event.stepId] = await env.blobs.resolveRef(event.output.ref);
+    } catch (cause) {
+      if (policy === "strict") throw cause;
+    }
   }
-  const terminalStatus = decideTerminalRunFlip(state.phase);
-  return { runId, terminalStatus, outputs, events };
+  return outputs;
+}
+
+async function buildResultFromLog(
+  env: WorkflowRuntimeEnv,
+  state: RunState,
+  policy: OutputPolicy,
+): Promise<RunResult> {
+  const events = await env.repoStore.read(state.runId);
+  return runResult(state, events, await readStepOutputs(env, events, policy));
 }
 
 /**
@@ -1532,7 +1351,7 @@ async function runPrimitiveSafe(
           await flushParkedChildWorkflowFailure(env, runId, primitive.kind);
           if (failedState.steps.get(primitive.id)?.phase !== "routed")
             throw cause;
-          return { failed: true, stepId: primitive.id, error: { message } };
+          return routedOutput(primitive.id, message);
         }
         const failed: EventDraft<StepFailed> = {
           kind: "StepFailed",
@@ -1967,14 +1786,8 @@ async function runStep(
       // than a failure, so its failure is final and does not route.
       const stopped = abort.aborted;
       if (exhausted && !stopped && step.onFailure !== undefined) {
-        // Route the permanent failure to the handler instead of failing the
-        // run. The route decision, normal-branch skips, and StepFailed land
-        // together, so a handler skipped during preparation cannot leave the
-        // normal branch pruned for a failure that never routed. The
-        // returned sentinel becomes the unit's own output in the in-process
-        // stepOutputs (via the drive loop's `.then`), so the handler reads
-        // steps.<unit>.output.error.message. There is no StepCompleted for a
-        // routed unit, so that output is live-path only.
+        // Decide the route and record its skips together. If the handler
+        // survives, it reads the same failure value here and on resume.
         after = await commitFailure(
           env,
           runId,
@@ -1990,7 +1803,7 @@ async function runStep(
           false,
         );
         if (after.steps.get(step.id)?.phase !== "routed") throw cause;
-        return { failed: true, stepId: step.id, error: { message } };
+        return routedOutput(step.id, message);
       }
       const final = exhausted || stopped;
       const failed: EventDraft<StepFailed> = {
@@ -2438,7 +2251,11 @@ async function runLoop(
     // live in the child's durable log, so hydrate them here -- the scoped
     // StepCompleted records them, and while/carry read them. Only a completed
     // attempt gets that record. A tolerated failure has no output to carry.
-    const output = await hydrateChildOutputs(env, childRunId);
+    const output = await readStepOutputs(
+      env,
+      await env.repoStore.read(childRunId),
+      "strict",
+    );
     lastIteration = { output };
 
     const after = await reloadState(env, runId);
@@ -4530,28 +4347,6 @@ async function resolveIterationOutput(
     }
   }
   throw new Error(`loop resume: no StepCompleted output for ${stepId}`);
-}
-
-/**
- * Resolve every `StepCompleted` output in a loop iteration's child log to a
- * value, keyed by the body step id. The suspendable-child drive returns only a
- * terminal status, so the loop reads the iteration's own (durable) child run to
- * rebuild the step-output record its scoped `StepCompleted` records and its
- * `while`/`carry` functions consume -- the same shape the former in-process
- * iteration returned directly.
- */
-async function hydrateChildOutputs(
-  env: WorkflowRuntimeEnv,
-  childRunId: string,
-): Promise<Record<string, unknown>> {
-  const outputs: Record<string, unknown> = {};
-  const log = await env.repoStore.read(childRunId);
-  for (const event of log) {
-    if (event.kind === "StepCompleted") {
-      outputs[event.stepId] = await env.blobs.resolveRef(event.output.ref);
-    }
-  }
-  return outputs;
 }
 
 /**

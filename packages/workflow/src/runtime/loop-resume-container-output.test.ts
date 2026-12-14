@@ -1,12 +1,5 @@
-// Probe: does a resumed loop container publish the SAME
-// `{ outcome, iterations, carry, final }` record a straight-through run
-// publishes, at every crash boundary where `runLoop` is re-entered?
-//
-// The committed boundary tests assert routing and effect counts only; none
-// of them read the container's own output. `final` is derived from two
-// different sources on the two paths (the replay reads the scoped
-// StepCompleted from the log, the drive reads `hydrateChildOutputs` off the
-// child run), so agreement is an assumption, not a given.
+// A live loop builds `final` from the child log. Recovery can instead
+// read the parent's recorded iteration output. Both must agree.
 
 import { describe, test, expect } from "bun:test";
 

@@ -1,11 +1,4 @@
-// Workflow runtime environment contract.
-//
-// `WorkflowRuntimeEnv` is the surface the single runtime body
-// consumes. `runLocal` and any future child-process entry point
-// satisfy this contract; the runtime body switches on env keys, not
-// on which process it is running in. The body must not reference
-// any `isChildProcess`-shaped discriminator -- an explicit
-// source-level test in `run.test.ts` asserts the discipline.
+// Both runLocal and the workflow child supply this environment to runtimeRun.
 
 import type { AgentDefinition, BaseEnv, DirectorRegistry } from "@intx/agent";
 import type {
@@ -951,7 +944,11 @@ export interface RuntimeWorkflowRun extends WorkflowRun {
 export interface RunResult {
   runId: string;
   terminalStatus: TerminalRunPhase;
-  /** Captured outputs of every step that reached `completed`. */
+  /**
+   * Live runs publish step results, including routed failures. Resuming
+   * also restores earlier StepCompleted outputs, including skip markers.
+   * A result rebuilt from a terminal log uses only recorded completions.
+   */
   outputs: Record<string, unknown>;
   /** The full event log as committed. */
   events: readonly WorkflowEvent[];

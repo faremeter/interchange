@@ -1,12 +1,4 @@
-// runLocal entry point.
-//
-// Wires the in-memory env implementations to the single runtime body.
-// The body lives in `runtime/run.ts` and is the same function the
-// (future) child-process entry point will invoke. The only differences
-// between local and production are which concrete `WorkflowRuntimeEnv`
-// is supplied -- there is no `isChildProcess` branching anywhere in
-// the body. `runtime/run.test.ts` enforces the discipline at the
-// source level.
+// Supply in-memory stores to the same runtime the workflow child uses.
 
 import {
   createDefaultDirectorRegistry,
