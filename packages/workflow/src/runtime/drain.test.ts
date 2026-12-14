@@ -136,7 +136,6 @@ function createManualScheduler(): {
         entry.disposed = true;
         await commit({ repoStore: store }, entry.runId, {
           kind: "TimerFired",
-          seq: 0,
           at: now().toISOString(),
           timerId: entry.timerId,
         });

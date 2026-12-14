@@ -49,17 +49,9 @@ import {
 } from "@intx/workflow/runtime";
 
 /**
- * Substrate-shape envelope for the `SignalReceived` event blob
- * committed to `runs/<runId>/events/<seq>.json`. The validator covers
- * the single event type the signal channel both reads (live tail) and
- * writes (deliver). Fields ride at the top level so the shape is
- * symmetric with the runtime body's append shape -- a downstream
- * reader that hydrates the envelope as a state-machine `WorkflowEvent`
- * sees `signalName`/`signalId`/`payload` regardless of whether the
- * commit came from the signal channel's `deliver` or the runtime
- * body's `commit` of a SignalReceived after `awaitNext`. Non-signal
- * blobs at the same path prefix do not match the kinds filter inside
- * `subscribeKind`.
+ * The channel and runtime use the same flat `SignalReceived` envelope.
+ * When the runtime calls `commitBuffered` after `awaitNext`, the chain
+ * skips a signal id that `deliver` already recorded.
  */
 export const SignalReceivedEnvelope = type({
   type: "'SignalReceived'",

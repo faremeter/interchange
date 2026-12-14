@@ -450,7 +450,6 @@ describe("onFailure success-terminalization failures do not route", () => {
       if (prefix === "timer") {
         void commit(env, runId, {
           kind: "CancelRequested",
-          seq: 0,
           at: new Date().toISOString(),
           reason: "cancel before retry",
           origin: "self",

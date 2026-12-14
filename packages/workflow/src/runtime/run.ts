@@ -50,20 +50,23 @@ import {
   type StepKindLookup,
 } from "./dag";
 import {
-  commit as commitDurableToChain,
-  commitBuffered as commitBufferedToChain,
-  commitBufferedFrom as commitBufferedFromChain,
-  commitFrom as commitDurableFromChain,
+  commit as commitDurable,
+  commitBuffered,
+  commitBufferedFrom,
+  commitFrom as commitDurableFrom,
   commitFromWithStepState,
   dropChain,
-  flushChain,
+  flushChain as flush,
   isRepoWriteFailure,
   flushFailureCause,
   isRunFlushFailure,
   markRepoWriteFailure,
   onRunFlushFailure,
   whenRunDurable,
-  reloadState as reloadStateInChain,
+  prepareBatch,
+  reloadState,
+  type EventDraft,
+  type FinishBatch,
   runAfterDiscardingBuffer,
 } from "./commit-chain";
 import type {
@@ -286,41 +289,22 @@ export function runtimeRun(
     started: started.promise,
     complete: completePromise,
     async cancel(origin, reason) {
-      // Route through `commit` so cancel races against in-flight
-      // primitive commits cannot collide on seq numbers. The
-      // pre-lock check returns immediately when the run is already
-      // terminal; the under-lock try/catch absorbs the narrow race
-      // where the run terminates between the pre-lock read and the
-      // commit so a late cancel surfaces as a no-op regardless of
-      // which side of the lock the terminal transition landed on.
+      // The run can still finish after this read. A terminal-phase
+      // rejection below makes that late cancellation a no-op too.
       const live = await reloadState(env, runId);
       if (isTerminalRunPhase(live.phase)) return;
-      const event: WorkflowEvent = {
+      const event: EventDraft = {
         kind: "CancelRequested",
-        seq: live.lastSeq + 1,
         at: env.clock().toISOString(),
         reason,
         origin,
       };
       try {
-        // The control-plane cancel is out-of-band relative to the run
-        // body's segment buffer; persist it immediately so the run
-        // body's loop observes a durable `CancelRequested` and a crash
-        // mid-cancel does not lose the request. `commitDurable` flushes
-        // any pending run-body buffer first, keeping the durable tip
-        // contiguous.
+        // Flush the cancellation and pending events before aborting work.
         await commitDurable(env, runId, event);
-        // Emit ChildCancelRequested for any live children before the
-        // abort listener fires. Without this here, the parent's main
-        // loop might settle the spawn step (the child terminates
-        // first via its own cancellation cascade) before the
-        // ChildCancelRequested event for the *parent* log is
-        // emitted, leaving the log without a record that the parent
-        // ever asked the child to cancel. The cascade is idempotent
-        // -- a second pass in the cancelling block or post-loop
-        // skips children whose cancelRequested flag is set.
-        const afterCancel = await reloadState(env, runId);
-        await emitChildCancelCascade(env, runId, afterCancel);
+        // Buffer child requests before aborting. A child that exits in
+        // response would be skipped by a later cascade.
+        await emitChildCancelCascade(env, runId);
       } catch (cause) {
         if (
           cause instanceof TransitionError &&
@@ -334,7 +318,7 @@ export function runtimeRun(
     },
     async applyCommittedCancellation() {
       try {
-        await emitChildCancelCascade(env, runId, await reloadState(env, runId));
+        await emitChildCancelCascade(env, runId);
       } catch (cause) {
         if (
           !(cause instanceof TransitionError) ||
@@ -374,10 +358,8 @@ async function executeRun(
     );
   } catch (cause) {
     rethrowIfHostStopped(env, cause);
-    // The body escaped. A nested `commitDurable` would wait on this
-    // settlement forever, so the terminal event is appended directly
-    // once the chain's current link finishes and the pending buffer
-    // is discarded. The buffer is what a folding read just rejected.
+    // Settle against the durable log. A failed read may have rejected
+    // the pending events, so flushing them here could repeat the failure.
     return await settleThrownBody(env, runId, cause);
   } finally {
     dropChain(env, runId);
@@ -457,37 +439,14 @@ function rethrowOriginal(cause: unknown, failure: unknown): never {
   throw new Error(thrownMessage(cause), { cause: failure });
 }
 
-/**
- * Child-cancel cascade plus `RunCancelled`, applied in memory. The
- * caller appends the batch itself. `commit` from inside the settlement
- * link waits on that link.
- */
-function cancellingTerminalEvents(
-  state: RunState,
-  at: string,
-): { events: WorkflowEvent[]; next: RunState } {
-  const events: WorkflowEvent[] = [];
-  let current = state;
-  for (const [childRunId, childState] of state.children) {
-    if (childState.cancelRequested) continue;
-    if (childState.terminalStatus !== undefined) continue;
-    const event: WorkflowEvent = {
-      kind: "ChildCancelRequested",
-      seq: current.lastSeq + 1,
-      at,
-      childRunId,
-    };
-    current = applyEvent(current, event);
-    events.push(event);
+function childCancelEvents(state: RunState, at: string): EventDraft[] {
+  const events: EventDraft[] = [];
+  for (const [childRunId, child] of state.children) {
+    if (!child.cancelRequested && child.terminalStatus === undefined) {
+      events.push({ kind: "ChildCancelRequested", at, childRunId });
+    }
   }
-  const cancelled: WorkflowEvent = {
-    kind: "RunCancelled",
-    seq: current.lastSeq + 1,
-    at,
-  };
-  current = applyEvent(current, cancelled);
-  events.push(cancelled);
-  return { events, next: current };
+  return events;
 }
 
 /**
@@ -558,15 +517,14 @@ async function appendRunFailed(
   cause: unknown,
 ): Promise<RunResult> {
   const at = env.clock().toISOString();
-  const failed: WorkflowEvent = {
+  const failed: EventDraft = {
     kind: "RunFailed",
-    seq: state.lastSeq + 1,
     at,
     error: { message: thrownMessage(cause) },
   };
-  let next: RunState;
+  let built: ReturnType<typeof prepareBatch>;
   try {
-    next = applyEvent(state, failed);
+    built = prepareBatch(state, [failed]);
   } catch (failure) {
     const again = await durableState(env, runId);
     if (isTerminalRunPhase(again.phase)) {
@@ -577,7 +535,7 @@ async function appendRunFailed(
     }
     rethrowOriginal(cause, failure);
   }
-  return appendEvents(env, runId, [failed], next, cause);
+  return appendEvents(env, runId, built.events, built.next, cause);
 }
 
 async function appendCancellingTerminal(
@@ -587,9 +545,12 @@ async function appendCancellingTerminal(
   cause: unknown,
 ): Promise<RunResult> {
   const at = env.clock().toISOString();
-  let built: { events: WorkflowEvent[]; next: RunState };
+  let built: ReturnType<typeof prepareBatch>;
   try {
-    built = cancellingTerminalEvents(state, at);
+    built = prepareBatch(state, [
+      ...childCancelEvents(state, at),
+      { kind: "RunCancelled", at },
+    ]);
   } catch (failure) {
     const again = await durableState(env, runId);
     if (isTerminalRunPhase(again.phase)) {
@@ -633,91 +594,6 @@ async function settleThrownBody(
   });
 }
 
-// Intra-segment commit: validates the transition and assigns the seq
-// in memory (unchanged from before batching) but DEFERS the durable
-// write into the per-runId buffer. The buffer is flushed in one
-// `appendBatch` at the next segment boundary -- a suspension (`flush`
-// before the run parks) or completion (`commitDurable` on the terminal
-// event). A run of coordination steps buffers its whole segment and
-// flushes it together with the terminal RunCompleted in ONE commit; an
-// agent step's or action's StepStarted and StepCompleted each close a
-// commit of their own, except a map item's completion, which waits for
-// the next one unless it carries its step's state, and the completion that
-// finishes the run, which shares its commit with RunCompleted.
-function commit(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-  event: WorkflowEvent,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  return commitBufferedToChain(env, runId, event);
-}
-
-// Intra-segment commit of the events `build` returns for the state the
-// chain holds when this commit's turn comes, landing all of them or none.
-// A caller whose write depends on a step's current phase decides it here,
-// where no other commit can change that phase first.
-function commitFrom(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
-): Promise<ReturnType<typeof resumeFromLog>> {
-  return commitBufferedFromChain(env, runId, build);
-}
-
-// Segment-boundary commit: buffers the event then flushes the whole
-// pending buffer (this event LAST) in one durable `appendBatch`. Used
-// for the terminal events (RunCompleted/RunFailed/RunCancelled) so the
-// terminal is on disk -- and the supervisor's terminal-write sniff
-// fires -- the moment the commit resolves, for the control-plane
-// `cancel` whose `CancelRequested` must persist immediately, and for
-// the invocation barriers in `runStep` and `runAction` (the step's
-// `StepStarted` is flushed durably before the agent or handler runs, so
-// a crash mid-invocation leaves a durable marker the recovery path
-// settles as a terminal failure rather than re-invoking it). The terminal
-// event being the last blob in the merge keeps the workflow-run kind
-// handler's terminal-lock satisfied.
-function commitDurable(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-  event: WorkflowEvent,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  return commitDurableToChain(env, runId, event);
-}
-
-// Segment-boundary twin of `commitFrom`: the events `build` returns land in
-// the same durable `appendBatch` as the pending buffer, all or none. An
-// agent step's or action's success `StepCompleted` lands here outside a map,
-// with the terminal `RunCompleted` when it finishes the run, so a crash after
-// the work finished is not settled as one mid-invocation.
-function commitDurableFrom(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
-): Promise<ReturnType<typeof resumeFromLog>> {
-  return commitDurableFromChain(env, runId, build);
-}
-
-// Flush the pending buffer to durable storage in one `appendBatch`.
-// Called at a suspension boundary AFTER buffering the suspension
-// marker (`SignalAwaited`/`TimerSet`) so the marker -- and everything
-// before it in the segment -- is durable BEFORE the run parks. The
-// host scheduler tails the durable `TimerSet`. A crash-while-suspended
-// reconstructs the awaiting state from that log. `TimerFired`'s
-// sequence is assigned when the timer fires, after anything buffered
-// past this flush. A buffered suspension marker that never flushed would
-// be lost on a park, so this flush is load-bearing, not an
-// optimisation knob.
-async function flush(env: WorkflowRuntimeEnv, runId: string): Promise<void> {
-  await flushChain(env, runId);
-}
-
-async function reloadState(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  return reloadStateInChain(env, runId);
-}
-
 async function executeRunBody(
   definition: WorkflowDefinition,
   env: WorkflowRuntimeEnv,
@@ -739,27 +615,15 @@ async function executeRunBody(
     stepPathPrefix: options.stepPathPrefix,
   };
 
-  // Restore prior events to the repo store on resume so a downstream
-  // read sees the historical log alongside any newly-appended events.
-  // The seeds carry their original seqs from the historical log and
-  // must be written verbatim (the commit-lock path reassigns seq,
-  // which would corrupt the replay invariant). Resume is therefore a
-  // single-owner operation: the caller owns the runId and guarantees
-  // no concurrent runtime is writing the same log during the seed
-  // phase. Events the store already holds at the same seq are
-  // idempotent seeds; conflicting kinds at the same seq throw rather
-  // than being silently swallowed.
+  // Seeds already have sequence numbers. The caller owns the log during
+  // seeding, so we can append missing events verbatim outside the chain.
   const existing = await env.repoStore.read(runId);
   throwIfHostStopped(env);
   const existingBySeq = new Map(existing.map((e) => [e.seq, e]));
   for (const event of initialEvents) {
     const already = existingBySeq.get(event.seq);
     if (already !== undefined) {
-      // Same-seq seeds are idempotent only when the payload is
-      // structurally identical to what the store already holds.
-      // A divergent seed (different kind or different content at the
-      // same seq) corrupts the replay invariant and must surface as
-      // an error rather than be silently dropped.
+      // Matching kinds alone could hide a conflicting payload.
       if (!eventsStructurallyEqual(already, event)) {
         throw new Error(
           `resume seed conflicts with store at seq ${String(event.seq)}: store holds ${already.kind}, seed carries ${event.kind} (or a different payload)`,
@@ -917,20 +781,10 @@ async function executeRunBody(
     }
   }
 
-  // Settle each crashed-mid-invocation step as a terminal `StepFailed`
-  // (`retriesExhausted: true`), advancing `state`/`seq` per commit. This
-  // moves the step to a terminal phase, so `nextSchedulable` will not
-  // re-schedule it and the agent is never re-invoked. A unit carrying
-  // `onFailure` routes rather than going fatal: the identical logical outcome
-  // (the unit did not complete) routes when reached through normal
-  // exhaustion, so a crash mid-invocation is the same "run the fallback"
-  // case. The onFailure resume reconciliation below observes the `routed`
-  // phase, prunes its normal dependents, and reconstructs its sentinel. A unit
-  // with no `onFailure`, or whose handler a branch already skipped, stays a
-  // bare fatal `StepFailed`, and the post-loop `hasFailedStep` path commits
-  // `RunFailed`. (`isCrashedInvocationStep` matches only `step`/`action`; a
-  // crashed `childWorkflow` is a host-owned recovery surface handled
-  // elsewhere.)
+  // Retrying a crashed agent or action could repeat its effects.
+  // As with exhausted retries, route the failure to the onFailure handler
+  // if it is still available. The host can reattach a childWorkflow using
+  // the recorded child run id.
   for (const { stepId, attempt } of crashedInFlight) {
     const primitive = definition.steps[stepId];
     const onFailure =
@@ -941,7 +795,6 @@ async function executeRunBody(
     state = await commitDurableFrom(env, runId, (fresh) => [
       {
         kind: "StepFailed",
-        seq: fresh.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId,
         attempt,
@@ -962,9 +815,8 @@ async function executeRunBody(
   let issuedStartSeq: number | undefined;
   // Issue RunStarted only if the state machine has not seen it.
   if (state.phase === "pending") {
-    const event: WorkflowEvent = {
+    const event: EventDraft = {
       kind: "RunStarted",
-      seq: state.lastSeq + 1,
       at: env.clock().toISOString(),
       runId,
       definitionHash: bytesToHex(hashDefinition(definition)),
@@ -972,7 +824,7 @@ async function executeRunBody(
       ...consumedMailFields(options.consumedMail),
     };
     try {
-      state = await commit(env, runId, event);
+      state = await commitBuffered(env, runId, event);
       issuedStartSeq = state.lastSeq;
     } catch (cause) {
       // This block is reached only when canonical state was `pending`
@@ -1201,28 +1053,19 @@ async function executeRunBody(
       }
 
       if (state.phase === "cancelling") {
-        state = await reloadState(env, runId);
-        for (const [stepId, stepState] of state.steps) {
-          if (
-            stepState.phase !== "in-flight" &&
-            stepState.phase !== "awaiting-signal" &&
-            stepState.phase !== "awaiting-timer"
-          ) {
-            continue;
+        await commitBufferedFrom(env, runId, (fresh) => {
+          const at = env.clock().toISOString();
+          const events: EventDraft[] = [];
+          for (const [stepId, step] of fresh.steps) {
+            if (!isTerminalStepPhase(step.phase)) {
+              events.push({ kind: "CancelPropagated", at, stepId });
+            }
           }
-          const propagate: WorkflowEvent = {
-            kind: "CancelPropagated",
-            seq: state.lastSeq + 1,
-            at: env.clock().toISOString(),
-            stepId,
-          };
-          state = await commit(env, runId, propagate);
-        }
-        state = await emitChildCancelCascade(env, runId, state);
+          return [...events, ...childCancelEvents(fresh, at)];
+        });
         await joinRunners();
-        const cancelled: WorkflowEvent = {
+        const cancelled: EventDraft = {
           kind: "RunCancelled",
-          seq: state.lastSeq + 1,
           at: env.clock().toISOString(),
         };
         state = await commitDurable(env, runId, cancelled);
@@ -1289,30 +1132,21 @@ async function executeRunBody(
   if (state.phase === "cancelling") {
     state = await settleCancelling(env, runId);
   } else if (state.phase === "running") {
-    const terminal: WorkflowEvent = hasFailedStep(state)
+    const terminal: EventDraft = hasFailedStep(state)
       ? {
           kind: "RunFailed",
-          seq: state.lastSeq + 1,
           at: env.clock().toISOString(),
           error: { message: "one or more steps failed" },
         }
       : {
           kind: "RunCompleted",
-          seq: state.lastSeq + 1,
           at: env.clock().toISOString(),
         };
     try {
       state = await commitDurable(env, runId, terminal);
     } catch (cause) {
-      // A `cancel()` racing the post-loop terminal commit can land
-      // `CancelRequested` first (legal from `phase=running`). The
-      // chain then reloads, sees phase=cancelling, and rejects the
-      // RunCompleted/RunFailed commit with `code: "phase"`. The
-      // structurally identical race for the initial RunStarted commit
-      // is handled at the top of executeRunBody (C5); this is its
-      // post-loop sibling (C-B). Reload, confirm the live phase is
-      // cancelling (or already terminal), and route through the
-      // cancelling cleanup branch so the run settles as `cancelled`.
+      // Cancellation can win the lock after the loop's last read.
+      // Only that phase change can turn this rejection into a cancellation.
       if (cause instanceof TransitionError && cause.code === "phase") {
         state = await reloadState(env, runId);
         if (state.phase === "cancelling") {
@@ -1391,53 +1225,23 @@ function canonicalEventJSON(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalEventJSON(v)}`).join(",")}}`;
 }
 
-/**
- * Run the post-loop cancellation cleanup: reload, cascade
- * `ChildCancelRequested` to any live children, and commit
- * `RunCancelled`. Shared between the natural cancelling exit and the
- * post-loop catch that absorbs a phase rejection on the terminal
- * commit when a concurrent cancel won the chain race.
- */
-async function settleCancelling(
+function settleCancelling(
   env: WorkflowRuntimeEnv,
   runId: string,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  let state = await reloadState(env, runId);
-  state = await emitChildCancelCascade(env, runId, state);
-  const cancelled: WorkflowEvent = {
-    kind: "RunCancelled",
-    seq: state.lastSeq + 1,
-    at: env.clock().toISOString(),
-  };
-  return commitDurable(env, runId, cancelled);
+): Promise<RunState> {
+  return commitDurableFrom(env, runId, (fresh) => {
+    const at = env.clock().toISOString();
+    return [...childCancelEvents(fresh, at), { kind: "RunCancelled", at }];
+  });
 }
 
-/**
- * Emit `ChildCancelRequested` for every tracked child whose
- * cancellation has not been issued and which has not already
- * reached a terminal status. The state machine's resume invariant
- * documents the runtime's responsibility for this cascade: without
- * it, a resuming process cannot rebuild the cancel chain from the
- * log alone.
- */
-async function emitChildCancelCascade(
+function emitChildCancelCascade(
   env: WorkflowRuntimeEnv,
   runId: string,
-  state: ReturnType<typeof resumeFromLog>,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  let current = state;
-  for (const [childRunId, childState] of current.children) {
-    if (childState.cancelRequested) continue;
-    if (childState.terminalStatus !== undefined) continue;
-    const event: WorkflowEvent = {
-      kind: "ChildCancelRequested",
-      seq: current.lastSeq + 1,
-      at: env.clock().toISOString(),
-      childRunId,
-    };
-    current = await commit(env, runId, event);
-  }
-  return current;
+): Promise<RunState> {
+  return commitBufferedFrom(env, runId, (fresh) =>
+    childCancelEvents(fresh, env.clock().toISOString()),
+  );
 }
 
 /**
@@ -1620,7 +1424,7 @@ async function runPrimitiveSafe(
     // the marker here would drop the buffered ChildCompleted and
     // leave the parent without a terminal event.
     if (isRunFlushFailure(env, runId, cause)) throw cause;
-    let state = await reloadState(env, runId);
+    const state = await reloadState(env, runId);
     const stepState = state.steps.get(primitive.id);
     if (!stepState) {
       // The step never reached `StepStarted`. If the run is being
@@ -1641,24 +1445,25 @@ async function runPrimitiveSafe(
       // mid-invocation, which routes to an onFailure handler this
       // failure does not.
       const message = cause instanceof Error ? cause.message : String(cause);
-      const syntheticStarted: WorkflowEvent = {
+      const syntheticStarted: EventDraft = {
         kind: "StepStarted",
-        seq: state.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId: primitive.id,
         attempt: 1,
         input: { ref: "(error)" },
       };
-      const syntheticFailed: WorkflowEvent = {
+      const syntheticFailed: EventDraft = {
         kind: "StepFailed",
-        seq: state.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId: primitive.id,
         attempt: 1,
         error: { message },
         retriesExhausted: true,
       };
-      await commitFrom(env, runId, () => [syntheticStarted, syntheticFailed]);
+      await commitBufferedFrom(env, runId, () => [
+        syntheticStarted,
+        syntheticFailed,
+      ]);
       throw cause;
     }
     const stillRunning =
@@ -1673,13 +1478,12 @@ async function runPrimitiveSafe(
       // ordering as "cancellation wins over failure" but only at
       // the run-level; the step-level guarantee lives here.
       if (state.phase === "cancelling") {
-        const propagated: WorkflowEvent = {
+        const propagated: EventDraft = {
           kind: "CancelPropagated",
-          seq: state.lastSeq + 1,
           at: env.clock().toISOString(),
           stepId: primitive.id,
         };
-        state = await commit(env, runId, propagated);
+        await commitBuffered(env, runId, propagated);
       } else {
         const message = cause instanceof Error ? cause.message : String(cause);
         // action/childWorkflow route their permanent failure to an onFailure
@@ -1711,7 +1515,7 @@ async function runPrimitiveSafe(
           !abort.aborted &&
           !(cause instanceof SuccessTerminalizationError)
         ) {
-          state = await commitFailure(
+          const failedState = await commitFailure(
             env,
             runId,
             await buildFailureTerminal(
@@ -1726,19 +1530,19 @@ async function runPrimitiveSafe(
             false,
           );
           await flushParkedChildWorkflowFailure(env, runId, primitive.kind);
-          if (state.steps.get(primitive.id)?.phase !== "routed") throw cause;
+          if (failedState.steps.get(primitive.id)?.phase !== "routed")
+            throw cause;
           return { failed: true, stepId: primitive.id, error: { message } };
         }
-        const failed: StepFailed = {
+        const failed: EventDraft<StepFailed> = {
           kind: "StepFailed",
-          seq: state.lastSeq + 1,
           at: env.clock().toISOString(),
           stepId: primitive.id,
           attempt: stepState.currentAttempt,
           error: { message },
           retriesExhausted: true,
         };
-        state = await commitUnroutedFailure(
+        await commitUnroutedFailure(
           env,
           runId,
           failed,
@@ -1748,7 +1552,6 @@ async function runPrimitiveSafe(
         await flushParkedChildWorkflowFailure(env, runId, primitive.kind);
       }
     }
-    void state;
     throw cause;
   }
 }
@@ -1897,17 +1700,14 @@ async function runStep(
         attempt,
         input,
       );
-      let state = await reloadState(env, runId);
-      const started: WorkflowEvent = {
+      const started: EventDraft = {
         kind: "StepStarted",
-        seq: state.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId: step.id,
         attempt,
         input: { ref: inputRef },
       };
-      state = await commitDurable(env, runId, started);
-      void state;
+      await commitDurable(env, runId, started);
       stepStartedEmitted = true;
     }
 
@@ -2091,19 +1891,16 @@ async function runStep(
       // cancelled the step while its turn settled makes the step's own
       // terminal event fail, and the change has no other event left.
       if (after.phase === "cancelling") {
-        const propagated: WorkflowEvent = {
+        const propagated: EventDraft = {
           kind: "CancelPropagated",
-          seq: after.lastSeq + 1,
           at: env.clock().toISOString(),
           stepId: step.id,
         };
-        after =
-          stepState.delta === undefined
-            ? await commit(env, runId, propagated)
-            : await commitWithStepState(env, runId, stepState, () => [
-                propagated,
-              ]);
-        void after;
+        if (stepState.delta === undefined) {
+          await commitBuffered(env, runId, propagated);
+        } else {
+          await commitWithStepState(env, runId, stepState, () => [propagated]);
+        }
         rethrowIfHostStopped(env, cause);
         throw cause;
       }
@@ -2119,9 +1916,8 @@ async function runStep(
         // verdict; a resume re-drives under the at-most-once contract. The
         // handler branch is skipped by `skipUnroutedHandlerBranches` once this
         // failure lands, as for every failure that does not route.
-        const failed: StepFailed = {
+        const failed: EventDraft<StepFailed> = {
           kind: "StepFailed",
-          seq: after.lastSeq + 1,
           at: env.clock().toISOString(),
           stepId: step.id,
           attempt,
@@ -2132,7 +1928,7 @@ async function runStep(
         // retry: its sweep can cancel the step first, which refuses the
         // StepFailed and would leave a settled turn's state change with no
         // event to land with.
-        after = await commitFailure(
+        await commitFailure(
           env,
           runId,
           (fresh) =>
@@ -2140,7 +1936,6 @@ async function runStep(
               ? [
                   {
                     kind: "CancelPropagated",
-                    seq: fresh.lastSeq + 1,
                     at: env.clock().toISOString(),
                     stepId: step.id,
                   },
@@ -2149,7 +1944,6 @@ async function runStep(
           routedOnResume,
           stepState,
         );
-        void after;
         rethrowIfHostStopped(env, cause);
         throw cause;
       }
@@ -2199,9 +1993,8 @@ async function runStep(
         return { failed: true, stepId: step.id, error: { message } };
       }
       const final = exhausted || stopped;
-      const failed: StepFailed = {
+      const failed: EventDraft<StepFailed> = {
         kind: "StepFailed",
-        seq: after.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId: step.id,
         attempt,
@@ -2219,18 +2012,16 @@ async function runStep(
       const timerId = env.newId("timer");
       const fireAtDate = new Date(env.clock().getTime() + backoff);
       const fireAt = fireAtDate.toISOString();
-      const timerSet: WorkflowEvent = {
+      const timerSet: EventDraft = {
         kind: "TimerSet",
-        seq: after.lastSeq + 1,
         at: env.clock().toISOString(),
         timerId,
         fireAt,
         stepId: step.id,
       };
       const nextAttempt = attempt + 1;
-      const scheduled: WorkflowEvent = {
+      const scheduled: EventDraft = {
         kind: "AttemptScheduled",
-        seq: after.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId: step.id,
         nextAttempt,
@@ -2239,12 +2030,11 @@ async function runStep(
       };
       // A cancel that lands first wins: the step is cancelled rather than
       // given an attempt the run never makes.
-      const retrying = await commitFrom(env, runId, (fresh) =>
+      const retrying = await commitBufferedFrom(env, runId, (fresh) =>
         fresh.phase === "cancelling"
           ? [
               {
                 kind: "CancelPropagated",
-                seq: fresh.lastSeq + 1,
                 at: env.clock().toISOString(),
                 stepId: step.id,
               },
@@ -2344,17 +2134,14 @@ async function runAction(
     1,
     input,
   );
-  let started = await reloadState(env, runId);
-  const startedEvent: WorkflowEvent = {
+  const startedEvent: EventDraft = {
     kind: "StepStarted",
-    seq: started.lastSeq + 1,
     at: env.clock().toISOString(),
     stepId: primitive.id,
     attempt: 1,
     input: { ref: inputRef },
   };
-  started = await commitDurable(env, runId, startedEvent);
-  void started;
+  await commitDurable(env, runId, startedEvent);
 
   // As in `runStep`: the durable commit above is an await, so check the outer
   // signal's level before subscribing to its edge, or an abort raised during
@@ -2754,18 +2541,16 @@ async function driveSuspendableOccurrence(
     signalRelayAddressing,
   } = args;
 
-  let before = await reloadState(env, runId);
+  const before = await reloadState(env, runId);
   if (!before.children.has(childRunId)) {
-    const spawned: WorkflowEvent = {
+    const spawned: EventDraft = {
       kind: "ChildSpawned",
-      seq: before.lastSeq + 1,
       at: env.clock().toISOString(),
       stepId: containerStepId,
       childRunId,
       childDefinitionRef: bodyRef,
     };
-    before = await commit(env, runId, spawned);
-    void before;
+    await commitBuffered(env, runId, spawned);
   }
   // Flush the spawn record durable before the child runs so a resumed
   // parent log records the spawn ahead of any child-side work.
@@ -2939,7 +2724,7 @@ async function driveSuspendableOccurrence(
     }
   }
 
-  let after = await reloadState(env, runId);
+  const after = await reloadState(env, runId);
   if (after.children.get(childRunId)?.terminalStatus === undefined) {
     // Whether a `failed` terminal is a parent-cascade abort teardown (an
     // in-process body cannot self-cancel, so it settles `failed` locally when
@@ -2948,16 +2733,14 @@ async function driveSuspendableOccurrence(
     // durable record of this, the resume analog of the live `abort.aborted`
     // guard below.
     const abortedTeardown = terminalStatus === "failed" && abort.aborted;
-    const completed: WorkflowEvent = {
+    const completed: EventDraft = {
       kind: "ChildCompleted",
-      seq: after.lastSeq + 1,
       at: env.clock().toISOString(),
       childRunId,
       terminalStatus,
       ...(abortedTeardown ? { abortedTeardown: true } : {}),
     };
-    after = await commit(env, runId, completed);
-    void after;
+    await commitBuffered(env, runId, completed);
     // The ChildCompleted stays buffered for the caller's next durable write;
     // an onTrigger section's re-arm park carries it in the same commit. Lost
     // to a crash, it is recovered: resume adopts the body again from its
@@ -3267,9 +3050,8 @@ async function driveContainerSignalRelay(
   // address on this container's relay.
   const correlationId =
     addressing === "correlation" ? env.newId("corr") : undefined;
-  const awaited: WorkflowEvent = {
+  const awaited: EventDraft = {
     kind: "SignalAwaited",
-    seq: state.lastSeq + 1,
     at: env.clock().toISOString(),
     stepId: containerStepId,
     signalName: name,
@@ -3284,11 +3066,8 @@ async function driveContainerSignalRelay(
         }
       : {}),
   };
-  // The chain gives the event its seq from the state it holds when the
-  // commit's turn comes. A sibling step can commit after the read above,
-  // so `awaited.seq` is only a guess. The returned state ends at the
-  // `SignalAwaited`, which is the one event this commit appends.
-  const awaitSeq = (await commit(env, runId, awaited)).lastSeq;
+  // A sibling can write first, so bind the signal at the committed sequence.
+  const awaitSeq = (await commitBuffered(env, runId, awaited)).lastSeq;
   await flush(env, runId);
   const afterEmit = await reloadState(env, runId);
 
@@ -3395,16 +3174,14 @@ async function abandonRelayIfOpen(
     return false;
   }
   const correlationId = container.awaitingSignal.correlationId;
-  const retire = await reloadState(env, runId);
-  const abandoned: WorkflowEvent = {
+  const abandoned: EventDraft = {
     kind: "SignalAwaitAbandoned",
-    seq: retire.lastSeq + 1,
     at: env.clock().toISOString(),
     stepId: containerStepId,
     signalName: name,
     ...(correlationId !== undefined ? { correlationId } : {}),
   };
-  await commit(env, runId, abandoned);
+  await commitBuffered(env, runId, abandoned);
   await flush(env, runId);
   return true;
 }
@@ -3615,17 +3392,15 @@ async function raceChildSignalRelease(
         pull,
       );
     }
-    const beforeCommit = await reloadState(env, runId);
-    const received: WorkflowEvent = {
+    const received: EventDraft = {
       kind: "SignalReceived",
-      seq: beforeCommit.lastSeq + 1,
       at: env.clock().toISOString(),
       signalName: name,
       signalId: outcome.r.signalId,
       payload: outcome.r.payload,
       ...(correlationId !== undefined ? { correlationId } : {}),
     };
-    await commit(env, runId, received);
+    await commitBuffered(env, runId, received);
     await flush(env, runId);
     await child.deliverSignal(name, outcome.r.payload, outcome.r.signalId);
     return finishRelayPull(child, pull);
@@ -3742,10 +3517,8 @@ async function raceContainerSignalRelay(
     // channel that did not write the blob still records it. A host
     // delivery already in the log is not appended again. Then relay it
     // into the body and take the body's next event.
-    const before = await reloadState(env, runId);
-    const received: WorkflowEvent = {
+    const received: EventDraft = {
       kind: "SignalReceived",
-      seq: before.lastSeq + 1,
       at: env.clock().toISOString(),
       signalName: name,
       signalId: outcome.r.signalId,
@@ -3754,7 +3527,7 @@ async function raceContainerSignalRelay(
         ? { correlationId: outcome.r.correlationId }
         : {}),
     };
-    await commit(env, runId, received);
+    await commitBuffered(env, runId, received);
     await flush(env, runId);
     await child.deliverSignal(name, outcome.r.payload, outcome.r.signalId);
     return (await idle.wait(pNext, [onNext])).ev;
@@ -5263,7 +5036,7 @@ async function emitSkipClosure(
     // to the cancel sweep.
     const skip = await recordSkipSentinels(env, snapshot, skipId, sentinel);
     if (skip === null) continue;
-    await commitFrom(env, runId, (fresh) =>
+    await commitBufferedFrom(env, runId, (fresh) =>
       skipEvents(env, definition, fresh, skip),
     );
   }
@@ -5327,15 +5100,14 @@ function skipEvents(
   definition: WorkflowDefinition,
   fresh: RunState,
   skip: SkipWrite,
-): WorkflowEvent[] {
-  const current = fresh.steps.get(skip.stepId)?.phase;
+): EventDraft[] {
+  if (fresh.steps.has(skip.stepId)) return [];
   const at = env.clock().toISOString();
   const routedUnit = unitRoutedTo(definition, fresh, skip.stepId);
-  const completion = (seq: number): WorkflowEvent =>
+  const completion: EventDraft =
     routedUnit === undefined
       ? {
           kind: "StepCompleted",
-          seq,
           at,
           stepId: skip.stepId,
           attempt: 1,
@@ -5343,7 +5115,6 @@ function skipEvents(
         }
       : {
           kind: "StepFailed",
-          seq,
           at,
           stepId: skip.stepId,
           attempt: 1,
@@ -5352,17 +5123,15 @@ function skipEvents(
           },
           retriesExhausted: true,
         };
-  if (current !== undefined) return [];
   return [
     {
       kind: "StepStarted",
-      seq: fresh.lastSeq + 1,
       at,
       stepId: skip.stepId,
       attempt: 1,
       input: { ref: skip.inputRef },
     },
-    completion(fresh.lastSeq + 2),
+    completion,
   ];
 }
 
@@ -5407,7 +5176,7 @@ function retireOpenApproval(
   env: WorkflowRuntimeEnv,
   fresh: RunState,
   stepId: string,
-): WorkflowEvent[] {
+): EventDraft[] {
   const step = fresh.steps.get(stepId);
   const awaiting =
     step?.phase === "awaiting-signal" ? step.awaitingSignal : undefined;
@@ -5415,7 +5184,6 @@ function retireOpenApproval(
   return [
     {
       kind: "SignalAwaitAbandoned",
-      seq: fresh.lastSeq + 1,
       at: env.clock().toISOString(),
       stepId,
       signalName: awaiting.name,
@@ -5437,7 +5205,7 @@ async function buildFailureTerminal(
   handlerId: string,
   attempt: number,
   message: string,
-): Promise<(fresh: RunState) => WorkflowEvent[]> {
+): Promise<(fresh: RunState) => EventDraft[]> {
   const skips = await recordHandlerSkips(
     definition,
     env,
@@ -5452,7 +5220,6 @@ async function buildFailureTerminal(
       return [
         {
           kind: "CancelPropagated",
-          seq: fresh.lastSeq + 1,
           at,
           stepId: unitId,
         },
@@ -5466,7 +5233,6 @@ async function buildFailureTerminal(
         : []),
       {
         kind: "StepFailed",
-        seq: fresh.lastSeq + 1,
         at,
         stepId: unitId,
         attempt,
@@ -5484,8 +5250,7 @@ async function buildFailureTerminal(
  * commits them as one batch. Written apart, another writer's flush could land
  * the skips without the completion, and resume would settle the unit as a
  * crash mid-invocation and route it to a handler already skipped, so neither
- * branch would run. When `canCoalesceRunCompleted` holds and these events
- * finish the run with no failed step, RunCompleted follows in the same batch.
+ * branch would run.
  * A run that is no longer `running` gets the completion alone, with its
  * output: its cancel sweep settles the branch, and the reducer refuses a
  * skip's StepStarted.
@@ -5498,8 +5263,7 @@ async function buildSuccessTerminal(
   onFailure: string | undefined,
   attempt: number,
   outputRef: string,
-  canCoalesceRunCompleted: () => boolean,
-): Promise<(fresh: RunState) => WorkflowEvent[]> {
+): Promise<(fresh: RunState) => EventDraft[]> {
   const skips =
     onFailure === undefined
       ? []
@@ -5512,33 +5276,18 @@ async function buildSuccessTerminal(
           "completed",
         );
   return (fresh) => {
-    const completed: WorkflowEvent = {
+    const completed: EventDraft = {
       kind: "StepCompleted",
-      seq: fresh.lastSeq + 1,
       at: env.clock().toISOString(),
       stepId: unitId,
       attempt,
       output: { ref: outputRef },
     };
     if (fresh.phase !== "running") return [completed];
-    const events: WorkflowEvent[] = [
+    return [
       ...skips.flatMap((skip) => skipEvents(env, definition, fresh, skip)),
       completed,
     ];
-    if (canCoalesceRunCompleted()) {
-      let after = fresh;
-      for (const event of events) {
-        after = applyEvent(after, { ...event, seq: after.lastSeq + 1 });
-      }
-      if (isRunDone(definition, after) && !hasFailedStep(after)) {
-        events.push({
-          kind: "RunCompleted",
-          seq: after.lastSeq + 1,
-          at: env.clock().toISOString(),
-        });
-      }
-    }
-    return events;
   };
 }
 
@@ -5565,17 +5314,14 @@ async function emitStepStarted(
   stepId: string,
   ref: string,
 ): Promise<void> {
-  let state = await reloadState(env, runId);
-  const started: WorkflowEvent = {
+  const started: EventDraft = {
     kind: "StepStarted",
-    seq: state.lastSeq + 1,
     at: env.clock().toISOString(),
     stepId,
     attempt: 1,
     input: { ref },
   };
-  state = await commit(env, runId, started);
-  void state;
+  await commitBuffered(env, runId, started);
 }
 
 async function emitStepCompleted(
@@ -5584,17 +5330,14 @@ async function emitStepCompleted(
   stepId: string,
   ref: string,
 ): Promise<void> {
-  let state = await reloadState(env, runId);
-  const completed: WorkflowEvent = {
+  const completed: EventDraft = {
     kind: "StepCompleted",
-    seq: state.lastSeq + 1,
     at: env.clock().toISOString(),
     stepId,
     attempt: 1,
     output: { ref },
   };
-  state = await commit(env, runId, completed);
-  void state;
+  await commitBuffered(env, runId, completed);
 }
 
 /**
@@ -5618,7 +5361,8 @@ async function commitWithStepState(
   env: WorkflowRuntimeEnv,
   runId: string,
   pending: PendingStepState,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
+  build: (fresh: RunState) => readonly EventDraft[],
+  finish?: FinishBatch,
 ): Promise<ReturnType<typeof resumeFromLog>> {
   const delta = pending.delta;
   if (delta === undefined) {
@@ -5626,22 +5370,18 @@ async function commitWithStepState(
       `step-state commit for run ${runId} has no state change to commit`,
     );
   }
-  const state = await commitFromWithStepState(env, runId, build, delta);
+  const state = await commitFromWithStepState(env, runId, build, delta, finish);
   pending.delta = undefined;
   return state;
 }
 
-// How an agent step's or action's success terminal is written. Only a
-// durable completion can share its commit with RunCompleted.
+// Only a durable completion can close the run in the same batch.
 type InvocationCompletion =
   | { mode: "durable"; canCoalesceRunCompleted: () => boolean }
   | { mode: "buffered" };
 
-// The success terminal of an agent step or action. Durable unless the caller
-// buffers it: a buffered completion lost to a crash leaves the step in-flight,
-// and resume settles work that already ran as a crash mid-invocation, routing
-// it to its onFailure handler. A completion that carries the turn's state
-// change is durable either way, since the change lands only with its event.
+// Only map items without a state change can wait for the next flush.
+// A settled turn must land with its event, even inside a map.
 async function commitInvocationCompleted(
   definition: WorkflowDefinition,
   env: WorkflowRuntimeEnv,
@@ -5661,17 +5401,25 @@ async function commitInvocationCompleted(
     onFailure,
     attempt,
     ref,
-    completion.mode === "durable"
-      ? completion.canCoalesceRunCompleted
-      : () => false,
   );
+  const finish: FinishBatch = (after) => {
+    if (
+      completion.mode === "buffered" ||
+      after.phase !== "running" ||
+      !completion.canCoalesceRunCompleted() ||
+      !isRunDone(definition, after) ||
+      hasFailedStep(after)
+    )
+      return undefined;
+    return { kind: "RunCompleted", at: env.clock().toISOString() };
+  };
   if (stepState?.delta !== undefined) {
-    await commitWithStepState(env, runId, stepState, build);
-    return;
+    await commitWithStepState(env, runId, stepState, build, finish);
+  } else if (completion.mode === "buffered") {
+    await commitBufferedFrom(env, runId, build);
+  } else {
+    await commitDurableFrom(env, runId, build, finish);
   }
-  await (completion.mode === "durable"
-    ? commitDurableFrom(env, runId, build)
-    : commitFrom(env, runId, build));
 }
 
 // Commit the batch that fails a unit. One that retires an approval lands
@@ -5681,12 +5429,12 @@ async function commitInvocationCompleted(
 async function commitFailure(
   env: WorkflowRuntimeEnv,
   runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
+  build: (fresh: RunState) => readonly EventDraft[],
   durable: boolean,
   stepState?: PendingStepState,
 ): Promise<ReturnType<typeof resumeFromLog>> {
   let retires = false;
-  const tracked = (fresh: RunState): readonly WorkflowEvent[] => {
+  const tracked = (fresh: RunState): readonly EventDraft[] => {
     const events = build(fresh);
     retires = events.some((event) => event.kind === "SignalAwaitAbandoned");
     return events;
@@ -5695,7 +5443,7 @@ async function commitFailure(
     return commitWithStepState(env, runId, stepState, tracked);
   }
   if (durable) return commitDurableFrom(env, runId, tracked);
-  const state = await commitFrom(env, runId, tracked);
+  const state = await commitBufferedFrom(env, runId, tracked);
   if (retires) await flush(env, runId);
   return state;
 }
@@ -5707,7 +5455,7 @@ async function commitFailure(
 function commitUnroutedFailure(
   env: WorkflowRuntimeEnv,
   runId: string,
-  failed: StepFailed,
+  failed: EventDraft<StepFailed>,
   routedOnResume: boolean,
 ): Promise<ReturnType<typeof resumeFromLog>> {
   return commitFailure(
@@ -6191,9 +5939,8 @@ async function parkOnSignalResult(
     );
   }
   if (!repark) {
-    const awaited: WorkflowEvent = {
+    const awaited: EventDraft = {
       kind: "SignalAwaited",
-      seq: state.lastSeq + 1,
       at: env.clock().toISOString(),
       stepId: opts.stepId,
       signalName: opts.signalName,
@@ -6210,7 +5957,7 @@ async function parkOnSignalResult(
     };
     state =
       opts.stepState?.delta === undefined
-        ? await commit(env, runId, awaited)
+        ? await commitBuffered(env, runId, awaited)
         : await commitWithStepState(env, runId, opts.stepState, () => [
             awaited,
           ]);
@@ -6294,22 +6041,19 @@ async function parkOnSignalResult(
       fireAtDate = new Date(existing.fireAt);
       subscribeFromSeq = state.lastSeq + 1;
     } else {
-      let beforeTimer = await reloadState(env, runId);
       timerId = env.newId("timer");
       fireAtDate = new Date(env.clock().getTime() + opts.timeout);
-      const timerSet: WorkflowEvent = {
+      const timerSet: EventDraft = {
         kind: "TimerSet",
-        seq: beforeTimer.lastSeq + 1,
         at: env.clock().toISOString(),
         timerId,
         fireAt: fireAtDate.toISOString(),
         stepId: opts.stepId,
       };
-      beforeTimer = await commit(env, runId, timerSet);
-      subscribeFromSeq = beforeTimer.lastSeq + 1;
+      const armed = await commitBuffered(env, runId, timerSet);
+      subscribeFromSeq = armed.lastSeq + 1;
     }
   }
-  void state;
 
   // Segment boundary: the run is about to park on the signal channel
   // (and, when a timeout is set, tail the durable log for the
@@ -6449,17 +6193,14 @@ async function parkOnSignalResult(
         ...(opts.race !== undefined ? { race: opts.race } : {}),
       },
     );
-    let next = await reloadState(env, runId);
-    const signalReceived: WorkflowEvent = {
+    const signalReceived: EventDraft = {
       kind: "SignalReceived",
-      seq: next.lastSeq + 1,
       at: env.clock().toISOString(),
       signalName: opts.signalName,
       signalId: received.signalId,
       payload: received.payload,
     };
-    next = await commit(env, runId, signalReceived);
-    void next;
+    await commitBuffered(env, runId, signalReceived);
     return { timedOut: false, payload: received.payload };
   } catch (cause) {
     rethrowIfHostStopped(env, cause);
@@ -6693,7 +6434,7 @@ async function runSleep(
   // Read the log once for resume idempotency. A fresh sleep has no state
   // entry and mints its `StepStarted`/`TimerSet`; a re-driving run re-adopts
   // the durable timer instead (mirroring runAwaitSignal / parkOnSignalResult).
-  let state = await reloadState(env, runId);
+  const state = await reloadState(env, runId);
   const resumed = state.steps.has(primitive.id);
 
   // Short-circuit resume: a `sleep` found `in-flight` means its `TimerFired`
@@ -6745,20 +6486,17 @@ async function runSleep(
         ? { drainBehavior: primitive.drainBehavior }
         : {}),
     });
-    state = await reloadState(env, runId);
     timerId = env.newId("timer");
     fireAtDate = new Date(env.clock().getTime() + delay);
-    const timerSet: WorkflowEvent = {
+    const timerSet: EventDraft = {
       kind: "TimerSet",
-      seq: state.lastSeq + 1,
       at: env.clock().toISOString(),
       timerId,
       fireAt: fireAtDate.toISOString(),
       stepId: primitive.id,
     };
-    state = await commit(env, runId, timerSet);
+    await commitBuffered(env, runId, timerSet);
   }
-  void state;
   await waitForTimer(
     definition,
     env,
@@ -6818,14 +6556,13 @@ async function closeFailedChild(
   if (afterThrow.children.get(childRunId)?.terminalStatus !== undefined) {
     return;
   }
-  const childFailed: WorkflowEvent = {
+  const childFailed: EventDraft = {
     kind: "ChildCompleted",
-    seq: afterThrow.lastSeq + 1,
     at: env.clock().toISOString(),
     childRunId,
     terminalStatus: drained ?? "failed",
   };
-  await commit(env, parentRunId, childFailed);
+  await commitBuffered(env, parentRunId, childFailed);
 }
 
 /**
@@ -7845,16 +7582,14 @@ async function runChildWorkflow(
         });
       }
       childRunId = env.newId("run");
-      const spawnedState = await reloadState(env, parentRunId);
-      const spawned: WorkflowEvent = {
+      const spawned: EventDraft = {
         kind: "ChildSpawned",
-        seq: spawnedState.lastSeq + 1,
         at: env.clock().toISOString(),
         stepId: primitive.id,
         childRunId,
         childDefinitionRef: definitionRef,
       };
-      await commit(env, parentRunId, spawned);
+      await commitBuffered(env, parentRunId, spawned);
       // Segment boundary: the parent is about to hand off to and AWAIT a
       // sub-run (which commits its own events -- including its terminal --
       // to the same workflow-run repo while this await blocks). Flush the
@@ -8004,14 +7739,13 @@ async function runChildWorkflow(
   }
   const settled = await reloadState(env, parentRunId);
   if (settled.children.get(childRunId)?.terminalStatus === undefined) {
-    const childCompleted: WorkflowEvent = {
+    const childCompleted: EventDraft = {
       kind: "ChildCompleted",
-      seq: settled.lastSeq + 1,
       at: env.clock().toISOString(),
       childRunId,
       terminalStatus: child.terminalStatus,
     };
-    await commit(env, parentRunId, childCompleted);
+    await commitBuffered(env, parentRunId, childCompleted);
   }
   if (child.terminalStatus !== "completed") {
     // A child run that ended `failed` or `cancelled` propagates to
@@ -8035,7 +7769,7 @@ async function runChildWorkflow(
     // completion: the prune and the StepCompleted enter the buffer together,
     // so whichever flush lands one lands both.
     const { ref } = await env.blobs.recordOutput(primitive.id, 1, output);
-    await commitFrom(
+    await commitBufferedFrom(
       env,
       parentRunId,
       await buildSuccessTerminal(
@@ -8046,7 +7780,6 @@ async function runChildWorkflow(
         primitive.onFailure,
         1,
         ref,
-        () => false,
       ),
     );
   } catch (termCause) {

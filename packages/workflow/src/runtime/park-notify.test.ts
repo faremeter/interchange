@@ -302,14 +302,8 @@ describe("env.onPark at a control-plane suspension", () => {
   });
 
   test("a fresh control-plane park notifies the host only after the suspension is durable", async () => {
-    // The durable-before-transmit invariant: parkOnSignal flushes the
-    // SignalAwaited to durable storage BEFORE calling env.onPark, so the
-    // correlationId reaches the host (and the hub) only once the workflow log
-    // can reconstruct it on resume. `commit` buffers and `flush` persists, so
-    // a read of the durable log inside the onPark callback observes the
-    // control-plane SignalAwaited only when the notify fired after the flush.
-    // Were the notify to fire before the flush, this read would find the
-    // marker still buffered and absent from the durable log.
+    // Read the store inside onPark. A later read could see a flush that
+    // happened after the host was notified.
     const oneStep = defineWorkflow({
       id: "park-durable-before-notify",
       trigger: { type: "manual" },

@@ -1496,7 +1496,6 @@ describe("runWorkflowChild", () => {
     const buffer = (runId: string) =>
       commitBuffered({ repoStore }, runId, {
         kind: "RunStarted",
-        seq: 1,
         at: "2026-01-01T00:00:00.000Z",
         runId,
         definitionHash: "definition-hash-abc",

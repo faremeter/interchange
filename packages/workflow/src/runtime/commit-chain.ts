@@ -257,179 +257,132 @@ async function flushBuffer(
   });
 }
 
-/**
- * A `SignalReceived` whose id is already on this run. Host `deliver`
- * appends that blob, and the runtime commits the same id again; the
- * in-memory channel does not append, so the first commit still records
- * it. A finished run is not this case: `applyEvent` must still reject
- * the event before anything is buffered.
- */
-function signalAlreadyRecorded(state: RunState, event: WorkflowEvent): boolean {
-  return (
-    event.kind === "SignalReceived" &&
-    !isTerminalRunPhase(state.phase) &&
-    state.observedSignalIds.has(event.signalId)
-  );
-}
+/** The commit chain assigns the sequence under the run's write lock. */
+export type EventDraft<E extends WorkflowEvent = WorkflowEvent> =
+  E extends WorkflowEvent ? Omit<E, "seq"> & { seq?: never } : never;
 
-/**
- * Serialize an event commit per `runId` and assign its seq under the
- * lock, then DEFER the durable write into the pending buffer. Callers
- * may build the event from their locally-observed state (which may
- * carry a stale `lastSeq` if another commit landed concurrently); the
- * chain reads the canonical state (durable + pending) inside the lock
- * and reassigns the event's seq to `fresh.lastSeq + 1` before
- * buffering. The transition is validated before buffering so a
- * state-machine rejection leaves the buffer clean.
- *
- * The durable write happens at the next `flushChain` / `commit`
- * (segment boundary). Use this for the run body's intra-segment
- * events; use `commit` for events that must persist immediately
- * (the segment-boundary suspension/terminal events flushed via the
- * run body's explicit `flushChain`, the run-local scheduler's
- * `TimerFired`, and the control-plane `cancel`).
- */
-export async function commitBuffered(
-  env: CommitEnv,
-  runId: string,
-  event: WorkflowEvent,
-): Promise<RunState> {
-  return commitBufferedFrom(env, runId, (fresh) => {
-    if (signalAlreadyRecorded(fresh, event)) return [];
-    return [event];
-  });
-}
+type BuildEvents = (fresh: RunState) => readonly EventDraft[];
+export type FinishBatch = (after: RunState) => EventDraft | undefined;
 
-// Validate the events `build` returns for `fresh` in order, each at the next
-// seq. A rejection throws before the caller buffers any of them.
-function applyBuilt(
+// Every event in the batch must be valid before any of them enter the
+// buffer. A terminal event can depend on the result of the preceding ones.
+export function prepareBatch(
   fresh: RunState,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
-): { state: RunState; events: WorkflowEvent[] } {
-  let state = fresh;
+  drafts: readonly EventDraft[],
+  finish?: FinishBatch,
+) {
+  let next = fresh;
   const events: WorkflowEvent[] = [];
-  for (const event of build(fresh)) {
-    const adjusted: WorkflowEvent = { ...event, seq: state.lastSeq + 1 };
-    state = applyEvent(state, adjusted);
-    events.push(adjusted);
+  function append(draft: EventDraft): void {
+    const event = { ...draft, seq: next.lastSeq + 1 };
+    next = applyEvent(next, event);
+    events.push(event);
   }
-  return { state, events };
+  for (const draft of drafts) append(draft);
+  const terminal = finish?.(next);
+  if (terminal !== undefined) append(terminal);
+  return { events, next };
+}
+
+function singleEvent(event: EventDraft): BuildEvents {
+  return (fresh) => {
+    // Host delivery can have recorded the signal before the runtime saw it.
+    // Still let the reducer reject a delivery after a terminal event.
+    if (
+      event.kind === "SignalReceived" &&
+      !isTerminalRunPhase(fresh.phase) &&
+      fresh.observedSignalIds.has(event.signalId)
+    )
+      return [];
+    return [event];
+  };
+}
+
+/** Validate now and defer the durable write until the next flush. */
+export function commitBuffered(
+  env: CommitEnv,
+  runId: string,
+  event: EventDraft,
+): Promise<RunState> {
+  return commitBufferedFrom(env, runId, singleEvent(event));
 }
 
 /**
- * Like `commitBuffered`, but the caller builds the events from the
- * canonical state inside the lock, so it can base a write on state no
- * other commit changes in between. The events land together or not at
- * all: each is validated in order and none is buffered unless all
- * apply. An empty list commits nothing.
+ * Build against the latest state under the lock. Validate the entire
+ * batch before buffering any event. An empty batch leaves the buffer alone.
  */
-export async function commitBufferedFrom(
+export function commitBufferedFrom(
   env: CommitEnv,
   runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
+  build: BuildEvents,
 ): Promise<RunState> {
   const run = runCommits(env, runId);
   return followChain(run, async () => {
     const fresh = await readStateWithPending(env, run);
-    const { state, events } = applyBuilt(fresh, build);
-    if (events.length === 0) return state;
-    run.pending.push(...events);
-    run.writer = env.repoStore;
-    for (const wake of run.bufferWaiters.splice(0)) wake();
-    return state;
+    const { next, events } = prepareBatch(fresh, build(fresh));
+    if (events.length > 0) {
+      run.pending.push(...events);
+      run.writer = env.repoStore;
+      for (const wake of run.bufferWaiters.splice(0)) wake();
+    }
+    return next;
   });
 }
 
-/**
- * Like `commitBufferedFrom`, but immediate like `commit`: the pending
- * buffer and the built events land in ONE durable `appendBatch` in the
- * same chain turn. None of the events is ever buffered on its own, so no
- * other writer's flush can carry part of them to disk.
- */
-export async function commitFrom(
+/** Wait for the store to persist the batch. Duplicates still flush it. */
+export function commit(
   env: CommitEnv,
   runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
+  event: EventDraft,
 ): Promise<RunState> {
-  return commitDurablyFrom(env, runId, build, null);
+  return commitFrom(env, runId, singleEvent(event));
 }
 
 /**
- * Like `commitFrom`, but `stepState` lands in the same durable commit as
- * the pending buffer and the built events, through
- * `appendBatchWithStepState`. `build` must return at least one event,
- * since a step-state change lands with the event that records it. An
- * empty build throws before anything is buffered or flushed, and does
- * not mark the run's flush failed.
+ * Validate the batch as a whole and append it with the pending events
+ * in one write. An empty batch still flushes any pending events.
  */
-export async function commitFromWithStepState(
+export function commitFrom(
   env: CommitEnv,
   runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
-  stepState: StepStateDelta,
+  build: BuildEvents,
+  finish?: FinishBatch,
 ): Promise<RunState> {
-  return commitDurablyFrom(env, runId, build, stepState);
+  return commitDurablyFrom(env, runId, build, null, finish);
+}
+
+/** The turn's state must land in the same write as its own event. */
+export function commitFromWithStepState(
+  env: CommitEnv,
+  runId: string,
+  build: BuildEvents,
+  stepState: StepStateDelta,
+  finish?: FinishBatch,
+): Promise<RunState> {
+  return commitDurablyFrom(env, runId, build, stepState, finish);
 }
 
 function commitDurablyFrom(
   env: CommitEnv,
   runId: string,
-  build: (fresh: RunState) => readonly WorkflowEvent[],
+  build: BuildEvents,
   stepState: StepStateDelta | null,
+  finish: FinishBatch | undefined,
 ): Promise<RunState> {
   const run = runCommits(env, runId);
   return followChain(run, async () => {
     const fresh = await readStateWithPending(env, run);
-    const { state, events } = applyBuilt(fresh, build);
-    // The change must land with an event of its own. The store sees only
-    // the flushed batch, so it cannot tell that event from unrelated
-    // buffered events that the change would otherwise ride on.
-    if (stepState !== null && events.length === 0) {
+    const drafts = build(fresh);
+    // Neither buffered events nor RunCompleted can settle this turn.
+    if (stepState !== null && drafts.length === 0) {
       throw new Error(
         `step-state commit for run ${runId} built no event to record it`,
       );
     }
+    const { next, events } = prepareBatch(fresh, drafts, finish);
     run.pending.push(...events);
     await flushBuffer(env, run, stepState);
-    return state;
-  });
-}
-
-/**
- * Serialize an event commit per `runId` and assign its seq under the
- * lock, flushing any pending buffer and this event together in ONE
- * durable `appendBatch`. This is the immediate-durability path: the
- * event is on disk when the returned promise resolves.
- *
- * Flushing the pending buffer first keeps the durable tip contiguous
- * even when a buffering run body and an immediate external writer
- * interleave on the same runId: the chain serializes them, and the
- * immediate writer drains whatever the run body buffered before
- * landing its own event.
- */
-export async function commit(
-  env: CommitEnv,
-  runId: string,
-  event: WorkflowEvent,
-): Promise<RunState> {
-  const run = runCommits(env, runId);
-  return followChain(run, async () => {
-    const fresh = await readStateWithPending(env, run);
-    if (signalAlreadyRecorded(fresh, event)) {
-      // This event is not appended. Events already buffered still have
-      // to land: immediate commit drains the buffer either way.
-      await flushBuffer(env, run, null);
-      return fresh;
-    }
-    const adjustedEvent: WorkflowEvent = { ...event, seq: fresh.lastSeq + 1 };
-    // Validate the transition before appending so a state-machine
-    // rejection leaves the log clean. A subsequent commit on the same
-    // chain reads back a coherent log instead of a stray event the
-    // transition function refuses to replay.
-    const nextState = applyEvent(fresh, adjustedEvent);
-    run.pending.push(adjustedEvent);
-    await flushBuffer(env, run, null);
-    return nextState;
+    return next;
   });
 }
 

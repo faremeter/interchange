@@ -13,7 +13,6 @@
 
 import type { RepoStore, Scheduler } from "../runtime/env";
 import { commit } from "../runtime/commit-chain";
-import type { WorkflowEvent } from "../state-machine/index";
 
 export type CreateInMemorySchedulerOpts = {
   /** Share the run's commit scope to serialize timer and step writes. */
@@ -61,13 +60,9 @@ async function commitTimerFired(
   runId: string,
   timerId: string,
 ): Promise<void> {
-  // The commit chain assigns the next seq under the lock; the seq we
-  // place on the event here is a hint that the chain overwrites.
-  const event: WorkflowEvent = {
+  await commit({ repoStore: opts.repoStore }, runId, {
     kind: "TimerFired",
-    seq: 0,
     at: opts.clock().toISOString(),
     timerId,
-  };
-  await commit({ repoStore: opts.repoStore }, runId, event);
+  });
 }

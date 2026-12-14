@@ -61,10 +61,7 @@ export interface RepoStore {
    * tree-rewrite + ref-advance instead of one per event. An empty
    * `events` array is a no-op (no commit).
    *
-   * This is the batch seam the runtime's commit-chain flushes through
-   * at a segment boundary (suspension or completion): the per-event
-   * in-memory state-machine validation is unchanged; only the durable
-   * write is coalesced.
+   * The commit chain validates the whole batch before it reaches the store.
    */
   appendBatch(runId: string, events: readonly WorkflowEvent[]): Promise<void>;
   /**
@@ -86,11 +83,9 @@ export interface RepoStore {
     delta: StepStateDelta,
   ): Promise<void>;
   /**
-   * Tail the run's event log. Returns an async iterator yielding one
-   * `{ seq, event }` entry per committed `WorkflowEvent` on the run's
-   * ref, in commit order. `seq` is the workflow-event `seq` (the
-   * field the state machine assigns), not a substrate-level commit
-   * counter.
+   * Tail the run's event log in commit order. Each entry carries the
+   * event's sequence number within its run. One store commit can
+   * contain several consecutive events.
    *
    * Cancellation: when `opts.signal` aborts, the iterator ends
    * cleanly (no throw from the consumer's `for await`).

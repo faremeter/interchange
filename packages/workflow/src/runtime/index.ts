@@ -48,6 +48,7 @@ export {
   bufferedEvents,
   commitBuffered,
   dropChain,
+  type EventDraft,
   reloadState,
   whenRunNextBuffers,
   withRunCommitBarrier,

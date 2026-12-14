@@ -473,7 +473,6 @@ describe("createDeploymentHostScheduler", () => {
     // commits the timer.
     await commitBuffered({ repoStore: history }, runId, {
       kind: "SignalAwaitAbandoned",
-      seq: 0,
       at,
       stepId: "ask",
       signalName: signalName("corr-1"),

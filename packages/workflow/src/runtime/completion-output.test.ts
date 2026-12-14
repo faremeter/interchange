@@ -12,6 +12,7 @@ import {
   runtimeRun,
   type RepoStore,
 } from "@intx/workflow";
+import { isTerminalRunEvent } from "@intx/workflow/state-machine";
 
 import {
   isQuiet,
@@ -211,6 +212,12 @@ test.each([
   expect(readBeforeAcknowledgement).toBe(true);
   expect(result.terminalStatus).toBe(
     scenario === "cancel" ? "cancelled" : "completed",
+  );
+  expect(
+    result.events.filter(isTerminalRunEvent).map((event) => event.kind),
+  ).toEqual([scenario === "cancel" ? "RunCancelled" : "RunCompleted"]);
+  expect(result.events.map((event) => event.seq)).toEqual(
+    result.events.map((_, i) => i + 1),
   );
   expect(result.outputs).toEqual({
     sibling: null,

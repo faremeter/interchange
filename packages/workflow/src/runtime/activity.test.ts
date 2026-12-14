@@ -144,7 +144,6 @@ describe("settleActivity", () => {
     const at = "2026-01-01T00:00:00.000Z";
     await commit({ repoStore: store }, runId, {
       kind: "RunStarted",
-      seq: 1,
       at,
       runId,
       definitionHash: "definition",
@@ -152,7 +151,6 @@ describe("settleActivity", () => {
     });
     await commitBuffered(env, runId, {
       kind: "StepStarted",
-      seq: 2,
       at,
       stepId: "work",
       attempt: 1,
