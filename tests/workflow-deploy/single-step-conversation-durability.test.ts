@@ -10,7 +10,7 @@
 // mail is. No agent stays live between turns: each turn builds the step's
 // agent, restores the step's committed conversation from the workflow-run
 // substrate (its state directory `runs/<runId>/steps/<stepId>/state/`, a
-// bucket-sharded WAL plus a periodic checkpoint, beside the run's event log),
+// directory of append-only entry files, beside the run's event log),
 // runs one turn and closes the agent, and the turn's settle commits the
 // conversation once the turn settles.
 //
@@ -159,12 +159,12 @@ const TurnShape = type({
 });
 
 /**
- * Reconstruct the durable conversation from the two-tier substrate layout
- * (checkpoint + WAL) in the step's committed state directory and return the
- * user-turn texts. Goes through the production `readStepState` so the test
- * reads the conversation the same way each turn's restore does -- not
- * by re-deriving the WAL fold independently. Validating each turn at the read boundary keeps the
- * test honest about the on-disk shape without an unchecked `as`.
+ * Reconstruct the durable conversation from the entries in the step's
+ * committed state directory and return the user-turn texts. Goes through the
+ * production `readStepState` so the test reads the conversation the same way
+ * each turn's restore does -- not by re-deriving it from the entries
+ * independently. Validating each turn at the read boundary keeps the test
+ * honest about the on-disk shape without an unchecked `as`.
  */
 async function readSnapshotUserTexts(args: {
   substrate: RepoStore;
@@ -717,7 +717,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     expect(child2.builds()).toBe(1);
 
     // The conversation was COMMITTED to the substrate in the step's state
-    // directory (checkpoint + WAL), beside the run-event log. Reconstruct it
+    // directory (its entries), beside the run-event log. Reconstruct it
     // straight back from the workflow-run substrate's committed tree.
     const committedState = { substrate, workflowRunRepoId, principal };
     const afterChild1 = await readSnapshotUserTexts(committedState);

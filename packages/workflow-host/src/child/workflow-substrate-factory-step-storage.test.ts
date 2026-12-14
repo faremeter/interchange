@@ -37,8 +37,6 @@ import type { RuntimeCapabilities } from "@intx/types/runtime-capabilities";
 import type { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import { deriveWorkflowRunId } from "@intx/types";
 import { generateKeyPair } from "@intx/crypto";
-import { createConnectorRouter } from "@intx/harness";
-import { createInboundMessage } from "@intx/mime";
 import {
   buildStepStateSeeds,
   createRepoStore,
@@ -68,7 +66,6 @@ import {
   type StepBuild,
 } from "@intx/workflow-host";
 import { createLogCapture } from "@intx/log/testing";
-import { commitUnstampedStepState } from "@intx/workflow-host/testing";
 import { enumerateInertBodies } from "@intx/workflow-deploy";
 import {
   scopedStepId,
@@ -219,23 +216,6 @@ function requestForRun(runId: string, attempt = 1): StepInvokeRequest {
 }
 
 const tempDirs: string[] = [];
-
-/** Count the WAL entries of the state directory at `stateDir` on disk. */
-async function countWalEntries(stateDir: string): Promise<number> {
-  const walRoot = path.join(stateDir, "wal");
-  let buckets: string[];
-  try {
-    buckets = await fs.readdir(walRoot);
-  } catch {
-    return 0;
-  }
-  let count = 0;
-  for (const bucket of buckets) {
-    const entries = await fs.readdir(path.join(walRoot, bucket));
-    count += entries.filter((entry) => entry.endsWith(".json")).length;
-  }
-  return count;
-}
 
 afterAll(async () => {
   for (const dir of tempDirs.splice(0)) {
@@ -602,113 +582,6 @@ describe("createSidecarStepBuildEnv approval-resume keying", () => {
 
     await expect(
       buildEnv(approvalResumeRequest("run-1", "corr-1"), stepSourcesFor()),
-    ).rejects.toThrow(/keying violation/);
-  });
-});
-
-describe("createSidecarStepBuildEnv approval resume of a park with no stamp", () => {
-  const charge = {
-    role: "user" as const,
-    content: [{ type: "text" as const, text: "charge it" }],
-    timestamp: 1,
-  };
-
-  // The shape an earlier build wrote for a park: a bare attempt, no stamp.
-  async function commitLegacyPark(substrate: RepoStore): Promise<void> {
-    const stateDir = workflowRunStepStatePrefix(TOP_LEVEL_RUN_ID, STEP_ID);
-    const metadata = {
-      pendingOperations: [
-        approvalOp("corr-1", { suspendedCall: SUSPENDED_CALL }),
-      ],
-      tokenUsage: ZERO_USAGE,
-      connectorState: null,
-      attempt: 1,
-    };
-    await substrate.writeTreePreservingPrefix(
-      PRINCIPAL,
-      WORKFLOW_RUN_REPO_ID,
-      WORKFLOW_RUN_REF,
-      {
-        preservePrefix: stateDir,
-        merge: async () => ({
-          [`${stateDir}checkpoint.json`]: JSON.stringify({
-            turns: [charge],
-            ...metadata,
-          }),
-          [`${stateDir}checkpoint.meta.json`]: JSON.stringify({
-            checkpointSeq: 1,
-            turnCount: 1,
-            ...metadata,
-          }),
-        }),
-        message: "legacy park",
-      },
-    );
-  }
-
-  test("a resume of the park's gate on a replacement host continues it and commits it stamped", async () => {
-    const dataDir = await makeTempDir();
-    const substrate = await createSubstrate(dataDir);
-    await commitLegacyPark(substrate);
-    const buildEnv = createSidecarStepBuildEnv(
-      buildDeps({ dataDir, substrate }),
-    );
-
-    const build = await buildEnv(
-      approvalResumeRequest("run-1", "corr-1"),
-      stepSourcesFor(),
-    );
-    const loaded = await build.env.storage.load();
-    expect(loaded.turns).toEqual([charge]);
-    if (build.conversation === undefined) {
-      throw new Error("a step build returns its conversation");
-    }
-    const done = {
-      role: "user" as const,
-      content: [{ type: "text" as const, text: "charged" }],
-      timestamp: 2,
-    };
-    await build.env.storage.writeTurns([charge, done]);
-    await build.env.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: ZERO_USAGE,
-    });
-    await build.env.storage.commit({
-      message: "turn",
-      cycle: emptyCycleRecord(),
-    });
-    await build.conversation.settle();
-
-    const committed = await readStepState({
-      substrate,
-      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
-      workflowRunRef: WORKFLOW_RUN_REF,
-      principal: PRINCIPAL,
-      runId: TOP_LEVEL_RUN_ID,
-      stepId: STEP_ID,
-    });
-    expect(committed?.turns).toEqual([charge, done]);
-    expect(committed?.pendingOperations).toEqual([]);
-    expect(committed?.invocation).toEqual({
-      runId: "run-1",
-      stepId: STEP_ID,
-      attempt: 1,
-    });
-  });
-
-  // The keying assertion throws whether the build adopts the park of gate
-  // `corr-1` or starts over, so this test does not show which one it did.
-  // The conversation-state and parked-approval tests show that.
-  test("a resume of another gate finds no gate to resume", async () => {
-    const dataDir = await makeTempDir();
-    const substrate = await createSubstrate(dataDir);
-    await commitLegacyPark(substrate);
-    const buildEnv = createSidecarStepBuildEnv(
-      buildDeps({ dataDir, substrate }),
-    );
-
-    await expect(
-      buildEnv(approvalResumeRequest("run-1", "corr-2"), stepSourcesFor()),
     ).rejects.toThrow(/keying violation/);
   });
 });
@@ -1115,146 +988,6 @@ describe("createSidecarStepBuildEnv step state", () => {
       turn("body one"),
       turn("body two"),
     ]);
-  });
-
-  test("state stamped with a bare attempt belongs to no invocation and is continued", async () => {
-    const substrate = await createSubstrate(await makeTempDir());
-    const stateDir = workflowRunStepStatePrefix(TOP_LEVEL_RUN_ID, STEP_ID);
-    // The shape a build that stamped only the attempt wrote.
-    await substrate.writeTreePreservingPrefix(
-      PRINCIPAL,
-      WORKFLOW_RUN_REPO_ID,
-      WORKFLOW_RUN_REF,
-      {
-        preservePrefix: stateDir,
-        merge: async () => ({
-          [`${stateDir}checkpoint.json`]: JSON.stringify({
-            turns: [turn("legacy")],
-            pendingOperations: [],
-            tokenUsage: ZERO_USAGE,
-            connectorState: null,
-            attempt: 1,
-          }),
-          [`${stateDir}checkpoint.meta.json`]: JSON.stringify({
-            checkpointSeq: 1,
-            turnCount: 1,
-            pendingOperations: [],
-            tokenUsage: ZERO_USAGE,
-            connectorState: null,
-            attempt: 1,
-          }),
-        }),
-        message: "legacy step state",
-      },
-    );
-    expect(
-      (await readKey(substrate, TOP_LEVEL_RUN_ID, STEP_ID))?.invocation,
-    ).toBeUndefined();
-
-    const build = await (
-      await host(substrate)
-    )(requestForRun("run-1", 1), stepSourcesFor());
-    expect((await build.env.storage.load()).turns).toEqual([turn("legacy")]);
-    await takeTurn(build, [turn("legacy"), turn("next")]);
-
-    const committed = await readKey(substrate, TOP_LEVEL_RUN_ID, STEP_ID);
-    expect(committed?.turns).toEqual([turn("legacy"), turn("next")]);
-    expect(committed?.invocation).toEqual({
-      runId: "run-1",
-      stepId: STEP_ID,
-      attempt: 1,
-    });
-  });
-
-  test("state an earlier version wrote with no stamp and no park continues, with its thread", async () => {
-    const substrate = await createSubstrate(await makeTempDir());
-    const mailboxAddress = `${TOP_LEVEL_RUN_ID}@example.com`;
-    const mail = (opts: {
-      messageId: string;
-      inReplyTo?: string;
-      references?: string[];
-    }) =>
-      createInboundMessage({
-        from: "alice@example.com",
-        to: mailboxAddress,
-        content: "hello",
-        messageId: opts.messageId,
-        interchangeType: "conversation.message",
-        ...(opts.inReplyTo !== undefined ? { inReplyTo: opts.inReplyTo } : {}),
-        ...(opts.references !== undefined
-          ? { references: opts.references }
-          : {}),
-      });
-    // An earlier version kept the step of a one-step deployment in a store
-    // that lives as long as the deployment and stamps no invocation. Its
-    // first turn answered Alice's mail and replied on the thread.
-    const router = createConnectorRouter({ ownAddress: mailboxAddress });
-    router.beginTurn({});
-    router.commit(router.route(mail({ messageId: "<a1@example.com>" })));
-    const firstReply = router.composeReply();
-    if (firstReply === null) throw new Error("expected a reply address");
-    router.onReplySent(
-      { messageId: "<r1@example.com>", status: "delivered" },
-      firstReply.references ?? [],
-    );
-    await commitUnstampedStepState({
-      substrate,
-      workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
-      workflowRunRef: WORKFLOW_RUN_REF,
-      principal: PRINCIPAL,
-      runId: TOP_LEVEL_RUN_ID,
-      stepId: STEP_ID,
-      turns: [turn("first")],
-      metadata: {
-        pendingOperations: [],
-        tokenUsage: ZERO_USAGE,
-        connectorState: router.snapshot(),
-      },
-    });
-    const before = await readKey(substrate, TOP_LEVEL_RUN_ID, STEP_ID);
-    expect(before?.invocation).toBeUndefined();
-    expect(before?.pendingOperations).toEqual([]);
-    expect(before?.connectorState?.lastMessageId).toBe("<r1@example.com>");
-    const stateDir = path.join(
-      substrate.getRepoDir(WORKFLOW_RUN_REPO_ID),
-      workflowRunStepStatePrefix(TOP_LEVEL_RUN_ID, STEP_ID),
-    );
-    const walBefore = await countWalEntries(stateDir);
-
-    const build = await (
-      await host(substrate)
-    )(requestForRun("run-1"), stepSourcesFor());
-    expect((await build.env.storage.load()).turns).toEqual([turn("first")]);
-    if (build.conversation === undefined) {
-      throw new Error("a step build returns its conversation");
-    }
-    // Alice answers the earlier reply, so her mail continues the thread.
-    await build.conversation.beginTurn({});
-    await build.conversation.seedInbound(
-      mail({
-        messageId: "<a2@example.com>",
-        inReplyTo: "<r1@example.com>",
-        references: ["<a1@example.com>", "<r1@example.com>"],
-      }),
-    );
-    expect(build.conversation.composeReply()).toMatchObject({
-      to: "alice@example.com",
-      inReplyTo: "<a2@example.com>",
-    });
-    await takeTurn(build, [turn("first"), turn("second")]);
-
-    const after = await readKey(substrate, TOP_LEVEL_RUN_ID, STEP_ID);
-    expect(after?.turns).toEqual([turn("first"), turn("second")]);
-    expect(after?.connectorState?.threadRoot).toBe("<a1@example.com>");
-    expect(after?.connectorState?.lastMessageId).toBe("<a2@example.com>");
-    expect(after?.invocation).toEqual({
-      runId: "run-1",
-      stepId: STEP_ID,
-      attempt: 1,
-    });
-    // The first mirror appends the turn and does not rewrite the
-    // conversation.
-    expect(await countWalEntries(stateDir)).toBe(walBefore + 1);
   });
 
   test("a build's conversation sends through the bridge as the deployment mailbox", async () => {

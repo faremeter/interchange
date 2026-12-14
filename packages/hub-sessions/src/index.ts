@@ -276,14 +276,13 @@ export {
 } from "./step-state-import";
 export { MAILBOX_INDEX_VERSION, MailboxIndex } from "./mailbox-index";
 export {
-  buildStepStateCheckpoint,
   createCommittedStepStateReader,
   isSameStepStateInvocation,
   reconstructStepState,
-  serializeStepStateWalEntry,
-  stepStateWalBucket,
-  stepStateWalBucketPrefix,
-  stepStateWalEntryPath,
+  serializeStepStateEntry,
+  stepStateEntryBucket,
+  stepStateEntryBucketPrefix,
+  stepStateEntryPath,
   type ReconstructedStepState,
   type StepStateContent,
   type StepStateInvocation,

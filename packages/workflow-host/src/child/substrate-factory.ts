@@ -61,6 +61,7 @@ import { createSSHSignature } from "@intx/crypto";
 import { getLogger } from "@intx/log";
 import {
   createWorkflowRunLocalRepoStore,
+  isSameStepStateInvocation,
   workflowRunGrantsPath,
   type Principal,
   type ReconstructedStepState,
@@ -132,7 +133,6 @@ import {
 import {
   createDurableConversationStore,
   isLocalStateCurrent,
-  isOwnStepState,
   readStepState,
 } from "../conversation-state";
 import { readRunGrants } from "../run-grants";
@@ -704,12 +704,10 @@ function stepStateInvocation(args: StepStateArgs): StepStateInvocation {
 
 /**
  * The committed state of a step invocation's key, or `null` when the
- * key holds none or holds state another invocation wrote. A read for the
- * approval park `correlationId` also takes state with no stamp that is parked
- * on that gate as the invocation's own (`isOwnStepState`).
+ * key holds none or holds state another invocation wrote.
  */
 async function readOwnState(
-  args: StepStateArgs & { correlationId?: string },
+  args: StepStateArgs,
 ): Promise<ReconstructedStepState | null> {
   // Each write of a step's state refuses a key too long to name its state
   // directory (`stepPlaceKey`), so no state can exist at such a key.
@@ -725,7 +723,7 @@ async function readOwnState(
   });
   if (
     committed === null ||
-    !isOwnStepState(committed, stepStateInvocation(args), args.correlationId)
+    !isSameStepStateInvocation(committed.invocation, stepStateInvocation(args))
   ) {
     return null;
   }
@@ -741,12 +739,10 @@ async function readOwnState(
  * local store answers while it is current (`isLocalStateCurrent`), which on
  * the host that ran the attempt is whenever it holds anything. Otherwise --
  * on a replacement host -- the committed state stamped with the invocation
- * answers. A read for the approval park `correlationId` takes committed state
- * with no stamp that is parked on that gate too (see `readOwnState`).
- * Returns an empty list when neither holds state for that invocation.
+ * answers. Returns an empty list when neither holds state for that invocation.
  */
 export async function readParkedPendingOperations(
-  args: StepStateArgs & { correlationId?: string },
+  args: StepStateArgs,
 ): Promise<PersistedPendingOperation[]> {
   const own = await readOwnState(args);
   const local = await readLocalState(args);
@@ -790,9 +786,6 @@ export async function commitRecoveredPark(
       `${label}: neither the committed step state nor a current local store holds its pending operation`,
     );
   }
-  // No `resumes`: the recovered park's correlation is the new gate, and
-  // nothing here records the gate the crashed turn resumed. So an unstamped
-  // park commits a guessed turn start.
   const store = await createDurableConversationStore({
     isogit: args.isogit,
     localStoreDir: stepStorageRoot({
@@ -1135,12 +1128,10 @@ export function createSidecarStepBuildEnv(
     // belongs to the step's place, under the deployment's top-level run,
     // whichever run the step runs in. A step opens a store per invocation
     // over the per-attempt local store, and stamps the state with the
-    // invocation. An approval resume names the gate it resumes, so it
-    // also continues a park on that gate in state with no stamp.
-    // Its conversation's `settle` commits it once the turn settles, so the
-    // next invocation of the step's place, or a resume of the same
-    // invocation, continues the conversation that turn left. The workdir and
-    // tools stay local.
+    // invocation. Its conversation's `settle` commits it once the turn
+    // settles, so the next invocation of the step's place, or a resume of the
+    // same invocation, continues the conversation that turn left. The workdir
+    // and tools stay local.
     const store = await createDurableConversationStore({
       isogit: deps.isogit,
       localStoreDir: storeDir,
@@ -1153,9 +1144,6 @@ export function createSidecarStepBuildEnv(
       stepId: stepPlaceKey(req.place),
       lifetime: {
         invocation: { runId, stepId, attempt },
-        ...(req.resume !== undefined
-          ? { resumes: req.resume.correlationId }
-          : {}),
       },
       mailboxAddress: deps.mailboxAddress,
     });

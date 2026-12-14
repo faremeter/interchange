@@ -87,14 +87,13 @@ export {
 } from "./workflow-run-event-log";
 
 export {
-  buildStepStateCheckpoint,
   createCommittedStepStateReader,
   isSameStepStateInvocation,
   reconstructStepState,
-  serializeStepStateWalEntry,
-  stepStateWalBucket,
-  stepStateWalBucketPrefix,
-  stepStateWalEntryPath,
+  serializeStepStateEntry,
+  stepStateEntryBucket,
+  stepStateEntryBucketPrefix,
+  stepStateEntryPath,
 } from "./step-state";
 export type {
   ReconstructedStepState,

@@ -165,13 +165,13 @@ function parseTurns(text: string): ConversationTurn[] {
  * responsible for calling `initAgentRepo(dir)` before constructing.
  */
 /**
- * Extra reads the durable WAL mirror needs beyond `ContextStore`, kept
+ * Extra reads the durable mirror needs beyond `ContextStore`, kept
  * off the shared interface because they are isogit-specific.
  */
 export interface DurableMirrorReads {
   /**
    * The turns most recently handed to `writeTurns`, by reference -- the
-   * reactor's live array, not a copy. Lets the WAL mirror slice the new
+   * reactor's live array, not a copy. Lets the durable mirror slice the new
    * turns from memory instead of re-reading and re-parsing `turns.jsonl`
    * every boundary. Safe because the local store is single-writer and
    * in-process: nothing else writes `turns.jsonl`, so the last-written

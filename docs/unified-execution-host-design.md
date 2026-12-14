@@ -434,8 +434,7 @@ multi-step durability model:
   place continues the conversation the last one committed. A step
   stamps the state with the invocation that wrote it (its run, step id and
   attempt); another invocation rolls back a turn that invocation left parked
-  on an approval. State with no stamp was written by an earlier version; an
-  invocation continues it.
+  on an approval.
 - **Kill+respawn mid-conversation.** If the child dies mid-turn, the in-flight
   run's log lacks a terminal event; `discoverInFlightRuns`
   (`packages/workflow-host/src/child/run-child.ts`) finds it on respawn and

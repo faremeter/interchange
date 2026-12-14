@@ -21,10 +21,10 @@ import type {
   ValidatePushResult,
 } from "@intx/hub-sessions";
 import {
-  serializeStepStateWalEntry,
-  stepStateWalBucket,
-  stepStateWalBucketPrefix,
-  stepStateWalEntryPath,
+  serializeStepStateEntry,
+  stepStateEntryBucket,
+  stepStateEntryBucketPrefix,
+  stepStateEntryPath,
   workflowRunGrantsPath,
   workflowRunStepStatePrefix,
   type StepStateMetadata,
@@ -1275,6 +1275,12 @@ const STEP_METADATA: StepStateMetadata = {
   pendingOperations: [],
   tokenUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0 },
   connectorState: null,
+  parkedReplyTargets: {},
+  invocation: {
+    runId: "deployment-step-state",
+    stepId: "converse",
+    attempt: 0,
+  },
 };
 
 function userTurn(text: string) {
@@ -1285,24 +1291,23 @@ function userTurn(text: string) {
   };
 }
 
-// The step-state change a mirror makes: one WAL entry.
-function walEntryDelta(
+// The step-state change a mirror makes: one entry.
+function entryDelta(
   stateDir: string,
-  seq: number,
+  n: number,
   turns: readonly unknown[],
 ): StepStateDelta & { computed: () => boolean } {
   let computed = false;
   return {
     computed: () => computed,
     changedPathPrefixes: [
-      stepStateWalBucketPrefix(stateDir, stepStateWalBucket(seq)),
+      stepStateEntryBucketPrefix(stateDir, stepStateEntryBucket(n)),
     ],
     compute: async () => {
       computed = true;
       return {
         puts: {
-          [stepStateWalEntryPath(stateDir, seq)]: serializeStepStateWalEntry(
-            seq,
+          [stepStateEntryPath(stateDir, n)]: serializeStepStateEntry(
             turns,
             STEP_METADATA,
           ),
@@ -1392,7 +1397,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     await adapter.appendBatchWithStepState(
       TOP_RUN,
       [freshStepStarted(2), freshRunCompleted(3)],
-      walEntryDelta(STATE_DIR, 0, [userTurn("hello")]),
+      entryDelta(STATE_DIR, 0, [userTurn("hello")]),
     );
 
     expect(writes() - writesBefore).toBe(1);
@@ -1400,7 +1405,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     expect((await adapter.read(TOP_RUN)).map((e) => e.seq)).toEqual([1, 2, 3]);
     const committed = await state();
     expect(committed?.turns).toEqual([userTurn("hello")]);
-    expect(committed?.boundaryCount).toBe(1);
+    expect(committed?.entryNumbers).toEqual([0]);
   });
 
   test("a child run's events land with the top-level run's step state", async () => {
@@ -1414,7 +1419,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     await adapter.appendBatchWithStepState(
       childRun,
       [freshStepStarted(2)],
-      walEntryDelta(STATE_DIR, 0, [userTurn("from a child")]),
+      entryDelta(STATE_DIR, 0, [userTurn("from a child")]),
     );
 
     expect(await parentsOf(await head())).toEqual([before]);
@@ -1432,7 +1437,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     );
     await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
     const before = await head();
-    const delta = walEntryDelta(STATE_DIR, 0, [userTurn("x")]);
+    const delta = entryDelta(STATE_DIR, 0, [userTurn("x")]);
 
     const conflict = await adapter
       .appendBatchWithStepState(TOP_RUN, [freshStepStarted(1)], delta)
@@ -1458,7 +1463,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     );
     await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
     const before = await head();
-    const inner = walEntryDelta(STATE_DIR, 0, [userTurn("x")]);
+    const inner = entryDelta(STATE_DIR, 0, [userTurn("x")]);
     const escaping: StepStateDelta = {
       changedPathPrefixes: inner.changedPathPrefixes,
       compute: async (prior) => {
@@ -1499,7 +1504,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
       await adapter.append(TOP_RUN, freshRunStarted(TOP_RUN, 1));
       const before = await head();
       const writesBefore = writes();
-      const inner = walEntryDelta(STATE_DIR, 0, [userTurn("x")]);
+      const inner = entryDelta(STATE_DIR, 0, [userTurn("x")]);
       const broad: StepStateDelta = {
         changedPathPrefixes: [prefix],
         compute: async (prior) => {
@@ -1540,7 +1545,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
       adapter.appendBatchWithStepState(
         TOP_RUN,
         [],
-        walEntryDelta(STATE_DIR, 0, [userTurn("x")]),
+        entryDelta(STATE_DIR, 0, [userTurn("x")]),
       ),
     ).rejects.toThrow("must commit with at least one event");
 
@@ -1562,7 +1567,7 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     await adapter.appendBatchWithStepState(
       childRun,
       [freshRunStarted(childRun, 1), freshStepStarted(2)],
-      walEntryDelta(STATE_DIR, 0, [userTurn("granted")]),
+      entryDelta(STATE_DIR, 0, [userTurn("granted")]),
     );
 
     expect(await parentsOf(await head())).toEqual([before]);

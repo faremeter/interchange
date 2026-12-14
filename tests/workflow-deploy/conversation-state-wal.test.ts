@@ -1,19 +1,19 @@
-// Unit tests for the durable conversation store's two-tier
-// WAL + checkpoint layout (Phase D1). These cover the three properties the
-// D1 plan calls out:
+// Unit tests for the durable conversation store's entry layout. These
+// cover:
 //
-//   (a) bounded WAL: writing N > K turns keeps the live WAL <= K entries
-//       between checkpoints, and a checkpoint folds at the K boundary;
-//   (b) exact restore: reconstruct the EXACT turn list + metadata after a
-//       mix of checkpoint + WAL-tail (N = K + a few);
-//   (c) anti-regression for the O(N^2) bug: each per-turn WAL append
-//       payload is ONE turn's delta, never the whole conversation -- the
-//       property whose absence produced the measured ~60 ms/msg growth.
+//   (a) one entry per mirror: each entry holds only the turns its mirror
+//       adds, never the whole conversation, and a turnless mirror still adds
+//       an entry with its metadata;
+//   (b) exact restore: reconstruct the EXACT turn list + metadata from the
+//       entries, across a bucket boundary;
+//   (c) replace: a mirror over a conversation the entries do not end in
+//       deletes the entries and adds one that holds every turn, while the
+//       repo's history keeps the deleted entries.
 //
 // The tests drive a REAL `createRepoStore` workflow-run substrate and a
-// REAL isogit local store (the production path), so the bucket/checkpoint
-// commits, the preserve-prefix merges, and the committed-tree reconstruction
-// are all exercised end to end -- not mocked.
+// REAL isogit local store (the production path), so the entry commits and
+// the committed-tree reconstruction are all exercised end to end -- not
+// mocked.
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { emptyCycleRecord } from "@intx/types/cycle-record";
@@ -34,9 +34,11 @@ import type {
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
 import {
+  createCommittedStepStateReader,
   createRepoStore,
-  serializeStepStateWalEntry,
-  stepStateWalEntryPath,
+  reconstructStepState,
+  serializeStepStateEntry,
+  stepStateEntryPath,
   workflowRunKindHandler,
   WORKFLOW_RUN_GITIGNORE_PATH,
   workflowRunStepSeedPath,
@@ -59,11 +61,6 @@ const WORKFLOW_RUN_REF = "refs/heads/main";
 const RUN_ID = "run_durability";
 const STEP_ID = "step-1";
 const STATE_PREFIX = workflowRunStepStatePrefix(RUN_ID, STEP_ID);
-// Must mirror the production constant in conversation-state.ts. Asserted
-// indirectly by the bounded-WAL test below: a drift here would surface as
-// a checkpoint that folds at the wrong boundary.
-const CHECKPOINT_INTERVAL = 64;
-
 const PRINCIPAL: WorkflowRunWorkflowProcessPrincipal = {
   kind: "workflow-process",
   anchorRunId: "durability-unit",
@@ -73,33 +70,12 @@ function tokenUsage(input: number): TokenUsage {
   return { input, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0 };
 }
 
-const CheckpointMetaShape = type({
-  checkpointSeq: "number",
-  turnCount: "number",
-});
-
-// Mirror of the on-disk per-boundary WAL entry shape (boundary seq + the
-// boundary's new-turn delta array + metadata). Validating at the read
-// boundary keeps the test honest about the layout without an unchecked `as`.
-const WalEntryShape = type({
-  seq: "number",
+// Mirror of the on-disk entry shape (the entry's turns + metadata).
+// Validating at the read boundary keeps the test honest about the layout
+// without an unchecked `as`.
+const EntryShape = type({
   turns: "unknown[]",
 });
-
-/** Read and validate the checkpoint pointer's seq/count fields. */
-function readCheckpointMeta(stateDir: string): {
-  checkpointSeq: number;
-  turnCount: number;
-} {
-  const raw: unknown = JSON.parse(
-    fs.readFileSync(path.join(stateDir, "checkpoint.meta.json"), "utf8"),
-  );
-  const meta = CheckpointMetaShape(raw);
-  if (meta instanceof type.errors) {
-    throw new Error(`checkpoint.meta.json failed validation: ${meta.summary}`);
-  }
-  return meta;
-}
 
 interface Harness {
   baseDir: string;
@@ -238,33 +214,42 @@ async function pushAndMirror(
   return all;
 }
 
-function walBucketDir(stateDir: string, bucket: number): string {
-  return path.join(stateDir, "wal", String(bucket));
+function entryBucketDir(stateDir: string, bucket: number): string {
+  return path.join(stateDir, "entries", String(bucket));
 }
 
-/** Count every WAL entry blob across every bucket. */
-function countWalEntries(stateDir: string): number {
-  const walRoot = path.join(stateDir, "wal");
-  if (!fs.existsSync(walRoot)) return 0;
+/** Count every entry blob across every bucket. */
+function countEntries(stateDir: string): number {
+  const entriesRoot = path.join(stateDir, "entries");
+  if (!fs.existsSync(entriesRoot)) return 0;
   let count = 0;
-  for (const bucket of fs.readdirSync(walRoot)) {
+  for (const bucket of fs.readdirSync(entriesRoot)) {
     count += fs
-      .readdirSync(path.join(walRoot, bucket))
+      .readdirSync(path.join(entriesRoot, bucket))
       .filter((f) => f.endsWith(".json")).length;
   }
   return count;
 }
 
-function readWalEntry(stateDir: string, seq: number): unknown {
-  const bucket = Math.floor(seq / 128);
-  const raw = fs.readFileSync(
-    path.join(walBucketDir(stateDir, bucket), `${String(seq)}.json`),
-    "utf8",
+/** Read and validate entry `n`, and return its turns. */
+function readEntryTurns(stateDir: string, n: number): unknown[] {
+  const raw: unknown = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        entryBucketDir(stateDir, Math.floor(n / 128)),
+        `${String(n)}.json`,
+      ),
+      "utf8",
+    ),
   );
-  return JSON.parse(raw);
+  const entry = EntryShape(raw);
+  if (entry instanceof type.errors) {
+    throw new Error(`entry ${String(n)} failed validation: ${entry.summary}`);
+  }
+  return entry.turns;
 }
 
-describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
+describe("durable conversation store entries", () => {
   let h: Harness;
   let localDir: string;
 
@@ -277,12 +262,11 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     await fs.promises.rm(h.baseDir, { recursive: true, force: true });
   });
 
-  test("a per-boundary WAL append payload is only the new-turn delta, not the whole conversation", async () => {
-    // This is THE anti-regression test for the O(N^2) bug: the old
-    // whole-blob mirror re-serialized every prior turn on every message.
-    // After D1, each per-boundary WAL entry carries only that boundary's
-    // new turns (here exactly one) -- so its size is independent of how many
-    // turns precede it.
+  test("each mirror's entry holds only its new turns, not the whole conversation", async () => {
+    // The anti-regression test for the O(N^2) bug: a whole-blob mirror
+    // re-serialized every prior turn on every message. Each mirror's entry
+    // carries only that mirror's new turns (here exactly one), so its size
+    // is independent of how many turns precede it.
     const store = await makeStore(h, localDir);
 
     const built: ConversationTurn[] = [];
@@ -300,46 +284,33 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       });
       await store.mirrorToSubstrate();
 
-      // The WAL entry just written for boundary i carries exactly that
-      // boundary's one new turn and not any prior turn.
-      const entry = readWalEntry(h.stateDir, i);
-      const validated = WalEntryShape(entry);
-      if (validated instanceof type.errors) {
-        throw new Error(
-          `WAL entry ${String(i)} failed validation: ${validated.summary}`,
-        );
-      }
-      expect(validated.seq).toBe(i);
-      // The entry's turns array is the DELTA (one new turn) -- never the
-      // full conversation. A regression to the O(N) whole-blob payload would
-      // make this array length grow with i.
-      expect(validated.turns.length).toBe(1);
-      expect(validated.turns[0]).toEqual(turn);
+      // The entry just written for mirror i carries exactly that mirror's
+      // one new turn and not any prior turn.
+      expect(readEntryTurns(h.stateDir, i)).toEqual([turn]);
     }
 
     // The serialized size of the latest entry is within a small constant of
     // the first entry's size: it does not grow with the turn count.
     const first = fs.statSync(
-      path.join(walBucketDir(h.stateDir, 0), "0.json"),
+      path.join(entryBucketDir(h.stateDir, 0), "0.json"),
     ).size;
     const last = fs.statSync(
-      path.join(walBucketDir(h.stateDir, 0), "7.json"),
+      path.join(entryBucketDir(h.stateDir, 0), "7.json"),
     ).size;
     expect(Math.abs(last - first)).toBeLessThan(64);
   });
 
-  test("a turnless boundary still durably persists advanced metadata", async () => {
-    // The regression the per-turn keying caused: a mirror boundary with NO
-    // new turns dropped its metadata, so a respawn restored STALE metadata.
-    // The store writes one WAL entry per mirror boundary, also for a
-    // boundary that adds no turn, so each boundary commits its metadata
-    // UNCONDITIONALLY. A step mirrors only after a turn that settled, with a
-    // reply or on a park, and such a turn writes new turns, so no step
-    // drives a turnless boundary. The test calls the store directly to hold
-    // that contract for any caller.
+  test("a turnless mirror still durably persists advanced metadata", async () => {
+    // The regression the per-turn keying caused: a mirror with NO new turns
+    // dropped its metadata, so a respawn restored STALE metadata. The store
+    // adds one entry per mirror, also for a mirror that adds no turn, so
+    // each mirror commits its metadata UNCONDITIONALLY. A step mirrors only
+    // after a turn that settled, with a reply or on a park, and such a turn
+    // writes new turns, so no step drives a turnless mirror. The test calls
+    // the store directly to hold that contract for any caller.
     const store = await makeStore(h, localDir);
 
-    // Boundary 1: one turn, baseline metadata (tokenUsage.input=10).
+    // Mirror 0: one turn, baseline metadata (tokenUsage.input=10).
     const turns = [userTurn("only")];
     await store.storage.writeTurns(turns);
     await store.storage.writeMetadata({
@@ -349,7 +320,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     await store.mirrorToSubstrate();
 
-    // Boundary 2: NO new turns, but metadata advances (tokenUsage.input
+    // Mirror 1: NO new turns, but metadata advances (tokenUsage.input
     // 10->99, pendingOperations 0->1). The turn list is unchanged.
     const pendingOp: PendingOperation = {
       correlationId: "corr-1",
@@ -370,23 +341,20 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     });
     await store.mirrorToSubstrate();
 
-    // Two WAL entries exist: boundary 0 (one turn) and boundary 1 (zero
-    // turns, advanced metadata).
-    expect(countWalEntries(h.stateDir)).toBe(2);
-    const turnlessEntry = WalEntryShape(readWalEntry(h.stateDir, 1));
-    if (turnlessEntry instanceof type.errors) {
-      throw new Error(`turnless entry invalid: ${turnlessEntry.summary}`);
-    }
-    expect(turnlessEntry.turns.length).toBe(0);
+    // Two entries exist: entry 0 (one turn) and entry 1 (zero turns,
+    // advanced metadata).
+    expect(countEntries(h.stateDir)).toBe(2);
+    expect(readEntryTurns(h.stateDir, 1)).toEqual([]);
 
     // A fresh store (a respawn) reconstructs the LATEST metadata, not the
-    // stale boundary-1 values. This is the assertion that would have caught
+    // stale mirror-0 values. This is the assertion that would have caught
     // the dropped-metadata defect.
     const reconstructed = await readCommitted(h);
     if (reconstructed === null) throw new Error("expected a reconstruction");
     expect(reconstructed.turns).toEqual(turns);
     expect(reconstructed.tokenUsage).toEqual(tokenUsage(99));
     expect(reconstructed.pendingOperations).toEqual([pendingOp]);
+    expect(reconstructed.entryNumbers).toEqual([0, 1]);
   });
 
   test("a mirror after a failed local checkpoint commits nothing until a later checkpoint completes", async () => {
@@ -450,171 +418,15 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     expect(mirrored?.pendingOperations).toEqual([pendingOp]);
   });
 
-  test("writing N > K turns keeps the live WAL <= K and folds a checkpoint at K", async () => {
+  test("restore reconstructs the EXACT turn list and metadata across entry buckets", async () => {
     const store = await makeStore(h, localDir);
 
-    const n = CHECKPOINT_INTERVAL + 5;
-    const built: ConversationTurn[] = [];
-    for (let i = 0; i < n; i += 1) {
-      built.push(userTurn(`t${String(i)}`));
-      await store.storage.writeTurns([...built]);
-      await store.storage.writeMetadata({
-        pendingOperations: [],
-        tokenUsage: tokenUsage(i),
-      });
-      await store.storage.commit({
-        message: "turn",
-        cycle: emptyCycleRecord(),
-      });
-      await store.mirrorToSubstrate();
-
-      const totalCommitted = i + 1;
-      const liveWal = countWalEntries(h.stateDir);
-      // The live WAL never exceeds K: it grows turn by turn until it hits
-      // K, then compaction folds it to empty.
-      expect(liveWal).toBeLessThanOrEqual(CHECKPOINT_INTERVAL);
-
-      const checkpointMetaPath = path.join(h.stateDir, "checkpoint.meta.json");
-      if (totalCommitted < CHECKPOINT_INTERVAL) {
-        // No checkpoint has folded yet; everything is in the WAL.
-        expect(fs.existsSync(checkpointMetaPath)).toBe(false);
-        expect(liveWal).toBe(totalCommitted);
-      } else if (totalCommitted === CHECKPOINT_INTERVAL) {
-        // The K-th turn triggers compaction: the WAL truncates to empty and
-        // the checkpoint folds exactly K turns.
-        expect(liveWal).toBe(0);
-        const meta = readCheckpointMeta(h.stateDir);
-        expect(meta.checkpointSeq).toBe(CHECKPOINT_INTERVAL);
-        expect(meta.turnCount).toBe(CHECKPOINT_INTERVAL);
-      } else {
-        // After the fold, the WAL holds only the post-checkpoint tail.
-        expect(liveWal).toBe(totalCommitted - CHECKPOINT_INTERVAL);
-      }
-    }
-  });
-
-  describe("a failing compaction", () => {
-    function storeFailingCheckpoints(
-      failures: number,
-    ): Promise<DurableConversationStore> {
-      let remaining = failures;
-      const writeTreePreservingPrefix: RepoStore["writeTreePreservingPrefix"] =
-        (principal, repoId, ref, args) => {
-          if (remaining > 0) {
-            remaining -= 1;
-            return Promise.reject(new Error("checkpoint write refused"));
-          }
-          return h.substrate.writeTreePreservingPrefix(
-            principal,
-            repoId,
-            ref,
-            args,
-          );
-        };
-      const substrate = new Proxy(h.substrate, {
-        get(target, prop, receiver): unknown {
-          if (prop === "writeTreePreservingPrefix") {
-            return writeTreePreservingPrefix;
-          }
-          return Reflect.get(target, prop, receiver);
-        },
-      });
-      return createDurableConversationStore({
-        isogit: createIsogitStorage(createNodeStorageRuntime()),
-        localStoreDir: localDir,
-        signer: h.signer,
-        substrate,
-        workflowRunRepoId: h.workflowRunRepoId,
-        workflowRunRef: WORKFLOW_RUN_REF,
-        principal: PRINCIPAL,
-        runId: RUN_ID,
-        stepId: STEP_ID,
-        lifetime: invocation(1),
-        mailboxAddress: "agent@example.com",
-      });
-    }
-
-    test("keeps the boundary and compacts at the next one", async () => {
-      const store = await storeFailingCheckpoints(1);
-      let turns: ConversationTurn[] = [];
-      for (let i = 0; i < CHECKPOINT_INTERVAL; i += 1) {
-        turns = await pushAndMirror(store, turns, [userTurn(`t${String(i)}`)], {
-          tokenUsageInput: i,
-        });
-      }
-      expect(countWalEntries(h.stateDir)).toBe(CHECKPOINT_INTERVAL);
-      expect(fs.existsSync(path.join(h.stateDir, "checkpoint.meta.json"))).toBe(
-        false,
-      );
-
-      turns = await pushAndMirror(store, turns, [userTurn("next")], {
-        tokenUsageInput: CHECKPOINT_INTERVAL,
-      });
-      expect(countWalEntries(h.stateDir)).toBe(0);
-      expect(readCheckpointMeta(h.stateDir)).toMatchObject({
-        checkpointSeq: CHECKPOINT_INTERVAL + 1,
-        turnCount: CHECKPOINT_INTERVAL + 1,
-      });
-      expect((await readCommitted(h))?.turns).toEqual(turns);
-    });
-
-    test("fails the turn whose fold fails once the WAL holds twice the interval, appending nothing", async () => {
-      const store = await storeFailingCheckpoints(Number.POSITIVE_INFINITY);
-      const limit = 2 * CHECKPOINT_INTERVAL;
-      let turns: ConversationTurn[] = [];
-      for (let i = 0; i < limit; i += 1) {
-        turns = await pushAndMirror(store, turns, [userTurn(`t${String(i)}`)], {
-          tokenUsageInput: i,
-        });
-      }
-      expect(countWalEntries(h.stateDir)).toBe(limit);
-
-      await store.storage.writeTurns([...turns, userTurn("last")]);
-      await store.storage.commit({
-        message: "turn",
-        cycle: emptyCycleRecord(),
-      });
-      await expect(store.mirrorToSubstrate()).rejects.toThrow(
-        `failed with ${String(limit)} WAL entries uncompacted`,
-      );
-      expect(countWalEntries(h.stateDir)).toBe(limit);
-      expect((await readCommitted(h))?.turns).toEqual(turns);
-    });
-
-    test("commits the next turn as a fold once the WAL holds twice the interval", async () => {
-      const limit = 2 * CHECKPOINT_INTERVAL;
-      // Every compaction from the interval up to the cap fails.
-      const store = await storeFailingCheckpoints(
-        limit - CHECKPOINT_INTERVAL + 1,
-      );
-      let turns: ConversationTurn[] = [];
-      for (let i = 0; i < limit; i += 1) {
-        turns = await pushAndMirror(store, turns, [userTurn(`t${String(i)}`)], {
-          tokenUsageInput: i,
-        });
-      }
-      expect(countWalEntries(h.stateDir)).toBe(limit);
-
-      turns = await pushAndMirror(store, turns, [userTurn("last")], {
-        tokenUsageInput: limit,
-      });
-      expect(countWalEntries(h.stateDir)).toBe(0);
-      expect(readCheckpointMeta(h.stateDir)).toMatchObject({
-        checkpointSeq: limit + 1,
-        turnCount: limit + 1,
-      });
-      expect((await readCommitted(h))?.turns).toEqual(turns);
-    });
-  });
-
-  test("restore reconstructs the EXACT turn list and metadata across checkpoint + WAL tail", async () => {
-    const store = await makeStore(h, localDir);
-
-    const n = CHECKPOINT_INTERVAL + 7;
+    // One entry per mirror, so the last entries land in bucket 1.
+    const n = 128 + 2;
     const built: ConversationTurn[] = [];
     for (let i = 0; i < n; i += 1) {
       // Distinct content + model per turn so an off-by-one or reordering in
-      // the fold/replay would change the reconstructed list. Assistant
+      // the reconstruction would change the reconstructed list. Assistant
       // turns carry a `model`; user turns omit the optional field entirely
       // (exactOptionalPropertyTypes forbids an explicit `undefined`).
       const turn: ConversationTurn =
@@ -643,10 +455,13 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       await store.mirrorToSubstrate();
     }
 
-    // Sanity: the conversation now spans a folded checkpoint plus a WAL
-    // tail, the exact mix the restore must stitch.
-    expect(fs.existsSync(path.join(h.stateDir, "checkpoint.json"))).toBe(true);
-    expect(countWalEntries(h.stateDir)).toBe(n - CHECKPOINT_INTERVAL);
+    // Sanity: the conversation now spans two buckets, which the restore
+    // must stitch in number order.
+    expect(countEntries(h.stateDir)).toBe(n);
+    expect(fs.readdirSync(entryBucketDir(h.stateDir, 1)).sort()).toEqual([
+      "128.json",
+      "129.json",
+    ]);
 
     // Reconstruct via the production read path and assert byte-equivalent
     // turns + the latest metadata.
@@ -659,7 +474,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
 
     // A fresh store (modelling a respawn with an empty local FS) restores
     // the same conversation into its previously-empty local store -- the
-    // cross-respawn continuity guarantee, now through checkpoint + WAL.
+    // cross-respawn continuity guarantee, through the entries.
     const freshLocalDir = path.join(h.baseDir, "respawn-local");
     const fresh = await makeStore(h, freshLocalDir);
     const found = await fresh.restoreFromSubstrate();
@@ -676,7 +491,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     expect(loaded.turns).toEqual([]);
   });
 
-  test("a corrupt WAL entry throws on reconstruction (no silent fresh start)", async () => {
+  test("a corrupt entry throws on reconstruction (no silent fresh start)", async () => {
     const store = await makeStore(h, localDir);
     await pushAndMirror(store, [], [userTurn("only")], { tokenUsageInput: 1 });
 
@@ -685,8 +500,8 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       h.workflowRunRepoId,
       WORKFLOW_RUN_REF,
       {
-        files: { [stepStateWalEntryPath(STATE_PREFIX, 0)]: "{ not json" },
-        message: "corrupt WAL boundary 0",
+        files: { [stepStateEntryPath(STATE_PREFIX, 0)]: "{ not json" },
+        message: "corrupt entry 0",
       },
     );
     await expect(readCommitted(h)).rejects.toThrow(/not valid JSON/);
@@ -695,41 +510,6 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
         respawned.restoreFromSubstrate(),
       ),
     ).rejects.toThrow(/not valid JSON/);
-  });
-
-  test("a seq gap in the WAL throws on reconstruction (a lost turn must surface)", async () => {
-    const store = await makeStore(h, localDir);
-    const built: ConversationTurn[] = [];
-    for (let i = 0; i < 3; i += 1) {
-      built.push(userTurn(`g${String(i)}`));
-      await store.storage.writeTurns([...built]);
-      await store.storage.writeMetadata({
-        pendingOperations: [],
-        tokenUsage: tokenUsage(i),
-      });
-      await store.storage.commit({
-        message: "turn",
-        cycle: emptyCycleRecord(),
-      });
-      await store.mirrorToSubstrate();
-    }
-    // Drop the middle WAL entry from the committed tree to simulate a lost
-    // append.
-    const lost = stepStateWalEntryPath(STATE_PREFIX, 1);
-    await unvalidatedSubstrate(h).writeTreePreservingPrefix(
-      PRINCIPAL,
-      h.workflowRunRepoId,
-      WORKFLOW_RUN_REF,
-      {
-        preservePrefix: lost.slice(0, lost.lastIndexOf("/") + 1),
-        merge: async (existing) =>
-          Object.fromEntries(
-            [...existing].filter(([blobPath]) => blobPath !== lost),
-          ),
-        message: "lose WAL boundary 1",
-      },
-    );
-    await expect(readCommitted(h)).rejects.toThrow(/seq gap/);
   });
 
   test("a restore reads the committed state, not a working tree a crashed write left behind", async () => {
@@ -741,18 +521,19 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       tokenUsageInput: 2,
     });
 
-    // A write removes its prefix from the working tree and rewrites it before
-    // it commits: a crash in between leaves the bucket missing entries, and a
+    // A crashed write can leave the working tree missing entries, and a
     // commit that fails leaves an entry no commit holds.
-    const bucket = walBucketDir(h.stateDir, 0);
+    const bucket = entryBucketDir(h.stateDir, 0);
     fs.rmSync(bucket, { recursive: true });
     fs.mkdirSync(bucket);
     fs.writeFileSync(
       path.join(bucket, "2.json"),
-      serializeStepStateWalEntry(2, [userTurn("never committed")], {
+      serializeStepStateEntry([userTurn("never committed")], {
         pendingOperations: [],
         tokenUsage: tokenUsage(9),
         connectorState: null,
+        parkedReplyTargets: {},
+        invocation: invocation(1).invocation,
       }),
     );
 
@@ -767,20 +548,20 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     });
     const after = await readCommitted(h);
     expect(after?.turns).toEqual([...committed, userTurn("three")]);
-    expect(after?.boundaryCount).toBe(3);
+    expect(after?.entryNumbers).toEqual([0, 1, 2]);
   });
 
-  test("a turn appended during the WAL write is not skipped by the next mirror", async () => {
+  test("a turn appended during the entry write is not skipped by the next mirror", async () => {
     // Regression guard: mirrorToSubstrate slices its new-turn delta from the
-    // reactor's live array BEFORE the appendWalEntry await, then advances the
+    // reactor's live array BEFORE the entry write's await, then advances the
     // mirrored turn count AFTER it. peekTurns returns that array by reference,
     // so a turn the reactor appends DURING the await must be counted as the
     // count actually persisted -- not the post-await live length -- or the
-    // next mirror slices past it and drops it from the WAL permanently.
+    // next mirror slices past it and drops it from the entries permanently.
     const liveTurns: ConversationTurn[] = [userTurn("a")];
     let injected = false;
 
-    // Wrap the substrate so the first WAL append (boundary 0) appends a turn
+    // Wrap the substrate so the first entry write (entry 0) appends a turn
     // to the reactor's live array mid-write, reproducing the concurrent
     // append in the between-slice-and-count window.
     const writeTreeDelta: RepoStore["writeTreeDelta"] = (
@@ -792,7 +573,9 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       if (
         !injected &&
         args.changedPathPrefixes !== undefined &&
-        [...args.changedPathPrefixes].some((prefix) => prefix.includes("/wal/"))
+        [...args.changedPathPrefixes].some((prefix) =>
+          prefix.includes("/entries/"),
+        )
       ) {
         injected = true;
         liveTurns.push(userTurn("b"));
@@ -822,7 +605,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       mailboxAddress: "agent@example.com",
     });
 
-    // Boundary 0: the local store holds [a]; during its WAL append the
+    // Mirror 0: the local store holds [a]; during its entry write the
     // wrapper appends b to the reactor's live array.
     await store.storage.writeTurns(liveTurns);
     await store.storage.writeMetadata({
@@ -836,11 +619,11 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     await store.mirrorToSubstrate();
     expect(injected).toBe(true);
 
-    // Boundary 1: the reactor has since persisted [a, b] locally. The mirror
+    // Mirror 1: the reactor has since persisted [a, b] locally. The mirror
     // must pick up b. The pre-fix code counted b as already mirrored at
-    // boundary 0 (reading the live array length after the await) and sliced
-    // past it here, so boundary 1's WAL entry was an empty delta and b was
-    // lost from the durable log.
+    // mirror 0 (reading the live array length after the await) and sliced
+    // past it here, so entry 1 was an empty delta and b was lost from the
+    // durable log.
     await store.storage.writeTurns(liveTurns);
     await store.storage.writeMetadata({
       pendingOperations: [],
@@ -852,11 +635,7 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     });
     await store.mirrorToSubstrate();
 
-    const entry = WalEntryShape(readWalEntry(h.stateDir, 1));
-    if (entry instanceof type.errors) {
-      throw new Error(`WAL entry 1 failed validation: ${entry.summary}`);
-    }
-    expect(entry.turns.length).toBe(1);
+    expect(readEntryTurns(h.stateDir, 1)).toEqual([userTurn("b")]);
 
     // Reconstruction yields both turns; under the bug it would yield only [a].
     const reconstructed = await readCommitted(h);
@@ -864,17 +643,17 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     expect(reconstructed.turns).toEqual([userTurn("a"), userTurn("b")]);
   });
 
-  test("overlapping mirror runs serialize onto distinct boundaries and lose no turns", async () => {
+  test("overlapping mirror runs serialize onto distinct entries and lose no turns", async () => {
     // The race this guards against: two mirrors of one store share the
     // mirrored-count state with no serialization. Two overlapping runs both
-    // read the same boundary seq AND the same mirroredTurnCount, so they
-    // collide on one boundary and double-advance the turn count -- and a
+    // read the same entry number AND the same mirroredTurnCount, so they
+    // collide on one entry and double-advance the turn count -- and a
     // following mirror then slices past a genuinely new turn and drops it
     // from the log.
     //
-    // The barrier makes the interleave deterministic: the first WAL append is
-    // held until a would-be-concurrent second mirror has had time to reach
-    // its own append. Without serialization the second append runs on the
+    // The barrier makes the interleave deterministic: the first entry write
+    // is held until a would-be-concurrent second mirror has had time to reach
+    // its own write. Without serialization the second write runs on the
     // stale counts; with it the second mirror does not start until the first
     // advances them.
     let releaseFirstAppend!: () => void;
@@ -891,7 +670,9 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
       if (
         !heldOnce &&
         args.changedPathPrefixes !== undefined &&
-        [...args.changedPathPrefixes].some((prefix) => prefix.includes("/wal/"))
+        [...args.changedPathPrefixes].some((prefix) =>
+          prefix.includes("/entries/"),
+        )
       ) {
         heldOnce = true;
         await firstAppendHeld;
@@ -963,6 +744,67 @@ describe("durable conversation store WAL + checkpoint (Phase D1)", () => {
     const reconstructed = await readCommitted(h);
     if (reconstructed === null) throw new Error("expected a reconstruction");
     expect(reconstructed.turns).toEqual(abc);
+    expect(reconstructed.entryNumbers).toEqual([0, 1, 2]);
+  });
+
+  test("a write that commits but reports a failure does not stop the next mirror", async () => {
+    let failNext = false;
+    const substrate = new Proxy(h.substrate, {
+      get(target, prop, receiver): unknown {
+        if (prop === "writeTreeDelta") {
+          const writeTreeDelta: RepoStore["writeTreeDelta"] = async (
+            principal,
+            repoId,
+            ref,
+            args,
+          ) => {
+            const result = await target.writeTreeDelta(
+              principal,
+              repoId,
+              ref,
+              args,
+            );
+            if (failNext) {
+              failNext = false;
+              throw new Error("acknowledgement lost");
+            }
+            return result;
+          };
+          return writeTreeDelta;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
+      localStoreDir: path.join(h.baseDir, "local"),
+      signer: h.signer,
+      substrate,
+      workflowRunRepoId: h.workflowRunRepoId,
+      workflowRunRef: WORKFLOW_RUN_REF,
+      principal: PRINCIPAL,
+      runId: RUN_ID,
+      stepId: STEP_ID,
+      lifetime: invocation(1),
+      mailboxAddress: "agent@example.com",
+    });
+    await store.restoreFromSubstrate();
+    const one = await pushAndMirror(store, [], [userTurn("one")], {
+      tokenUsageInput: 1,
+    });
+    failNext = true;
+    const two = [...one, userTurn("two")];
+    await expect(
+      pushAndMirror(store, one, [userTurn("two")], { tokenUsageInput: 2 }),
+    ).rejects.toThrow(/acknowledgement lost/);
+
+    const three = await pushAndMirror(store, two, [userTurn("three")], {
+      tokenUsageInput: 3,
+    });
+
+    const reconstructed = await readCommitted(h);
+    expect(reconstructed?.turns).toEqual(three);
+    expect(reconstructed?.entryNumbers).toEqual([0, 1, 2]);
   });
 });
 
@@ -1028,7 +870,7 @@ describe("durable conversation store attempt-scoped local store", () => {
 
     // An emptied ref file reads as a missing ref to isomorphic-git. Taken as
     // "no state", the local store would count as ahead and the next commit
-    // would rewrite WAL seq 0 over the committed history.
+    // would replace the committed entries.
     const refFile = path.join(
       h.substrate.getRepoDir(h.workflowRunRepoId),
       ".git",
@@ -1117,7 +959,7 @@ describe("durable conversation store attempt-scoped local store", () => {
     expect(loaded.pendingOperations).toEqual([parked]);
   });
 
-  test("a seeded attempt resumed from its local store folds its first mirror into a checkpoint", async () => {
+  test("a seeded attempt resumed from its local store commits every turn in its first entry", async () => {
     const seedTurns = [userTurn("imported question")];
     await h.substrate.writeTree(
       { kind: "hub" },
@@ -1155,14 +997,10 @@ describe("durable conversation store attempt-scoped local store", () => {
       tokenUsageInput: 13,
     });
 
-    expect((await readCommitted(h))?.turns).toEqual(all);
-    // The local copy carries the seed's turns, so they land in a checkpoint,
-    // not in a WAL entry that every later append to its bucket would carry
-    // along.
-    expect(readCheckpointMeta(h.stateDir).checkpointSeq).toBe(1);
-    expect(
-      fs.existsSync(path.join(walBucketDir(h.stateDir, 0), "0.json")),
-    ).toBe(false);
+    const committed = await readCommitted(h);
+    expect(committed?.turns).toEqual(all);
+    expect(committed?.entryNumbers).toEqual([0]);
+    expect(readEntryTurns(h.stateDir, 0)).toEqual(all);
   });
 });
 
@@ -1217,23 +1055,20 @@ describe("durable conversation store with a seed", () => {
     expect(committed?.turns).toEqual([...seed.turns, userTurn("next")]);
     expect(committed?.connectorState).toEqual(seed.connectorState);
 
-    // The seeded turns land in a checkpoint with the first turn, not in a WAL
-    // entry that every later append to its bucket would carry along.
-    expect(readCheckpointMeta(h.stateDir)).toMatchObject({
-      checkpointSeq: 1,
-      turnCount: seed.turns.length + 1,
-    });
-    expect(
-      fs.existsSync(path.join(walBucketDir(h.stateDir, 0), "0.json")),
-    ).toBe(false);
+    // The seeded turns land in the first entry with the first turn.
+    expect(committed?.entryNumbers).toEqual([0]);
+    expect(readEntryTurns(h.stateDir, 0)).toEqual([
+      ...seed.turns,
+      userTurn("next"),
+    ]);
   });
 
-  test("a seeded first fold that fails is retried by the next mirror", async () => {
+  test("a seeded first mirror that fails is retried by the next mirror", async () => {
     let refused = false;
     const substrate = new Proxy(h.substrate, {
       get(target, prop, receiver): unknown {
-        if (prop === "writeTreePreservingPrefix") {
-          const write: RepoStore["writeTreePreservingPrefix"] = (
+        if (prop === "writeTreeDelta") {
+          const write: RepoStore["writeTreeDelta"] = (
             principal,
             repoId,
             ref,
@@ -1241,14 +1076,9 @@ describe("durable conversation store with a seed", () => {
           ) => {
             if (!refused) {
               refused = true;
-              return Promise.reject(new Error("fold refused"));
+              return Promise.reject(new Error("write refused"));
             }
-            return target.writeTreePreservingPrefix(
-              principal,
-              repoId,
-              ref,
-              args,
-            );
+            return target.writeTreeDelta(principal, repoId, ref, args);
           };
           return write;
         }
@@ -1277,7 +1107,7 @@ describe("durable conversation store with a seed", () => {
       tokenUsage: tokenUsage(12),
     });
     await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
-    await expect(store.mirrorToSubstrate()).rejects.toThrow(/fold refused/);
+    await expect(store.mirrorToSubstrate()).rejects.toThrow(/write refused/);
     expect(await readCommitted(h)).toBeNull();
 
     const two = await pushAndMirror(store, one, [userTurn("two")], {
@@ -1286,15 +1116,9 @@ describe("durable conversation store with a seed", () => {
     const committed = await readCommitted(h);
     expect(committed?.turns).toEqual(two);
     expect(committed?.invocation?.attempt).toBe(1);
-    // The retry folds again, so the seeded turns still land in a checkpoint
-    // rather than in one WAL entry.
-    expect(readCheckpointMeta(h.stateDir)).toMatchObject({
-      checkpointSeq: 1,
-      turnCount: two.length,
-    });
-    expect(
-      fs.existsSync(path.join(walBucketDir(h.stateDir, 0), "0.json")),
-    ).toBe(false);
+    // The retry still commits the seeded turns, in one entry with both turns.
+    expect(committed?.entryNumbers).toEqual([0]);
+    expect(readEntryTurns(h.stateDir, 0)).toEqual(two);
   });
 
   test("a step's own state wins over its seed", async () => {
@@ -1372,11 +1196,9 @@ describe("durable conversation store with a seed", () => {
       userTurn("first run"),
       userTurn("second run"),
     ]);
-    // A plain continue appends to the committed history instead of folding.
-    expect(readCheckpointMeta(h.stateDir).checkpointSeq).toBe(1);
-    expect(
-      fs.existsSync(path.join(walBucketDir(h.stateDir, 0), "1.json")),
-    ).toBe(true);
+    // A plain continue adds an entry to the committed entries.
+    expect(committed?.entryNumbers).toEqual([0, 1]);
+    expect(readEntryTurns(h.stateDir, 1)).toEqual([userTurn("second run")]);
     expect(committed?.invocation).toEqual({
       runId: "run-body-2",
       stepId: STEP_ID,
@@ -1600,8 +1422,72 @@ describe("durable conversation store across invocations of one key", () => {
     expect(committed?.parkedReplyTargets).toEqual({});
     expect(committed?.parkedTurnStart).toBeUndefined();
     expect(committed?.invocation?.runId).toBe("run-body-2");
-    // The rollback is not a prefix of the committed history, so it folds.
-    expect(countWalEntries(h.stateDir)).toBe(0);
+    // The rollback is not a prefix of the committed history, so its mirror
+    // replaces the entries with one that holds every turn.
+    expect(committed?.entryNumbers).toEqual([3]);
+    expect(countEntries(h.stateDir)).toBe(1);
+  });
+
+  test("a rollback's mirror keeps the replaced entries in the repo's history, and later entries number above them", async () => {
+    const first = invocation(1, "run-body-1");
+    await runTurn(first, {
+      localDir: local("first"),
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    await runTurn(first, {
+      localDir: local("first"),
+      mail: "<m1@example.com>",
+      turns: (prior) => [...prior, userTurn("charge it"), toolCall("c1")],
+      pendingOperations: [gate("c1")],
+      parkOn: "c1",
+    });
+    const parked = await readCommitted(h);
+    const parkedHead = await h.substrate.resolveRef(
+      { kind: "hub" },
+      h.workflowRunRepoId,
+      WORKFLOW_RUN_REF,
+    );
+    if (parked === null || parkedHead === null) {
+      throw new Error("expected committed step state");
+    }
+    expect(parked.entryNumbers).toEqual([0, 1]);
+
+    const next = invocation(1, "run-body-2");
+    await runTurn(next, {
+      localDir: local("next"),
+      turns: (prior) => [...prior, userTurn("next event")],
+      pendingOperations: [],
+    });
+    const replacedTurns = [userTurn("earlier"), userTurn("next event")];
+    const replaced = await readCommitted(h);
+    expect(replaced?.turns).toEqual(replacedTurns);
+    expect(replaced?.entryNumbers).toEqual([2]);
+    expect(readEntryTurns(h.stateDir, 2)).toEqual(replacedTurns);
+
+    // The commit before the replace still holds the deleted entries.
+    const reads = await h.substrate.openCommittedReadsAtCommit(
+      PRINCIPAL,
+      h.workflowRunRepoId,
+      parkedHead,
+    );
+    if (reads === null) throw new Error("expected the parked commit");
+    const history = await reconstructStepState(
+      createCommittedStepStateReader(reads, STATE_PREFIX),
+      "parked",
+    );
+    expect(history?.turns).toEqual(parked.turns);
+    expect(history?.entryNumbers).toEqual([0, 1]);
+    expect(history?.pendingOperations).toEqual([gate("c1")]);
+
+    await runTurn(next, {
+      localDir: local("next"),
+      turns: (prior) => [...prior, userTurn("later")],
+      pendingOperations: [],
+    });
+    const continued = await readCommitted(h);
+    expect(continued?.entryNumbers).toEqual([2, 3]);
+    expect(readEntryTurns(h.stateDir, 3)).toEqual([userTurn("later")]);
   });
 
   test("an invocation keeps its own park, and resumes it", async () => {
@@ -1649,7 +1535,7 @@ describe("durable conversation store across invocations of one key", () => {
     expect(committed?.parkedTurnStart).toBe(0);
   });
 
-  test("a park's turn start survives the first mirror's fold over a seed", async () => {
+  test("a park's turn start survives the first mirror over a seed", async () => {
     const seedTurns = [userTurn("imported question"), userTurn("imported")];
     await h.substrate.writeTree(
       { kind: "hub" },
@@ -1672,47 +1558,13 @@ describe("durable conversation store across invocations of one key", () => {
       turns: (prior) => [...prior, userTurn("charge it"), toolCall("c1")],
       pendingOperations: [gate("c1")],
     });
-    expect(readCheckpointMeta(h.stateDir).checkpointSeq).toBe(1);
-    expect((await readCommitted(h))?.parkedTurnStart).toBe(2);
+    const committed = await readCommitted(h);
+    expect(committed?.entryNumbers).toEqual([0]);
+    expect(committed?.parkedTurnStart).toBe(2);
 
     const next = await makeStore(h, local("next"), invocation(1, "run-body-2"));
     await next.restoreFromSubstrate();
     expect((await next.storage.load()).turns).toEqual(seedTurns);
-  });
-
-  test("a park's turn start survives compaction at the checkpoint interval", async () => {
-    const own = invocation(1, "run-body-1");
-    const store = await makeStore(h, local("a"), own);
-    await store.restoreFromSubstrate();
-    let turns: ConversationTurn[] = [];
-    for (let i = 0; i < CHECKPOINT_INTERVAL - 1; i++) {
-      await store.beginTurn({});
-      turns = await pushAndMirror(store, turns, [userTurn(`t${String(i)}`)], {
-        tokenUsageInput: i,
-      });
-    }
-    await store.beginTurn({});
-    turns = [...turns, userTurn("charge it"), toolCall("c1")];
-    await store.storage.writeTurns(turns);
-    await store.storage.writeMetadata({
-      pendingOperations: [gate("c1")],
-      tokenUsage: tokenUsage(CHECKPOINT_INTERVAL),
-    });
-    await store.storage.commit({ message: "park", cycle: emptyCycleRecord() });
-    await store.mirrorToSubstrate();
-
-    // The park's boundary reached the interval, so the WAL folded.
-    expect(countWalEntries(h.stateDir)).toBe(0);
-    const raw: unknown = JSON.parse(
-      fs.readFileSync(path.join(h.stateDir, "checkpoint.meta.json"), "utf8"),
-    );
-    expect(raw).toMatchObject({ parkedTurnStart: CHECKPOINT_INTERVAL - 1 });
-
-    const next = await makeStore(h, local("next"), invocation(1, "run-body-2"));
-    await next.restoreFromSubstrate();
-    expect((await next.storage.load()).turns).toEqual(
-      turns.slice(0, CHECKPOINT_INTERVAL - 1),
-    );
   });
 
   test("a restore refuses a parked turn start past the committed turns", async () => {
@@ -1723,13 +1575,13 @@ describe("durable conversation store across invocations of one key", () => {
       {
         preservePrefix: STATE_PREFIX,
         merge: async () => ({
-          [stepStateWalEntryPath(STATE_PREFIX, 0)]: serializeStepStateWalEntry(
-            0,
+          [stepStateEntryPath(STATE_PREFIX, 0)]: serializeStepStateEntry(
             [userTurn("only")],
             {
               pendingOperations: [gate("c1")],
               tokenUsage: tokenUsage(1),
               connectorState: null,
+              parkedReplyTargets: {},
               invocation: { runId: "run-body-1", stepId: STEP_ID, attempt: 1 },
               parkedTurnStart: 2,
             },
@@ -1746,337 +1598,40 @@ describe("durable conversation store across invocations of one key", () => {
       );
     }
   });
-});
 
-describe("durable conversation store over a gate park with no recorded turn start", () => {
-  let h: Harness;
-  const dangling: ConversationTurn = {
-    role: "assistant",
-    content: [
-      { type: "tool_call", id: "call-c1", name: "charge", arguments: {} },
-    ],
-    model: "stub-model",
-    timestamp: 0,
-  };
-
-  beforeEach(async () => {
-    h = await makeHarness();
-    // A park on a gate the way a store wrote it before `parkedTurnStart`
-    // existed: the pending gate and its tool call, and no turn start.
-    await h.substrate.writeTreePreservingPrefix(
-      PRINCIPAL,
-      h.workflowRunRepoId,
-      WORKFLOW_RUN_REF,
-      {
-        preservePrefix: STATE_PREFIX,
-        merge: async () => ({
-          [stepStateWalEntryPath(STATE_PREFIX, 0)]: serializeStepStateWalEntry(
-            0,
-            [userTurn("charge it"), dangling],
-            {
-              pendingOperations: [
-                {
-                  correlationId: "c1",
-                  kind: "approval",
-                  registeredAt: 0,
-                  gateId: "gate-c1",
-                  suspendedCall: {
-                    id: "call-c1",
-                    name: "charge",
-                    arguments: {},
-                  },
-                },
-              ],
-              tokenUsage: tokenUsage(1),
-              connectorState: null,
-              invocation: { runId: "run-body-1", stepId: STEP_ID, attempt: 1 },
-            },
-          ),
-        }),
-        message: "park a gate with no recorded turn start",
-      },
-    );
-  });
-
-  afterEach(async () => {
-    await fs.promises.rm(h.baseDir, { recursive: true, force: true });
-  });
-
-  test("another invocation starts over with no conversation and folds its first mirror", async () => {
-    const next = await makeStore(
-      h,
-      path.join(h.baseDir, "next"),
-      invocation(1, "run-body-2"),
-    );
-    expect(await next.restoreFromSubstrate()).toBe(false);
-    const loaded = await next.storage.load();
-    expect(loaded.turns).toEqual([]);
-    expect(loaded.pendingOperations).toEqual([]);
-
-    await pushAndMirror(next, loaded.turns, [userTurn("next event")], {
-      tokenUsageInput: 9,
-    });
-    const committed = await readCommitted(h);
-    expect(committed?.turns).toEqual([userTurn("next event")]);
-    expect(committed?.pendingOperations).toEqual([]);
-    expect(committed?.invocation?.runId).toBe("run-body-2");
-    expect(countWalEntries(h.stateDir)).toBe(0);
-    expect(readCheckpointMeta(h.stateDir)).toMatchObject({
-      checkpointSeq: 2,
-      turnCount: 1,
-    });
-  });
-
-  test("another invocation starts over from the seed when the step has one", async () => {
-    const seed = {
-      version: 1 as const,
-      turns: [userTurn("imported question")],
-      tokenUsage: tokenUsage(11),
-      connectorState: null,
-    };
-    await h.substrate.writeTree(
-      { kind: "hub" },
-      h.workflowRunRepoId,
-      WORKFLOW_RUN_REF,
-      {
-        files: {
-          [workflowRunStepSeedPath(RUN_ID, STEP_ID)]: JSON.stringify(seed),
-        },
-        message: "write the step's seed",
-      },
-    );
-    const next = await makeStore(
-      h,
-      path.join(h.baseDir, "next"),
-      invocation(1, "run-body-2"),
-    );
-    expect(await next.restoreFromSubstrate()).toBe(true);
-    const loaded = await next.storage.load();
-    expect(loaded.turns).toEqual(seed.turns);
-    expect(loaded.pendingOperations).toEqual([]);
-
-    await pushAndMirror(next, loaded.turns, [userTurn("next event")], {
-      tokenUsageInput: 12,
-    });
-    const committed = await readCommitted(h);
-    expect(committed?.turns).toEqual([...seed.turns, userTurn("next event")]);
-    expect(countWalEntries(h.stateDir)).toBe(0);
-  });
-
-  test("the invocation that parked continues its own park as it is", async () => {
-    const own = await makeStore(
-      h,
-      path.join(h.baseDir, "own"),
-      invocation(1, "run-body-1"),
-    );
-    expect(await own.restoreFromSubstrate()).toBe(true);
-    const loaded = await own.storage.load();
-    expect(loaded.turns).toEqual([userTurn("charge it"), dangling]);
-    expect(loaded.pendingOperations.map((op) => op.correlationId)).toEqual([
-      "c1",
-    ]);
-  });
-
-  test("a resume of the park that parks again records no turn start, so another invocation starts over", async () => {
-    const own = await makeStore(
-      h,
-      path.join(h.baseDir, "own"),
-      invocation(1, "run-body-1"),
-    );
-    await own.restoreFromSubstrate();
-    await own.beginTurn({ resume: "c1" });
-    const prior = (await own.storage.load()).turns;
-    const result: ConversationTurn = {
-      role: "user",
-      content: [
-        {
-          type: "tool_result",
-          callId: "call-c1",
-          content: [{ type: "text", text: "ok" }],
-        },
-      ],
-      timestamp: 0,
-    };
-    const second: ConversationTurn = {
-      role: "assistant",
-      content: [
-        { type: "tool_call", id: "call-c2", name: "charge", arguments: {} },
-      ],
-      model: "stub-model",
-      timestamp: 0,
-    };
-    await own.storage.writeTurns([...prior, result, second]);
-    await own.storage.writeMetadata({
-      pendingOperations: [
-        {
-          correlationId: "c2",
-          kind: "approval",
-          registeredAt: 0,
-          gateId: "gate-c2",
-          suspendedCall: { id: "call-c2", name: "charge", arguments: {} },
-        },
-      ],
-      tokenUsage: tokenUsage(2),
-    });
-    await own.storage.commit({
-      message: "resume parks again",
-      cycle: emptyCycleRecord(),
-    });
-    await own.mirrorToSubstrate();
-    expect((await readCommitted(h))?.parkedTurnStart).toBeUndefined();
-
-    const next = await makeStore(
-      h,
-      path.join(h.baseDir, "next"),
-      invocation(1, "run-body-2"),
-    );
-    expect(await next.restoreFromSubstrate()).toBe(false);
-    expect((await next.storage.load()).turns).toEqual([]);
-  });
-});
-
-// State an earlier version wrote carries no stamp: a single-step agent's
-// state, and a multi-step step's state that carries only a bare `attempt`.
-for (const [label, legacyStamp] of [
-  ["no stamp", {}],
-  ["a bare attempt", { attempt: 1 }],
-] as const) {
-  describe(`durable conversation store over a gate park with ${label}`, () => {
-    let h: Harness;
-    const dangling: ConversationTurn = {
-      role: "assistant",
-      content: [
-        { type: "tool_call", id: "call-c1", name: "charge", arguments: {} },
-      ],
-      model: "stub-model",
-      timestamp: 0,
-    };
-
-    beforeEach(async () => {
-      h = await makeHarness();
-      await h.substrate.writeTreePreservingPrefix(
-        PRINCIPAL,
-        h.workflowRunRepoId,
-        WORKFLOW_RUN_REF,
-        {
-          preservePrefix: STATE_PREFIX,
-          merge: async () => ({
-            [stepStateWalEntryPath(STATE_PREFIX, 0)]: JSON.stringify({
-              seq: 0,
-              turns: [userTurn("charge it"), dangling],
-              metadata: {
-                pendingOperations: [
-                  {
-                    correlationId: "c1",
-                    kind: "approval",
-                    registeredAt: 0,
-                    gateId: "gate-c1",
-                    suspendedCall: {
-                      id: "call-c1",
-                      name: "charge",
-                      arguments: {},
-                    },
-                  },
-                ],
-                tokenUsage: tokenUsage(1),
-                connectorState: null,
-                ...legacyStamp,
-              },
-            }),
-          }),
-          message: `park a gate with ${label}`,
-        },
-      );
-    });
-
-    afterEach(async () => {
-      await fs.promises.rm(h.baseDir, { recursive: true, force: true });
-    });
-
-    function resumeOf(correlationId: string): DurableConversationLifetime {
-      return {
-        invocation: { runId: RUN_ID, stepId: STEP_ID, attempt: 1 },
-        resumes: correlationId,
-      };
+  test("a rollback over entries in two buckets replaces them with one entry", async () => {
+    const a = await makeStore(h, local("run-a"), invocation(1, "run-a"));
+    await a.restoreFromSubstrate();
+    const turns: ConversationTurn[] = [];
+    for (let i = 0; i < 130; i += 1) {
+      turns.push(userTurn(`t${String(i)}`));
+      await a.beginTurn({});
+      await a.storage.writeTurns([...turns]);
+      await a.storage.writeMetadata({
+        pendingOperations: i === 129 ? [gate("c1")] : [],
+        tokenUsage: tokenUsage(i),
+      });
+      await a.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
+      await a.mirrorToSubstrate();
     }
+    const parked = await readCommitted(h);
+    expect(parked?.entryNumbers).toHaveLength(130);
+    expect(parked?.parkedTurnStart).toBe(129);
 
-    test("an approval resume of the gate continues the park and commits the turn stamped", async () => {
-      const own = await makeStore(
-        h,
-        path.join(h.baseDir, "own"),
-        resumeOf("c1"),
-      );
-      expect(await own.restoreFromSubstrate()).toBe(true);
-      const loaded = await own.storage.load();
-      expect(loaded.turns).toEqual([userTurn("charge it"), dangling]);
-      expect(
-        loaded.pendingOperations.some(
-          (op) => op.correlationId === "c1" && op.suspendedCall !== undefined,
-        ),
-      ).toBe(true);
-
-      await own.beginTurn({ resume: "c1" });
-      const result: ConversationTurn = {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            callId: "call-c1",
-            content: [{ type: "text", text: "ok" }],
-          },
-        ],
-        timestamp: 0,
-      };
-      const done: ConversationTurn = {
-        role: "assistant",
-        content: [{ type: "text", text: "charged" }],
-        model: "stub-model",
-        timestamp: 0,
-      };
-      await pushAndMirror(own, loaded.turns, [result, done], {
-        tokenUsageInput: 2,
-      });
-
-      const committed = await readCommitted(h);
-      expect(committed?.turns).toEqual([
-        userTurn("charge it"),
-        dangling,
-        result,
-        done,
-      ]);
-      expect(committed?.pendingOperations).toEqual([]);
-      expect(committed?.invocation).toEqual({
-        runId: RUN_ID,
-        stepId: STEP_ID,
-        attempt: 1,
-      });
-      // The resume continues the committed history, so its mirror appends.
-      expect(countWalEntries(h.stateDir)).toBe(2);
+    const b = await makeStore(h, local("run-b"), invocation(1, "run-b"));
+    await b.restoreFromSubstrate();
+    const loaded = await b.storage.load();
+    expect(loaded.turns).toHaveLength(129);
+    await pushAndMirror(b, loaded.turns, [userTurn("b")], {
+      tokenUsageInput: 1,
     });
 
-    test("an invocation that resumes another gate starts over", async () => {
-      const other = await makeStore(
-        h,
-        path.join(h.baseDir, "other"),
-        resumeOf("c2"),
-      );
-      expect(await other.restoreFromSubstrate()).toBe(false);
-      const loaded = await other.storage.load();
-      expect(loaded.turns).toEqual([]);
-      expect(loaded.pendingOperations).toEqual([]);
-    });
-
-    test("an invocation that resumes no gate starts over", async () => {
-      const next = await makeStore(
-        h,
-        path.join(h.baseDir, "next"),
-        invocation(1),
-      );
-      expect(await next.restoreFromSubstrate()).toBe(false);
-      expect((await next.storage.load()).turns).toEqual([]);
-    });
-  });
-}
+    const after = await readCommitted(h);
+    expect(after?.entryNumbers).toEqual([130]);
+    expect(after?.turns).toHaveLength(130);
+    expect(countEntries(h.stateDir)).toBe(1);
+  }, 60_000);
+});
 
 describe("an invocation's reply by mail", () => {
   let h: Harness;

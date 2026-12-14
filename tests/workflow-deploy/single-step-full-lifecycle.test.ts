@@ -459,10 +459,10 @@ const TurnShape = type({
 });
 
 /**
- * Reconstruct the durable conversation from the two-tier substrate layout
- * (checkpoint + WAL) in the step's state directory and return the
- * user-turn texts. Goes through the production `readStepState` so the test
- * reads the conversation the same way a step's restore does.
+ * Reconstruct the durable conversation from the entries in the step's state
+ * directory and return the user-turn texts. Goes through the production
+ * `readStepState` so the test reads the conversation the same way a step's
+ * restore does.
  */
 async function readSnapshotUserTexts(
   substrate: RepoStore,

@@ -44,11 +44,7 @@ import {
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
 } from "./workflow-run-layout";
-import {
-  buildStepStateCheckpoint,
-  serializeStepStateWalEntry,
-  stepStateWalEntryPath,
-} from "./step-state";
+import { serializeStepStateEntry, stepStateEntryPath } from "./step-state";
 import { MAILBOX_INDEX_VERSION } from "./mailbox-index";
 import { createRepoStore } from "./repo-store";
 import type { KindHandler, Principal, RepoId, RepoStore } from "./repo-store";
@@ -299,6 +295,8 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     pendingOperations: [],
     tokenUsage: ZERO_USAGE,
     connectorState: null,
+    parkedReplyTargets: {},
+    invocation: { runId: RUN, stepId: STEP, attempt: 0 },
   };
   const turn = (text: string) => ({
     role: "user",
@@ -306,18 +304,12 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     timestamp: 0,
   });
   const stateDir = (stepId = STEP) => workflowRunStepStatePrefix(RUN, stepId);
-  const walEntry = (seq: number, stepId = STEP) => ({
-    [stepStateWalEntryPath(stateDir(stepId), seq)]: serializeStepStateWalEntry(
-      seq,
-      [turn(`turn ${String(seq)}`)],
+  const entry = (n: number, stepId = STEP, text = `turn ${String(n)}`) => ({
+    [stepStateEntryPath(stateDir(stepId), n)]: serializeStepStateEntry(
+      [turn(text)],
       METADATA,
     ),
   });
-  const checkpoint = (seq: number, turnCount: number) =>
-    buildStepStateCheckpoint(stateDir(), seq, {
-      turns: Array.from({ length: turnCount }, (_, i) => turn(String(i))),
-      ...METADATA,
-    });
   const seed = (snapshot: unknown, stepId = STEP) => ({
     [workflowRunStepSeedPath(RUN, stepId)]: JSON.stringify(snapshot),
   });
@@ -349,28 +341,49 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     expect(r.reason).toMatch(reason);
   }
 
-  test("accepts a checkpoint pair with the WAL continuing from its seq", async () => {
-    const r = await validate(
-      { ...runEvents, ...checkpoint(64, 3), ...walEntry(64), ...walEntry(65) },
-      { principal: WORKFLOW_PROCESS_PRINCIPAL },
-    );
-    if (!r.ok) throw new Error(r.reason);
-  });
-
-  test("accepts WAL-only state, a map iteration's encoded step id, and a run with no events yet", async () => {
+  test("accepts entries across buckets, a map iteration's encoded step id, and a run with no events yet", async () => {
     const r = await validate(
       {
         [WORKFLOW_RUN_GITIGNORE_PATH]: "",
-        ...walEntry(0),
-        ...walEntry(1),
-        ...walEntry(0, "review[0]"),
+        ...entry(0),
+        ...entry(1),
+        ...entry(127),
+        ...entry(128),
+        ...entry(0, "review[0]"),
       },
       { principal: WORKFLOW_PROCESS_PRINCIPAL },
     );
     if (!r.ok) throw new Error(r.reason);
   });
 
-  test("accepts a parked turn start on a checkpoint and a WAL entry, and rejects a negative one", async () => {
+  test("accepts an entry added above the prior tree's entries", async () => {
+    const r = await validate(
+      { ...runEvents, ...entry(0), ...entry(1), ...entry(128) },
+      {
+        principal: WORKFLOW_PROCESS_PRINCIPAL,
+        priorFiles: { ...runEvents, ...entry(0), ...entry(1) },
+      },
+    );
+    if (!r.ok) throw new Error(r.reason);
+  });
+
+  test("accepts a push that deletes entries and adds a higher one", async () => {
+    const r = await validate(
+      { ...runEvents, ...entry(130) },
+      {
+        principal: WORKFLOW_PROCESS_PRINCIPAL,
+        priorFiles: {
+          ...runEvents,
+          ...entry(0),
+          ...entry(127),
+          ...entry(129),
+        },
+      },
+    );
+    if (!r.ok) throw new Error(r.reason);
+  });
+
+  test("accepts a parked turn start on an entry, and rejects a negative one", async () => {
     const parked = {
       ...METADATA,
       invocation: { runId: RUN, stepId: STEP, attempt: 1 },
@@ -379,13 +392,8 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     const r = await validate(
       {
         ...runEvents,
-        ...buildStepStateCheckpoint(stateDir(), 1, {
-          turns: [turn("0"), turn("1"), turn("2")],
-          ...parked,
-        }),
-        [stepStateWalEntryPath(stateDir(), 1)]: serializeStepStateWalEntry(
-          1,
-          [],
+        [stepStateEntryPath(stateDir(), 0)]: serializeStepStateEntry(
+          [turn("0"), turn("1"), turn("2")],
           parked,
         ),
       },
@@ -396,32 +404,20 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     await expectRejected(
       {
         ...runEvents,
-        [stepStateWalEntryPath(stateDir(), 0)]: serializeStepStateWalEntry(
-          0,
-          [],
-          { ...parked, parkedTurnStart: -1 },
-        ),
+        [stepStateEntryPath(stateDir(), 0)]: serializeStepStateEntry([], {
+          ...parked,
+          parkedTurnStart: -1,
+        }),
       },
       /metadata.parkedTurnStart must be non-negative/,
     );
-  });
-
-  test("accepts a compaction that rewrites the checkpoint and truncates the WAL", async () => {
-    const r = await validate(
-      { ...runEvents, ...checkpoint(2, 2) },
-      {
-        principal: WORKFLOW_PROCESS_PRINCIPAL,
-        priorFiles: { ...runEvents, ...walEntry(0), ...walEntry(1) },
-      },
-    );
-    if (!r.ok) throw new Error(r.reason);
   });
 
   test("rejects a step segment that does not round-trip URL-encoding", async () => {
     await expectRejected(
       {
         ...runEvents,
-        [`${stepsPrefix}/bad%2segment/state/wal/0/0.json`]: "{}",
+        [`${stepsPrefix}/bad%2segment/state/entries/0/0.json`]: "{}",
       },
       /step segment "bad%2segment"/,
     );
@@ -431,14 +427,21 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     await expectRejected(
       {
         ...runEvents,
-        ...walEntry(0),
+        ...entry(0),
         [`${stepsPrefix}/${STEP}/notes.json`]: "{}",
       },
       /unexpected entry "notes.json"/,
     );
     await expectRejected(
-      { ...runEvents, ...walEntry(0), [`${stateDir()}extra.json`]: "{}" },
+      { ...runEvents, ...entry(0), [`${stateDir()}extra.json`]: "{}" },
       /unexpected entry "extra.json"/,
+    );
+    await expectRejected(
+      {
+        ...runEvents,
+        [`${stateDir()}wal/0/0.json`]: serializeStepStateEntry([], METADATA),
+      },
+      /unexpected entry "wal"; only "entries" is allowed/,
     );
     await expectRejected(
       { ...runEvents, [`${stepsPrefix}/${STEP}`]: "{}" },
@@ -450,92 +453,92 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     );
   });
 
-  test("rejects half a checkpoint pair", async () => {
-    const pair = checkpoint(0, 0);
+  test("rejects an entry filed in the wrong bucket", async () => {
+    const body = serializeStepStateEntry([], METADATA);
     await expectRejected(
-      {
-        ...runEvents,
-        [`${stateDir()}checkpoint.json`]:
-          pair[`${stateDir()}checkpoint.json`] ?? "",
-      },
-      /only one of "checkpoint.json" and "checkpoint.meta.json"/,
-    );
-  });
-
-  test("rejects a WAL entry filed in the wrong bucket", async () => {
-    await expectRejected(
-      {
-        ...runEvents,
-        [`${stateDir()}wal/1/0.json`]: serializeStepStateWalEntry(
-          0,
-          [],
-          METADATA,
-        ),
-      },
+      { ...runEvents, [`${stateDir()}entries/1/0.json`]: body },
       /belongs in bucket 0/,
     );
-  });
-
-  test("rejects a WAL that is not buckets of numbered entries", async () => {
-    const entry = serializeStepStateWalEntry(0, [], METADATA);
     await expectRejected(
-      { ...runEvents, [`${stateDir()}wal`]: entry },
-      /state\/wal is not a directory/,
-    );
-    await expectRejected(
-      { ...runEvents, [`${stateDir()}wal/first/0.json`]: entry },
-      /WAL bucket .*state\/wal\/first is not a decimal bucket number/,
-    );
-    await expectRejected(
-      { ...runEvents, [`${stateDir()}wal/0`]: entry },
-      /state\/wal\/0 is not a directory/,
-    );
-    await expectRejected(
-      { ...runEvents, [`${stateDir()}wal/0/first.json`]: entry },
-      /WAL entry .*state\/wal\/0\/first\.json does not match <seq>\.json/,
+      { ...runEvents, [`${stateDir()}entries/0/128.json`]: body },
+      /belongs in bucket 1/,
     );
   });
 
-  test("rejects a WAL that is not contiguous from the checkpoint", async () => {
+  test("rejects entries that are not buckets of numbered entries", async () => {
+    const body = serializeStepStateEntry([], METADATA);
     await expectRejected(
-      { ...runEvents, ...walEntry(0), ...walEntry(2) },
-      /expected seq 1, found 2/,
+      { ...runEvents, [`${stateDir()}entries`]: body },
+      /state\/entries is not a directory/,
     );
     await expectRejected(
-      { ...runEvents, ...checkpoint(64, 1), ...walEntry(3), ...walEntry(64) },
-      /expected seq 64, found 3/,
+      { ...runEvents, [`${stateDir()}entries/first/0.json`]: body },
+      /entry bucket .*state\/entries\/first is not a decimal bucket number/,
+    );
+    await expectRejected(
+      { ...runEvents, [`${stateDir()}entries/0`]: body },
+      /state\/entries\/0 is not a directory/,
+    );
+    await expectRejected(
+      { ...runEvents, [`${stateDir()}entries/0/first.json`]: body },
+      /entry .*state\/entries\/0\/first\.json does not match <n>\.json/,
     );
   });
 
-  test("rejects a changed WAL entry whose body fails the step-state envelope", async () => {
-    const path = stepStateWalEntryPath(stateDir(), 0);
+  test("rejects a push that modifies an entry of the prior tree", async () => {
+    await expectRejected(
+      { ...runEvents, ...entry(0), ...entry(1, STEP, "rewritten") },
+      /entries\/0\/1\.json diverges from the prior tree; an entry is immutable once written/,
+      { priorFiles: { ...runEvents, ...entry(0), ...entry(1) } },
+    );
+  });
+
+  test("rejects an added entry numbered at or below an entry of the prior tree", async () => {
+    // A deleted number is not free again.
+    await expectRejected(
+      { ...runEvents, ...entry(0), ...entry(1) },
+      /entries\/0\/1\.json is numbered at or below entry 2 of the prior tree/,
+      { priorFiles: { ...runEvents, ...entry(0), ...entry(2) } },
+    );
+    await expectRejected(
+      { ...runEvents, ...entry(5) },
+      /entries\/0\/5\.json is numbered at or below entry 128 of the prior tree/,
+      { priorFiles: { ...runEvents, ...entry(3), ...entry(128) } },
+    );
+  });
+
+  test("rejects a changed entry whose body fails the step-state envelope", async () => {
+    const path = stepStateEntryPath(stateDir(), 0);
     await expectRejected(
       { ...runEvents, [path]: "not json" },
       /is not valid JSON/,
     );
     await expectRejected(
-      { ...runEvents, [path]: JSON.stringify({ seq: 0, turns: [] }) },
+      { ...runEvents, [path]: JSON.stringify({ turns: [] }) },
       /failed validation/,
     );
+    const { invocation: _invocation, ...unstamped } = METADATA;
     await expectRejected(
-      { ...runEvents, [path]: serializeStepStateWalEntry(7, [], METADATA) },
-      /carries seq 7/,
+      {
+        ...runEvents,
+        [path]: JSON.stringify({ turns: [], metadata: unstamped }),
+      },
+      /failed validation: metadata\.invocation/,
     );
   });
 
   // Export and a failover host both read the Hub's copy, so a malformed turn
   // or pending operation is refused when it is pushed, not when it is read.
   test("rejects changed step state whose turns or pending operations are malformed", async () => {
-    const path = stepStateWalEntryPath(stateDir(), 0);
+    const path = stepStateEntryPath(stateDir(), 0);
     await expectRejected(
-      { ...runEvents, [path]: serializeStepStateWalEntry(0, [42], METADATA) },
+      { ...runEvents, [path]: serializeStepStateEntry([42], METADATA) },
       /failed validation: turns\[0\] must be an object/,
     );
     await expectRejected(
       {
         ...runEvents,
         [path]: JSON.stringify({
-          seq: 0,
           turns: [],
           metadata: {
             ...METADATA,
@@ -548,48 +551,13 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     await expectRejected(
       {
         ...runEvents,
-        ...buildStepStateCheckpoint(stateDir(), 0, {
-          ...METADATA,
-          turns: [{ role: "narrator", content: [], timestamp: 0 }],
-        }),
+        [path]: serializeStepStateEntry(
+          [{ role: "narrator", content: [], timestamp: 0 }],
+          METADATA,
+        ),
       },
-      /checkpoint\.json failed validation: turns\[0\]\.role/,
+      /entries\/0\/0\.json failed validation: turns\[0\]\.role/,
     );
-  });
-
-  test("rejects a checkpoint pair that disagrees on its turn count", async () => {
-    const pair = checkpoint(0, 2);
-    const metaPath = `${stateDir()}checkpoint.meta.json`;
-    await expectRejected(
-      {
-        ...runEvents,
-        ...pair,
-        [metaPath]: JSON.stringify({
-          checkpointSeq: 0,
-          turnCount: 5,
-          ...METADATA,
-        }),
-      },
-      /carries 2 turns but .* reports turnCount 5/,
-    );
-  });
-
-  test("rejects a checkpoint pointer whose seq is not a non-negative integer", async () => {
-    const metaPath = `${stateDir()}checkpoint.meta.json`;
-    for (const checkpointSeq of [1.5, -1]) {
-      await expectRejected(
-        {
-          ...runEvents,
-          ...checkpoint(0, 0),
-          [metaPath]: JSON.stringify({
-            checkpointSeq,
-            turnCount: 0,
-            ...METADATA,
-          }),
-        },
-        /failed validation/,
-      );
-    }
   });
 
   test("a steps-scoped change validates the named step and not the run's event log", async () => {
@@ -600,22 +568,22 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
         "StepStarted",
       ),
     };
-    const scope = new Set([`${stateDir()}wal/0/`]);
+    const scope = new Set([`${stateDir()}entries/0/`]);
     const accepted = await validate(
-      { ...eventGap, ...walEntry(0), ...walEntry(1) },
+      { ...eventGap, ...entry(0), ...entry(1) },
       {
         principal: WORKFLOW_PROCESS_PRINCIPAL,
-        priorFiles: { ...eventGap, ...walEntry(0) },
+        priorFiles: { ...eventGap, ...entry(0) },
         changedPathPrefixes: scope,
       },
     );
     if (!accepted.ok) throw new Error(accepted.reason);
 
     await expectRejected(
-      { ...runEvents, ...walEntry(0), ...walEntry(2) },
-      /expected seq 1, found 2/,
+      { ...runEvents, ...entry(0, STEP, "rewritten") },
+      /diverges from the prior tree/,
       {
-        priorFiles: { ...runEvents, ...walEntry(0) },
+        priorFiles: { ...runEvents, ...entry(0) },
         changedPathPrefixes: scope,
       },
     );
@@ -624,9 +592,9 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
   test("an event append does not walk a run's unchanged step state", async () => {
     const prior = {
       ...runEvents,
-      ...walEntry(0),
-      ...walEntry(1),
-      ...walEntry(0, "reviewer"),
+      ...entry(0),
+      ...entry(1),
+      ...entry(0, "reviewer"),
     };
     const next = {
       ...prior,
@@ -652,7 +620,7 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
 
   test("a steps entry that keeps its object id but is no longer a directory is rejected", async () => {
     const runDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${RUN}`;
-    const prior = { ...runEvents, ...walEntry(0) };
+    const prior = { ...runEvents, ...entry(0) };
     const stepsOid = (await listDirOidsOf(prior)(runDir)).find(
       (entry) => entry.name === WORKFLOW_RUN_STEPS_DIR,
     )?.oid;
@@ -682,7 +650,7 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     if (!written.ok) throw new Error(written.reason);
 
     const carried = await validate(
-      { ...seeded, ...runEvents, ...walEntry(0) },
+      { ...seeded, ...runEvents, ...entry(0) },
       { principal: WORKFLOW_PROCESS_PRINCIPAL, priorFiles: seeded },
     );
     if (!carried.ok) throw new Error(carried.reason);
@@ -740,14 +708,14 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     const prior = {
       ...runEvents,
       ...seed(snapshot("imported")),
-      ...walEntry(0),
+      ...entry(0),
     };
     const missing = /seed\.json present in the prior tree is missing/;
-    await expectRejected({ ...runEvents, ...walEntry(0) }, missing, {
+    await expectRejected({ ...runEvents, ...entry(0) }, missing, {
       priorFiles: prior,
     });
     await expectRejected(runEvents, missing, { priorFiles: prior });
-    await expectRejected({ ...runEvents, ...walEntry(0) }, missing, {
+    await expectRejected({ ...runEvents, ...entry(0) }, missing, {
       priorFiles: prior,
       changedPathPrefixes: new Set([`${stepsPrefix}/${STEP}/`]),
     });
