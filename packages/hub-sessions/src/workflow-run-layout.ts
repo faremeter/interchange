@@ -67,11 +67,10 @@ export const WORKFLOW_RUN_PARTS_DIR = "parts";
  * step's place: its path of step ids joined with `.`, plus `[i]` for a map
  * item (`stepPlaceKey`), so a top-level step's key is its step id. The Hub's
  * copy of the repo therefore carries everything a replacement host needs to
- * continue the step. Unlike the rest of the run directory the state is
- * MUTABLE: each mirror boundary appends a WAL entry, and compaction rewrites
- * the checkpoint and truncates the WAL. It is therefore exempt from the
- * append-only and immutability walks; its push-time constraints are shape
- * and envelope checks (`validateRunStepsSubtree`).
+ * continue the step. Each entry of the state is immutable once written, but
+ * unlike the rest of the run directory an entry can be deleted. The state is
+ * therefore exempt from the append-only walks and has its own checks
+ * (`validateRunStepsSubtree`).
  */
 export const WORKFLOW_RUN_STEPS_DIR = "steps";
 export const WORKFLOW_RUN_STEP_STATE_DIR = "state";
@@ -80,9 +79,9 @@ export const WORKFLOW_RUN_STEP_STATE_DIR = "state";
  * A step's seed: a `StepStateSnapshot` the Hub commits beside the step's
  * `state/` for the step to start from. The step starts from it while it has
  * no committed state, which covers its first turn. It sits outside
- * `state/` so a checkpoint rewrite never clears it. Only a `hub` principal
- * adds one, and it is immutable once written: a push may neither change nor
- * remove it.
+ * `state/`, so a write that deletes the step's entries never touches it.
+ * Only a `hub` principal adds one, and it is immutable once written: a push
+ * may neither change nor remove it.
  */
 export const WORKFLOW_RUN_STEP_SEED_FILE = "seed.json";
 

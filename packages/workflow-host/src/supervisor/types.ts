@@ -772,7 +772,7 @@ export type DispatchDiagnostics = {
  *                      counts them per message.
  *   - `markconsumed` — `markConsumed` at the tail of `dispatchOne`, AFTER
  *                      `reply-produced` (paid OUTSIDE the window).
- *   - `wal`          — the D1 conversation WAL append / checkpoint
+ *   - `wal`          — the D1 conversation entry write
  *                      (`runs/<runId>/steps/...`), arriving as a
  *                      child-proxied `substrate.write.request`. The control
  *                      leg: post-D1 it should be small and flat.

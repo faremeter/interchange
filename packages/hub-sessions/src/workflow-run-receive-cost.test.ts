@@ -23,10 +23,7 @@ import {
   WORKFLOW_RUN_RUNS_PREFIX,
   workflowRunStepStatePrefix,
 } from "./workflow-run-layout";
-import {
-  serializeStepStateWalEntry,
-  stepStateWalEntryPath,
-} from "./step-state";
+import { serializeStepStateEntry, stepStateEntryPath } from "./step-state";
 import { MAILBOX_INDEX_VERSION } from "./mailbox-index";
 import { createRepoStore } from "./repo-store";
 import type { Principal, RepoId } from "./repo-store";
@@ -290,8 +287,8 @@ describe("workflow-run write cost", () => {
     seed[`${ADDRESS_DIR}/${WORKFLOW_RUN_INBOX_DIR}/1-m1.json`] = JSON.stringify(
       { messageId: "m1", receivedAt: 1, address: ADDRESS },
     );
-    seed[stepStateWalEntryPath(workflowRunStepStatePrefix("run-1", "s"), 0)] =
-      serializeStepStateWalEntry(0, [], {
+    seed[stepStateEntryPath(workflowRunStepStatePrefix("run-1", "s"), 0)] =
+      serializeStepStateEntry([], {
         pendingOperations: [],
         tokenUsage: {
           input: 0,
@@ -301,6 +298,8 @@ describe("workflow-run write cost", () => {
           thinking: 0,
         },
         connectorState: null,
+        parkedReplyTargets: {},
+        invocation: { runId: "run-1", stepId: "s", attempt: 0 },
       });
     await store.writeTree(HUB, repoId, REF, {
       files: seed,

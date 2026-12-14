@@ -11,11 +11,7 @@ import type { PendingOperation } from "@intx/types/reactor";
 
 import { createAgentRepoStore } from "./agent-repo";
 import type { RepoId, RepoStore } from "./repo-store/types";
-import {
-  buildStepStateCheckpoint,
-  serializeStepStateWalEntry,
-  stepStateWalEntryPath,
-} from "./step-state";
+import { serializeStepStateEntry, stepStateEntryPath } from "./step-state";
 import {
   parseStepStateSeed,
   readStepStateSnapshot,
@@ -78,23 +74,29 @@ async function createStore(): Promise<RepoStore> {
   }).repoStore;
 }
 
-/** A checkpoint of two turns followed by a one-turn WAL tail. */
+const INVOCATION = { runId: "run_body", stepId: STEP_ID, attempt: 1 };
+
+/** An entry of two turns followed by an entry of one turn. */
 function stateFiles(stateDir: string): Record<string, string> {
   return {
-    ...buildStepStateCheckpoint(stateDir, 1, {
-      turns: [turn("first"), turn("second")],
-      pendingOperations: [],
-      tokenUsage: USAGE,
-      connectorState: null,
-    }),
-    [stepStateWalEntryPath(stateDir, 1)]: serializeStepStateWalEntry(
-      1,
+    [stepStateEntryPath(stateDir, 0)]: serializeStepStateEntry(
+      [turn("first"), turn("second")],
+      {
+        pendingOperations: [],
+        tokenUsage: USAGE,
+        connectorState: null,
+        parkedReplyTargets: {},
+        invocation: INVOCATION,
+      },
+    ),
+    [stepStateEntryPath(stateDir, 1)]: serializeStepStateEntry(
       [turn("third")],
       {
         pendingOperations: [PENDING],
         tokenUsage: USAGE,
         connectorState: THREAD,
-        invocation: { runId: "run_body", stepId: STEP_ID, attempt: 1 },
+        parkedReplyTargets: {},
+        invocation: INVOCATION,
       },
     ),
   };

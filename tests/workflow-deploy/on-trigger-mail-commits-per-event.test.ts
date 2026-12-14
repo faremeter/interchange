@@ -11,7 +11,7 @@
 // `onTrigger({ on: mail })` section whose body is one agent step that sets
 // `replyByMail: true`, so each mail gets a reply. The reply adds no commit
 // of its own: its record on the thread commits with the turn's conversation
-// WAL boundary.
+// entry.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -159,7 +159,7 @@ function normalize(subject: string): string {
     .replace(/mail-[0-9a-f]{64}/g, "<message>")
     .replace(/__signal__:\S+\)/g, "<correlation>)")
     .replace(/INBOX \(\d+ message/g, "INBOX (<n> message")
-    .replace(/WAL boundary \d+/g, "WAL boundary <n>");
+    .replace(/conversation entry \d+/g, "conversation entry <n>");
 }
 
 describe.skipIf(!harnessDbEnvAvailable())(
@@ -259,7 +259,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           `SignalReceived <message> (<correlation>) for run ${DEPLOYMENT_ID}`,
           `append workflow event ChildSpawned for run ${DEPLOYMENT_ID}`,
           "append 2 workflow events RunStarted..StepStarted for run <body>",
-          `append conversation WAL boundary <n> (2 turn(s)) for ${SECTION_ID}.${STEP_ID}`,
+          `add conversation entry <n> (2 turn(s)) for ${SECTION_ID}.${STEP_ID}`,
           "append 2 workflow events StepCompleted..RunCompleted for run <body>",
           "compact run <body> events",
           `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,

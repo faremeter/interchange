@@ -21,28 +21,22 @@
 // and is mirrored once the turn settles, so a conversational step continues
 // across turns, respawns and failover. Many invocations share one key (loop
 // iterations, onTrigger events, a childWorkflow step run again, retries),
-// and each continues the conversation the last
-// one committed. A turn that fails commits nothing, so a retry continues from
-// the last committed turn. The committed state is stamped with the invocation
-// that wrote it. An invocation continues its own state as it is; any other
-// invocation drops the pending operations and parked reply targets, and rolls
-// back a turn parked on an approval to that turn's start
-// (`parkedTurnStart`), since only the invocation that parked can resume the
-// gate. When state with no stamp is parked on a gate, an approval resume
-// of that gate continues it as its own: the gate's correlation id names
-// the park. State with no stamp records no `parkedTurnStart`, and a resume
-// of its park that parks again cannot learn it. State parked on a gate with
-// no `parkedTurnStart` cannot be rolled back, so another invocation starts
-// the step over as if nothing were committed. On the host that ran the attempt,
-// the per-attempt local store can be one turn ahead of the committed copy: a
-// crash between the reactor's local commit and the mirror leaves that turn
-// only there. A restore there keeps the local store while it still extends
-// the state the invocation continues (`isLocalStateCurrent`), so the turn is
-// not lost and a crash-recovered approval park resumes against the gate it
-// recorded. The lead is only meaningful over the history it was built on,
-// and that history is never replaced under it: the workflow-run pack
-// restorer refuses Hub history that would move a branch the host already
-// holds.
+// and each continues the conversation the last one committed. A turn that
+// fails commits nothing, so a retry continues from the last committed turn.
+// The committed state is stamped with the invocation that wrote it. An
+// invocation continues its own state as it is; any other invocation drops
+// the pending operations and parked reply targets, and rolls back a turn
+// parked on an approval to that turn's start (`parkedTurnStart`), since only
+// the invocation that parked can resume the gate. On the host that ran the
+// attempt, the per-attempt local store can be one turn ahead of the
+// committed copy: a crash between the reactor's local commit and the mirror
+// leaves that turn only there. A restore there keeps the local store while
+// it still extends the state the invocation continues
+// (`isLocalStateCurrent`), so the turn is not lost and a crash-recovered
+// approval park resumes against the gate it recorded. The lead is only
+// meaningful over the history it was built on, and that history is never
+// replaced under it: the workflow-run pack restorer refuses Hub history that
+// would move a branch the host already holds.
 //
 // A step can carry a seed: a snapshot the Hub commits beside its state
 // directory for the step to start from. A restore that continues no committed
@@ -52,62 +46,30 @@
 // history, not the local store, decides what the agent continues.
 //
 // The conversation is committed in the step-state format that
-// `@intx/hub-sessions/substrate` defines: a compacted checkpoint plus an
-// append-only, bucket-sharded WAL keyed by mirror boundary, so each
-// boundary's durable write carries only its new turns instead of
-// re-serializing the whole conversation. `mirrorToSubstrate` writes exactly
-// one WAL entry per boundary, even a turnless one, so metadata advanced
-// without a new turn is still durable; a mirror that must fold the whole
-// conversation (see `foldNextMirror`) writes a fresh checkpoint instead.
-// Compaction every CHECKPOINT_INTERVAL
-// boundaries (K = 64, i.e. once the live WAL reaches K entries) folds the
-// WAL into a fresh checkpoint carrying the freshest metadata and truncates
-// the WAL, so per-boundary durable cost is ~O(1) amortized. A fold that
-// fails is retried at the next boundary, so the WAL can outgrow K until one
-// lands (see MAX_UNCOMPACTED_WAL). K is a constant here; the design flags it
-// as measurement-tunable. Restore reconstructs through the same format
-// module, so it rebuilds the exact turn list and metadata the mirror
+// `@intx/hub-sessions/substrate` defines: append-only entry files, each with
+// the turns it adds and the full metadata. `mirrorToSubstrate` adds exactly
+// one entry per mirror, even a turnless one, so metadata advanced without a
+// new turn is still durable. A mirror over a conversation the entries do not
+// end in (see `replaceNextMirror`) deletes the entries and adds one that
+// holds every turn, in the same commit. Restore reconstructs through the same
+// format module, so it rebuilds the exact turn list and metadata the mirror
 // committed.
 //
-// Substrate-merge constraint (load-bearing, design §4 "Substrate-merge
-// note"). `writeTreePreservingPrefix`'s `merge` callback receives only
-// the DIRECT CHILDREN of `preservePrefix`, and the substrate recursively
-// removes the whole `preservePrefix` subtree before writing the merge's
-// returned set (paths outside the prefix pass through untouched). A WAL
-// blob is two levels below the state directory, so a merge there never
-// sees one:
-//
-//   - WAL append does not merge: it uses `writeTreeDelta` scoped to
-//     `<state dir>/wal/<bucket>/` with a single put for `<seq>.json`,
-//     carrying every existing WAL entry and other bucket forward by object
-//     id without reading or rewriting them.
-//   - Checkpoint write + WAL truncate uses `writeTreePreservingPrefix` with
-//     `preservePrefix = <state dir>/`. The top-level checkpoint files are
-//     direct children; the merge returns ONLY those files and NO `wal/...`
-//     paths, so the recursive clear at the state directory drops the entire
-//     WAL subtree in the same atomic commit. The truncate needs no nested
-//     read: omitting the WAL paths from the returned set IS the truncate.
-//
-// Persistence sink (the riskiest part, design §6). The store keeps its own
-// connector router and persists the router's `snapshot()` with the
-// conversation; a restore hands the committed connector state to the
-// router's `restore()`. The harness's `createWrappedStorageOverrides` is not
-// used: the sink is the workflow-run substrate, not the agent's local
-// isogit store. Both the WAL append (`writeTreeDelta`) and the checkpoint
-// write (`writeTreePreservingPrefix`) route through the proxy substrate;
-// because the supervisor is the single writer and serializes every write to
-// the workflow-run ref under a per-repo lock, and the state directory is
-// disjoint from the run-event prefix (`runs/<runId>/events/`), the
-// conversation write never races nor clobbers the run-event log -- both pass
-// through the same single writer, and untouched subtrees carry forward
-// byte-for-byte intact.
+// Persistence sink. The store keeps its own connector router and persists
+// the router's `snapshot()` with the conversation; a restore hands the
+// committed connector state to the router's `restore()`. The sink is the
+// workflow-run substrate, not the agent's local isogit store. Each mirror is
+// one `writeTreeDelta` through the proxy substrate. The supervisor is the
+// single writer and serializes every write to the workflow-run ref under a
+// per-repo lock, and the state directory is disjoint from the run-event
+// prefix (`runs/<runId>/events/`), so the conversation write never races
+// nor clobbers the run-event log.
 //
 // Timing. The step invoker awaits the step conversation's `settle` ->
 // `mirrorToSubstrate` at the end of each settled turn, so the turn is
 // durable before the step result is observed. The run log does not hold
 // the conversation, so the copy here is its only durable copy, and the
-// write is synchronous for that reason. A write appends one WAL entry, or
-// writes a new checkpoint and truncates the WAL.
+// write is synchronous for that reason.
 //
 // Commit granularity. The step invoker mirrors the store once per turn,
 // after the turn settles; a change of the connector state does not mirror
@@ -117,11 +79,11 @@
 // state from the router, and the local store records the sent reply after
 // the mirror commits it (see `saveSentReplyLocally`).
 //
-// Defensive: a restore that finds a checkpoint or WAL but cannot
-// parse/replay it THROWS (a lost or corrupt conversation on respawn is a
-// correctness failure, not a silently-fresh start). A mirror write failure
-// surfaces so a dropped durability write is visible rather than leaving
-// the next respawn to read a stale snapshot.
+// Defensive: a restore that finds entries but cannot parse them THROWS (a
+// lost or corrupt conversation on respawn is a correctness failure, not a
+// silently-fresh start). A mirror write failure surfaces so a dropped
+// durability write is visible rather than leaving the next respawn to read a
+// stale snapshot.
 
 import { getLogger } from "@intx/log";
 import { emptyCycleRecord } from "@intx/types/cycle-record";
@@ -139,15 +101,14 @@ import type {
   StepStateMetadata,
 } from "@intx/hub-sessions/substrate";
 import {
-  buildStepStateCheckpoint,
   createCommittedStepStateReader,
   isSameStepStateInvocation,
   readCommittedStepStateSeed,
   reconstructStepState,
-  serializeStepStateWalEntry,
-  stepStateWalBucket,
-  stepStateWalBucketPrefix,
-  stepStateWalEntryPath,
+  serializeStepStateEntry,
+  stepStateEntryBucket,
+  stepStateEntryBucketPrefix,
+  stepStateEntryPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions/substrate";
 import type { ContextStore } from "@intx/types/context-store";
@@ -157,36 +118,15 @@ import { emptyTokenUsage } from "@intx/types/conversation";
 const logger = getLogger(["sidecar", "workflow-child", "conversation-state"]);
 
 /**
- * Compaction interval: fold the WAL into a fresh checkpoint once it holds
- * this many entries, one per mirror boundary, since the last checkpoint.
- * Bounds the WAL tail (and so the restore-replay length) between
- * checkpoints. Measurement-tunable (design §6, open question 4); D1 fixes
- * it at 64.
- */
-const CHECKPOINT_INTERVAL = 64;
-
-/**
- * How long the WAL may grow while compaction keeps failing. A failed
- * compaction loses nothing -- the boundary's WAL entry is already committed
- * -- so the mirror retries it at the next boundary instead of failing the
- * turn. At this length every retry since the interval has failed, so the
- * next boundary folds instead of appending, and its turn fails if that fold
- * does, rather than grow the restore replay without bound.
- */
-const MAX_UNCOMPACTED_WAL = 2 * CHECKPOINT_INTERVAL;
-
-/**
  * What a store's durable state belongs to. A step's store serves one
  * invocation, named by its run, its scoped step id and its attempt, and
- * stamps the state with it. An approval resume also names the correlation id
- * of the gate it resumes (`resumes`). The invocation continues the
- * conversation its key holds; when another invocation wrote that state, the
- * store drops that invocation's pending operations and parked reply targets
- * and rolls back a turn it left parked on an approval.
+ * stamps the state with it. The invocation continues the conversation its
+ * key holds; when another invocation wrote that state, the store drops that
+ * invocation's pending operations and parked reply targets and rolls back a
+ * turn it left parked on an approval.
  */
 export type DurableConversationLifetime = {
   readonly invocation: StepStateInvocation;
-  readonly resumes?: string;
 };
 
 export interface DurableConversationStoreOpts {
@@ -242,8 +182,8 @@ export interface DurableConversationStore {
    */
   readonly storage: ContextStore;
   /**
-   * Pull the prior conversation from the substrate (checkpoint + WAL-tail
-   * replay) into the local store so the agent's reactor `load()` sees it.
+   * Pull the prior conversation from the substrate (every entry, in order)
+   * into the local store so the agent's reactor `load()` sees it.
    * The store continues the committed state, rolled back when another
    * invocation wrote it, and keeps its local store instead while that is
    * still current (see `isLocalStateCurrent`). A step that continues no
@@ -251,15 +191,14 @@ export interface DurableConversationStore {
    * conversation when there is none, whatever its local store held. A
    * committed `parkedTurnStart` past the committed turns throws. Called
    * before the agent is built. Returns `false` only when the step starts
-   * with no conversation. A read that finds a checkpoint, WAL, or seed but
-   * cannot parse/replay it throws -- a corrupt durable copy is a correctness
+   * with no conversation. A read that finds entries or a seed but cannot
+   * parse them throws -- a corrupt durable copy is a correctness
    * failure that must not silently start the agent fresh.
    */
   restoreFromSubstrate(): Promise<boolean>;
   /**
-   * Commit the local store's new turn(s) to the substrate as O(1) WAL
-   * appends, folding into a fresh checkpoint when the WAL reaches the
-   * compaction interval. Called synchronously at the run boundary (after
+   * Commit the local store's new turn(s) to the substrate as one added
+   * entry. Called synchronously at the run boundary (after
    * the agent's send settles). A write failure surfaces, and so does a
    * mirror attempted while the local store's last checkpoint has failed.
    * The mirror commits the connector state the router holds. After the
@@ -357,19 +296,16 @@ export async function createDurableConversationStore(
 
   const statePrefix = workflowRunStepStatePrefix(opts.runId, opts.stepId);
   const stamped = { invocation: opts.lifetime.invocation };
-  // Set when the next mirror folds the whole conversation into a fresh
-  // checkpoint instead of appending a WAL entry: the substrate holds another
-  // invocation's state, which the fold drops in the same commit, or the
-  // store holds turns none of its commits do yet -- a seed's, or a local
-  // copy's that resumed before its first mirror -- which would otherwise sit
-  // in one WAL entry that every later append to its bucket carries along.
-  let foldNextMirror = false;
+  // Set when the next mirror replaces the committed entries with one that
+  // holds every turn: the store continues a conversation the entries do not
+  // end in, such as a rolled-back state, a seed's turns, or a local copy's
+  // that resumed before its first mirror.
+  let replaceNextMirror = false;
 
   // The turn count at the start of the current logical turn, which a mirror
   // records as `parkedTurnStart` when the turn parked on an approval. An
   // approval resume continues the turn it resumes, so it keeps the start.
-  // `null` until a restore or a turn sets it, and while it is unknown (see
-  // `startOfTurn`).
+  // `null` until a restore, a mirror or a turn sets it.
   let turnStart: number | null = null;
 
   // Set when the store advanced the connector thread for a sent reply and
@@ -377,29 +313,21 @@ export async function createDurableConversationStore(
   // it there after it commits.
   let sentReplyUnsaved = false;
 
-  // The number of mirror boundaries already durably committed (the
-  // checkpoint's folded boundaries plus every appended WAL entry). It is
-  // the seq of the NEXT WAL entry. `null` until learned -- lazily from the
-  // substrate on the first mirror so a respawn-rebuilt store that did NOT
-  // restore never re-commits boundaries the substrate already holds.
-  let mirroredBoundaryCount: number | null = null;
-  // The number of turns already durably committed (checkpoint folded turns
-  // plus every turn carried by an appended WAL entry). The next mirror
-  // appends only `turns.slice(mirroredTurnCount)`, which is what keeps each
-  // append O(1) in the turn count.
+  // The numbers of the committed entries, in order. `null` until learned --
+  // lazily from the substrate on the first mirror, so a respawn-rebuilt
+  // store that did NOT restore never reuses a number the substrate holds.
+  let committedEntries: number[] | null = null;
+  // The number of turns already durably committed. The next mirror adds
+  // only `turns.slice(mirroredTurnCount)`, which keeps each entry O(1) in the
+  // turn count.
   let mirroredTurnCount = 0;
-  // The boundary seq the current checkpoint folded to: WAL boundary seqs
-  // [checkpointBoundarySeq, mirroredBoundaryCount) are live. Tracked so a
-  // mirror knows the live WAL length (mirroredBoundaryCount -
-  // checkpointBoundarySeq) and when to compact.
-  let checkpointBoundarySeq = 0;
 
   // Serialize the shared-counter critical section. Both `mirrorToSubstrate`
-  // and `restoreFromSubstrate` read and advance the three counts above, and
+  // and `restoreFromSubstrate` read and advance the state above, and
   // the connector ops write the local store's metadata that a mirror reads.
   // A single per-instance tail runs every such op one-at-a-time regardless
-  // of entry point, so two overlapping runs cannot read the same boundary
-  // seq and emit two WAL entries at it. The stored tail swallows rejections
+  // of entry point, so two overlapping runs cannot read the same entry
+  // number and add two entries at it. The stored tail swallows rejections
   // so one failed op does not poison the chain, while each caller still
   // observes its own op's result (or rejection) through the returned promise.
   //
@@ -463,21 +391,15 @@ export async function createDurableConversationStore(
 
   /**
    * The state this store continues from its key's committed state, or
-   * `null` when it continues none. An invocation continues its own state as
-   * it is (`isOwnStepState`); that is a resume of the invocation, such as an
-   * approval resume. Its own state is the state it stamped, or state with no
-   * stamp that is parked on the gate it resumes. Any other invocation
-   * continues the committed conversation with the pending operations and
-   * parked reply targets of the invocation that wrote it dropped, since they
-   * name gates only that invocation can resume. When that invocation's last
-   * turn parked on an approval, the conversation is rolled back to the start
-   * of that turn: the park was never answered, and a turn left on a tool
-   * call with no result cannot be continued. When that turn parked on a gate
-   * but the state records no `parkedTurnStart`, which state with no stamp,
-   * or a resume of such a park that parks again, does, the turn's start is
-   * unknown. Such state returns `null`: the invocation starts over from the
-   * seed, or with no conversation, and its first mirror folds over the
-   * committed state. A later attempt of the same run and step is never
+   * `null` when it continues none. An invocation continues the state it
+   * stamped as it is; that is a resume of the invocation, such as an
+   * approval resume. Any other invocation continues the committed
+   * conversation with the pending operations and parked reply targets of the
+   * invocation that wrote it dropped, since they name gates only that
+   * invocation can resume. When that invocation's last turn parked on an
+   * approval, the conversation is rolled back to the start of that turn: the
+   * park was never answered, and a turn left on a tool call with no result
+   * cannot be continued. A later attempt of the same run and step is never
    * continued over.
    *
    * This relies on two invocations of one key never mirroring at the same
@@ -499,11 +421,8 @@ export async function createDurableConversationStore(
     }
     const own = opts.lifetime.invocation;
     const stamp = committed.invocation;
-    if (isOwnStepState(committed, own, opts.lifetime.resumes)) {
-      return committed;
-    }
+    if (isSameStepStateInvocation(stamp, own)) return committed;
     if (
-      stamp !== undefined &&
       stamp.runId === own.runId &&
       stamp.stepId === own.stepId &&
       stamp.attempt > own.attempt
@@ -512,34 +431,23 @@ export async function createDurableConversationStore(
         `sidecar conversation-state: ${statePrefix} holds attempt ${String(stamp.attempt)} of step ${stamp.stepId} in run ${stamp.runId}, later than attempt ${String(own.attempt)}; refusing to replace it`,
       );
     }
-    if (
-      parkedTurnStart === undefined &&
-      committed.pendingOperations.some((op) => op.suspendedCall !== undefined)
-    ) {
-      return null;
-    }
     return rollBack(committed);
   }
 
   /**
    * Adopt the key's committed state as the base of this store's next
-   * mirror: learn the committed turn and checkpoint counts, and fold the next
-   * mirror when the store continues a state other than the committed one.
-   * Returns the state the store continues and the committed boundary count,
-   * which the caller stores as `mirroredBoundaryCount`.
+   * mirror: learn the committed entries and turn count, and replace the
+   * entries at the next mirror when the store continues a state other than
+   * the committed one. Returns the state the store continues.
    */
-  function adoptCommitted(committed: ReconstructedStepState | null): {
-    continued: ContinuedState | null;
-    boundaryCount: number;
-  } {
+  function adoptCommitted(
+    committed: ReconstructedStepState | null,
+  ): ContinuedState | null {
     const continued = continuedState(committed);
-    mirroredTurnCount = committed?.totalTurns ?? 0;
-    checkpointBoundarySeq = committed?.checkpointBoundarySeq ?? 0;
-    // A rolled-back state, or a start over from committed state, is not a
-    // prefix the WAL can append to, so the first mirror folds it into a
-    // fresh checkpoint.
-    if (continued !== committed) foldNextMirror = true;
-    return { continued, boundaryCount: committed?.boundaryCount ?? 0 };
+    committedEntries = committed?.entryNumbers ?? [];
+    mirroredTurnCount = committed?.turns.length ?? 0;
+    if (continued !== committed) replaceNextMirror = true;
+    return continued;
   }
 
   async function readCommittedState(
@@ -550,13 +458,11 @@ export async function createDurableConversationStore(
   }
 
   async function runRestore(): Promise<boolean> {
-    // Establish the committed counts before the connector state is restored
-    // into the router. The counts reflect the substrate state they were read
-    // from, which is durable independent of the local-store commit.
+    // Learn the committed entries before the connector state is restored
+    // into the router. They reflect the substrate state they were read from,
+    // which is durable independent of the local-store commit.
     const reads = await openCommittedReads();
-    const adopted = adoptCommitted(await readCommittedState(reads));
-    mirroredBoundaryCount = adopted.boundaryCount;
-    const { continued } = adopted;
+    const continued = adoptCommitted(await readCommittedState(reads));
     // The seed applies only when the store continues no committed state.
     const seed =
       continued !== null || reads === null
@@ -568,7 +474,7 @@ export async function createDurableConversationStore(
       seed === null
         ? null
         : { ...seed, pendingOperations: [], parkedReplyTargets: {} };
-    if (seeded !== null) foldNextMirror = true;
+    if (seeded !== null) replaceNextMirror = true;
     const base = continued ?? seeded;
     turnStart = startOfTurn(base);
     // Writing the local state back re-seeds the store's turn snapshot and
@@ -585,7 +491,7 @@ export async function createDurableConversationStore(
         local,
         `resume ${opts.stepId} from its local attempt store`,
       );
-      if (base === null) foldNextMirror = true;
+      if (base === null) replaceNextMirror = true;
       return true;
     }
     if (continued !== null) {
@@ -642,71 +548,59 @@ export async function createDurableConversationStore(
   }
 
   /**
-   * Append one WAL entry for a mirror boundary (its 0-or-more new turns +
-   * the current metadata) to its bucket through a delta write, so existing
-   * WAL blobs in the bucket carry forward by object id without being read or
-   * rewritten. The append is the SINGLE synchronous write per boundary; the
-   * entry is keyed by boundary `seq` so a turnless boundary still commits
-   * its metadata as a zero-turn entry.
+   * Add the entry `n` through a delta write, so the other entries carry
+   * forward by object id without being read or rewritten. `deletes` names
+   * the committed entries the write removes in the same commit.
    */
-  async function appendWalEntry(
-    boundarySeq: number,
+  async function writeEntry(
+    n: number,
     turns: unknown[],
     metadata: StepStateMetadata,
+    deletes: readonly number[],
   ): Promise<void> {
-    const serialized = serializeStepStateWalEntry(boundarySeq, turns, metadata);
-    const newPath = stepStateWalEntryPath(statePrefix, boundarySeq);
-    const bucketPrefix = stepStateWalBucketPrefix(
-      statePrefix,
-      stepStateWalBucket(boundarySeq),
+    const buckets = new Set(
+      [n, ...deletes].map((m) =>
+        stepStateEntryBucketPrefix(statePrefix, stepStateEntryBucket(m)),
+      ),
     );
     await opts.substrate.writeTreeDelta(
       opts.principal,
       opts.workflowRunRepoId,
       opts.workflowRunRef,
       {
-        changedPathPrefixes: new Set([bucketPrefix]),
+        changedPathPrefixes: buckets,
         computeDelta: async () => ({
-          puts: { [newPath]: serialized },
-          deletes: [],
+          puts: {
+            [stepStateEntryPath(statePrefix, n)]: serializeStepStateEntry(
+              turns,
+              metadata,
+            ),
+          },
+          deletes: deletes.map((m) => stepStateEntryPath(statePrefix, m)),
         }),
-        message: `append conversation WAL boundary ${String(boundarySeq)} (${String(turns.length)} turn(s)) for ${opts.stepId}`,
+        message: `add conversation entry ${String(n)} (${String(turns.length)} turn(s)) for ${opts.stepId}`,
       },
     );
   }
 
   /**
-   * Fold the full conversation into a fresh checkpoint and truncate the
-   * WAL in one atomic commit with the state directory as `preservePrefix`.
-   * The merge returns ONLY the two checkpoint files and NO `wal/...` paths;
-   * because the substrate recursively removes the whole
-   * state directory before writing the returned set, omitting the WAL
-   * paths IS the truncate.
+   * `writeEntry`, but a failure forgets the committed entries, so the next
+   * mirror learns them again. A write can commit and still report a
+   * failure, and an entry is never rewritten, so a retry at the same number
+   * would be refused.
    */
-  async function writeCheckpoint(
-    boundarySeq: number,
+  async function writeEntryOrForget(
+    n: number,
     turns: unknown[],
     metadata: StepStateMetadata,
+    deletes: readonly number[],
   ): Promise<void> {
-    // `metadata` is the freshest snapshot (the current local-store
-    // metadata, identical to the last appended WAL entry's metadata), so
-    // the fold captures the latest metadata into checkpoint.meta -- a
-    // restore from the post-fold checkpoint sees the same metadata the
-    // pre-fold WAL tail would have yielded.
-    const checkpoint = buildStepStateCheckpoint(statePrefix, boundarySeq, {
-      turns,
-      ...metadata,
-    });
-    await opts.substrate.writeTreePreservingPrefix(
-      opts.principal,
-      opts.workflowRunRepoId,
-      opts.workflowRunRef,
-      {
-        preservePrefix: statePrefix,
-        merge: async () => checkpoint,
-        message: `compact conversation checkpoint at boundary ${String(boundarySeq)} (${String(turns.length)} turns) for ${opts.stepId}`,
-      },
-    );
+    try {
+      await writeEntry(n, turns, metadata, deletes);
+    } catch (cause) {
+      committedEntries = null;
+      throw cause;
+    }
   }
 
   async function runMirror(): Promise<void> {
@@ -763,16 +657,15 @@ export async function createDurableConversationStore(
     const localMetadata = await baseStorage.loadMetadata();
 
     // First mirror in this store's lifetime that did not run through
-    // `restoreFromSubstrate` (which sets the counts): learn the durable
-    // counts from the substrate so the append starts at the right boundary
-    // seq and never re-commits boundaries the substrate already holds.
-    if (mirroredBoundaryCount === null) {
-      const adopted = adoptCommitted(
+    // `restoreFromSubstrate` (which learns the entries): learn them from the
+    // substrate so the entry takes a number the substrate does not hold.
+    if (committedEntries === null) {
+      const continued = adoptCommitted(
         await readCommittedState(await openCommittedReads()),
       );
-      mirroredBoundaryCount = adopted.boundaryCount;
-      turnStart ??= startOfTurn(adopted.continued);
+      turnStart ??= startOfTurn(continued);
     }
+    const committed: readonly number[] = committedEntries ?? [];
 
     // A pending approval gate carries the call it re-runs
     // (`suspendedCall`); an async-tool marker does not. Only a park on a gate
@@ -793,63 +686,28 @@ export async function createDurableConversationStore(
         : {}),
     };
 
-    const uncompactedBefore = mirroredBoundaryCount - checkpointBoundarySeq;
-    if (foldNextMirror || uncompactedBefore >= MAX_UNCOMPACTED_WAL) {
-      const folded = turns.slice();
-      const boundarySeq = mirroredBoundaryCount + 1;
-      try {
-        await writeCheckpoint(boundarySeq, folded, metadata);
-      } catch (cause) {
-        if (foldNextMirror) throw cause;
-        throw new Error(
-          `sidecar conversation-state: compacting ${statePrefix} failed with ${String(uncompactedBefore)} WAL entries uncompacted`,
-          { cause },
-        );
-      }
-      mirroredBoundaryCount = boundarySeq;
-      checkpointBoundarySeq = boundarySeq;
-      mirroredTurnCount = folded.length;
-      foldNextMirror = false;
+    const n = (committed.at(-1) ?? -1) + 1;
+    if (replaceNextMirror) {
+      const all = turns.slice();
+      await writeEntryOrForget(n, all, metadata, committed);
+      committedEntries = [n];
+      mirroredTurnCount = all.length;
+      replaceNextMirror = false;
       return;
     }
 
-    // Past the fold above, ONE WAL entry per mirror boundary -- even when no
-    // new turns were added since the last mirror. The entry carries the
-    // 0-or-more new turns plus the freshest metadata snapshot, so a
-    // boundary that adds no turn still durably commits its metadata (token
-    // usage, pending operations, connector state). The payload is the
-    // turn DELTA plus bounded metadata -- never the whole conversation, so
-    // the O(N^2) growth stays gone. This is the only synchronous write per
-    // boundary on the reply path, except at a compaction boundary.
+    // One entry per mirror -- even when no new turns were added since the
+    // last mirror -- so a mirror that adds no turn still durably commits its
+    // metadata (token usage, pending operations, connector state).
     const newTurns = turns.slice(mirroredTurnCount);
-    const boundarySeq = mirroredBoundaryCount;
-    await appendWalEntry(boundarySeq, newTurns, metadata);
-    mirroredBoundaryCount = boundarySeq + 1;
+    await writeEntryOrForget(n, newTurns, metadata, []);
+    committedEntries = [...committed, n];
     // Advance by the count actually persisted -- newTurns is a pre-await
     // snapshot -- not by turns.length. `turns` is the reactor's live array
     // by reference; reading its length after the await would count any turn
-    // appended during appendWalEntry as mirrored, so the next mirror would
-    // slice past it and drop it from the WAL permanently.
+    // appended during writeEntry as mirrored, so the next mirror would
+    // slice past it and drop it from the entries permanently.
     mirroredTurnCount = mirroredTurnCount + newTurns.length;
-
-    // Compact once the live WAL reaches the interval (measured in mirror
-    // boundaries = WAL entries, which bounds both the bucket fan-out and the
-    // replay length): fold the full conversation into a fresh checkpoint
-    // with the freshest metadata and truncate the WAL. Amortizes the
-    // unavoidable O(N) full rewrite to O(N/K) per boundary.
-    const uncompacted = mirroredBoundaryCount - checkpointBoundarySeq;
-    if (uncompacted >= CHECKPOINT_INTERVAL) {
-      try {
-        await writeCheckpoint(
-          mirroredBoundaryCount,
-          turns.slice(0, mirroredTurnCount),
-          metadata,
-        );
-        checkpointBoundarySeq = mirroredBoundaryCount;
-      } catch (cause) {
-        logger.warn`conversation checkpoint for ${opts.stepId} failed at boundary ${String(mirroredBoundaryCount)}; retrying at the next boundary: ${cause instanceof Error ? cause.message : String(cause)}`;
-      }
-    }
   }
 
   // Classify an inbound message, treating a `route()` throw as passthrough.
@@ -1006,30 +864,6 @@ function reconstructCommitted(
   );
 }
 
-/**
- * Whether committed step state belongs to the invocation `own`: the state
- * carries its stamp, or, when `resumes` names the approval gate the
- * invocation resumes, the state carries no stamp and is parked on that gate.
- * A gate's correlation id names one park, so the gate identifies the
- * invocation that parked on it. Stamped state belongs only to
- * the invocation it names, whatever gates it holds.
- */
-export function isOwnStepState(
-  committed: ReconstructedStepState,
-  own: StepStateInvocation,
-  resumes: string | undefined,
-): boolean {
-  if (committed.invocation !== undefined) {
-    return isSameStepStateInvocation(committed.invocation, own);
-  }
-  return (
-    resumes !== undefined &&
-    committed.pendingOperations.some(
-      (op) => op.correlationId === resumes && op.suspendedCall !== undefined,
-    )
-  );
-}
-
 /** The state a store continues, with the start of its parked turn. */
 type ContinuedState = StepStateContent & { parkedTurnStart?: number };
 
@@ -1061,20 +895,10 @@ function rollBack(committed: ReconstructedStepState): ContinuedState {
   };
 }
 
-/**
- * Where the turn a store continues starts, or `null` when it is unknown:
- * state parked on a gate that records no `parkedTurnStart`, which state with
- * no stamp holds. A turn start left unknown is never recorded, so a resume of
- * such a park that parks again leaves the state without one, and another
- * invocation starts over instead of continuing a tool call with no result.
- */
-function startOfTurn(state: ContinuedState | null): number | null {
+/** Where the turn a store continues starts. */
+function startOfTurn(state: ContinuedState | null): number {
   if (state === null) return 0;
-  if (state.parkedTurnStart !== undefined) return state.parkedTurnStart;
-  if (state.pendingOperations.some((op) => op.suspendedCall !== undefined)) {
-    return null;
-  }
-  return state.turns.length;
+  return state.parkedTurnStart ?? state.turns.length;
 }
 
 /**

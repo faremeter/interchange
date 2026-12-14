@@ -38,7 +38,7 @@ import type {
 } from "@intx/hub-sessions";
 import {
   createRepoStore,
-  stepStateWalEntryPath,
+  stepStateEntryPath,
   workflowRunKindHandler,
   workflowRunStepStatePrefix,
   WORKFLOW_RUN_GITIGNORE_PATH,
@@ -590,13 +590,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
     test("a restore rejects a malformed parked reply target", async () => {
       const statePrefix = workflowRunStepStatePrefix(RUN_ID, STEP_ID);
       const entry = JSON.stringify({
-        seq: 0,
         turns: [],
         metadata: {
           pendingOperations: [],
           tokenUsage: emptyTokenUsage(),
           connectorState: null,
           parkedReplyTargets: { c1: { parts: { to: 5, cc: [] } } },
+          invocation: { runId: RUN_ID, stepId: STEP_ID, attempt: 1 },
         },
       });
       await unvalidatedSubstrate(h).writeTree(
@@ -604,7 +604,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
         h.workflowRunRepoId,
         WORKFLOW_RUN_REF,
         {
-          files: { [stepStateWalEntryPath(statePrefix, 0)]: entry },
+          files: { [stepStateEntryPath(statePrefix, 0)]: entry },
           message: "write a malformed parked reply target",
         },
       );

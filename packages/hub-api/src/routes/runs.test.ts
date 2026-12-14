@@ -15,8 +15,8 @@ import { agentSession, grant, workflowRun } from "@intx/db/schema";
 import {
   createAgentRepoStore,
   createSidecarEmitter,
-  serializeStepStateWalEntry,
-  stepStateWalEntryPath,
+  serializeStepStateEntry,
+  stepStateEntryPath,
   WORKFLOW_RUN_REF,
   workflowRunStepStatePrefix,
   type AssetService,
@@ -1323,14 +1323,14 @@ describe("GET /workflows/runs/:runId/steps/:stepId/state", () => {
       WORKFLOW_RUN_REF,
       {
         files: {
-          [stepStateWalEntryPath(
-            workflowRunStepStatePrefix(RUN_ID, stepId),
-            0,
-          )]: serializeStepStateWalEntry(0, turns, {
-            pendingOperations: [],
-            tokenUsage,
-            connectorState: null,
-          }),
+          [stepStateEntryPath(workflowRunStepStatePrefix(RUN_ID, stepId), 0)]:
+            serializeStepStateEntry(turns, {
+              pendingOperations: [],
+              tokenUsage,
+              connectorState: null,
+              parkedReplyTargets: {},
+              invocation: { runId: RUN_ID, stepId, attempt: 0 },
+            }),
         },
         message: "seed step state",
       },

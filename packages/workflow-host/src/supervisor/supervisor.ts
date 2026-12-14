@@ -770,8 +770,8 @@ export function createWorkflowSupervisor(
   const terminalRunIds = new Set<string>();
   // Measurement only: the message the dispatch loop is servicing. Dispatch is
   // serial, so a child-proxied `substrate.write.request` belongs to it; the
-  // WAL and run-event legs take their per-message key from here because their
-  // paths do not name the message.
+  // step-state and run-event legs take their per-message key from here
+  // because their paths do not name the message.
   let currentDispatchMessageId: string | null = null;
   /** Armed by `drain()`; held so `shutdown()` stops them before they fire on a disposed supervisor. */
   const drainAccumulators = new Map<string, DrainTimeoutAccumulator>();
@@ -904,7 +904,7 @@ export function createWorkflowSupervisor(
 
   /**
    * Classify a child-proxied write as a measured leg by the prefixes it
-   * changes. Neither the run-event nor the step WAL prefix names the message,
+   * changes. Neither the run-event nor the step-state prefix names the message,
    * so both go to the dispatch loop's current message. `null` when no leg
    * observer is wired, no message is in flight, or no prefix is a leg.
    */

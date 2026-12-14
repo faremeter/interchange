@@ -20,11 +20,10 @@
 //     byte-identical contents in the prospective tree.
 //   - `runs/<runId>/steps/<urlEncoded(key)>/state/` — an agent step's
 //     durable state (turns, pending operations, token usage, reply-thread
-//     state) as a checkpoint plus write-ahead log in the step-state format.
-//     `runId` is the deployment's top-level run, whichever run the step
-//     runs in, and `key` names the step's place (`stepPlaceKey`).
-//     Mutable, unlike the rest of the run directory; validated for shape
-//     and envelope only (see `WORKFLOW_RUN_STEPS_DIR`).
+//     state) as entry files in the step-state format. `runId` is the
+//     deployment's top-level run, whichever run the step runs in, and `key`
+//     names the step's place (`stepPlaceKey`). An entry is immutable once
+//     written, but can be deleted (see `WORKFLOW_RUN_STEPS_DIR`).
 //   - `runs/<runId>/steps/<urlEncoded(key)>/seed.json` — a snapshot the
 //     Hub wrote for the step to start from until it has state of its own.
 //     Immutable once written (see `WORKFLOW_RUN_STEP_SEED_FILE`).
@@ -263,13 +262,10 @@ import {
   type OnDiskEvent,
 } from "./workflow-run-layout";
 import {
-  STEP_STATE_CHECKPOINT_FILE,
-  STEP_STATE_CHECKPOINT_META_FILE,
-  STEP_STATE_WAL_DIR,
-  StepStateCheckpoint,
-  StepStateCheckpointMeta,
-  StepStateWalEntry,
-  stepStateWalBucket,
+  STEP_STATE_ENTRIES_DIR,
+  STEP_STATE_ENTRY_FILE_RE,
+  StepStateEntry,
+  stepStateEntryBucket,
 } from "./step-state";
 
 const logger = getLogger(["hub-sessions", "workflow-run-kind"]);
@@ -1364,11 +1360,8 @@ async function validateRunPartsSubtree(args: {
   return { ok: true };
 }
 
-/** A WAL bucket directory name: a decimal integer. */
-const STEP_STATE_WAL_BUCKET_RE = /^(0|[1-9][0-9]*)$/;
-
-/** A WAL entry filename: `<seq>.json` with a decimal seq. */
-const STEP_STATE_WAL_ENTRY_RE = /^(0|[1-9][0-9]*)\.json$/;
+/** An entry bucket directory name: a decimal integer. */
+const STEP_STATE_ENTRY_BUCKET_RE = /^(0|[1-9][0-9]*)$/;
 
 type StepsWalkArgs = {
   listDir: (path: string) => Promise<string[]>;
@@ -1383,16 +1376,14 @@ type StepsWalkArgs = {
  * the steps `scope` names, or every run's steps when it is `undefined`.
  * Each `steps/<segment>` must round-trip URL-encoding and hold a `state/`
  * directory, a seed (`WORKFLOW_RUN_STEP_SEED_FILE`), or both. The state
- * directory follows the step-state layout: the checkpoint pair, present
- * together or not at all, and `wal/<bucket>/<seq>.json` entries whose
- * bucket matches their seq and whose seqs run contiguously from the
- * checkpoint's. State blobs this commit added or changed must carry the
- * step-state JSON envelope, a WAL entry's `seq` must match its filename,
- * and a changed checkpoint pair must agree on its turn count. The state is
- * mutable, so for it the prior tree only decides which blobs changed. A
- * seed is not: only the Hub adds one (`principal` of kind `hub`, which also
- * carries a replayed history onto a sidecar), it must be a valid
- * `StepStateSnapshot`, and one in the prior tree must survive byte for byte.
+ * directory holds only `entries/<bucket>/<n>.json` files whose bucket
+ * matches their number. An entry in the prior tree keeps its bytes, but a
+ * push can delete it. An added entry must carry the entry shape, and its
+ * number must be above every entry number in the prior tree, so a number is
+ * never reused. A seed is immutable: only the Hub adds one (`principal` of
+ * kind `hub`, which also carries a replayed history onto a sidecar), it must
+ * be a valid `StepStateSnapshot`, and one in the prior tree must survive
+ * byte for byte.
  */
 async function validateRunStepsSubtree(
   args: StepsWalkArgs & {
@@ -1546,119 +1537,99 @@ async function validateStepStateDir(
       reason: `${statePath} is not a directory of step state`,
     };
   }
-  const allowed = [
-    STEP_STATE_CHECKPOINT_FILE,
-    STEP_STATE_CHECKPOINT_META_FILE,
-    STEP_STATE_WAL_DIR,
-  ];
-  const offender = stateChildren.find((child) => !allowed.includes(child));
+  const offender = stateChildren.find(
+    (child) => child !== STEP_STATE_ENTRIES_DIR,
+  );
   if (offender !== undefined) {
     return {
       ok: false,
-      reason: `step state ${statePath} contains unexpected entry ${JSON.stringify(offender)}; only "${STEP_STATE_CHECKPOINT_FILE}", "${STEP_STATE_CHECKPOINT_META_FILE}", and "${STEP_STATE_WAL_DIR}" are allowed`,
+      reason: `step state ${statePath} contains unexpected entry ${JSON.stringify(offender)}; only "${STEP_STATE_ENTRIES_DIR}" is allowed`,
     };
   }
-  const checkpointPath = `${statePath}/${STEP_STATE_CHECKPOINT_FILE}`;
-  const metaPath = `${statePath}/${STEP_STATE_CHECKPOINT_META_FILE}`;
-  const hasCheckpoint = stateChildren.includes(STEP_STATE_CHECKPOINT_FILE);
-  if (
-    hasCheckpoint !== stateChildren.includes(STEP_STATE_CHECKPOINT_META_FILE)
-  ) {
-    return {
-      ok: false,
-      reason: `step state ${statePath} carries only one of "${STEP_STATE_CHECKPOINT_FILE}" and "${STEP_STATE_CHECKPOINT_META_FILE}"; the checkpoint pair is written together`,
-    };
+  const entriesPath = `${statePath}/${STEP_STATE_ENTRIES_DIR}`;
+  const buckets = await args.listDir(entriesPath);
+  if (buckets.length === 0) {
+    return { ok: false, reason: `${entriesPath} is not a directory` };
   }
-
-  const walEntries: { seq: number; path: string }[] = [];
-  if (stateChildren.includes(STEP_STATE_WAL_DIR)) {
-    const walPath = `${statePath}/${STEP_STATE_WAL_DIR}`;
-    const buckets = await args.listDir(walPath);
-    if (buckets.length === 0) {
-      return { ok: false, reason: `${walPath} is not a directory` };
-    }
-    for (const bucket of buckets) {
-      if (!STEP_STATE_WAL_BUCKET_RE.test(bucket)) {
-        return {
-          ok: false,
-          reason: `step state WAL bucket ${walPath}/${bucket} is not a decimal bucket number`,
-        };
-      }
-      const bucketPath = `${walPath}/${bucket}`;
-      const files = await args.listDir(bucketPath);
-      if (files.length === 0) {
-        return { ok: false, reason: `${bucketPath} is not a directory` };
-      }
-      for (const file of files) {
-        const match = STEP_STATE_WAL_ENTRY_RE.exec(file);
-        const seqStr = match?.[1];
-        if (seqStr === undefined) {
-          return {
-            ok: false,
-            reason: `step state WAL entry ${bucketPath}/${file} does not match <seq>.json`,
-          };
-        }
-        const seq = Number.parseInt(seqStr, 10);
-        if (String(stepStateWalBucket(seq)) !== bucket) {
-          return {
-            ok: false,
-            reason: `step state WAL entry ${bucketPath}/${file} belongs in bucket ${String(stepStateWalBucket(seq))}`,
-          };
-        }
-        walEntries.push({ seq, path: `${bucketPath}/${file}` });
-      }
-    }
-  }
-
-  let checkpointSeq = 0;
-  if (hasCheckpoint) {
-    const meta = await parseStepStateBlob(
-      args,
-      metaPath,
-      StepStateCheckpointMeta,
-    );
-    if (!meta.ok) return meta;
-    checkpointSeq = meta.value.checkpointSeq;
-    if ((await changed(metaPath)) || (await changed(checkpointPath))) {
-      const checkpoint = await parseStepStateBlob(
-        args,
-        checkpointPath,
-        StepStateCheckpoint,
-      );
-      if (!checkpoint.ok) return checkpoint;
-      if (checkpoint.value.turns.length !== meta.value.turnCount) {
-        return {
-          ok: false,
-          reason: `step state ${checkpointPath} carries ${String(checkpoint.value.turns.length)} turns but ${metaPath} reports turnCount ${String(meta.value.turnCount)}`,
-        };
-      }
-    }
-  }
-
-  walEntries.sort((a, b) => a.seq - b.seq);
-  for (const [index, entry] of walEntries.entries()) {
-    const expected = checkpointSeq + index;
-    if (entry.seq !== expected) {
+  let priorMax: Promise<number | null> | undefined;
+  for (const bucket of buckets) {
+    if (!STEP_STATE_ENTRY_BUCKET_RE.test(bucket)) {
       return {
         ok: false,
-        reason: `step state WAL under ${statePath} is not contiguous from checkpoint seq ${String(checkpointSeq)}: expected seq ${String(expected)}, found ${String(entry.seq)}`,
+        reason: `step state entry bucket ${entriesPath}/${bucket} is not a decimal bucket number`,
       };
     }
-    if (!(await changed(entry.path))) continue;
-    const parsed = await parseStepStateBlob(
-      args,
-      entry.path,
-      StepStateWalEntry,
-    );
-    if (!parsed.ok) return parsed;
-    if (parsed.value.seq !== entry.seq) {
-      return {
-        ok: false,
-        reason: `step state WAL entry ${entry.path} carries seq ${String(parsed.value.seq)}`,
-      };
+    const bucketPath = `${entriesPath}/${bucket}`;
+    if (
+      await isTreeSubtreeUnchanged(
+        args.prospectiveListing,
+        args.priorListing,
+        bucketPath,
+      )
+    ) {
+      continue;
+    }
+    const files = await args.listDir(bucketPath);
+    if (files.length === 0) {
+      return { ok: false, reason: `${bucketPath} is not a directory` };
+    }
+    for (const file of files) {
+      const entryPath = `${bucketPath}/${file}`;
+      const match = STEP_STATE_ENTRY_FILE_RE.exec(file)?.[1];
+      if (match === undefined) {
+        return {
+          ok: false,
+          reason: `step state entry ${entryPath} does not match <n>.json`,
+        };
+      }
+      const n = Number.parseInt(match, 10);
+      if (String(stepStateEntryBucket(n)) !== bucket) {
+        return {
+          ok: false,
+          reason: `step state entry ${entryPath} belongs in bucket ${String(stepStateEntryBucket(n))}`,
+        };
+      }
+      if (!(await changed(entryPath))) continue;
+      if ((await blobOidAt(args.priorListing, entryPath)) !== null) {
+        return {
+          ok: false,
+          reason: `step state entry ${entryPath} diverges from the prior tree; an entry is immutable once written`,
+        };
+      }
+      priorMax ??= priorMaxEntryNumber(args, entriesPath);
+      const max = await priorMax;
+      if (max !== null && n <= max) {
+        return {
+          ok: false,
+          reason: `step state entry ${entryPath} is numbered at or below entry ${String(max)} of the prior tree; an added entry takes a number above every entry the prior tree holds`,
+        };
+      }
+      const parsed = await parseStepStateBlob(args, entryPath, StepStateEntry);
+      if (!parsed.ok) return parsed;
     }
   }
   return { ok: true };
+}
+
+/**
+ * The largest entry number under `entriesPath` in the prior tree, or `null`
+ * when it holds none. The prior tree passed validation, so its largest
+ * entry is in its largest bucket.
+ */
+async function priorMaxEntryNumber(
+  args: StepsWalkArgs,
+  entriesPath: string,
+): Promise<number | null> {
+  const buckets = (await args.priorListDir(entriesPath)).map((bucket) =>
+    Number.parseInt(bucket, 10),
+  );
+  if (buckets.length === 0) return null;
+  const files = await args.priorListDir(
+    `${entriesPath}/${String(Math.max(...buckets))}`,
+  );
+  return Math.max(
+    ...files.map((file) => Number.parseInt(file.slice(0, -".json".length), 10)),
+  );
 }
 
 /**
