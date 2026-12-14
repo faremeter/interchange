@@ -626,8 +626,7 @@ export type SidecarDeployRouterDeps = {
   transport: HubTransport;
   /**
    * The store the deployments' workflow-run repositories live in. Its
-   * runtime also holds their run records, and the step stores and
-   * conversation copies the child keeps, so the router reaches those
+   * runtime also holds their run records, so the router reaches those
    * through it rather than through a runtime of its own.
    */
   repoStore: RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
@@ -884,8 +883,8 @@ export type SidecarDeployRouterDeps = {
    * where the host placed it outside the router's runtime, such as the
    * workspaces its tools keep, which can hold a directory without write
    * permission. Undeploy then removes `path` from the router's runtime as
-   * well, where the child's step stores and conversation copy can live,
-   * whether or not this remover fails. The Node sidecar passes `removeTree`,
+   * well, where leftover step stores can live, whether or
+   * not this remover fails. The Node sidecar passes `removeTree`,
    * since its runtime is its disk.
    */
   removeChildState?: (path: string) => Promise<void>;
@@ -2564,8 +2563,8 @@ export function createSidecarDeployRouter(
                 await flushRuntime(storage);
               });
             };
-            // Also removes a leftover `warm/` workspace, which no current step
-            // writes.
+            // Also removes a leftover `warm/` workspace and the per-attempt
+            // local conversation repos, which no current step writes.
             await removeChildState(
               "its step scratch",
               storage.path.join(dataDir, "workflow-step-state", runId),

@@ -3,12 +3,7 @@ import type {
   TurnReplyTargetStore,
 } from "@intx/types/context-store";
 
-import {
-  createIsogitStorage,
-  type CommitSigner,
-  type DurableMirrorReads,
-  type ParkedReplyTargetBuffer,
-} from "./index";
+import { createIsogitStorage, type CommitSigner } from "./index";
 import { createNodeStorageRuntime } from "./node-runtime";
 import { IsogitStore as RuntimeIsogitStore } from "./store";
 import { assertPackInflationWithinBounds } from "./pack-inflation-guard";
@@ -24,8 +19,6 @@ export { countLooseObjects, gitBytes } from "./node-metrics";
 export {
   createIsogitStorage,
   type CommitSigner,
-  type DurableMirrorReads,
-  type ParkedReplyTargetBuffer,
   type ContextStore,
   type StagedPack,
   type IncludeShaPredicate,
@@ -104,11 +97,6 @@ export class IsogitStore extends RuntimeIsogitStore {
 export async function createIsogitStore(
   dir: string,
   signer?: CommitSigner,
-): Promise<
-  ContextStore &
-    DurableMirrorReads &
-    ParkedReplyTargetBuffer &
-    TurnReplyTargetStore
-> {
+): Promise<ContextStore & TurnReplyTargetStore> {
   return storage.createIsogitStore(dir, signer);
 }

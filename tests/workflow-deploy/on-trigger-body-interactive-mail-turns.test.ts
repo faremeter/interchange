@@ -237,7 +237,7 @@ function sectionInputSignalNames(events: WorkflowRunEvent[]): Set<unknown> {
 
 /**
  * The run directories under the sidecar's local step storage for the
- * deployment. A body step's local store and workspace live in its body run's
+ * deployment. A body step's workspace lives in its body run's
  * directory there.
  */
 async function stepStateRunDirs(
@@ -578,7 +578,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         MAIL4_MESSAGE_ID,
       );
       // The thread continued from the committed step state, not from the
-      // body runs' reclaimed local stores.
+      // body runs' reclaimed directories.
       expect(r4Headers.get("to")).toBe(MAIL1_FROM);
       expect(r4Headers.get("cc")).toBe(MAIL2_FROM);
       expect(referencesOf(r4Headers)).toEqual([

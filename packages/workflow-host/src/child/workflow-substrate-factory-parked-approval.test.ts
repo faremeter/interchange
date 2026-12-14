@@ -25,11 +25,7 @@ import {
   type WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
 import { defineAgent } from "@intx/agent";
-import {
-  createIsogitStore,
-  createNodeStorageRuntime,
-  createIsogitStorage,
-} from "@intx/storage-isogit/node";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import { signalName } from "@intx/types/signals";
 import { stepPlaceKey, type StepPlace } from "@intx/types/step-place";
 import {
@@ -53,7 +49,6 @@ import {
   createDeploymentHostScheduler,
   createLoadParkedApproval,
   readParkedApprovalSnapshot,
-  stepStorageRoot,
 } from "./substrate-factory";
 
 const WORKFLOW_RUN_REPO_ID: RepoId = {
@@ -116,8 +111,8 @@ async function makeTempDir(): Promise<string> {
 
 /**
  * A workflow-run substrate with the production kind handler validating every
- * write, rooted beside the host data dir `dataDir` so a step's local stores
- * never land in the repo's working tree.
+ * write, rooted beside the host data dir `dataDir` so a step's workspace
+ * never lands in the repo's working tree.
  */
 async function createSubstrate(dataDir: string): Promise<RepoStore> {
   const substrate = createRepoStore({
@@ -136,9 +131,6 @@ async function createSubstrate(dataDir: string): Promise<RepoStore> {
   return substrate;
 }
 
-const testSigner = (payload: string): Promise<string> =>
-  Promise.resolve(`sig:${payload.length}`);
-
 /**
  * Park attempt `attempt` of step "s" in `runId`, at `stepPath`, the way a
  * step invocation does: its durable store commits the pending operations to the
@@ -151,10 +143,7 @@ async function parkStep(
   pendingOperations: PendingOperation[],
   stepPath: readonly string[] = ["s"],
 ): Promise<void> {
-  const store = await createDurableConversationStore({
-    isogit: createIsogitStorage(createNodeStorageRuntime()),
-    localStoreDir: await makeTempDir(),
-    signer: testSigner,
+  const store = createDurableConversationStore({
     substrate,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: WORKFLOW_RUN_REF,
@@ -237,10 +226,7 @@ describe("readParkedApprovalSnapshot over a step's stores", () => {
     place: StepPlace = { stepPath: ["s"] },
   ) {
     const dataDir = await makeTempDir();
-    const isogit = createIsogitStorage(createNodeStorageRuntime());
     return {
-      dataDir,
-      path: isogit.normalizedRuntime.path,
       substrate: await createSubstrate(dataDir),
       workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
       ...COMMITTED_READS,
@@ -251,18 +237,6 @@ describe("readParkedApprovalSnapshot over a step's stores", () => {
       place,
       correlationId: "corr-1",
     };
-  }
-
-  /**
-   * Park a step in its local per-attempt store only, the way a sidecar from
-   * before committed step state did.
-   */
-  async function parkLocally(
-    at: Awaited<ReturnType<typeof coordinate>>,
-    pendingOperations: PendingOperation[],
-  ): Promise<void> {
-    const store = await createIsogitStore(stepStorageRoot(at), testSigner);
-    await store.writeMetadata({ pendingOperations, tokenUsage: EMPTY_USAGE });
   }
 
   test("ignores another attempt's committed state", async () => {
@@ -305,23 +279,6 @@ describe("readParkedApprovalSnapshot over a step's stores", () => {
     );
 
     expect(await readParkedApprovalSnapshot(at)).toBeUndefined();
-  });
-
-  test("does not read a park held only in the local store", async () => {
-    const at = await coordinate("run-1", 1);
-    await parkLocally(at, [pendingApproval("corr-1", snapshot)]);
-
-    expect(await readParkedApprovalSnapshot(at)).toBeUndefined();
-  });
-
-  test("reads the committed state, not the local store", async () => {
-    const at = await coordinate("run-1", 1);
-    await parkStep(at.substrate, "run-1", 1, [
-      pendingApproval("corr-1", snapshot),
-    ]);
-    await parkLocally(at, [pendingApproval("stale", snapshot)]);
-
-    expect(await readParkedApprovalSnapshot(at)).toEqual(snapshot);
   });
 });
 

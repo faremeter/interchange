@@ -17,7 +17,6 @@ import {
   test,
 } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -71,7 +70,7 @@ import {
   type MailEnv,
 } from "./harness";
 import { waitForReactorDone } from "@intx/agent/testing";
-import { waitUntil } from "@intx/types/testing";
+import { emptyCycleRecord, waitUntil } from "@intx/types/testing";
 
 type StreamEvent =
   ReturnType<Harness["stream"]> extends AsyncIterable<infer E> ? E : never;

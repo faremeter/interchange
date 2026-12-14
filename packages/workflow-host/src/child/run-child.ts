@@ -384,9 +384,10 @@ export interface RunWorkflowChildBindings {
    * teardown lives next to the path construction in the substrate
    * factory (`createRunStorageCleanup`). The top-level loop's iteration
    * handles fire it from their teardown, and the spawned runs that the
-   * substrate factory builds fire it from their own teardown. A step's
-   * workspace lives for one attempt, and its conversation lives in the
-   * workflow-run substrate, which this does not touch. Nothing fires it
+   * substrate factory builds fire it from their own teardown. The scratch
+   * holds only the steps' workspaces. A step's workspace lives for one
+   * attempt, and its conversation lives in the workflow-run substrate,
+   * which this does not touch. Nothing fires it
    * for the top-level run, whose scratch the host keeps.
    * It must not reject: the cleanup owns its best effort, logs a failure
    * and resolves, and a caller neither awaits nor catches it.

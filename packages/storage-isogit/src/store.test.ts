@@ -1,5 +1,6 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { CycleRecord, emptyCycleRecord } from "@intx/types/cycle-record";
+import { CycleRecord } from "@intx/types/cycle-record";
+import { emptyCycleRecord } from "@intx/types/testing";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1253,40 +1254,6 @@ describe("connector thread state", () => {
     expect(loaded.connectorState).toBeNull();
   });
 
-  test("parked reply targets round-trip through writeMetadata + commit/loadMetadata", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-    const targets = {
-      c1: { parts: { to: "carol@example.com", cc: [] } },
-      c2: { parts: null },
-    };
-
-    store.setParkedReplyTargets(targets);
-    await store.writeTurns([]);
-    await store.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: ZERO_USAGE,
-    });
-    await store.commit({ message: "checkpoint", cycle: emptyCycleRecord() });
-
-    expect((await store.loadMetadata()).parkedReplyTargets).toEqual(targets);
-  });
-
-  test("a metadata.json written without parked reply targets reads as none", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-    await fs.promises.writeFile(
-      path.join(dir, "metadata.json"),
-      JSON.stringify({
-        pendingOperations: [],
-        tokenUsage: ZERO_USAGE,
-        connectorState: null,
-      }),
-    );
-
-    expect((await store.loadMetadata()).parkedReplyTargets).toEqual({});
-  });
-
   test("turn reply targets round-trip through writeMetadata + commit/loadTurnReplyTargets", async () => {
     const dir = await tempDir();
     const store = await createIsogitStore(dir);
@@ -1319,25 +1286,6 @@ describe("connector thread state", () => {
 
     const reopened = await createIsogitStore(dir);
     expect(await reopened.loadTurnReplyTargets()).toEqual(targets);
-  });
-
-  test("parked and turn reply targets persist side by side", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-    const parked = { c1: { parts: { to: "carol@example.com", cc: [] } } };
-    const turns = {
-      "turn-1": { kind: "passthrough" as const, parts: null },
-    };
-
-    store.setParkedReplyTargets(parked);
-    store.setTurnReplyTargets(turns);
-    await store.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: ZERO_USAGE,
-    });
-
-    expect((await store.loadMetadata()).parkedReplyTargets).toEqual(parked);
-    expect(await store.loadTurnReplyTargets()).toEqual(turns);
   });
 
   test("a metadata.json written without turn reply targets reads as none", async () => {
@@ -1487,11 +1435,11 @@ describe("metadata and turns writes", () => {
       tokenUsage: usage(2),
     });
     await pause.reached;
-    expect((await store.loadMetadata()).tokenUsage).toEqual(usage(1));
+    expect((await store.load()).tokenUsage).toEqual(usage(1));
 
     pause.release();
     await writing;
-    expect((await store.loadMetadata()).tokenUsage).toEqual(usage(2));
+    expect((await store.load()).tokenUsage).toEqual(usage(2));
     expect(
       (await fs.promises.readdir(dir)).filter((name) => name.endsWith(".tmp")),
     ).toEqual([]);
@@ -1515,7 +1463,7 @@ describe("metadata and turns writes", () => {
       store.writeMetadata({ pendingOperations: [], tokenUsage: usage(2) }),
     ).rejects.toThrow("injected rename failure");
 
-    expect((await store.loadMetadata()).tokenUsage).toEqual(usage(1));
+    expect((await store.load()).tokenUsage).toEqual(usage(1));
     expect(
       (await fs.promises.readdir(dir)).filter((name) => name.endsWith(".tmp")),
     ).toEqual([]);
@@ -1569,42 +1517,9 @@ describe("metadata and turns writes", () => {
     ).rejects.toThrow("injected rename failure");
 
     expect((await store.load()).turns).toEqual(prior);
-    expect(store.peekTurns()).toBe(prior);
     expect(
       (await fs.promises.readdir(dir)).filter((name) => name.endsWith(".tmp")),
     ).toEqual([]);
-  });
-
-  test("a checkpoint stopped by a failed write stays failed until a later checkpoint completes", async () => {
-    const dir = await tempDir();
-    const store = await createIsogitStore(dir);
-    const metadata = { pendingOperations: [], tokenUsage: ZERO_USAGE };
-    expect(store.hasFailedCheckpoint()).toBe(false);
-
-    // A directory where the metadata goes fails its write, and the writer
-    // stops before the commit, as the reactor does.
-    const metadataPath = path.join(dir, "metadata.json");
-    await store.writeTurns([userTurn("one")]);
-    await fs.promises.mkdir(metadataPath);
-    await expect(store.writeMetadata(metadata)).rejects.toThrow();
-    expect(store.hasFailedCheckpoint()).toBe(true);
-    await fs.promises.rmdir(metadataPath);
-
-    // A metadata save outside a checkpoint does not complete the failed one.
-    await store.writeMetadata(metadata);
-    await store.commit({
-      message: "connector state",
-      cycle: emptyCycleRecord(),
-    });
-    expect(store.hasFailedCheckpoint()).toBe(true);
-
-    // The next checkpoint clears it only once it commits.
-    await store.writeTurns([userTurn("one")]);
-    expect(store.hasFailedCheckpoint()).toBe(true);
-    await store.writeMetadata(metadata);
-    expect(store.hasFailedCheckpoint()).toBe(true);
-    await store.commit({ message: "turn", cycle: emptyCycleRecord() });
-    expect(store.hasFailedCheckpoint()).toBe(false);
   });
 });
 

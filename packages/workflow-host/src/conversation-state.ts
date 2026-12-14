@@ -1,10 +1,11 @@
 // Durable conversation state for agent steps (design §3c, §4 Phase D1).
 //
-// An agent step's agent holds its multi-turn conversation in the reactor's
-// in-memory turn buffer, backed by a per-step isogit `ContextStore` rooted
-// per run/attempt. Every agent step builds its agent for each turn and closes
-// it when the turn ends, so that local store alone does not carry the
-// conversation to the next turn, a child respawn, or a replacement host.
+// An inference step holds its multi-turn conversation in the reactor's turn
+// buffer, backed by an in-memory `ContextStore` (`memory-context-store.ts`)
+// that lives for one invocation. Every step builds its inference loop for
+// each turn and closes it when the turn ends, so that store alone does not
+// carry the conversation to the next turn, a child respawn, or a
+// replacement host.
 //
 // This module makes the step's conversation DURABLE in the workflow-run
 // substrate (the single-writer proxy `RepoStore`, written through the
@@ -17,7 +18,7 @@
 //
 // Each invocation opens the store scoped to that invocation
 // (`DurableConversationLifetime`): it restores the key's committed
-// conversation into the agent's local store BEFORE the agent's reactor loads,
+// conversation into the in-memory store BEFORE the reactor loads,
 // and settles once the turn settles, so a conversational step continues
 // across turns, respawns and failover. The settle writes nothing: it returns
 // the change that records the turn, and the runtime commits that change in
@@ -34,10 +35,9 @@
 // parked on an approval to that turn's start (`parkedTurnStart`), since only
 // the invocation that parked can resume the gate.
 //
-// The per-attempt local store is working storage only. Each restore loads
-// it from the committed state, and nothing reads it back: a turn that a
-// crash left there before its change committed is lost, since the run log
-// never recorded it.
+// The in-memory store is working storage only. Each restore loads it from
+// the committed state: a turn that a crash stopped before its change
+// committed is lost, since the run log never recorded it.
 //
 // A step can carry a seed: a snapshot the Hub commits beside its state
 // directory for the step to start from. A restore that continues no committed
@@ -47,12 +47,15 @@
 //
 // The conversation is committed in the step-state format that
 // `@intx/hub-sessions/substrate` defines: append-only entry files, each with
-// the turns it adds and the full metadata. A settle's change adds exactly one
-// entry, even a turnless one, so metadata advanced without a new turn is
-// still durable. A change over a rolled-back conversation (see
-// `replacesCommitted`) deletes the entries and adds one that holds every
-// turn. Restore reconstructs through the same format module, so it rebuilds
-// the exact turn list and metadata the change committed.
+// the turns it adds and the full metadata, and the tool output spills the
+// turns name. A settle's change adds exactly one entry, even a turnless one,
+// so metadata advanced without a new turn is still durable, and puts every
+// spill the invocation wrote. A spill is named by the hash of its bytes, so
+// putting one the repo holds changes nothing. A change over a rolled-back
+// conversation (see `replacesCommitted`) deletes the entries and adds one
+// that holds every turn; it keeps the spills. Restore reconstructs through
+// the same format module, so it rebuilds the exact turn list and metadata
+// the change committed.
 //
 // Persistence sink. The store keeps its own connector router and persists
 // the router's `snapshot()` with the conversation; a restore hands the
@@ -63,19 +66,17 @@
 //
 // Commit granularity. The step invoker settles the store once per
 // invocation, after the turn settles. The seed and the park advance the
-// connector router and the local store, so the turn's change carries them
-// with the turn's conversation. The reply advances only the connector
-// router: the change takes the connector state from the router.
+// connector router, so the turn's change carries them with the turn's
+// conversation. The reply advances the connector router too: the change takes
+// the connector state from the router.
 //
 // Defensive: a restore that finds entries but cannot parse them THROWS (a
 // lost or corrupt conversation on respawn is a correctness failure, not a
 // silently-fresh start). A failed commit of the change fails the run.
 
 import { getLogger } from "@intx/log";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
 import { createConnectorRouter } from "@intx/harness";
 import type { ConnectorReplyParts, RouteDecision } from "@intx/harness";
-import type { IsogitStorage } from "@intx/storage-isogit";
 import type {
   CommittedReads,
   Principal,
@@ -96,12 +97,15 @@ import {
   serializeStepStateEntry,
   stepStateEntryBucket,
   stepStateEntryPath,
+  stepStateSpillPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions/substrate";
 import type { ContextStore } from "@intx/types/context-store";
 import type { InboundMessage, SendReceipt } from "@intx/types/mail-transport";
 import { emptyTokenUsage } from "@intx/types/conversation";
 import type { StepStateDelta } from "@intx/workflow";
+
+import { createMemoryContextStore } from "./memory-context-store";
 
 const logger = getLogger(["sidecar", "workflow-child", "conversation-state"]);
 
@@ -118,18 +122,6 @@ export type DurableConversationLifetime = {
 };
 
 export interface DurableConversationStoreOpts {
-  /**
-   * Local per-agent isogit store root. It must be unique to the
-   * invocation, so another invocation, a retried attempt included, never
-   * loads an earlier invocation's store and continues from the committed
-   * state instead. It is working storage only: each restore loads it from
-   * the committed state.
-   */
-  localStoreDir: string;
-  /** Storage the local isogit store lives in. */
-  isogit: IsogitStorage;
-  /** Commit signer for the local isogit store. */
-  signer: (payload: string) => Promise<string>;
   /** Proxy workflow-run substrate (single-writer via the supervisor). */
   substrate: RepoStore;
   /** Workflow-run repo identity for the deployment. */
@@ -157,12 +149,11 @@ export interface DurableConversationStoreOpts {
 }
 
 /**
- * A `ContextStore` for an agent step whose conversation content is
+ * A `ContextStore` for an inference step whose conversation content is
  * durably committed to the workflow-run substrate. The reactor sees a
- * normal `ContextStore` (its per-cycle commits land in the fast local
- * isogit store); `restoreFromSubstrate` reads the conversation from the
- * durable substrate layout into the local store, and `settle` returns the
- * change that records the local store's turn back.
+ * normal `ContextStore` held in memory; `restoreFromSubstrate` reads the
+ * conversation from the durable substrate layout into it, and `settle`
+ * returns the change that records its turn back.
  */
 export interface DurableConversationStore {
   /**
@@ -172,30 +163,29 @@ export interface DurableConversationStore {
   readonly storage: ContextStore;
   /**
    * Pull the prior conversation from the substrate (every entry, in order)
-   * into the local store so the agent's reactor `load()` sees it.
-   * The store continues the committed state, rolled back when another
-   * invocation wrote it. A step that continues no committed state starts
-   * from its seed, when there is one, and with no conversation when there
-   * is none. The restore replaces whatever the local store held. A
-   * committed `parkedTurnStart` past the committed turns throws. Called
-   * before the agent is built. Returns `false` only when the step starts
-   * with no conversation. A read that finds entries or a seed but cannot
-   * parse them throws -- a corrupt durable copy is a correctness
-   * failure that must not silently start the agent fresh.
+   * into the in-memory store so the reactor's `load()` sees it. The store
+   * continues the committed state, rolled back when another invocation wrote
+   * it. A step that continues no committed state starts from its seed, when
+   * there is one, and with no conversation when there is none. A committed
+   * `parkedTurnStart` past the committed turns throws. Called before the
+   * agent is built. Returns `false` only when the step starts with no
+   * conversation. A read that finds entries or a seed but cannot parse them
+   * throws -- a corrupt durable copy is a correctness failure that must not
+   * silently start the agent fresh.
    */
   restoreFromSubstrate(): Promise<boolean>;
   /**
-   * End the invocation and build the change that records the local store's
-   * new turn(s) as one added entry, or, over a rolled-back conversation, as
-   * one entry that replaces the committed ones. It writes nothing: the
-   * runtime commits the change in the same commit as the event that records
-   * the turn. The step invoker settles the store once, after the turn
-   * settles and the step's inference loop has closed. The change records the
-   * connector state the router holds. A settle before a restore, or while
-   * the local store's last checkpoint has failed, throws.
+   * End the invocation and build the change that records the in-memory
+   * store's new turn(s) as one added entry, or, over a rolled-back
+   * conversation, as one entry that replaces the committed ones, with every
+   * spill the invocation wrote. It writes nothing: the runtime commits the
+   * change in the same commit as the event that records the turn. The step
+   * invoker settles the store once, after the turn settles and the step's
+   * inference loop has closed. The change records the connector state the
+   * router holds. A settle before a restore throws.
    *
    * After the settle, also one that throws, every other operation of the
-   * store throws, except `storage`: the local store stays usable, but no
+   * store throws, except `storage`: the in-memory store stays usable, but no
    * change of the store carries a later write to it.
    */
   settle(): Promise<StepStateDelta>;
@@ -203,35 +193,31 @@ export interface DurableConversationStore {
    * Advance the connector router from a received inbound message so the
    * step agent's reply path has thread state. Runs the router's pure
    * `route()` then `commit()`; the router owns what each decision does to
-   * the thread. The advanced connector state is flushed into the local
-   * store's metadata. The settle's change carries it from the router, and a
-   * respawn restore re-seeds the router from the commit. Called before
-   * the step agent's send so `composeReply()` can compose a threaded reply.
+   * the thread. The settle's change carries the advanced connector state
+   * from the router, and a respawn restore re-seeds the router from the
+   * commit. Called before the step's send so `composeReply()` can compose a
+   * threaded reply.
    * A start or continue sets the router's turn mode to `thread`. A
    * passthrough message leaves the thread unchanged and sets the turn mode
    * to `passthrough`, with its sender as the reply target. The router holds
-   * the turn mode in memory until `parkTurn` files it. A metadata write
-   * failure surfaces.
+   * the turn mode in memory until `parkTurn` files it.
    */
   seedInbound(message: InboundMessage): Promise<void>;
   /**
    * Mark the start of a step agent turn (the router's `beginTurn`). A turn
    * that resumes the approval gate `turn.resume` takes the turn mode
-   * `parkTurn` filed under that correlation id, and the removal of the
-   * filed mode is flushed into the local store's metadata. Any other turn
-   * sets the turn mode to `none`, so a turn that seeds no mail replies to
-   * nobody: not to an earlier passthrough sender, and not on the thread.
-   * Called before `seedInbound` on every step turn. A metadata write
-   * failure surfaces.
+   * `parkTurn` filed under that correlation id and removes the filed
+   * mode. Any other turn sets the turn mode to `none`, so a turn that seeds
+   * no mail replies to nobody: not to an earlier passthrough sender, and not
+   * on the thread. Called before `seedInbound` on every step turn.
    */
   beginTurn(turn: { resume?: string }): Promise<void>;
   /**
    * Park the current turn on the approval gate `correlationId` (the
-   * router's `parkTurn`): file the turn mode under that id and flush it
-   * into the local store's metadata. The settle's change carries it from
-   * the router, so the approval resume answers the same mail, also after a
-   * child respawn. A turn that answers no mail writes nothing. A metadata
-   * write failure surfaces.
+   * router's `parkTurn`): file the turn mode under that id. The settle's
+   * change carries it from the router, so the approval resume answers the
+   * same mail, also after a child respawn. A turn that answers no mail files
+   * nothing.
    */
   parkTurn(correlationId: string): Promise<void>;
   /**
@@ -257,9 +243,9 @@ export interface DurableConversationStore {
    * next one: `lastMessageId` becomes its Message-ID, so the next inbound
    * continuation matches, and `lastReferences` becomes `references`, the
    * chain it carried. A reply to a passthrough sender leaves the thread
-   * unchanged. The store writes nothing here: the settle's change takes the
-   * advance from the router. Called by the step invoker after the outbound send of its turn's
-   * reply settles. Throws `TurnAnswersNoMailError` when the turn answers no
+   * unchanged. The settle's change takes the advance from the router.
+   * Called by the step invoker after the outbound send of its turn's reply
+   * settles. Throws `TurnAnswersNoMailError` when the turn answers no
    * mail, and `NoActiveConnectorThreadError` when a thread turn has no active
    * thread -- advancing outbound state has no meaning without a seeded
    * thread. Such a throw leaves the thread as it was.
@@ -270,23 +256,26 @@ export interface DurableConversationStore {
   ): Promise<void>;
 }
 
-export async function createDurableConversationStore(
+export function createDurableConversationStore(
   opts: DurableConversationStoreOpts,
-): Promise<DurableConversationStore> {
-  await opts.isogit.normalizedRuntime.fs.mkdir(opts.localStoreDir, {
-    recursive: true,
-  });
-  const baseStorage = await opts.isogit.createIsogitStore(
-    opts.localStoreDir,
-    opts.signer,
-  );
-
-  // The settle's change takes the connector state from the router.
+): DurableConversationStore {
+  // The router owns the connector state: the settle's change and the
+  // in-memory store's `load` both read it from here.
   const connectorRouter = createConnectorRouter({
     ownAddress: opts.mailboxAddress,
   });
 
   const statePrefix = workflowRunStepStatePrefix(opts.runId, opts.stepId);
+  const memory = createMemoryContextStore({
+    substrate: opts.substrate,
+    workflowRunRepoId: opts.workflowRunRepoId,
+    workflowRunRef: opts.workflowRunRef,
+    principal: opts.principal,
+    stateDir: statePrefix,
+    stepId: opts.stepId,
+    connectorState: () => connectorRouter.snapshot(),
+  });
+
   const entriesDir = `${statePrefix}${STEP_STATE_ENTRIES_DIR}`;
   const stamped = { invocation: opts.lifetime.invocation };
   // Set when the change replaces the committed entries with one that holds
@@ -318,18 +307,12 @@ export async function createDurableConversationStore(
   }
 
   // Serialize the store's state operations. `restoreFromSubstrate` sets the
-  // state above and `settle` reads it, and the connector ops write the local
-  // store's metadata that the settle reads. A single per-instance tail runs
-  // every such op one-at-a-time regardless of entry point, so the settle
-  // never reads state an op is still changing. The stored tail swallows
-  // rejections so one failed op does not poison the chain, while each caller
-  // still observes its own op's result (or rejection) through the returned
+  // state above and `settle` reads it. A single per-instance tail runs every
+  // such op one-at-a-time regardless of entry point, so the settle never
+  // reads state an op is still changing. The stored tail swallows rejections
+  // so one failed op does not poison the chain, while each caller still
+  // observes its own op's result (or rejection) through the returned
   // promise.
-  //
-  // This does NOT address the reactor-vs-settle peek-snapshot window
-  // documented on `buildChange` below (nothing must append to the reactor's
-  // turn array between its last writeTurns and the settle's peekTurns) --
-  // that is a different concurrency axis and is out of scope here.
   let stateOpTail: Promise<unknown> = Promise.resolve();
   function serializeStateOp<T>(op: () => Promise<T>): Promise<T> {
     const guarded = (): Promise<T> => {
@@ -461,75 +444,53 @@ export async function createDurableConversationStore(
         ? null
         : { ...seed, pendingOperations: [], parkedReplyTargets: {} };
     turnStart = startOfTurn(continued ?? seeded);
-    // Writing the state back re-seeds the store's turn snapshot and
-    // connector buffer, which a fresh store instance starts without. It
-    // replaces what the local store holds, so the change builds only on the
-    // state restored here.
-    if (continued !== null) {
-      await loadIntoLocalStore(
-        continued,
-        `restore conversation for ${opts.stepId} from substrate`,
-      );
-      return true;
-    }
-    if (seeded !== null) {
-      await loadIntoLocalStore(seeded, `start ${opts.stepId} from its seed`);
-      return true;
-    }
-    await loadIntoLocalStore(
-      {
-        turns: [],
-        pendingOperations: [],
-        tokenUsage: emptyTokenUsage(),
-        connectorState: null,
-        parkedReplyTargets: {},
-      },
-      `start ${opts.stepId} with no conversation`,
+    load(
+      continued ??
+        seeded ?? {
+          turns: [],
+          pendingOperations: [],
+          tokenUsage: emptyTokenUsage(),
+          connectorState: null,
+          parkedReplyTargets: {},
+        },
     );
-    return false;
+    return continued !== null || seeded !== null;
   }
 
   /**
-   * Write a conversation into the local store's working tree and commit, so
-   * the agent's reactor `load()` reads it. `setConnectorState` and
-   * `setParkedReplyTargets` buffer the connector state and the parked reply
-   * targets for the metadata write; the router takes both so the next
-   * connector op starts from the restored state.
+   * Seed the in-memory store with a conversation, so the reactor's `load()`
+   * reads it, and the router with its connector state and parked reply
+   * targets, so the next connector op starts from the restored state.
    */
-  async function loadIntoLocalStore(
-    state: StepStateContent,
-    message: string,
-  ): Promise<void> {
-    baseStorage.setConnectorState(state.connectorState);
-    baseStorage.setParkedReplyTargets(state.parkedReplyTargets);
-    connectorRouter.restore(state.connectorState);
-    connectorRouter.restoreParkedReplyTargets(state.parkedReplyTargets);
-    await baseStorage.writeMetadata({
+  function load(state: StepStateContent): void {
+    memory.seed({
+      turns: state.turns,
       pendingOperations: state.pendingOperations,
       tokenUsage: state.tokenUsage,
     });
-    await baseStorage.writeTurns(state.turns);
-    await baseStorage.commit({ message, cycle: emptyCycleRecord() });
+    connectorRouter.restore(state.connectorState);
+    connectorRouter.restoreParkedReplyTargets(state.parkedReplyTargets);
   }
 
   /**
    * The change that adds the entry `n = max + 1`, where `max` is the largest
-   * entry number of the parent tree. A replace also deletes every entry of
-   * the parent tree: each bucket other than the bucket of `n` whole, and the
-   * entries of that bucket one by one, since a delta cannot put a file under
-   * a directory it deletes. The parent tree holds the entries this store
-   * restored from, because two invocations of one key never settle at the
-   * same time (see `continuedState`). The run store checks the seq of the
-   * run event against the parent, which catches only a commit to the same
-   * run's log since the restore.
+   * entry number of the parent tree, and puts `spills`. A replace also
+   * deletes every entry of the parent tree: each bucket other than the bucket
+   * of `n` whole, and the entries of that bucket one by one, since a delta
+   * cannot put a file under a directory it deletes. The parent tree holds the
+   * entries this store restored from, because two invocations of one key
+   * never settle at the same time (see `continuedState`). The run store
+   * checks the seq of the run event against the parent, which catches only a
+   * commit to the same run's log since the restore.
    */
   function entryChange(
     turns: readonly unknown[],
     metadata: StepStateMetadata,
+    spills: Record<string, Uint8Array>,
     replace: boolean,
   ): StepStateDelta {
     return {
-      changedPathPrefixes: [`${entriesDir}/`],
+      changedPathPrefixes: [statePrefix],
       compute: async (prior) => {
         const listNames = async (path: string) =>
           (await prior.listDirOids(path)).map((entry) => entry.name);
@@ -551,6 +512,7 @@ export async function createDurableConversationStore(
         }
         return {
           puts: {
+            ...spills,
             [stepStateEntryPath(statePrefix, n)]: serializeStepStateEntry(
               turns,
               metadata,
@@ -568,36 +530,28 @@ export async function createDurableConversationStore(
         `sidecar conversation-state: the store for ${opts.stepId} settled before it restored`,
       );
     }
-    // After a failed local checkpoint the files lag the agent's state, and
-    // the change would record that older state as this turn's.
-    if (baseStorage.hasFailedCheckpoint()) {
-      throw new Error(
-        `sidecar conversation-state: the local store for ${opts.stepId} failed its last checkpoint, so its state cannot be settled`,
-      );
+    const turns = memory.turns().slice();
+    const storeMetadata = memory.metadata();
+    const spills: Record<string, Uint8Array> = {};
+    for (const [key, bytes] of memory.spills()) {
+      const spillPath = stepStateSpillPath(statePrefix, key);
+      if (spillPath === null) {
+        throw new Error(
+          `sidecar conversation-state: the store for ${opts.stepId} holds a spill whose key ${JSON.stringify(key)} is not a content hash`,
+        );
+      }
+      spills[spillPath] = bytes;
     }
-
-    // Slice the new turns from the reactor's in-memory array (retained
-    // by the local single-writer store at the last writeTurns) instead
-    // of re-reading and re-parsing the whole turns.jsonl; only the bounded
-    // metadata.json is read from disk. This rests on a sequencing invariant
-    // the store cannot enforce: nothing mutates the reactor's turn array
-    // between its last writeTurns and this read. The settle runs after the
-    // step's inference loop has closed, and the reactor only appends inside a
-    // cycle (each ending in writeTurns), so peekTurns() equals the on-disk
-    // state here.
-    const turns = baseStorage.peekTurns().slice();
-    const localMetadata = await baseStorage.loadMetadata();
 
     // A pending approval gate carries the call it re-runs
     // (`suspendedCall`); an async-tool marker does not. Only a park on a gate
     // records where its turn started, so another invocation can roll it back.
-    const parkedOnGate = localMetadata.pendingOperations.some(
+    const parkedOnGate = storeMetadata.pendingOperations.some(
       (op) => op.suspendedCall !== undefined,
     );
-    // The router owns the connector state. The local metadata does not hold
-    // a sent reply's thread advance (see `runReplySent`).
+    // The router owns the connector state.
     const metadata = {
-      ...localMetadata,
+      ...storeMetadata,
       connectorState: connectorRouter.snapshot(),
       parkedReplyTargets: connectorRouter.parkedReplyTargets(),
       ...stamped,
@@ -608,8 +562,8 @@ export async function createDurableConversationStore(
     // settle that adds no turn still records its metadata (token usage,
     // pending operations, connector state).
     return replacesCommitted
-      ? entryChange(turns, metadata, true)
-      : entryChange(turns.slice(committedTurnCount), metadata, false);
+      ? entryChange(turns, metadata, spills, true)
+      : entryChange(turns.slice(committedTurnCount), metadata, spills, false);
   }
 
   // Classify an inbound message, treating a `route()` throw as passthrough.
@@ -628,62 +582,31 @@ export async function createDurableConversationStore(
     }
   }
 
-  // Advance the connector router from a received inbound message and flush
-  // the resulting connector state into the local store's metadata. The
-  // settle's change takes the connector state from the router. The write
-  // preserves the reactor's staged pendingOperations / tokenUsage -- a seed
-  // advances only connectorState.
-  // A passthrough commit sets only the router's in-memory turn mode and
-  // leaves the thread unchanged, so it writes nothing.
   async function runSeed(message: InboundMessage): Promise<void> {
-    const decision = routeOrPassthrough(message);
-    connectorRouter.commit(decision);
-    if (decision.kind === "passthrough") return;
-    await writeConnectorMetadata(`seed connector thread for ${opts.stepId}`);
+    connectorRouter.commit(routeOrPassthrough(message));
   }
 
-  // An approval resume removes the turn mode its parked turn filed, so
-  // the removal is flushed the same way `runSeed` flushes a thread advance.
-  // It reaches the substrate with this turn's settle, so a child respawn
-  // before that commit restores the mode still filed.
+  // The router's removal of a resumed turn's filed mode reaches the
+  // substrate only with this turn's change, so a child respawn before that
+  // change commits restores the mode still filed.
   //
   // A turn that is not an approval resume starts a new logical turn at the
   // store's current turn count; an approval resume continues the turn that
   // parked, so it keeps that turn's start.
   async function runBeginTurn(turn: { resume?: string }): Promise<void> {
     if (turn.resume === undefined) {
-      turnStart = baseStorage.peekTurns().length;
+      turnStart = memory.turns().length;
     }
-    if (!connectorRouter.beginTurn(turn)) return;
-    await writeConnectorMetadata(`resume parked turn mode for ${opts.stepId}`);
+    connectorRouter.beginTurn(turn);
   }
 
   async function runParkTurn(correlationId: string): Promise<void> {
-    if (!connectorRouter.parkTurn(correlationId)) return;
-    await writeConnectorMetadata(`park turn mode for ${opts.stepId}`);
+    connectorRouter.parkTurn(correlationId);
   }
 
-  // Flush the router's connector state and parked turn modes into the
-  // local store's metadata and commit it. The write preserves the reactor's
-  // staged pendingOperations / tokenUsage.
-  async function writeConnectorMetadata(message: string): Promise<void> {
-    const metadata = await baseStorage.loadMetadata();
-    baseStorage.setConnectorState(connectorRouter.snapshot());
-    baseStorage.setParkedReplyTargets(connectorRouter.parkedReplyTargets());
-    await baseStorage.writeMetadata({
-      pendingOperations: metadata.pendingOperations,
-      tokenUsage: metadata.tokenUsage,
-    });
-    await baseStorage.commit({ message, cycle: emptyCycleRecord() });
-  }
-
-  // Advance the connector thread after a reply was sent. `onReplySent` makes
-  // the reply the thread's parent. The store does not write: the reply went
-  // out, so its turn must commit, and a failed local write would stop the
-  // settle. The settle's change takes the advance from the router.
   // `onReplySent` throws when the turn answers no mail or when no thread is
   // active, which fails the reply's settlement in its persist phase rather
-  // than persisting a phantom advance.
+  // than recording a phantom advance.
   async function runReplySent(
     receipt: SendReceipt,
     references: readonly string[],
@@ -692,7 +615,7 @@ export async function createDurableConversationStore(
   }
 
   return {
-    storage: baseStorage,
+    storage: memory,
     restoreFromSubstrate,
     settle,
     seedInbound,

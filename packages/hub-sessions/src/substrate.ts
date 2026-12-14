@@ -96,6 +96,7 @@ export {
   stepStateEntryBucket,
   stepStateEntryBucketPrefix,
   stepStateEntryPath,
+  stepStateSpillPath,
 } from "./step-state";
 export type {
   ReconstructedStepState,

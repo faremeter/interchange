@@ -87,7 +87,7 @@ const logger = getLogger(["workflow-host", "step-invoker"]);
  * `WorkflowAuthorizeFn` + the per-call `AuthorizeContext`; everything
  * else on `BaseEnv` is supplied here. `buildEnv` is invoked once per
  * step and may be async so callers that allocate per-step resources
- * (the per-run workdir, an isogit store rooted under it) can do so
+ * (the per-run workdir, a store restored from the step's state) can do so
  * without a synchronous-only contract.
  */
 export type StepEnvBase = Omit<BaseEnv, "authorize">;
@@ -189,8 +189,8 @@ async function invokeStep(
 ): Promise<StepInvokeResult> {
   if (req.signal.aborted) {
     // Short-circuit the pre-aborted case before the env builder runs.
-    // Building the env may allocate (workdir mkdir, isogit store
-    // construction); skipping that work when the caller already
+    // Building the env may allocate (workdir mkdir, a restore of the
+    // step's state); skipping that work when the caller already
     // cancelled keeps the adapter from churning resources whose
     // disposer we are about to invoke anyway.
     throw abortError(req.signal);

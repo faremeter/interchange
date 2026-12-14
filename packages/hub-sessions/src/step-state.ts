@@ -2,9 +2,11 @@
 // pending operations, token usage and reply-thread (connector) state the
 // step's agent needs to continue where it left off.
 //
-// The state is a directory of entry files in the workflow-run repo:
+// The state is a directory of entry files and tool output spills in the
+// workflow-run repo:
 //
 //   <state dir>/entries/<bucket>/<n>.json
+//   <state dir>/tool-output/<shard>/<hex>
 //
 // A writer adds an entry and never changes it. An entry holds the turns it
 // adds and the full metadata at the time it was written, so the last entry
@@ -26,6 +28,12 @@
 // `parkedTurnStart`: the turn count at the start of the turn that parked, so
 // another invocation can roll the state back to that turn's start.
 //
+// A spill holds the full output of a tool result that the size cap moved out
+// of a turn. It is named by the lowercase hex SHA-256 of its bytes, and its
+// shard is the first two characters of the name, so the same output is the
+// same file. A writer never changes a spill, and a replace of the entries
+// keeps the spills.
+//
 // Parked reply targets hold the mail each turn parked on an approval gate
 // answers, keyed by the gate's correlation id: the connector thread, or a
 // passthrough reply target.
@@ -45,6 +53,7 @@ import { PersistedPendingOperation } from "@intx/types/reactor";
 import type { CommittedReads, CommittedTreeEntry } from "./repo-store/types";
 
 export const STEP_STATE_ENTRIES_DIR = "entries";
+export const STEP_STATE_TOOL_OUTPUT_DIR = "tool-output";
 export const STEP_STATE_ENTRY_BUCKET_SIZE = 128;
 
 /**
@@ -168,6 +177,28 @@ export function stepStateEntryBucketPrefix(
 
 export function stepStateEntryPath(stateDir: string, n: number): string {
   return `${stepStateEntryBucketPrefix(stateDir, stepStateEntryBucket(n))}${String(n)}.json`;
+}
+
+/** A spill shard directory name: two lowercase hex characters. */
+export const STEP_STATE_SPILL_SHARD_RE = /^[0-9a-f]{2}$/;
+
+/** A spill file name: the 64 lowercase hex characters of a SHA-256. */
+export const STEP_STATE_SPILL_FILE_RE = /^[0-9a-f]{64}$/;
+
+const TOOL_OUTPUT_KEY_RE = /^sha256-([0-9a-f]{64})$/;
+
+/**
+ * The repo-relative path of the spill stored under `key` (`sha256-<hex>`,
+ * from `toolOutputKey`), or `null` when `key` has another shape.
+ * `stateDir` is the step's state directory, with a trailing slash.
+ */
+export function stepStateSpillPath(
+  stateDir: string,
+  key: string,
+): string | null {
+  const name = TOOL_OUTPUT_KEY_RE.exec(key)?.[1];
+  if (name === undefined) return null;
+  return `${stateDir}${STEP_STATE_TOOL_OUTPUT_DIR}/${name.slice(0, 2)}/${name}`;
 }
 
 /** The bytes of an entry: the turns it adds and the full metadata. */

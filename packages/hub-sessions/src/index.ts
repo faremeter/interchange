@@ -285,6 +285,7 @@ export {
   stepStateEntryBucket,
   stepStateEntryBucketPrefix,
   stepStateEntryPath,
+  stepStateSpillPath,
   type ReconstructedStepState,
   type StepStateContent,
   type StepStateInvocation,

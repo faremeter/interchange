@@ -912,7 +912,7 @@ The implication: collapse is cheapest when the failure sequence is near the end 
 
 Tool-internal retry works for: format validation failures, mechanical fixes from validation authorities, transient errors (network timeouts, lock contention), and idempotent operations that can be re-attempted safely. It does not work for failures that require the model to reason about a different approach — those must enter the conversation so the model can adapt.
 
-**Tool-output spills.** When a tool result exceeds the inline budget, the default `createSizeCapTransform` spills the full payload to the context store and substitutes a pointer for the inline content. The pointer takes the form `tool-output:///{key}` — three slashes, empty authority, the key in the path so case is preserved. The key is `sha256-` and the hex SHA-256 of the spilled bytes. The `read_file` tool recognizes this URI scheme and resolves it through a `BlobReader` capability that the harness backs with the context store. Any other scheme, missing or non-empty authority, extra path components, query string, or fragment is rejected; missing blobs throw. The model has no direct path into the context store's working tree — the URI is the only handle, and it does not encode a filesystem location. The transform also emits a `TransformRecord` (`strategy: "size-cap"`, `reason: "exceeded-cap" | "within-cap"`) so the cycle record captures every invocation.
+**Tool-output spills.** When a tool result exceeds the inline budget, the default `createSizeCapTransform` spills the full payload to the context store and substitutes a pointer for the inline content. The pointer takes the form `tool-output:///{key}` — three slashes, empty authority, the key in the path so case is preserved. The key is `sha256-` and the hex SHA-256 of the spilled bytes. The `read_file` tool recognizes this URI scheme and resolves it through a `BlobReader` capability that the harness backs with the context store. A workflow step keeps its spills in its step state in the workflow-run repository, so a later invocation and a replacement host read them too. Any other scheme, missing or non-empty authority, extra path components, query string, or fragment is rejected; missing blobs throw. The model has no direct path into the context store's working tree — the URI is the only handle, and it does not encode a filesystem location. The transform also emits a `TransformRecord` (`strategy: "size-cap"`, `reason: "exceeded-cap" | "within-cap"`) so the cycle record captures every invocation.
 
 ### Mutation Transactions
 
@@ -999,7 +999,7 @@ Each commit the reactor makes carries a cycle record (`CycleRecord` in `@intx/ty
 - **`inferences`** — the source (`LastCycleSource`) and token usage of each inference call.
 - **`transforms`** — the `TransformRecord` of each tool-result transform, context transform and compactor invocation.
 
-The reactor takes the record when a commit starts to write, before its first await, so a fact that arrives while a commit writes goes to the next commit. A commit that another component makes outside the reactor carries an empty record.
+The reactor takes the record when a commit starts to write, before its first await, so a fact that arrives while a commit writes goes to the next commit.
 
 ### Context Window Tracking
 

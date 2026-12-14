@@ -9,7 +9,7 @@
 // (`createSidecarRunChild`), an onTrigger body
 // (`createSidecarSpawnSuspendableChild`) and a loop iteration inside a body
 // (`buildChildRunEnv`). The injected step invoker writes a file into the
-// run's `workflow-step-state` directory, as the real invoker's local store
+// run's `workflow-step-state` directory, as the real invoker's workspace
 // does, and the deps carry the real `createRunStorageCleanup` behind a
 // recorder. So each test sees both the call and the directory on disk.
 
@@ -264,7 +264,7 @@ function reader(substrate: ReturnType<typeof createRepoStore>) {
 }
 
 // How the step invoker answers. Each invocation first writes into its run's
-// step-state directory, as the real invoker's per-attempt local store does.
+// step-state directory, as the real invoker's per-attempt workspace does.
 type StepBehavior = "suspend-then-complete" | "fail";
 
 function storageWritingInvoker(
@@ -607,7 +607,7 @@ describe("a spawned run reclaims its local storage once its terminal is durable"
   });
 });
 
-// A body whose log write fails after its step parked in the local store.
+// A body whose log write fails after its step wrote to its run's directory.
 // `complete` rejects with a repo write failure and the log has no terminal,
 // so the cleanup leaves the directory until undeploy.
 describe("a spawned run whose terminal never commits", () => {
