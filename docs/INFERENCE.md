@@ -519,7 +519,7 @@ A turn that **this process holds open** has not ended and is one of these:
 | Compaction failure           | The running turn                                                                                | `reactor_fatal` |
 | Doom loop                    | The running turn                                                                                | `doom_loop`     |
 | Loop throw                   | The running turn, if one runs                                                                   | `reactor_fatal` |
-| Cycle commit failure         | The running turn, or the turn whose abandon commits                                             | `reactor_fatal` |
+| Cycle commit failure         | The running turn, or the turn whose abandon commits                                             | `commit_failed` |
 | External `abort`             | The turn whose cycle event is queued, if any                                                    | `aborted`       |
 | Correlation-dispatch failure | The delivered turn unless this process holds it open or it already ended, then the running turn | `reactor_fatal` |
 | `deliver()` after done       | The delivered turn, at once, unless this process holds it open                                  | `reactor_done`  |
@@ -949,7 +949,7 @@ The reactor accepts any implementation that satisfies the interface. This keeps 
 
 If the context store fails to read on reactor startup, the reactor cannot initialize. It emits `reactor.error` and terminates.
 
-If the context store fails to write during a cycle commit, the turn fails. The reactor emits a fatal `reactor.error` with the message `Cycle commit failed: <cause>`, ends the running turn `failed` with kind `reactor_fatal`, and shuts down. A parked or queued turn gets no end, except a parked turn whose abandon commit fails: that turn ends `failed`. The work that the failed commit holds does not continue: a suspend does not emit `reactor.gate.blocked`, a reply does not emit `connector.reply`, and no tool call of the batch starts after the failure. The turn fails at once: the shutdown waits for a tool of the batch that still runs only up to the shutdown timeout. A tool that returns after the failure gets no result transforms, so it writes no spill. A tool call whose write-ahead commit fails does not start.
+If the context store fails to write during a cycle commit, the turn fails. The reactor ends the running turn `failed` with kind `commit_failed`, emits a fatal `reactor.error` with the message `Cycle commit failed: <cause>`, and shuts down. The turn ends before the error, so the send of the turn rejects with a `TurnFailedError` that carries the kind: the tools of the turn can have run before the failed commit. A parked or queued turn gets no end, except a parked turn whose abandon commit fails: that turn ends `failed`. The work that the failed commit holds does not continue: a suspend does not emit `reactor.gate.blocked`, a reply does not emit `connector.reply`, and no tool call of the batch starts after the failure. The turn fails at once: the shutdown waits for a tool of the batch that still runs only up to the shutdown timeout. A tool that returns after the failure gets no result transforms, so it writes no spill. A tool call whose write-ahead commit fails does not start.
 
 The failure is sticky. After a failed commit, every later commit in the same reactor fails with the same error and writes nothing. A commit that throws can still have landed, so a later commit could store its facts again or conflict with them. The reactor takes the cycle record before the write starts, so it does not retry the facts of a failed commit.
 
@@ -979,7 +979,7 @@ The reactor commits at these points:
 | After each batch of tool results         | The tool-result turn, the decisions and the transform records of the batch. The director gets `tool.done` only after this commit.    |
 | Suspend, and a refused director suspend  | The gate and its pending operation.                                                                                                  |
 | `reply`, `wait`, `done` and `compact`    | The work of the cycle.                                                                                                               |
-| Abandon                                  | The answers of the turn's open calls and the removal of its gates. A failed abandon commit fails the turn with kind `reactor_fatal`. |
+| Abandon                                  | The answers of the turn's open calls and the removal of its gates. A failed abandon commit fails the turn with kind `commit_failed`. |
 
 An inference alone does not commit. Its assistant turn goes into the next commit, which is the write-ahead commit when the model asks for a tool call. A commit with no work and no `checkpoint` message writes nothing, for example the result commit of a batch whose calls all suspended.
 

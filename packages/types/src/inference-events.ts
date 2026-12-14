@@ -41,6 +41,7 @@ const WireInboundMessage = type({
 /**
  * Why a turn ended `failed`:
  * - `reactor_fatal`: an internal fault stopped the reactor.
+ * - `commit_failed`: the context store failed to write a cycle commit.
  * - `doom_loop`: the reactor broke a turn that repeated an identical tool
  *   batch past the configured threshold. It is not an internal fault.
  * - `aborted`: an external abort stopped the reactor while the turn ran.
@@ -48,6 +49,7 @@ const WireInboundMessage = type({
  */
 export const TurnFailureKind = type.enumerated(
   "reactor_fatal",
+  "commit_failed",
   "doom_loop",
   "aborted",
   "reactor_done",

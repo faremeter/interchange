@@ -23,6 +23,7 @@ import {
   type AgentDefinition,
   type BaseEnv,
   type SendResult,
+  TurnFailedError,
 } from "@intx/agent";
 import { createDefaultDirectorRegistry } from "@intx/agent";
 import {
@@ -894,6 +895,35 @@ describe("workflow-host StepInvoker adapter - settle hook", () => {
     stub.rejectSend(new Error("send boom"));
     await expect(pending).rejects.toThrow(/send boom/);
     expect(stub.events).toContain("close");
+    expect(settled).toBe(0);
+  });
+
+  test("a turn whose inference loop commit failed fails the step without a retry and commits nothing", async () => {
+    const stub = buildStubAgent();
+    let settled = 0;
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      buildEnv: async () =>
+        settlingBuild(async () => {
+          settled += 1;
+        }),
+      agentFactory: async () => stub.agent,
+    });
+
+    const pending = invoker(buildRequest({ input: "turn" }));
+    await Promise.resolve();
+    stub.rejectSend(
+      new TurnFailedError(
+        "turn-1",
+        "Cycle commit failed: storage full",
+        "commit_failed",
+      ),
+    );
+    const thrown = await pending.then(
+      () => null,
+      (cause: unknown) => cause,
+    );
+    expect(thrown).toBeInstanceOf(StepOutcomeCommitError);
     expect(settled).toBe(0);
   });
 

@@ -2293,7 +2293,7 @@ export function createReactor(config: ReactorConfig): Reactor {
     }
 
     // Persist before the end settles, as a suspend does. A failed commit
-    // throws past endTurn, so the turn fails reactor_fatal and does not end
+    // throws past endTurn, so the turn fails commit_failed and does not end
     // abandoned.
     if (changed) cycleAbandonedTurn = turnId;
     await commitCycle();
@@ -2747,11 +2747,20 @@ export function createReactor(config: ReactorConfig): Reactor {
         done = true;
         startupDeliveries = null;
         logger.error`Reactor loop failed: ${cause}`;
-        emitError(error, true);
+        // A failed commit ends the turn before the fatal error, so the send
+        // of the turn learns the kind: the turn's work can have happened.
         // A throw from rehydrateGates comes before any turn runs, and the
         // startup deliveries it holds are dropped with no end.
-        if (cycleTurnId !== null) {
-          failTurn(cycleTurnId, error, "reactor_fatal");
+        if (cause instanceof CycleCommitError) {
+          if (cycleTurnId !== null) {
+            failTurn(cycleTurnId, error, "commit_failed");
+          }
+          emitError(error, true);
+        } else {
+          emitError(error, true);
+          if (cycleTurnId !== null) {
+            failTurn(cycleTurnId, error, "reactor_fatal");
+          }
         }
         if (!shutdownStarted) {
           await initiateShutdown();

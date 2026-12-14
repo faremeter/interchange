@@ -24,6 +24,7 @@ import {
   createAgent,
   GateSuspendedWithoutCorrelationError,
   TurnEndedWithoutReplyError,
+  TurnFailedError,
   type Agent,
   type SendResult,
 } from "./agent";
@@ -780,13 +781,26 @@ describe("createAgent send() follows its own turn", () => {
     }),
   });
 
-  async function buildAgent(director: ReactorDirector) {
+  // After `okCommits` commits, every commit of the store fails.
+  async function buildAgent(director: ReactorDirector, okCommits = Infinity) {
     const defined = defineDirector({
       id: "@intx-test/agent/turn-probe",
       configSchema: type({}),
       factory: () => director,
     });
-    const storage = await createIsogitStore(workDir);
+    const store = await createIsogitStore(workDir);
+    let commits = 0;
+    const storage = new Proxy(store, {
+      get(target, prop, receiver): unknown {
+        if (prop !== "commit") return Reflect.get(target, prop, receiver);
+        const commit: typeof store.commit = async (opts) => {
+          commits += 1;
+          if (commits > okCommits) throw new Error("storage full");
+          return target.commit(opts);
+        };
+        return commit;
+      },
+    });
     const env: BaseEnv = {
       sources: [TURN_SOURCE],
       defaultSource: TURN_SOURCE.id,
@@ -1439,6 +1453,41 @@ describe("createAgent send() follows its own turn", () => {
       await agent.close();
     }
   });
+
+  for (const [label, okCommits] of [
+    ["before its tool runs", 0],
+    ["after its tool ran", 1],
+  ] as const) {
+    test(`a turn whose commit failed ${label} rejects its send with commit_failed`, async () => {
+      const director: ReactorDirector = {
+        async decide(event, _state, caps) {
+          if (event.type === "message.received") {
+            return caps.executeTools([
+              { id: "call-note", name: "note", arguments: {} },
+            ]);
+          }
+          if (event.type === "tool.done") return caps.reply("noted");
+          return caps.wait();
+        },
+      };
+      const agent = await buildAgent(director, okCommits);
+      try {
+        const first = agent.send(message("A"));
+        const second = agent.send(message("B"));
+        const failed = await rejection(first);
+        expect(failed).toBeInstanceOf(TurnFailedError);
+        expect(failed instanceof TurnFailedError && failed.kind).toBe(
+          "commit_failed",
+        );
+        const queued = await rejection(second);
+        expect(queued instanceof TurnFailedError && queued.kind).toBe(
+          "reactor_done",
+        );
+      } finally {
+        await agent.close().catch(() => undefined);
+      }
+    });
+  }
 
   test("a queued send that names the same turn as the send before it rejects, and its message runs under a fresh turn", async () => {
     // Naming another live turn is misuse. The second send starts when the

@@ -230,7 +230,8 @@ export class TurnEndedWithoutReplyError extends Error {
 /**
  * The turn the send follows ended `failed` with no fatal `reactor.error`
  * before it, for example a delivery that reached the reactor after it was
- * done (`kind: "reactor_done"`).
+ * done (`kind: "reactor_done"`), or a turn whose cycle commit failed
+ * (`kind: "commit_failed"`).
  */
 export class TurnFailedError extends Error {
   readonly turnId: string;
@@ -596,8 +597,9 @@ export async function createAgent<EnvReq extends BaseEnv>(
       const cycle = activeCycle;
       switch (event.type) {
         case "reactor.error":
-          // Only fatal reactor errors terminate the active send, a failed
-          // cycle commit among them. A non-fatal error (e.g. a refused
+          // Only fatal reactor errors terminate the active send. A failed
+          // cycle commit ends the turn first, so its send rejects with a
+          // `TurnFailedError`. A non-fatal error (e.g. a refused
           // director suspend or a before-tool extension that threw) is
           // surfaced via stream() but must not resolve send() -- the turn
           // is still running and may yet produce connector.reply or a
@@ -673,7 +675,8 @@ export async function createAgent<EnvReq extends BaseEnv>(
             case "failed":
               // A failed end that follows a fatal reactor.error finds no
               // active send. This one had none, such as a delivery after
-              // done.
+              // done, or it comes before one, as a failed cycle commit
+              // does.
               rejectActive(
                 new TurnFailedError(
                   ended.turnId,

@@ -2601,10 +2601,15 @@ function expectCommitFailure(events: ReactorEmittedEvent[]): void {
       outcome: "failed",
       error: {
         message: "Cycle commit failed: storage full",
-        kind: "reactor_fatal",
+        kind: "commit_failed",
       },
     },
   ]);
+  // The turn ends before the fatal error, so the send of the turn learns
+  // the kind.
+  const turnEnd = events.findIndex((e) => e.type === "reactor.turn.ended");
+  const error = events.findIndex((e) => e.type === "reactor.error");
+  expect(turnEnd).toBeLessThan(error);
 }
 
 // A store whose commits fail after the first `okCommits`, and that resolves
