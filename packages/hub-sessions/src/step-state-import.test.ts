@@ -1,5 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import git from "isomorphic-git";
 
+import { generateKeyPair } from "@intx/crypto";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import type { StepStateSnapshot } from "@intx/types";
 import type { ConversationTurn } from "@intx/types/conversation";
 import type { InferenceSource } from "@intx/types/inference-config";
@@ -9,9 +16,11 @@ import type {
 } from "@intx/types/sidecar";
 import { enumerateInertBodies } from "@intx/workflow-deploy";
 
-import { buildStepStateSeeds } from "./step-state-import";
+import { createAgentRepoStore } from "./agent-repo";
+import { buildStepStateSeeds, writeStepStateSeeds } from "./step-state-import";
 import {
   WORKFLOW_RUN_MAILBOX_INBOX_DIR,
+  WORKFLOW_RUN_REF,
   WORKFLOW_RUN_MAILBOX_INDEX_FILE,
   WORKFLOW_RUN_MAILBOX_PREFIX,
   workflowRunStepSeedPath,
@@ -488,5 +497,54 @@ describe("buildStepStateSeeds", () => {
     });
     expect(orphanResult).toEndWith("…");
     expect(orphanResult.length).toBeLessThan(1000);
+  });
+});
+
+describe("writeStepStateSeeds", () => {
+  const tempDirs: string[] = [];
+
+  afterAll(async () => {
+    await Promise.all(
+      tempDirs
+        .splice(0)
+        .map((d) => fs.promises.rm(d, { recursive: true, force: true })),
+    );
+  });
+
+  test("makes the seeds the root commit of an unborn repository", async () => {
+    const dataDir = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), "step-state-seeds-"),
+    );
+    tempDirs.push(dataDir);
+    const store = createAgentRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey: await generateKeyPair(),
+    });
+    const deploymentAddress = `${RUN_ID}@workflow.test`;
+    const repoId = workflowRunRepoIdForAddress(deploymentAddress);
+    await store.repoStore.initRepo(repoId);
+    const result = buildStepStateSeeds({
+      projection,
+      sources,
+      referencedDefinitions,
+      runId: RUN_ID,
+      stepState: { intake: snapshot([question]) },
+      uidValidity: UID_VALIDITY,
+    });
+    if (!result.ok) throw new Error(`unexpected refusal: ${result.reason}`);
+
+    await writeStepStateSeeds({
+      repoStore: store.repoStore,
+      deploymentAddress,
+      files: result.files,
+    });
+
+    const dir = store.repoStore.getRepoDir(repoId);
+    const tip = await git.resolveRef({ fs, dir, ref: WORKFLOW_RUN_REF });
+    const { commit } = await git.readCommit({ fs, dir, oid: tip });
+    expect(commit.parent).toEqual([]);
+    const files = await git.listFiles({ fs, dir, ref: tip });
+    expect(files.sort()).toEqual(Object.keys(result.files).sort());
   });
 });

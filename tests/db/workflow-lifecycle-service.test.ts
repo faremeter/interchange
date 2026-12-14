@@ -1484,7 +1484,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       );
     });
 
-    test("a repository whose first genesis never committed clears a receive's pending projection", async () => {
+    test("a repository whose ref was never written clears a receive's pending projection", async () => {
       await leavePending();
       const lifecycle = service({
         runReader: {

@@ -52,10 +52,9 @@ export type WorkflowRunPackRun = {
 };
 
 export type WorkflowRunLine = {
-  genesis: string;
-  /** One commit per step, in order. */
+  /** One commit per step, in order; the first is the root. */
   commits: string[];
-  /** A pack of every commit from the genesis up to `commitSha`. */
+  /** A pack of every commit from the root up to `commitSha`. */
   packAt: (commitSha: string) => Promise<Uint8Array>;
 };
 
@@ -131,10 +130,8 @@ function runFiles(runs: readonly WorkflowRunPackRun[]): Record<string, string> {
 
 /**
  * Build one line of workflow-run history in the empty directory `srcDir`.
- * The genesis commit carries a `.gitignore`-only tree (the kind handler's
- * accepted initial commit). Each step is one more commit that adds the
- * event logs of its runs, so the line grows the way a sidecar's history
- * does.
+ * Each step is one more commit that adds the event logs of its runs, so
+ * the line grows from a root the way a sidecar's history does.
  */
 export async function buildWorkflowRunLine(
   srcDir: string,
@@ -143,18 +140,9 @@ export async function buildWorkflowRunLine(
 ): Promise<WorkflowRunLine> {
   await git.init({ fs, dir: srcDir, defaultBranch: "main" });
   const author = { name: "probe", email: "probe@example.com" };
-  await fs.promises.writeFile(path.join(srcDir, ".gitignore"), "");
-  await git.add({ fs, dir: srcDir, filepath: ".gitignore" });
-  const genesis = await git.commit({
-    fs,
-    dir: srcDir,
-    message: "genesis",
-    author,
-    ref,
-  });
 
   const commits: string[] = [];
-  let parent = genesis;
+  let parent: string | undefined;
   for (const [index, runs] of steps.entries()) {
     for (const [rel, body] of Object.entries(runFiles(runs))) {
       const full = path.join(srcDir, rel);
@@ -167,14 +155,13 @@ export async function buildWorkflowRunLine(
       dir: srcDir,
       message: `step ${String(index)}`,
       author,
-      parent: [parent],
+      parent: parent === undefined ? [] : [parent],
       ref,
     });
     commits.push(parent);
   }
 
   return {
-    genesis,
     commits,
     packAt: async (commitSha) => {
       const chain = (await git.log({ fs, dir: srcDir, ref: commitSha })).map(

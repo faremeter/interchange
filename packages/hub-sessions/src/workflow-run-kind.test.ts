@@ -4644,9 +4644,9 @@ describe("claim-check API — resume-owned processing entries survive replay", (
   test("an absent runs directory yields an empty owned set", async () => {
     const { store, repoId, principal } =
       await makeClaimCheckStore("cc-owned-no-runs-");
-    // A freshly-initialised repo has only a `.gitignore` genesis tree and
-    // no `runs/` directory, which scanRunsForBoot treats as an empty owned
-    // set rather than throwing.
+    // A freshly-initialised repo has no commit on `main` and so no `runs/`
+    // directory, which scanRunsForBoot treats as an empty owned set rather
+    // than throwing.
     const { ownedIdentities: owned } = await scanRunsForBoot(
       store,
       principal,
@@ -4912,7 +4912,7 @@ describe("claim-check API — dequeueToProcessing filename guard", () => {
 // carrying [enqueue, dequeue] commits — produced by the supervisor's
 // first-mail bootstrap — must validate cleanly against a fresh target
 // repo. Before the substrate walked per-commit, both commits were
-// validated against the ref's pre-pack tip (here: just the genesis),
+// validated against the ref's pre-pack tip (here: an unborn ref),
 // so the dequeue commit's "newly added" processing entry had no
 // matching prior inbox entry and tripped a path_violation. After the
 // fix the dequeue's prior tree is the enqueue commit's tree, so the
@@ -4964,17 +4964,9 @@ describe("workflow-run substrate — per-commit pack validation", () => {
       throw new Error("expected source ref to resolve");
     }
     // Build a pack carrying BOTH the enqueue and the dequeue commits.
-    // `collectReachableObjects` walks one commit's tree (not its
-    // ancestor commits), so to feed the per-commit walker on the
-    // target a pack with every parent it needs, also include the
-    // genesis commit `initRepo` produced -- both the enqueue and
-    // the dequeue commits chain back to it. Mirrors the supervisor
-    // bootstrap shape the per-commit walker has to handle.
-    const genesisSha = await git.resolveRef({
-      fs,
-      dir: sourceDir,
-      ref: "HEAD",
-    });
+    // The enqueue commit is the ref's root, so the two are its whole
+    // history. Mirrors the supervisor bootstrap shape the per-commit
+    // walker has to handle.
     const enqueueObjects = await collectReachableObjects(
       sourceDir,
       enqueueResult.commitSha,
@@ -4983,10 +4975,7 @@ describe("workflow-run substrate — per-commit pack validation", () => {
       sourceDir,
       dequeued.commitSha,
     );
-    const genesisObjects = await collectReachableObjects(sourceDir, genesisSha);
-    const oids = Array.from(
-      new Set([...genesisObjects, ...enqueueObjects, ...dequeueObjects]),
-    );
+    const oids = Array.from(new Set([...enqueueObjects, ...dequeueObjects]));
     const packResult = await git.packObjects({
       fs,
       dir: sourceDir,

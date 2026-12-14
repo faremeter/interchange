@@ -220,10 +220,10 @@ describe("AgentRepoStore", () => {
       expect(await objectFiles(repoDir)).toEqual(objectsBefore);
     });
 
-    test("a known commit that the ref no longer reaches still moves the ref", async () => {
-      // The sidecar is authoritative for its history, so a push of a
-      // new line replaces the hub's copy; a later push of the old line
-      // is not one the ref holds, so it replaces the copy again.
+    test("a known commit that the ref does not reach is not answered as held", async () => {
+      // The store holds the old line through another ref, but this ref is
+      // on a new line that does not reach it, so the push is a move off
+      // the ref's tip and is refused, not answered as held.
       const dataDir = await makeTempDir("agent-repo-wfr-replaced-");
       const store = createAgentRepoStore({
         runtime: createNodeStorageRuntime(),
@@ -239,7 +239,13 @@ describe("AgentRepoStore", () => {
       if (oldTip === undefined || newTip === undefined) throw new Error("line");
 
       const oldPack = await oldLine.packAt(oldTip);
-      await applyWorkflowRunPack(store, repoId, oldPack, wfrRef, oldTip);
+      await applyWorkflowRunPack(
+        store,
+        repoId,
+        oldPack,
+        "refs/heads/main",
+        oldTip,
+      );
       await applyWorkflowRunPack(
         store,
         repoId,
@@ -247,10 +253,12 @@ describe("AgentRepoStore", () => {
         wfrRef,
         newTip,
       );
-      await applyWorkflowRunPack(store, repoId, oldPack, wfrRef, oldTip);
 
+      await expect(
+        applyWorkflowRunPack(store, repoId, oldPack, wfrRef, oldTip),
+      ).rejects.toThrow(/does not build on the tip/);
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
-        oldTip,
+        newTip,
       );
     });
 
@@ -361,7 +369,7 @@ describe("AgentRepoStore", () => {
       );
     });
 
-    test("a one-call receive with its expected old tip still moves the ref to an older tip", async () => {
+    test("a one-call receive of an older tip with its expected old tip is not answered as held", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-no-opt-in-");
       const store = createAgentRepoStore({
         runtime: createNodeStorageRuntime(),
@@ -381,17 +389,21 @@ describe("AgentRepoStore", () => {
         wfrRef,
         last,
       );
-      await store.repoStore.receivePack(
-        supervisorOf(repoId.id),
-        repoId,
-        wfrRef,
-        await line.packAt(first),
-        first,
-        last,
-      );
+      // The ref holds `first`, but only a prepared receive answers a held
+      // tip, so this receive is a move back and is refused.
+      await expect(
+        store.repoStore.receivePack(
+          supervisorOf(repoId.id),
+          repoId,
+          wfrRef,
+          await line.packAt(first),
+          first,
+          last,
+        ),
+      ).rejects.toThrow(/does not build on the tip/);
 
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
-        first,
+        last,
       );
     });
   });

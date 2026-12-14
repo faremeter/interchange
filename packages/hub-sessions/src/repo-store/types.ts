@@ -482,7 +482,9 @@ export interface RepoStore {
    * the higher-level question of who may mint a new `<kind>/<id>`
    * lives at the caller. The substrate also calls `initRepo`
    * internally from `writeTree` and `receivePack`, so first-touch
-   * operations succeed without an explicit init call.
+   * operations succeed without an explicit init call. A workflow-run
+   * repo starts with no commit, so its refs are unborn and `opts` has
+   * no effect; every other kind starts with a genesis commit on `main`.
    */
   initRepo(repoId: RepoId, opts?: InitRepoOpts): Promise<void>;
   writeTree(
@@ -782,8 +784,7 @@ export type PackCommitResult =
        * True when the ref may now also reach commits the store already
        * held that this receive did not validate, such as commits of
        * another ref: the findings and the prepared dispatch evidence leave
-       * those out. A commit whose tree holds only the starting
-       * `.gitignore` counts as none.
+       * those out.
        */
       readonly findingsPartial: boolean;
     } & Readonly<Omit<PushFindings, "dispatchEvidence">>);

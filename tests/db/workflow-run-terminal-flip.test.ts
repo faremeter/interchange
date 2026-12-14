@@ -193,8 +193,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       return d;
     }
 
-    // Build a workflow-run pack whose tip commit adds each run's event log
-    // in one commit over the genesis.
+    // Build a workflow-run pack whose one root commit adds each run's event
+    // log.
     async function buildPack(
       runs: WorkflowRunPackRun[],
     ): Promise<{ pack: Uint8Array; tip: string }> {
@@ -258,8 +258,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const verdict = await receiveWith(h.db, pack, tip, repoStore);
       expect(verdict).toEqual({ accepted: true });
-      // The pack's line shares no commit with the genesis that `initRepo`
-      // writes, so a ref at the pushed tip shows that one receive replaced it.
+      // `initRepo` leaves the ref unborn, so a ref at the pushed tip shows
+      // that one receive created it.
       expect(
         await repoStore.repoStore.resolveRef(
           { kind: "hub" },

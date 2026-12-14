@@ -11,6 +11,7 @@ import {
   RefNotDurableError,
   syncPath,
   type CommitSigner,
+  type InitRepoOpts as StorageInitRepoOpts,
   type NormalizedStorageRuntime,
   type StagedPack,
   type StorageRuntime,
@@ -189,7 +190,8 @@ export type CreateRepoStoreConfig = {
    * passes that signer to `initRepo` so the genesis commit is authored
    * as `interchange-hub` and signed. When the callback returns
    * `undefined`, or the field is omitted entirely, the substrate falls
-   * back to the unsigned harness-authored genesis.
+   * back to the unsigned harness-authored genesis. A workflow-run repo
+   * starts with no commit, so the substrate does not call it for one.
    */
   signingCallback?: (repoId: RepoId) => CommitSigner | undefined;
 };
@@ -828,6 +830,13 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return signingCallback === undefined ? undefined : signingCallback(repoId);
   }
 
+  // A workflow-run repo starts with no commit, so each of its refs is
+  // unborn until a push creates it or a write makes its root commit.
+  // Every other kind starts with a genesis commit.
+  function startsUnborn(repoId: RepoId): boolean {
+    return repoId.kind === "workflow-run";
+  }
+
   function repoDir(repoId: RepoId): string {
     if (!SAFE_REPO_ID.test(repoId.id)) {
       throw new Error(`repo_id_invalid: ${repoId.id}`);
@@ -964,22 +973,20 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   function storageOptsFor(
     repoId: RepoId,
     opts: InitRepoOpts | undefined,
-  ): { signer?: CommitSigner; gitignore?: string; durableRoot: string } {
-    const out: {
-      signer?: CommitSigner;
-      gitignore?: string;
-      durableRoot: string;
-    } = { durableRoot: dataDir };
+  ): StorageInitRepoOpts {
+    if (startsUnborn(repoId)) return { durableRoot: dataDir, unborn: true };
     const signer = signerFor(repoId);
-    if (signer !== undefined) out.signer = signer;
-    if (opts?.gitignore !== undefined) out.gitignore = opts.gitignore;
-    return out;
+    return {
+      durableRoot: dataDir,
+      ...(signer !== undefined ? { signer } : {}),
+      ...(opts?.gitignore !== undefined ? { gitignore: opts.gitignore } : {}),
+    };
   }
 
-  // The genesis is several writes, and its commit lands on whatever
-  // `main` holds by then. Under the lock no receive can move `main`
-  // between those writes, so the genesis cannot land on top of a
-  // received tip.
+  // The init is several writes. A repo kind with a genesis commits it on
+  // whatever `main` holds by then; under the lock no receive can move
+  // `main` between those writes, so the genesis cannot land on top of a
+  // received tip, and no other init replaces the build in progress.
   async function initRepo(repoId: RepoId, opts?: InitRepoOpts): Promise<void> {
     await withRepoLock(repoId, () =>
       storageInitRepo(repoDir(repoId), storageOptsFor(repoId, opts)),
@@ -1099,9 +1106,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
 
   // Whether `commitSha` is `tipSha` or one of its first-parent
   // ancestors. `existingCommits` alone cannot answer this: it also
-  // holds commits no ref reaches any more, such as a hub genesis that
-  // a sidecar's first push replaced. The walk answers false at the first
-  // commit in `stopAt`, which the caller knows cannot lead to
+  // holds commits no ref reaches any more. The walk answers false at the
+  // first commit in `stopAt`, which the caller knows cannot lead to
   // `commitSha`.
   async function refHoldsCommit(
     dir: string,
@@ -1559,23 +1565,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return { chain: chain.reverse(), base: null };
   }
 
-  // Whether a commit's tree holds only the `.gitignore` every repository
-  // starts with.
-  async function holdsOnlyStart(
-    reads: ObjectReads,
-    commitSha: string,
-  ): Promise<boolean> {
-    const commit = await reads.readCommit(commitSha);
-    return (await reads.readTree(commit.tree)).entries.every(
-      (entry) => entry.type === "blob" && entry.path === ".gitignore",
-    );
-  }
-
   // A push that does not build on the ref's tip would drop whatever the tip
-  // holds past the point the push branched from. A tip holding only the
-  // `.gitignore` every repository starts with has nothing to drop: a
-  // deployment's first push replaces the Hub's empty start, and restoring its
-  // history replaces a fresh worker's.
+  // holds past the point the push branched from. An unborn ref has nothing
+  // to drop, so a first push creates it.
   async function buildsOnTip(
     reads: ObjectReads,
     commitSha: string,
@@ -1584,13 +1576,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   ): Promise<boolean> {
     if (tipSha === null || commitSha === tipSha) return true;
     const oldest = chain[0];
-    if (
+    return (
       oldest !== undefined &&
       (await reads.readCommit(oldest)).parent[0] === tipSha
-    ) {
-      return true;
-    }
-    return holdsOnlyStart(reads, tipSha);
+    );
   }
 
   // Assemble a new root tree by splicing `puts` (repo-root-relative path
@@ -1871,17 +1860,24 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // ref's tip, and the splice runs against THAT commit's root tree,
     // read under the same lock, so the pre-image is race-free. A ref
     // that does not yet exist has no base tree (the splice starts from
-    // empty) and parents on the repo's initial commit.
+    // empty).
     const parentCommitSha =
       pinnedParent !== undefined
         ? pinnedParent.sha
         : await resolveRefSha(dir, ref);
-    // A never-written ref parents on the initial commit, not HEAD's tip: its
-    // tree starts from empty, so parenting it on a HEAD that has moved past
-    // the initial commit would read as deleting everything HEAD holds. It is
-    // resolved before anything is written, so a history it cannot walk fails
-    // the write without touching the working tree.
-    const commitParentSha = parentCommitSha ?? (await initialCommit(dir));
+    // A never-written ref of a repo that starts unborn commits a root, with
+    // no parent. Of any other repo, it parents on the initial commit, not
+    // HEAD's tip: its tree starts from empty, so parenting it on a HEAD that
+    // has moved past the initial commit would read as deleting everything
+    // HEAD holds. The parent is resolved before anything is written, so a
+    // history it cannot walk fails the write without touching the working
+    // tree.
+    const commitParents =
+      parentCommitSha !== null
+        ? [parentCommitSha]
+        : startsUnborn(repoId)
+          ? []
+          : [await initialCommit(dir)];
     let baseRootTreeOid: string | null = null;
     if (parentCommitSha !== null) {
       baseRootTreeOid = (await reads.readCommit(parentCommitSha)).tree;
@@ -1992,7 +1988,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       tree: newRootTreeOid,
       message: w.message,
       author: AUTHOR,
-      parent: [commitParentSha],
+      parent: commitParents,
       ref,
       noUpdateBranch: true,
       signingKey: "sshsig",
@@ -2290,9 +2286,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // it: the oldest new commit's parent, or `commitSha` when the pack
     // brings none. Null when the walk reached a root or a missing parent.
     readonly base: string | null;
-    // Whether `base`'s tree holds more than the `.gitignore` every
-    // repository starts with: what commits up to `base` recorded, which
-    // a ref that moves here from a tip other than `base` comes to reach.
+    // Whether a prepared receive that moves the ref stopped at a `base`:
+    // what commits up to `base` recorded, which a ref that moves here from
+    // a tip other than `base` comes to reach.
     readonly baseHoldsHistory: boolean;
     // Whether `priorTip` held `commitSha`; in the expected mode, only as
     // the tip the caller expected.
@@ -2659,29 +2655,19 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
             existingCommits,
           );
           // A receive that moves the ref onto history other than its tip,
-          // such as another ref's commits or a new root, has that history
-          // walked whole, which proves its objects present but not durable,
-          // so the git dir is synced whole too. A workflow-run
-          // sender leaves out only what its ref's own history holds, but
-          // another, such as a git client, leaves out what any ref holds,
-          // so its pack can rely on another ref's objects too.
+          // such as another ref's commits or a new root on a ref that has a
+          // tip, has that history walked whole, which proves its objects
+          // present but not durable, so the git dir is synced whole too. A
+          // workflow-run sender leaves out only what its ref's own history
+          // holds, but another, such as a git client, leaves out what any
+          // ref holds, so its pack can rely on another ref's objects too.
           if (!held && (base !== priorTip || repoId.kind !== "workflow-run")) {
             await syncWholeOnce(dir);
           }
           // Only a prepared receive that moves the ref reports partial
-          // findings. A base the store lost part of counts as holding
-          // history: the validation then fails it as missing_objects.
+          // findings.
           const baseHoldsHistory =
-            mode.kind === "prepared" &&
-            !held &&
-            base !== null &&
-            !(await holdsOnlyStart(
-              readsWith(dir, staged.fs, cache),
-              base,
-            ).catch((err: unknown) => {
-              if (hasCode(err) && err.code === "NotFoundError") return false;
-              throw err;
-            }));
+            mode.kind === "prepared" && !held && base !== null;
           // A held tip leaves the ref in place, so it drops nothing.
           if (
             repoId.kind === "workflow-run" &&
