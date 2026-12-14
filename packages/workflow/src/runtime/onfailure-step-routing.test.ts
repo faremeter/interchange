@@ -35,8 +35,7 @@ import { createTerminalChildHandle } from "./suspendable-child-handle";
 
 import { holdFirstUntilSecond } from "./skip-race.test-helpers";
 
-// A sibling whose invocation settles only after several microtasks, waking the
-// drive loop's Promise.race in the middle of a concurrent prune.
+// Give the sibling a chance to wake the scheduler while another step prunes.
 async function settleLate(): Promise<{ output: null }> {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
   return { output: null };

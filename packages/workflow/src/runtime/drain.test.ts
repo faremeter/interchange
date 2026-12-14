@@ -1,16 +1,3 @@
-// Drain controller and four-observation-point tests.
-//
-// The runtime body observes drain at exactly four sites: main loop
-// entry, retry-between-attempts inside runStep, waitForTimer, and
-// runAwaitSignal. Each site reads `shouldAbortForDrain(drain, stepId)`
-// and aborts the step's local controller when the drain signal has
-// fired AND the step's declared `drainBehavior` is `"cancel"`. A
-// `"wait"`-behavior step ignores drain.
-//
-// These tests construct a custom env so the test can flip a
-// controllable drain controller mid-flight and assert behavior at
-// each observation point.
-
 import { describe, test, expect } from "bun:test";
 
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
@@ -63,12 +50,8 @@ function createControllableDrain(
   observed: () => Promise<string>;
 } {
   const controller = new AbortController();
-  // `shouldAbortForDrain` returns early while the signal is unfired, so it
-  // reaches `behaviorFor` only after the drain has fired. Every call here is
-  // therefore an observation of a fired drain at one of the four points, which
-  // is the event a test needs to wait for -- including the wait-mode case,
-  // where the runtime observes the drain and deliberately does nothing, so
-  // no event reaches the log to wait on instead.
+  // A wait-mode step records no event on drain. Its policy check is the
+  // signal that the runtime saw the request.
   const waiters: ((stepId: string) => void)[] = [];
   return {
     signal: controller.signal,
@@ -348,7 +331,30 @@ describe("DrainController shape", () => {
   });
 });
 
-describe("observation point #1: main loop entry", () => {
+describe("observation point #1: step drain listeners", () => {
+  test("drain ignores steps that already settled", async () => {
+    const def = defineWorkflow({
+      id: "drain-settled",
+      trigger: { type: "manual" },
+      steps: { first: step({ agent: makeAgent("first") }) },
+    });
+    const controller = new AbortController();
+    const checked: string[] = [];
+    const env = buildEnv(def, async () => ({ output: null }), {
+      signal: controller.signal,
+      behaviorFor(id) {
+        checked.push(id);
+        return "cancel";
+      },
+    });
+
+    expect((await runtimeRun(def, env).complete).terminalStatus).toBe(
+      "completed",
+    );
+    controller.abort();
+    expect(checked).toEqual([]);
+  });
+
   test("drain fired mid-flight aborts a long-running cancel-mode step", async () => {
     const a = makeAgent("a");
     const def = defineWorkflow({
@@ -622,8 +628,8 @@ describe("observation point #3: waitForTimer", () => {
   });
 });
 
-describe("observation point #4: runAwaitSignal entry", () => {
-  test("drain fired before await aborts a cancel-mode awaitSignal step", async () => {
+describe("observation point #4: signal waits in parkOnSignalResult", () => {
+  test("drain aborts a cancel-mode step after SignalAwaited is recorded", async () => {
     const def = defineWorkflow({
       id: "await-cancel",
       trigger: { type: "manual" },

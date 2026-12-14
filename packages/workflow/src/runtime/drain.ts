@@ -1,24 +1,3 @@
-// Workflow runtime drain surface.
-//
-// `DrainController` is the runtime body's read-only view of a host-
-// initiated drain. The runtime observes `signal` at exactly four sites
-// inside `run.ts` (the main loop entry, the retry-between-attempts
-// step in `runStep`, `waitForTimer`, and `runAwaitSignal`). At each
-// observation the runtime consults `behaviorFor(stepId)` for the
-// in-flight step. A `"cancel"` behavior aborts the step's local
-// controller and the existing cancellation cascade tears the step
-// down. A `"wait"` behavior leaves the step running; the supervisor's
-// `drainTimeout` accumulator (host side) escalates to a signed
-// `CancelRequested{origin: "supervisor-drain"}` when the deadline
-// runs out against `"cancel"`-behavior work.
-//
-// `runLocal` wires a no-op DrainController whose `signal` never
-// fires. Production wires the real controller from
-// `@intx/workflow-host/src/drain-controller.ts`, which flips its
-// signal on receipt of the supervisor's `drain` control mail and
-// resolves `behaviorFor` against the live `RunState` plus the loaded
-// `WorkflowDefinition`.
-
 import type { DrainBehavior, WorkflowDefinition } from "../definition/index";
 import { baseStepId } from "./step-scope";
 
@@ -28,12 +7,7 @@ import { baseStepId } from "./step-scope";
  * the mutating side and exposes the read-only surface here.
  */
 export interface DrainController {
-  /**
-   * Aborts when the supervisor issues `drain` against this workflow-
-   * process. The runtime body consults this at the four observation
-   * points; a fired signal alone is insufficient to abort a step --
-   * the runtime cross-references `behaviorFor(stepId)` first.
-   */
+  /** Fires on drain. Check the step's behavior before aborting it. */
   readonly signal: AbortSignal;
   /**
    * Resolve the declared drainBehavior for the in-flight step. The
@@ -135,12 +109,7 @@ export function createNoopDrainController(
   };
 }
 
-/**
- * Resolve the four-observation-point gate: given a drain controller
- * and a step id, returns `true` if the runtime body should abort the
- * step's local controller right now. The single source of truth so
- * the four observation sites in `run.ts` use the same predicate.
- */
+/** A drain can stop a step only if its policy allows cancellation. */
 export function shouldAbortForDrain(
   drain: DrainController,
   stepId: string,

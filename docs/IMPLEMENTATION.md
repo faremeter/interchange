@@ -831,23 +831,14 @@ a binary at all).
 
 #### Drain semantics
 
-The runtime body observes drain at exactly four sites in
-`packages/workflow/src/runtime/run.ts`. Each site reads
-`shouldAbortForDrain(env.drain, stepId)` from
-`packages/workflow/src/runtime/drain.ts` and aborts the step's local
-abort controller when (a) the drain signal has aborted AND (b) the
-step's declared `drainBehavior` is `"cancel"`. A step whose behavior
-is `"wait"` ignores drain; only an explicit cancel can abort it.
+The runtime uses `shouldAbortForDrain` in
+`packages/workflow/src/runtime/drain.ts` to decide whether a drain
+should abort a step. Steps with `drainBehavior: "wait"` ignore drain
+but still respond to run cancellation.
 
-The four observation points and why they are the four:
-
-1. **Main loop entry.** Per iteration, the runtime checks every
-   in-flight step. A drain that lands after a step was already
-   scheduled (the step's combined abort signal was wired through
-   `createStepAbort` at schedule time) is re-evaluated against the
-   live `behaviorFor` on every tick. This is where a drain that
-   fires while the workflow is paused on a `Promise.race` is first
-   observed.
+1. **Step lifetime.** `createStepAbort` checks for an existing drain and
+   listens for a new one, so a step can abort while the scheduler waits.
+   Each runner detaches its listeners when it settles.
 2. **Retry-between-attempts inside `runStep`.** A long-running
    workflow that hit `StepFailed` and committed `AttemptScheduled`
    is asleep inside `waitForTimer`. The site after `waitForTimer`
@@ -856,11 +847,9 @@ The four observation points and why they are the four:
    re-entering a fresh agent invocation that the supervisor would
    then wait on to wind down.
 3. **`waitForTimer`.** The event-sourced timer wait subscribes to
-   the run's log tail. A drain that lands while the subscription
-   is live aborts the local controller so the `for await` ends
-   cleanly. The site is observed at entry and again as a
-   `drain.signal` listener attached during the wait.
-4. **`runAwaitSignal`.** The signal-channel await is the
+   the run's log tail. It checks the drain policy at entry and when
+   the signal fires, ending the subscription for a `"cancel"` step.
+4. **`parkOnSignalResult`.** The signal-channel await is the
    human-in-the-loop site. `awaitSignal` defaults to `"wait"` so
    the typical pause sits through drain untouched; an author who
    explicitly opts in via `drainBehavior: "cancel"` gets the
@@ -875,12 +864,6 @@ The four observation points and why they are the four:
    `hasUpstreamSignalResolver` false still refuses an untimed park
    before it suspends, so the only pause drain finds in that run is a
    timed one, which its own timer ends whatever drain decides.
-
-The four sites cover every place the runtime body blocks long
-enough for drain to matter. The state-machine primitives that do
-not block (gate, escalation, the outer map) settle without ever
-yielding to the event loop, so a drain observed at the next
-main-loop tick takes effect before they could matter.
 
 `"wait"` vs `"cancel"` is declared per primitive. The constructors
 in `packages/workflow/src/definition/primitives.ts` set the
@@ -941,9 +924,7 @@ Child-workflow drain coordination splits two ways:
   with its own supervisor and its own drain accumulator. The
   parent's `ChildCancelRequested` event lands on the parent run's
   log; the cross-deployment child's supervisor handles the
-  resulting cancel mail as `supervisor-operator` origin against
-  its own runtime, which then drains through its own four
-  observation points.
+  resulting mail as a `supervisor-operator` cancellation in its own runtime.
 
 A parked `childWorkflow` is one of those same-deployment children. The
 relay sits on the spawn step. That step defaults to `"wait"`, so the
@@ -1020,9 +1001,8 @@ recycle silently change what a deployment runs.
 **Six-step sequence (locked):**
 
 1. **`drain`** -- the supervisor sends the existing `drain` control
-   mail (from the drain-controller commit). The child's
-   `DrainController` flips its signal; the runtime body's four
-   observation points pick up the change on their next tick.
+   mail. The child's `DrainController` signals the active step listeners
+   immediately, even while the scheduler waits.
    `drainTimeout` escalation applies normally -- the supervisor's
    drain-timeout accumulator runs orthogonally and commits a signed
    `CancelRequested{origin: "supervisor-drain"}` if cancel-mode work

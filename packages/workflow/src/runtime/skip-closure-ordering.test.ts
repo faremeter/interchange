@@ -83,8 +83,7 @@ function abortedDrain(): WorkflowRuntimeEnv["drain"] {
   return { signal: controller.signal, behaviorFor: () => "cancel" };
 }
 
-// A step whose invocation settles only after several microtasks, so it wakes
-// the drive loop's Promise.race in the middle of a concurrent prune.
+// Give the sibling a chance to wake the scheduler while another step prunes.
 async function settleLate(): Promise<{ output: null }> {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
   return { output: null };

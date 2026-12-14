@@ -827,11 +827,9 @@ export interface WorkflowRuntimeEnv {
   /** Random id generator for run ids, signal ids, timer ids. */
   newId: (prefix: string) => string;
   /**
-   * Drain controller the runtime body observes at four sites: main
-   * loop entry, retry-between-attempts in `runStep`, `waitForTimer`,
-   * and `runAwaitSignal`. The runtime never mutates the controller;
-   * the host implements the writing side. runLocal supplies a no-op
-   * controller whose signal never fires.
+   * The host signals drain. Step listeners check their policy immediately,
+   * even while the scheduler waits. New steps check on registration.
+   * The controller in `runLocal` never fires.
    */
   drain: DrainController;
   /**

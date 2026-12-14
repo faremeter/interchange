@@ -75,7 +75,7 @@ import type {
   WorkflowPark,
   WorkflowRuntimeEnv,
 } from "./env";
-import { shouldAbortForDrain } from "./drain";
+import { type DrainController, shouldAbortForDrain } from "./drain";
 import { bridgeAbort } from "./abort-bridge";
 import { beginWork, createIdleWait, type IdleWait, waitIdle } from "./activity";
 import {
@@ -260,11 +260,10 @@ export function runtimeRun(
   // `CancelRequested`, so the run fails (a parked/in-flight step aborts to
   // `StepFailed` -> `RunFailed`) rather than cancelling. See
   // `RuntimeRunOptions.localAbort`.
-  if (options.localAbort !== undefined) {
-    bridgeAbort(options.localAbort, () => {
-      cancelController.abort();
-    });
-  }
+  const detachLocal =
+    options.localAbort === undefined
+      ? undefined
+      : bridgeAbort(options.localAbort, () => cancelController.abort());
   const started = Promise.withResolvers<boolean>();
   const markStarted = (committed: boolean) => {
     started.resolve(committed);
@@ -278,6 +277,7 @@ export function runtimeRun(
     markStarted,
   );
   const settled = () => {
+    detachLocal?.();
     markStarted(false);
   };
   void completePromise.then(settled, settled);
@@ -1008,7 +1008,6 @@ async function executeRunBody(
     onStarted(state.definitionHash !== undefined);
   }
 
-  const inFlight = new Set<string>();
   const stepOutputs: Record<string, unknown> = {};
   // Hydrate stepOutputs from the canonical log's StepCompleted events so
   // downstream steps can resolve `{ from: "steps.<id>.output" }`
@@ -1078,77 +1077,103 @@ async function executeRunBody(
     state = await reloadState(env, runId);
   }
 
-  const stepPromises = new Map<string, Promise<void>>();
-  const justSettled = new Set<string>();
-  // Per-step local abort controllers. Each scheduled primitive gets
-  // one of these; the controller fires when (a) the outer
-  // cancelController aborts (explicit cancel), or (b) drain.signal
-  // aborts AND the drain controller declares the step is
-  // `"cancel"`-behavior. The main loop entry observation point reads
-  // this map to abort in-flight cancel-mode steps when drain fires
-  // after the step was already scheduled.
-  const stepAborts = new Map<string, AbortController>();
-  // A failed flush drops its batch and the step runner rejects with
-  // that same error. The loop below would otherwise treat the
-  // rejection as a settled step and schedule the step again, or wait
-  // forever on a sibling that is already parked. Remember the first
-  // error and rethrow it; the loop stops every in-flight step before
-  // the error leaves it.
-  let repoWriteFailure: unknown;
+  type StepRunner = {
+    controller: AbortController;
+    done: Promise<void>;
+    settled: boolean;
+  };
+  const runners = new Map<string, StepRunner>();
+  const joinRunners = () =>
+    Promise.allSettled(Array.from(runners.values(), (runner) => runner.done));
   let hostStoppedFailure: WorkflowHostStoppedError | undefined;
-  // Whatever ends the loop's wait calls this first, while it still counts
-  // itself. Outside a wait it is a spent resume and does nothing.
-  let resumeLoop = (): void => undefined;
-  // One waiter for the whole loop. A flush that already failed resolves
-  // it immediately, so the next race observes it without a new registration.
-  const flushFailed = whenRunFlushFails(runId, () => {
-    resumeLoop();
-  });
-  function throwRememberedWriteFailure(): void {
-    if (hostStoppedFailure !== undefined) {
-      throw hostStoppedFailure;
-    }
-    if (repoWriteFailure === undefined) {
-      repoWriteFailure = flushFailureCause(runId);
-    }
-    const cause = repoWriteFailure;
-    if (cause === undefined) return;
-    throw cause;
+  let wakeLoop: (() => void) | undefined;
+  void whenRunFlushFails(runId, () => wakeLoop?.());
+
+  function throwIfStopped(): void {
+    if (hostStoppedFailure !== undefined) throw hostStoppedFailure;
+    const failure = flushFailureCause(runId);
+    if (failure !== undefined) throw failure;
   }
 
-  // Tick loop: schedule everything ready, await any in-flight to
-  // settle, repeat until done. Cancellation aborts every in-flight
-  // executor; we still loop to commit `CancelPropagated` and the
-  // terminal `RunCancelled`.
-  // A step's terminal event can precede its runner's output publication and
-  // cleanup, so a running or cancelling run also waits for its live runners.
+  function startStep(primitive: Primitive): void {
+    const ctx: SelectorContext = {
+      trigger: { payload: triggerPayload },
+      steps: Object.fromEntries(
+        Object.entries(stepOutputs).map(([id, output]) => [id, { output }]),
+      ),
+    };
+    const { controller, detach } = createStepAbort(
+      primitive.id,
+      cancelController.signal,
+      env.drain,
+    );
+    const endStepWork = beginWork();
+    const runner: StepRunner = {
+      controller,
+      settled: false,
+      done: runPrimitiveSafe(
+        definition,
+        env,
+        runId,
+        primitive,
+        ctx,
+        controller.signal,
+        lineage,
+        () => {
+          for (const [id, other] of runners) {
+            if (id !== primitive.id && !other.settled) return false;
+          }
+          return true;
+        },
+      )
+        .then((output) => {
+          stepOutputs[primitive.id] = output;
+        })
+        .catch((cause: unknown) => {
+          // A failed flush can leave no event in the log. The chain retains
+          // that error for throwIfStopped even after this runner settles.
+          if (isHostStopped(cause) || env.hostStop?.aborted) {
+            hostStoppedFailure ??= isHostStopped(cause)
+              ? cause
+              : new WorkflowHostStoppedError("workflow host stopped", {
+                  cause,
+                });
+          }
+        })
+        .finally(() => {
+          detach();
+          runner.settled = true;
+          wakeLoop?.();
+          endStepWork();
+        }),
+    };
+    runners.set(primitive.id, runner);
+  }
+
+  function collectSettled(): boolean {
+    let settled = false;
+    for (const [id, runner] of runners) {
+      if (!runner.settled) continue;
+      runners.delete(id);
+      settled = true;
+    }
+    return settled;
+  }
+
+  // A step's terminal event can be visible before its runner publishes
+  // the output. Keep dependents blocked until the runner settles.
   try {
     while (
       !isTerminalRunPhase(state.phase) &&
-      (inFlight.size > 0 || !isRunDone(definition, state))
+      (runners.size > 0 || !isRunDone(definition, state))
     ) {
-      throwRememberedWriteFailure();
+      throwIfStopped();
       // Once the host is stopping, schedule no further branches or steps;
       // active invocations observe env.hostStop directly and parked steps
       // detach cleanly while the catch waits for all in-flight promises.
       throwIfHostStopped(env);
       if (cancelController.signal.aborted && state.phase !== "cancelling") {
         state = await reloadState(env, runId);
-      }
-
-      // Drain observation point #1: main loop entry. If drain has
-      // fired, abort every in-flight step whose declared behavior is
-      // `"cancel"`. The supervisor's drainTimeout accumulator on the
-      // host side ticks against these aborts; on expiry it commits a
-      // signed `CancelRequested{origin: "supervisor-drain"}` which
-      // the runtime body picks up via the existing cancel cascade.
-      if (env.drain.signal.aborted) {
-        for (const stepId of inFlight) {
-          if (shouldAbortForDrain(env.drain, stepId)) {
-            const ac = stepAborts.get(stepId);
-            if (ac !== undefined && !ac.signal.aborted) ac.abort();
-          }
-        }
       }
 
       if (state.phase === "running") {
@@ -1158,7 +1183,7 @@ async function executeRunBody(
             env,
             runId,
             state,
-            inFlight,
+            runners,
             cancelController.signal,
           );
         } catch (cause) {
@@ -1172,63 +1197,11 @@ async function executeRunBody(
           state = await reloadState(env, runId);
           if (state.phase === "running") throw cause;
         }
-        if (inFlight.size === 0 && isRunDone(definition, state)) break;
+        if (runners.size === 0 && isRunDone(definition, state)) break;
       }
 
-      const ready = nextSchedulable(definition, state, inFlight);
-      for (const primitive of ready) {
-        inFlight.add(primitive.id);
-        const ctx: SelectorContext = {
-          trigger: { payload: triggerPayload },
-          steps: Object.fromEntries(
-            Object.entries(stepOutputs).map(([id, output]) => [id, { output }]),
-          ),
-        };
-        const stepLocalAbort = createStepAbort(
-          primitive.id,
-          cancelController.signal,
-          env.drain,
-        );
-        stepAborts.set(primitive.id, stepLocalAbort);
-        const endStepWork = beginWork();
-        const promise = runPrimitiveSafe(
-          definition,
-          env,
-          runId,
-          primitive,
-          ctx,
-          stepLocalAbort.signal,
-          lineage,
-          () => inFlight.size === 1,
-        )
-          .then((output) => {
-            stepOutputs[primitive.id] = output;
-          })
-          .catch((cause: unknown) => {
-            if (isHostStopped(cause) || env.hostStop?.aborted) {
-              hostStoppedFailure ??= isHostStopped(cause)
-                ? cause
-                : new WorkflowHostStoppedError("workflow host stopped", {
-                    cause,
-                  });
-              return;
-            }
-            if (isRunFlushFailure(runId, cause)) {
-              if (repoWriteFailure === undefined) repoWriteFailure = cause;
-              return;
-            }
-            // Errors are committed as StepFailed inside the primitive
-            // runner; the main loop notices the failed phase on the
-            // next state reload.
-          })
-          .finally(() => {
-            inFlight.delete(primitive.id);
-            justSettled.add(primitive.id);
-            stepAborts.delete(primitive.id);
-            resumeLoop();
-            endStepWork();
-          });
-        stepPromises.set(primitive.id, promise);
+      for (const primitive of nextSchedulable(definition, state, runners)) {
+        startStep(primitive);
       }
 
       if (state.phase === "cancelling") {
@@ -1250,7 +1223,7 @@ async function executeRunBody(
           state = await commit(env, runId, propagate);
         }
         state = await emitChildCancelCascade(env, runId, state);
-        await Promise.allSettled(stepPromises.values());
+        await joinRunners();
         const cancelled: WorkflowEvent = {
           kind: "RunCancelled",
           seq: state.lastSeq + 1,
@@ -1260,45 +1233,31 @@ async function executeRunBody(
         break;
       }
 
-      if (stepPromises.size === 0) {
-        throwRememberedWriteFailure();
-        if (ready.length === 0) {
-          throw new Error(
-            `workflow ${definition.id} run ${runId} stalled with no schedulable primitives`,
-          );
-        }
-        // Promises were scheduled this tick but already completed
-        // synchronously; reload state and continue.
-        state = await reloadState(env, runId);
-        throwRememberedWriteFailure();
-        continue;
+      throwIfStopped();
+      if (runners.size === 0) {
+        throw new Error(
+          `workflow ${definition.id} run ${runId} stalled with no schedulable primitives`,
+        );
       }
 
-      // Wait for at least one in-flight primitive to settle. Step
-      // failures are already `StepFailed`. A parked step never settles,
-      // so the flush waiter is what wakes the loop when an external
-      // writer drops the buffer. The loop only waits here: each step counts
-      // as work on its own. A step that settled since the last wait, or a
-      // flush that failed, ends this wait at once.
-      await waitIdle((resume) => {
-        resumeLoop = resume;
-        if (justSettled.size > 0 || flushFailureCause(runId) !== undefined) {
-          resume();
-        }
-        return Promise.race([
-          ...Array.from(stepPromises.values()).map((p) =>
-            p.catch(() => undefined),
-          ),
-          flushFailed,
-        ]);
-      });
-      throwRememberedWriteFailure();
-      state = await reloadState(env, runId);
-      throwRememberedWriteFailure();
-      for (const stepId of justSettled) {
-        stepPromises.delete(stepId);
+      // Retire only runners that settled before the read. A snapshot can
+      // predate a completion that arrives while the read is in progress.
+      if (!collectSettled()) {
+        await waitIdle(
+          (resume) =>
+            new Promise<void>((resolve) => {
+              wakeLoop = () => {
+                resume();
+                resolve();
+              };
+            }),
+        );
+        wakeLoop = undefined;
+        throwIfStopped();
+        collectSettled();
       }
-      justSettled.clear();
+      state = await reloadState(env, runId);
+      throwIfStopped();
     }
   } catch (cause) {
     // On hostStop, do not abort sibling step controllers -- parked siblings
@@ -1307,11 +1266,11 @@ async function executeRunBody(
     if (!isHostStopped(cause) && !env.hostStop?.aborted) {
       // Nothing supervises a step once the error leaves the loop, so each one
       // still running is stopped before the run settles.
-      for (const controller of stepAborts.values()) {
-        if (!controller.signal.aborted) controller.abort();
+      for (const runner of runners.values()) {
+        if (!runner.settled) runner.controller.abort();
       }
     }
-    await Promise.allSettled(stepPromises.values());
+    await joinRunners();
     rethrowIfHostStopped(env, cause);
     throw cause;
   }
@@ -1321,8 +1280,8 @@ async function executeRunBody(
   // its output is published. It does so only once every other step is
   // terminal, so each runner left settles.
   if (state.phase === "completed") {
-    await Promise.allSettled(stepPromises.values());
-    throwRememberedWriteFailure();
+    await joinRunners();
+    throwIfStopped();
   }
 
   // If we exited the loop without a terminal phase, settle it. The
@@ -1520,43 +1479,28 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 /**
- * Build the per-step local AbortController used as the `abort`
- * argument to `runPrimitiveSafe`. Aborts when (a) the outer
- * cancelController.signal aborts, or (b) drain.signal aborts and the
- * step's declared drainBehavior is `"cancel"`. A `"wait"`-behavior
- * step ignores drain entirely; only the explicit cancel path can
- * abort it.
+ * Check drain when the step starts or when the signal fires. A step
+ * with `wait` behavior (the default for `awaitSignal`) ignores drain
+ * but still responds to cancellation.
  */
 function createStepAbort(
   stepId: string,
   outerSignal: AbortSignal,
-  drain: import("./drain").DrainController,
-): AbortController {
-  const ac = new AbortController();
-  if (outerSignal.aborted) {
-    ac.abort();
-    return ac;
-  }
-  if (shouldAbortForDrain(drain, stepId)) {
-    ac.abort();
-    return ac;
-  }
-  const onOuter = (): void => {
-    ac.abort();
+  drain: DrainController,
+) {
+  const controller = new AbortController();
+  const detachOuter = bridgeAbort(outerSignal, () => controller.abort());
+  const detachDrain = bridgeAbort(drain.signal, () => {
+    if (shouldAbortForDrain(drain, stepId)) controller.abort();
+  });
+  return {
+    controller,
+    detach() {
+      detachOuter();
+      detachDrain();
+    },
   };
-  outerSignal.addEventListener("abort", onOuter, { once: true });
-  const onDrain = (): void => {
-    if (shouldAbortForDrain(drain, stepId)) {
-      ac.abort();
-    }
-  };
-  drain.signal.addEventListener("abort", onDrain, { once: true });
-  return ac;
 }
-
-// =========================================================================
-// Per-primitive execution
-// =========================================================================
 
 /**
  * The lineage of a run in its run tree, resolved once at the `runtimeRun`
@@ -1649,13 +1593,8 @@ async function runPrimitive(
   }
 }
 
-/**
- * Wrap the per-primitive runner so an uncaught throw always lands a
- * terminal step-phase event in the log. Each runner already commits
- * its own normal-path completion and most failure paths; this is the
- * safety net that catches awaited promises rejecting outside the
- * runner's own try/finally (e.g. signal abort during awaitSignal).
- */
+// Record failures the primitive did not settle. Host stops and failed
+// flushes leave recovery to the next run over the durable log.
 async function runPrimitiveSafe(
   definition: WorkflowDefinition,
   env: WorkflowRuntimeEnv,
@@ -4946,7 +4885,7 @@ async function skipUnroutedHandlerBranches(
   env: WorkflowRuntimeEnv,
   runId: string,
   state: RunState,
-  inFlight: ReadonlySet<string>,
+  inFlight: Pick<ReadonlySet<string>, "has">,
   abort: AbortSignal,
 ): Promise<RunState> {
   let skipped = false;
