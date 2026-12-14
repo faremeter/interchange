@@ -1,5 +1,10 @@
 import { describe, test, expect } from "bun:test";
-import type { Principal, RepoId, RepoStore } from "@intx/hub-sessions";
+import {
+  IncorrectOldValueError,
+  type Principal,
+  type RepoId,
+  type RepoStore,
+} from "@intx/hub-sessions";
 
 import { handleReceivePack } from "./receive-pack";
 import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
@@ -292,30 +297,50 @@ describe("handleReceivePack multi-ref sequence", () => {
 });
 
 describe("handleReceivePack substrate error translations", () => {
-  test("non_fast_forward translates to ng <ref> non-fast-forward", async () => {
-    const { store } = createStubStore(() => {
-      throw new Error("non_fast_forward: stale oldSha");
-    });
-    const oldSha = "a".repeat(40);
-    const newSha = "b".repeat(40);
-    const body = buildBody(
-      [{ oldSha, newSha, ref: "refs/heads/main" }],
-      PACK_BYTES,
-      "report-status",
-    );
-    const response = await handleReceivePack(
-      store,
-      PRINCIPAL,
-      REPO_ID,
-      buildRequest(body),
-    );
-    const text = await readBody(response);
-    const expected =
-      pktText("unpack ok\n") +
-      pktText("ng refs/heads/main non-fast-forward\n") +
-      "0000";
-    expect(text).toBe(expected);
-  });
+  test.each([
+    {
+      reason: "reference already exists",
+      oldSha: ZERO_OID,
+      expected: null,
+      observed: "c".repeat(40),
+    },
+    {
+      reason: "reference does not exist",
+      oldSha: "a".repeat(40),
+      expected: "a".repeat(40),
+      observed: null,
+    },
+    {
+      reason: "incorrect old value provided",
+      oldSha: "a".repeat(40),
+      expected: "a".repeat(40),
+      observed: "c".repeat(40),
+    },
+  ])(
+    "a failed compare-and-set translates to ng <ref> $reason",
+    async ({ reason, oldSha, expected, observed }) => {
+      const { store } = createStubStore(() => {
+        throw new IncorrectOldValueError("refs/heads/main", expected, observed);
+      });
+      const body = buildBody(
+        [{ oldSha, newSha: "b".repeat(40), ref: "refs/heads/main" }],
+        PACK_BYTES,
+        "report-status",
+      );
+      const response = await handleReceivePack(
+        store,
+        PRINCIPAL,
+        REPO_ID,
+        buildRequest(body),
+      );
+      const text = await readBody(response);
+      expect(text).toBe(
+        pktText("unpack ok\n") +
+          pktText(`ng refs/heads/main ${reason}\n`) +
+          "0000",
+      );
+    },
+  );
 
   test("path_violation translates byte-correct with reason", async () => {
     const { store } = createStubStore(() => {
@@ -404,7 +429,7 @@ describe("handleReceivePack substrate error translations", () => {
     expect(text).toBe(expected);
   });
 
-  test("missing_objects translates to ng <ref> missing-objects", async () => {
+  test("missing_objects translates to ng <ref> missing necessary objects", async () => {
     const { store } = createStubStore(() => {
       throw new Error("missing_objects: commit names a blob the store lacks");
     });
@@ -428,7 +453,7 @@ describe("handleReceivePack substrate error translations", () => {
     const text = await readBody(response);
     const expected =
       pktText("unpack ok\n") +
-      pktText("ng refs/heads/main missing-objects\n") +
+      pktText("ng refs/heads/main missing necessary objects\n") +
       "0000";
     expect(text).toBe(expected);
   });

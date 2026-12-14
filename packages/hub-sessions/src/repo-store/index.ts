@@ -26,6 +26,7 @@ export type {
 } from "./types";
 export {
   HeldCommitMovedOffError,
+  IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
   RepoRemovedDuringReceiveError,

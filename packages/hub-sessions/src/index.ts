@@ -345,6 +345,7 @@ export {
   createRepoDirectoryReads,
   createRepoStore,
   HeldCommitMovedOffError,
+  IncorrectOldValueError,
   isPlainPathSegment,
   RepoRemovedDuringReceiveError,
   subscribeKind,

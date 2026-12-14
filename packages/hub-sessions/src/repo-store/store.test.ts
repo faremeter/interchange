@@ -15,6 +15,7 @@ import { workflowAuthorize, workflowKindHandler } from "../workflow-kind";
 import { createWorkflowRunReader } from "../workflow-run-reader";
 import {
   HeldCommitMovedOffError,
+  IncorrectOldValueError,
   RepoRemovedDuringReceiveError,
 } from "./types";
 import type {
@@ -2976,16 +2977,20 @@ describe("RepoStore", () => {
       null,
     );
 
-    await expect(
-      targetStore.receivePack(
-        principal,
-        repoId,
-        REF,
-        secondPack,
-        secondSha,
-        null,
-      ),
-    ).rejects.toThrow(/^non_fast_forward:/);
+    const refused = targetStore.receivePack(
+      principal,
+      repoId,
+      REF,
+      secondPack,
+      secondSha,
+      null,
+    );
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      expected: null,
+      observed: firstSha,
+    });
 
     expect(await targetStore.resolveRef(principal, repoId, REF)).toBe(firstSha);
     expect(targetHandler.onRefUpdatedCalls).toHaveLength(1);
@@ -4602,7 +4607,13 @@ describe("RepoStore", () => {
       );
 
       const { synced } = await syncedDuring(async () => {
-        await expect(send()).rejects.toThrow("non_fast_forward");
+        const refused = send();
+        await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+        await expect(refused).rejects.toMatchObject({
+          ref: REF,
+          expected: firstSha,
+          observed: secondSha,
+        });
       });
       expect(synced).toContain(refDir);
     });
@@ -8771,7 +8782,7 @@ describe("RepoStore prepared pack receive", () => {
   });
 
   test.each([
-    ["non_fast_forward", "stale"],
+    ["incorrect_old_value", "stale"],
     ["sha_mismatch", "bogus"],
     ["path_violation", "rejected"],
   ] as const)(
