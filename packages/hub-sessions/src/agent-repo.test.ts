@@ -79,6 +79,7 @@ describe("AgentRepoStore", () => {
       pack,
       wfrRef,
       wfrCommit,
+      null,
     );
     if (prepared.kind !== "prepared") throw new Error("expected prepared");
     expect(await prepared.commit()).toEqual({
@@ -295,6 +296,7 @@ describe("AgentRepoStore", () => {
         await line.packAt(middle),
         wfrRef,
         middle,
+        null,
       );
 
       expect(prepared.kind).toBe("already_applied");
@@ -328,6 +330,7 @@ describe("AgentRepoStore", () => {
         olderPack,
         wfrRef,
         first,
+        null,
       );
       if (prepared.kind !== "prepared") throw new Error("expected prepared");
       await applyWorkflowRunPack(store, repoId, newerPack, wfrRef, last);
@@ -442,6 +445,7 @@ describe("AgentRepoStore", () => {
         pack,
         "refs/heads/events",
         commit,
+        null,
       ),
     ).rejects.toThrow(
       /prepareWorkflowRunPack requires repoId\.kind === "workflow-run"/,

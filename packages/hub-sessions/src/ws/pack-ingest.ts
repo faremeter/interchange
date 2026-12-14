@@ -2,9 +2,9 @@ import { getLogger } from "@intx/log";
 import { createPackReceiver } from "@intx/pack-transport";
 import type { RepoId } from "@intx/types/repo";
 import type {
-  PackDoneFrame,
   PackPushFrame,
   PackRejectFrame,
+  PackUpdateDoneFrame,
 } from "@intx/types/sidecar";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
@@ -51,7 +51,7 @@ export function createPackIngest({
 
   function reject(
     conn: Connection,
-    frame: Pick<PackDoneFrame, "agentAddress" | "repoId" | "transferId">,
+    frame: Pick<PackUpdateDoneFrame, "agentAddress" | "repoId" | "transferId">,
     reason: PackRejectFrame["reason"],
   ): void {
     conn.send({
@@ -67,7 +67,7 @@ export function createPackIngest({
   // for its workflow-run repository. That history is final.
   function stoppedSender(
     conn: Connection,
-    frame: PackPushFrame | PackDoneFrame,
+    frame: PackPushFrame | PackUpdateDoneFrame,
   ): AllocatedIdentity | undefined {
     const binding = deploymentBinding(conn, frame.agentAddress);
     return frame.repoId.kind === "workflow-run" &&
@@ -81,7 +81,7 @@ export function createPackIngest({
   // fails validation is still rejected when it names its transfer.
   function rejectMalformedDone(
     ws: WsHandle,
-    done: Pick<PackDoneFrame, "agentAddress" | "repoId" | "transferId">,
+    done: Pick<PackUpdateDoneFrame, "agentAddress" | "repoId" | "transferId">,
   ): void {
     const conn = link.connection(ws);
     if (conn === undefined) return;
@@ -104,7 +104,10 @@ export function createPackIngest({
     if (reason !== null) reject(conn, frame, reason);
   }
 
-  async function handleDone(ws: WsHandle, frame: PackDoneFrame): Promise<void> {
+  async function handleDone(
+    ws: WsHandle,
+    frame: PackUpdateDoneFrame,
+  ): Promise<void> {
     const conn = link.connection(ws);
     if (conn === undefined) return;
     const stopped = stoppedSender(conn, frame);
@@ -146,6 +149,7 @@ export function createPackIngest({
         result.pack,
         result.ref,
         result.commitSha,
+        frame.oldSha,
         {
           kind: "allocated",
           agentAddress: frame.agentAddress,

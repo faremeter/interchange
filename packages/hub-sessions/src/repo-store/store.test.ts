@@ -103,6 +103,15 @@ const repoId: RepoId = { kind: "skill", id: "subject" };
 
 const REF = "refs/heads/test";
 
+// The old tip a sender that saw the store's current tip of `ref` names.
+function liveTip(
+  store: Pick<LocalRepoStore, "resolveRef">,
+  id: RepoId,
+  ref: string,
+): Promise<string | null> {
+  return store.resolveRef(principal, id, ref);
+}
+
 async function readTreePaths(dir: string, treeOid: string): Promise<string[]> {
   const { tree } = await git.readTree({ fs, dir, oid: treeOid });
   return tree.map((e) => e.path);
@@ -4400,6 +4409,7 @@ describe("RepoStore", () => {
         REF,
         pack,
         commitSha,
+        await liveTip(receiver, wfRepoId, REF),
       );
       if (prepared.kind !== "prepared") throw new Error("expected prepared");
       return prepared;
@@ -4578,13 +4588,14 @@ describe("RepoStore", () => {
         newSha: secondSha,
       });
 
-      const retry = await syncedDuring(() =>
+      const retry = await syncedDuring(async () =>
         targetStore.prepareReceivePack(
           principal,
           wfRepoId,
           REF,
           pack,
           secondSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       );
       expect(retry.result).toEqual({ kind: "already_applied" });
@@ -5227,6 +5238,7 @@ describe("RepoStore", () => {
           REF,
           await set.packOf(await collectReachableObjects(sourceDir, sha)),
           sha,
+          await liveTip(targetStore, wfRepoId, REF),
         );
       return { ...set, lost, thirdSha, fanout, lostPath, resend };
     }
@@ -5488,6 +5500,7 @@ describe("RepoStore", () => {
               await collectReachableObjects(sourceDir, secondSha),
             ),
             secondSha,
+            await liveTip(targetStore, wfRepoId, REF),
           ),
         ).rejects.toBeInstanceOf(HeldCommitMovedOffError);
       } finally {
@@ -5554,6 +5567,7 @@ describe("RepoStore", () => {
             REF,
             await packAt(secondSha),
             secondSha,
+            await liveTip(targetStore, wfRepoId, REF),
           ),
         ).toEqual({ kind: "already_applied" });
       } finally {
@@ -5589,6 +5603,7 @@ describe("RepoStore", () => {
           REF,
           await packOf(newObjects),
           secondSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).rejects.toThrow(/missing_objects/);
     });
@@ -5646,6 +5661,7 @@ describe("RepoStore", () => {
           REF,
           await packOf(newObjects),
           secondSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).rejects.toThrow(/missing_objects/);
 
@@ -5741,6 +5757,7 @@ describe("RepoStore", () => {
           REF,
           await packOf(newObjects),
           secondSha,
+          await liveTip(target, wfRepoId, REF),
         ),
       ).rejects.toThrow(/missing_objects/);
       expect(await fs.promises.readdir(packDir)).toEqual([]);
@@ -5840,6 +5857,7 @@ describe("RepoStore", () => {
           REF,
           full,
           secondSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).toEqual({ kind: "already_applied" });
     });
@@ -5925,6 +5943,7 @@ describe("RepoStore", () => {
             REF,
             await packOf(third),
             thirdSha,
+            await liveTip(targetStore, wfRepoId, REF),
           ),
         ).rejects.toThrow(/missing_objects/);
       });
@@ -6038,6 +6057,7 @@ describe("RepoStore", () => {
           REF,
           await packOf(pack),
           thirdSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).rejects.toThrow(/missing_objects/);
     });
@@ -6073,6 +6093,7 @@ describe("RepoStore", () => {
           REF,
           await packOf(newObjects.filter((oid) => oid !== lost)),
           secondSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).rejects.toThrow(/missing_objects/);
     });
@@ -6145,6 +6166,7 @@ describe("RepoStore", () => {
           REF,
           retry,
           secondSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).toEqual({ kind: "already_applied" });
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
@@ -6168,6 +6190,7 @@ describe("RepoStore", () => {
           REF,
           notAPack,
           firstSha,
+          await liveTip(targetStore, wfRepoId, REF),
         ),
       ).toEqual({ kind: "already_applied" });
       expect(
@@ -7665,6 +7688,7 @@ describe("RepoStore pack receive reads", () => {
       REF,
       pack,
       commitSha,
+      await liveTip(store, runRepoId, REF),
     );
     if (prepared.kind !== "prepared") throw new Error("expected prepared");
     expect((await prepared.commit()).kind).toBe("applied");
@@ -8146,6 +8170,7 @@ describe("RepoStore prepared pack receive", () => {
       ref,
       pack,
       commitSha,
+      await liveTip(store, id, ref),
     );
     if (prepared.kind !== "prepared") throw new Error("expected prepared");
     return prepared;
@@ -8320,6 +8345,7 @@ describe("RepoStore prepared pack receive", () => {
         REF,
         await line.packAt(tip),
         tip,
+        await liveTip(store, repoId, REF),
       ),
     ).rejects.toThrow(/^path_violation: .*rejected v2/);
 
@@ -8342,6 +8368,7 @@ describe("RepoStore prepared pack receive", () => {
       REF,
       await line.packAt(tip),
       tip,
+      await liveTip(store, repoId, REF),
     );
     await hold.reached;
 
@@ -8530,8 +8557,15 @@ describe("RepoStore prepared pack receive", () => {
       ".git",
       ...REF.split("/"),
     );
-    const { result, synced } = await syncedDuring(() =>
-      copied.prepareReceivePack(principal, repoId, REF, pack, tip),
+    const { result, synced } = await syncedDuring(async () =>
+      copied.prepareReceivePack(
+        principal,
+        repoId,
+        REF,
+        pack,
+        tip,
+        await liveTip(copied, repoId, REF),
+      ),
     );
     expect(result).toEqual({ kind: "already_applied" });
     expect(synced).toEqual(
@@ -8613,6 +8647,7 @@ describe("RepoStore prepared pack receive", () => {
       REF,
       await line.packAt(tip),
       tip,
+      await liveTip(store, repoId, REF),
     );
     await hold.reached;
     // removeRepo takes the repo lock, so it finishing proves the
@@ -8639,6 +8674,7 @@ describe("RepoStore prepared pack receive", () => {
       REF,
       await line.packAt(tip),
       tip,
+      await liveTip(store, repoId, REF),
     );
     await hold.reached;
     await store.removeRepo(repoId);
@@ -8685,6 +8721,7 @@ describe("RepoStore prepared pack receive", () => {
         REF,
         pack,
         tip,
+        await liveTip(store, repoId, REF),
       );
       await indexing;
       const removing = store.removeRepo(repoId);
@@ -8774,6 +8811,7 @@ describe("RepoStore prepared pack receive", () => {
         REF,
         pack,
         tip,
+        await liveTip(store, repoId, REF),
       );
       await hold.reached;
       const removing = store.removeRepo(repoId);
@@ -8941,6 +8979,7 @@ describe("RepoStore prepared pack receive", () => {
         main,
         pack,
         commitSha,
+        await liveTip(store, repoId, main),
       );
       if (prepared.kind !== "prepared") return prepared.kind;
       return (await prepared.commit()).kind;
@@ -9795,6 +9834,7 @@ describe("RepoStore prepared pack receive", () => {
         REF,
         await line.packAt(tip),
         tip,
+        null,
       ),
     ).rejects.toThrow(/kind skill is not workflow-run/);
   });

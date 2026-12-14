@@ -12,6 +12,7 @@ import {
   deployReply,
   helloFrame,
   lastRequest,
+  packUpdateDoneFrame,
   parsedFrames,
   sidecarAuth,
   TEST_CONFIG,
@@ -664,8 +665,22 @@ describe("SidecarRouter allocation pack transport", () => {
     const received: unknown[] = [];
     const router = createAllocatedRouter({
       lookups: {
-        async receiveWorkflowRunPack(repoId, pack, ref, commitSha, source) {
-          received.push({ repoId, pack: [...pack], ref, commitSha, source });
+        async receiveWorkflowRunPack(
+          repoId,
+          pack,
+          ref,
+          commitSha,
+          oldSha,
+          source,
+        ) {
+          received.push({
+            repoId,
+            pack: [...pack],
+            ref,
+            commitSha,
+            oldSha,
+            source,
+          });
           return { accepted: true };
         },
       },
@@ -694,14 +709,14 @@ describe("SidecarRouter allocation pack transport", () => {
     }
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: TEST_IDENTITY.workflowRunAddress,
         generation: TEST_TARGET.generation,
         repoId,
         transferId: "transfer-1",
         ref: "refs/heads/events",
         commitSha: "d".repeat(40),
+        oldSha: "c".repeat(40),
       }),
     );
     await tick();
@@ -712,6 +727,7 @@ describe("SidecarRouter allocation pack transport", () => {
         pack: [4, 5, 6],
         ref: "refs/heads/events",
         commitSha: "d".repeat(40),
+        oldSha: "c".repeat(40),
         source: {
           kind: "allocated",
           agentAddress: TEST_IDENTITY.workflowRunAddress,
@@ -766,8 +782,7 @@ describe("SidecarRouter allocation pack transport", () => {
     }
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: TEST_IDENTITY.workflowRunAddress,
         generation: TEST_TARGET.generation,
         repoId,
@@ -825,8 +840,7 @@ describe("SidecarRouter allocation pack transport", () => {
     }
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: TEST_IDENTITY.workflowRunAddress,
         generation: TEST_TARGET.generation,
         repoId,
@@ -874,8 +888,7 @@ describe("SidecarRouter allocation pack transport", () => {
     }
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: TEST_IDENTITY.workflowRunAddress,
         generation: TEST_TARGET.generation,
         repoId,
@@ -933,6 +946,59 @@ describe("SidecarRouter allocation pack transport", () => {
     expect(ws.closed).toBe(false);
   });
 
+  test("rejects a workflow-run pack whose done frame names no old tip", async () => {
+    let received = false;
+    const router = createAllocatedRouter({
+      lookups: {
+        async receiveWorkflowRunPack() {
+          received = true;
+          return { accepted: true };
+        },
+      },
+    });
+    const ws = await connectAllocated(router, [
+      TEST_IDENTITY.workflowRunAddress,
+    ]);
+    const repoId: RepoId = workflowRunRepoIdForAddress(
+      TEST_IDENTITY.workflowRunAddress,
+    );
+    for (const chunk of chunkPack(new Uint8Array([7]))) {
+      router.handleMessage(
+        ws,
+        JSON.stringify({
+          type: "repo.pack.push",
+          agentAddress: TEST_IDENTITY.workflowRunAddress,
+          generation: TEST_TARGET.generation,
+          repoId,
+          transferId: "transfer-no-old-tip",
+          seq: chunk.seq,
+          data: chunk.data,
+        }),
+      );
+    }
+    router.handleMessage(
+      ws,
+      JSON.stringify({
+        type: "repo.pack.done",
+        agentAddress: TEST_IDENTITY.workflowRunAddress,
+        generation: TEST_TARGET.generation,
+        repoId,
+        transferId: "transfer-no-old-tip",
+        ref: "refs/heads/events",
+        commitSha: "e".repeat(40),
+      }),
+    );
+    await tick();
+
+    expect(received).toBe(false);
+    expect(lastFrame(ws)).toMatchObject({
+      type: "repo.pack.reject",
+      transferId: "transfer-no-old-tip",
+      reason: "corrupt",
+    });
+    expect(ws.closed).toBe(false);
+  });
+
   test("answers a malformed done behind its transfer's chunks, so the deployment's next push still lands", async () => {
     const held = Promise.withResolvers<{ accepted: true }>();
     let receives = 0;
@@ -975,6 +1041,7 @@ describe("SidecarRouter allocation pack transport", () => {
           transferId,
           ref: "refs/heads/events",
           commitSha,
+          oldSha: null,
         }),
       );
     };
@@ -1042,8 +1109,7 @@ describe("SidecarRouter allocation pack transport", () => {
     }
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: TEST_IDENTITY.workflowRunAddress,
         generation: TEST_TARGET.generation - 1,
         repoId,
@@ -1093,8 +1159,7 @@ describe("SidecarRouter allocation pack transport", () => {
     }
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: TEST_IDENTITY.workflowRunAddress,
         generation: TEST_TARGET.generation,
         repoId,

@@ -783,7 +783,9 @@ function sse(event: string, data: unknown): string {
 /**
  * Prepare and commit a workflow-run pack in one call, for a test that
  * only needs the pack applied. Returns the runs the pack drove terminal,
- * and none when the ref already held the pack tip at either step.
+ * and none when the ref already held the pack tip at either step. The
+ * pack names the ref's current tip as its old tip, as a sender that saw
+ * that tip does.
  *
  * Duplicated in packages/hub-sessions/src/agent-repo.test-helpers.ts:
  * the composite tsconfig boundary between packages/hub-sessions and
@@ -791,7 +793,7 @@ function sse(event: string, data: unknown): string {
  * Change both.
  */
 export async function applyWorkflowRunPack(
-  store: Pick<AgentRepoStore, "prepareWorkflowRunPack">,
+  store: Pick<AgentRepoStore, "prepareWorkflowRunPack" | "repoStore">,
   repoId: RepoId,
   pack: Uint8Array,
   ref: string,
@@ -803,6 +805,7 @@ export async function applyWorkflowRunPack(
     pack,
     ref,
     commitSha,
+    await store.repoStore.resolveRef({ kind: "hub" }, repoId, ref),
   );
   return result.kind === "applied" ? result.newlyTerminalRuns : [];
 }
@@ -813,12 +816,14 @@ async function commitWorkflowRunPack(
   pack: Uint8Array,
   ref: string,
   commitSha: string,
+  oldSha: string | null,
 ): Promise<PackCommitResult> {
   const prepared = await store.prepareWorkflowRunPack(
     repoId,
     pack,
     ref,
     commitSha,
+    oldSha,
   );
   if (prepared.kind === "already_applied") return prepared;
   return prepared.commit();
@@ -1038,7 +1043,7 @@ export async function startHub(
     },
     validateSidecarIdentity: async () => true,
     lookups: {
-      async receiveWorkflowRunPack(repoId, pack, ref, commitSha) {
+      async receiveWorkflowRunPack(repoId, pack, ref, commitSha, oldSha) {
         if (repoId.kind !== "workflow-run") {
           throw new Error(
             `deploy-flow test mock received unsupported workflow-run repo kind ${JSON.stringify(repoId.kind)}`,
@@ -1064,12 +1069,13 @@ export async function startHub(
           interrupt.armed = false;
           interrupt.interruptedRef = ref;
           interrupt.interruptedCommitSha = commitSha;
-          await applyWorkflowRunPack(
+          await commitWorkflowRunPack(
             agentRepoStore,
             repoId,
             pack,
             ref,
             commitSha,
+            oldSha,
           );
           workflowRunPackReceipts.count += 1;
           dropAllHandles();
@@ -1082,6 +1088,7 @@ export async function startHub(
             pack,
             ref,
             commitSha,
+            oldSha,
           );
           if (committed.kind === "applied") {
             await opts.settleApprovalWaits?.(committed.approvalWaitChanges);

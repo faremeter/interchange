@@ -174,11 +174,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
         pack: Uint8Array;
         ref: string;
         commitSha: string;
+        oldSha: string | null;
         generation?: number;
       } = {
         pack: new Uint8Array(),
         ref: WORKFLOW_RUN_REF,
         commitSha: "pack-tip",
+        oldSha: null,
       },
     ) {
       return lookups.receiveWorkflowRunPack(
@@ -186,6 +188,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         push.pack,
         push.ref,
         push.commitSha,
+        push.oldSha,
         {
           kind: "allocated",
           agentAddress: ANCHOR_ADDRESS,
@@ -212,12 +215,15 @@ describe.skipIf(!harnessDbEnvAvailable())(
       return sha;
     }
 
+    // A push of the line up to `index` that names the commit before it, or
+    // none for the first commit, as its old tip.
     async function pushOf(line: WorkflowRunLine, index: number) {
       const commitSha = commitAt(line, index);
       return {
         pack: await line.packAt(commitSha),
         ref: RUN_EVENTS_REF,
         commitSha,
+        oldSha: index === 0 ? null : commitAt(line, index - 1),
       };
     }
 
@@ -997,7 +1003,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await receivePack(lookups, await pushOf(line, 0))).toEqual({
         accepted: true,
       });
-      expect(await receivePack(lookups, await pushOf(other, 0))).toEqual({
+      // The sender names the tip a welcome gave it, as a git push names the
+      // advertised tip.
+      expect(
+        await receivePack(lookups, {
+          ...(await pushOf(other, 0)),
+          oldSha: tip,
+        }),
+      ).toEqual({
         accepted: false,
         reason: "non_fast_forward",
       });

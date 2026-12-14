@@ -453,12 +453,14 @@ export type SidecarLookups = {
    * layer should ack or reject the pack to the sidecar. `source` is derived
    * from the authenticated socket, never from the frame. The lookup must
    * revalidate that source against durable deployment/allocation ownership
-   * before advancing the Git ref. */
+   * before advancing the Git ref. `oldSha` is the tip of `ref` the sidecar
+   * last saw on the Hub, or null when it saw none. */
   receiveWorkflowRunPack?: (
     repoId: RepoId,
     pack: Uint8Array,
     ref: string,
     commitSha: string,
+    oldSha: string | null,
     source: WorkflowRunPackSource,
   ) => Promise<
     { accepted: true } | { accepted: false; reason: PackRejectReason }

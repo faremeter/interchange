@@ -158,6 +158,35 @@ describe("PackRejectFrame reason forward-compat", () => {
   });
 });
 
+describe("repo.pack.done old tip", () => {
+  const done = {
+    type: "repo.pack.done",
+    agentAddress: "run_a@example.test",
+    generation: 1,
+    repoId: { kind: "workflow-run", id: "dep-1" },
+    transferId: "xfer_1",
+    ref: "refs/heads/main",
+    commitSha: "a".repeat(40),
+  };
+
+  test("a sidecar done frame carries the old tip it saw, or null", () => {
+    expect(
+      SidecarFrame({ ...done, oldSha: "b".repeat(40) }) instanceof type.errors,
+    ).toBe(false);
+    expect(SidecarFrame({ ...done, oldSha: null }) instanceof type.errors).toBe(
+      false,
+    );
+  });
+
+  test("a sidecar done frame without an old tip is invalid", () => {
+    expect(SidecarFrame(done) instanceof type.errors).toBe(true);
+  });
+
+  test("a Hub restore done frame needs no old tip", () => {
+    expect(HubFrame(done) instanceof type.errors).toBe(false);
+  });
+});
+
 describe("AgentDeployFrame", () => {
   const baseConfig = {
     sessionId: "ses_1",

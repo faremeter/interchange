@@ -61,6 +61,7 @@ export type AgentRepoStore = {
     pack: Uint8Array,
     ref: string,
     commitSha: string,
+    oldSha: string | null,
   ): Promise<PreparedReceivePack>;
 
   /**
@@ -132,6 +133,7 @@ export function createAgentRepoStore(config: {
     pack: Uint8Array,
     ref: string,
     commitSha: string,
+    oldSha: string | null,
   ): Promise<PreparedReceivePack> {
     if (incomingRepoId.kind !== "workflow-run") {
       throw new Error(
@@ -148,6 +150,7 @@ export function createAgentRepoStore(config: {
       ref,
       pack,
       commitSha,
+      oldSha,
     );
   }
 
