@@ -25,6 +25,11 @@
 //   (c) mail 3 is the next event: its body step replies on its thread, and
 //       its request holds the turn of mail 1 and its reply, then mail 3, and
 //       not mail 2.
+//   (d) the inference loop committed the turn of mail 2 as entries of the
+//       step's state before the crash. They come after the last base, so
+//       they are unsettled, and the state read from the repository leaves
+//       them out. The first write of mail 3's turn deletes them, and the
+//       commit before it still holds them.
 //
 // Harness justification: SPAWN-REAL. Real hub, real sidecar subprocess, real
 // workflow-process child. The crash is a SIGKILL of the workflow process with
@@ -41,7 +46,16 @@ import type {
   InferenceSource,
 } from "@intx/types/inference-config";
 import { deriveWorkflowRunId } from "@intx/types";
+import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { sectionBodyRunId } from "@intx/workflow";
+import {
+  STEP_STATE_ENTRIES_DIR,
+  WORKFLOW_RUN_REF,
+  createCommittedStepStateReader,
+  reconstructStepState,
+  workflowRunStepStatePrefix,
+  type StepStateReader,
+} from "@intx/hub-sessions";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
@@ -76,6 +90,8 @@ const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_c4a5ea17e4e91ab1cafef00dba5eba55";
 const SECTION_ID = "section";
 const BODY_STEP_ID = "reply";
+const BODY_STEP_KEY = `${SECTION_ID}.${BODY_STEP_ID}`;
+const HUB_PRINCIPAL = { kind: "hub" } as const;
 
 const SENDER = "crash-sender-3e81d0@integration.interchange";
 
@@ -210,6 +226,64 @@ function repliesThreadedOn(
     .filter((headers) => headers.get("in-reply-to") === inReplyTo);
 }
 
+/** The tip of the Hub's copy of the deployment's workflow-run repository. */
+async function hubTip(address: string): Promise<string | null> {
+  return env.hub.agentRepoStore.repoStore.resolveRef(
+    HUB_PRINCIPAL,
+    workflowRunRepoIdForAddress(address),
+    WORKFLOW_RUN_REF,
+    { durable: true },
+  );
+}
+
+/** The body step's state at `commitSha` of the Hub's copy. */
+async function stepStateAt(
+  address: string,
+  runId: string,
+  commitSha: string,
+): Promise<StepStateReader> {
+  const reads =
+    await env.hub.agentRepoStore.repoStore.openCommittedReadsAtCommit(
+      HUB_PRINCIPAL,
+      workflowRunRepoIdForAddress(address),
+      commitSha,
+      { durable: true },
+    );
+  if (reads === null) throw new Error(`no commit ${commitSha}`);
+  return createCommittedStepStateReader(
+    reads,
+    workflowRunStepStatePrefix(runId, BODY_STEP_KEY),
+  );
+}
+
+type StepEntry = { n: number; isBase: boolean; raw: string };
+
+/** The entries of a step's state, by number. */
+async function readEntries(reader: StepStateReader): Promise<StepEntry[]> {
+  const entries: StepEntry[] = [];
+  for (const bucket of (await reader.listDir(STEP_STATE_ENTRIES_DIR)) ?? []) {
+    const bucketPath = `${STEP_STATE_ENTRIES_DIR}/${bucket}`;
+    for (const file of (await reader.listDir(bucketPath)) ?? []) {
+      const raw = await reader.readFile(`${bucketPath}/${file}`);
+      if (raw === null) throw new Error(`entry ${bucketPath}/${file} vanished`);
+      const entry: unknown = JSON.parse(raw);
+      entries.push({
+        n: Number.parseInt(file, 10),
+        isBase:
+          typeof entry === "object" && entry !== null && !("cycle" in entry),
+        raw,
+      });
+    }
+  }
+  return entries.sort((a, b) => a.n - b.n);
+}
+
+/** The entries after the last base: the unsettled ones. */
+function unsettled(entries: StepEntry[]): StepEntry[] {
+  const lastBase = entries.reduce((n, e) => (e.isBase ? e.n : n), -1);
+  return entries.filter((e) => e.n > lastBase);
+}
+
 function inputParkCount(events: WorkflowRunEvent[]): number {
   return events.filter(
     (e) =>
@@ -331,6 +405,33 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(fs.readFileSync(markerPath, "utf8")).toBe("held\n");
       conversationRequestFor(env.inference.requests, MAIL1_BODY, MAIL2_BODY);
 
+      // (d) The turn of mail 2 is in the repository as unsettled entries,
+      // and the state leaves it out.
+      const crashed: { sha?: string } = {};
+      await waitFor(
+        async () => {
+          const sha = await hubTip(address);
+          if (sha === null) return false;
+          const entries = await readEntries(
+            await stepStateAt(address, runId, sha),
+          );
+          if (!unsettled(entries).some((e) => e.raw.includes(MAIL2_BODY))) {
+            return false;
+          }
+          crashed.sha = sha;
+          return true;
+        },
+        { diagnostics: env.sidecarDiagnostics },
+      );
+      const crashedSha = crashed.sha;
+      if (crashedSha === undefined) throw new Error("unreachable");
+      const crashedState = await reconstructStepState(
+        await stepStateAt(address, runId, crashedSha),
+        "crashed",
+      );
+      expect(JSON.stringify(crashedState?.turns)).toContain(MAIL1_BODY);
+      expect(JSON.stringify(crashedState?.turns)).not.toContain(MAIL2_BODY);
+
       // --- Event 2: the next mail continues without the failed turn ------
       await fs.promises.rm(holdPath);
       await fireMailTrigger(env, address, {
@@ -370,6 +471,36 @@ describe.skipIf(!harnessDbEnvAvailable())(
           messageText(message).includes(MAIL2_BODY),
         ),
       ).toBe(false);
+
+      // (d) The turn of mail 3 deleted the unsettled entries, and the
+      // commit before it still holds them.
+      await waitFor(
+        async () => {
+          const sha = await hubTip(address);
+          if (sha === null) return false;
+          const state = await reconstructStepState(
+            await stepStateAt(address, runId, sha),
+            "settled",
+          );
+          return JSON.stringify(state?.turns).includes(MAIL3_BODY);
+        },
+        { diagnostics: env.sidecarDiagnostics },
+      );
+      const settledSha = await hubTip(address);
+      if (settledSha === null) throw new Error("the Hub copy has no tip");
+      const settledEntries = await readEntries(
+        await stepStateAt(address, runId, settledSha),
+      );
+      expect(settledEntries.some((e) => e.raw.includes(MAIL2_BODY))).toBe(
+        false,
+      );
+      expect(unsettled(settledEntries)).toEqual([]);
+      const crashedEntries = await readEntries(
+        await stepStateAt(address, runId, crashedSha),
+      );
+      expect(
+        unsettled(crashedEntries).some((e) => e.raw.includes(MAIL2_BODY)),
+      ).toBe(true);
     }, 180_000);
   },
 );

@@ -141,6 +141,7 @@ describe("step state reconstruction", () => {
       tokenUsage: last.tokenUsage,
       connectorState: thread,
       parkedReplyTargets: TARGETS,
+      baseNumber: 200,
       invocation: last.invocation,
       parkedTurnStart: 1,
     });
@@ -150,6 +151,42 @@ describe("step state reconstruction", () => {
     expect(
       await reconstructStepState(createMemoryReader({}), "test"),
     ).toBeNull();
+  });
+
+  test("stops at the last base and leaves out the unsettled entries after it", async () => {
+    const cycle = { decisions: [], inferences: [], transforms: [] };
+    const later = { ...METADATA, tokenUsage: { ...USAGE, input: 9 } };
+    const state = await reconstruct({
+      [stepStateEntryPath("", 0)]: serializeStepStateEntry(
+        [turn("loop")],
+        METADATA,
+        cycle,
+      ),
+      [stepStateEntryPath("", 1)]: serializeStepStateEntry(
+        [turn("settled")],
+        METADATA,
+      ),
+      [stepStateEntryPath("", 2)]: serializeStepStateEntry(
+        [turn("unsettled")],
+        later,
+        cycle,
+      ),
+    });
+
+    expect(state.turns).toEqual([turn("loop"), turn("settled")]);
+    expect(state.tokenUsage).toEqual(USAGE);
+    expect(state.baseNumber).toBe(1);
+  });
+
+  test("returns null for a state with no base", async () => {
+    const reader = createMemoryReader({
+      [stepStateEntryPath("", 0)]: serializeStepStateEntry(
+        [turn("unsettled")],
+        METADATA,
+        { decisions: [], inferences: [], transforms: [] },
+      ),
+    });
+    expect(await reconstructStepState(reader, "test")).toBeNull();
   });
 
   test("refuses a misnamed entry", async () => {

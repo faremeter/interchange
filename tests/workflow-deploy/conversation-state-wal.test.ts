@@ -6,14 +6,19 @@
 //       an entry with its metadata;
 //   (b) exact restore: reconstruct the EXACT turn list + metadata from the
 //       entries, across a bucket boundary;
-//   (c) replace: a settle over a rolled-back conversation deletes the
-//       entries and adds one that holds every turn, while the repo's history
-//       keeps the deleted entries.
+//   (c) replace: the first write over a rolled-back conversation deletes the
+//       entries and adds the rolled-back state as a base before its own
+//       entry, while the repo's history keeps the deleted entries;
+//   (d) loop entries: each commit of the inference loop adds an entry with
+//       its cycle record, and a restore drops the entries no settle
+//       confirmed.
 //
 // A store settles once, so a test that takes several turns of one
 // invocation opens a store for each, as the step invoker does (`reopen`).
 // The runtime commits a settle's change with the run event that records the
-// turn; these tests commit it on its own (`settleAndCommit`).
+// turn; these tests commit it on its own (`settleAndCommit`). A test that is
+// about the settle does not commit the in-memory store, as the reactor
+// does, so its turn writes only the settle's entry.
 //
 // The tests drive a REAL `createRepoStore` workflow-run substrate (the
 // production path), so the entry commits and the committed-tree
@@ -265,7 +270,6 @@ async function pushAndSettle(
     pendingOperations: [],
     tokenUsage: tokenUsage(meta.tokenUsageInput),
   });
-  await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
   await settleAndCommit(store);
   return all;
 }
@@ -345,10 +349,6 @@ describe("durable conversation store entries", () => {
         pendingOperations: [],
         tokenUsage: tokenUsage(i),
       });
-      await store.storage.commit({
-        message: "turn",
-        cycle: emptyCycleRecord(),
-      });
       await settleAndCommit(store);
 
       // The entry just written for settle i carries exactly that settle's
@@ -385,7 +385,6 @@ describe("durable conversation store entries", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(10),
     });
-    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     await settleAndCommit(store);
     store = await reopen(store);
 
@@ -403,10 +402,6 @@ describe("durable conversation store entries", () => {
     await store.storage.writeMetadata({
       pendingOperations: [pendingOp],
       tokenUsage: tokenUsage(99),
-    });
-    await store.storage.commit({
-      message: "metadata-only",
-      cycle: emptyCycleRecord(),
     });
     await settleAndCommit(store);
 
@@ -430,7 +425,6 @@ describe("durable conversation store entries", () => {
     const store = await makeStore(h);
     await store.restoreFromSubstrate();
     await store.storage.writeTurns([userTurn("only")]);
-    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
 
     await settleAndCommit(store);
     expect((await readCommitted(h))?.turns).toEqual([userTurn("only")]);
@@ -498,10 +492,6 @@ describe("durable conversation store entries", () => {
       await store.storage.writeMetadata({
         pendingOperations: [],
         tokenUsage: tokenUsage(i),
-      });
-      await store.storage.commit({
-        message: "turn",
-        cycle: emptyCycleRecord(),
       });
       await settleAndCommit(store);
     }
@@ -650,8 +640,10 @@ describe("durable conversation store restore after a crash", () => {
     const committed = await readCommitted(h);
     expect(committed?.turns).toEqual([...committedTurns, userTurn("third")]);
     expect(committed?.invocation?.attempt).toBe(1);
-    // The entry carries only the new turn on top of the committed one.
-    expect(readEntryTurns(h.stateDir, 1)).toEqual([userTurn("third")]);
+    // The resumed invocation deleted the crashed turn's unsettled entry,
+    // and its entry carries only the new turn on top of the committed one.
+    expect(entryNumbers(h.stateDir)).toEqual([0, 2]);
+    expect(readEntryTurns(h.stateDir, 2)).toEqual([userTurn("third")]);
   });
 
   test("a restore whose read of the state ref fails throws instead of starting over", async () => {
@@ -820,7 +812,6 @@ describe("durable conversation store with a seed", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(12),
     });
-    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     await expect(settleAndCommit(store)).rejects.toThrow(/write refused/);
     expect(await readCommitted(h)).toBeNull();
 
@@ -994,8 +985,9 @@ describe("durable conversation store across invocations of one key", () => {
   /**
    * One turn of an invocation the way the step invoker drives it: restore,
    * begin the turn, seed its mail, record its turns and pending operations
-   * in the in-memory store, park on `parkOn`, and settle. A resume passes the gate it
-   * resumes and no mail.
+   * in the in-memory store, park on `parkOn`, and settle. A resume passes the
+   * gate it resumes and no mail. A crashed turn commits its inference loop
+   * entry and stops before its settle.
    */
   async function runTurn(
     lifetime: DurableConversationLifetime,
@@ -1020,10 +1012,45 @@ describe("durable conversation store across invocations of one key", () => {
       pendingOperations: turn.pendingOperations,
       tokenUsage: tokenUsage(prior.length + 1),
     });
-    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     if (turn.parkOn !== undefined) await store.parkTurn(turn.parkOn);
-    if (turn.outcome !== "crashed") await settleAndCommit(store);
+    if (turn.outcome === "crashed") {
+      await store.storage.commit({
+        message: "turn",
+        cycle: emptyCycleRecord(),
+      });
+    } else {
+      await settleAndCommit(store);
+    }
     return store;
+  }
+
+  /** The head commit of the workflow-run ref. */
+  async function head(): Promise<string> {
+    const sha = await h.substrate.resolveRef(
+      { kind: "hub" },
+      h.workflowRunRepoId,
+      WORKFLOW_RUN_REF,
+    );
+    if (sha === null) throw new Error("expected a head commit");
+    return sha;
+  }
+
+  /** Entry `n` of the state as commit `sha` holds it, unvalidated. */
+  async function readEntryAt(sha: string, n: number): Promise<unknown> {
+    const reads = await h.substrate.openCommittedReadsAtCommit(
+      PRINCIPAL,
+      h.workflowRunRepoId,
+      sha,
+    );
+    if (reads === null) throw new Error(`expected commit ${sha}`);
+    const bucketDir = `${STATE_PREFIX}entries/${String(Math.floor(n / 128))}`;
+    const entry = (await reads.listDir(bucketDir)).find(
+      (candidate) => candidate.name === `${String(n)}.json`,
+    );
+    if (entry === undefined) throw new Error(`expected entry ${String(n)}`);
+    return JSON.parse(
+      new TextDecoder().decode(await reads.readBlobByOid(entry.oid)),
+    );
   }
 
   test("a park records where its turn started, and a resume that parks again keeps it", async () => {
@@ -1104,9 +1131,10 @@ describe("durable conversation store across invocations of one key", () => {
     expect(committed?.parkedTurnStart).toBeUndefined();
     expect(committed?.invocation?.runId).toBe("run-body-2");
     // The rollback is not a prefix of the committed history, so its change
-    // replaces the entries with one that holds every turn. The new entry
-    // lands in the bucket that held the replaced ones.
-    expect(entryNumbers(h.stateDir)).toEqual([3]);
+    // deletes the entries and adds the rolled-back state as a base, then its
+    // own entry. Both land in the bucket that held the replaced ones.
+    expect(entryNumbers(h.stateDir)).toEqual([3, 4]);
+    expect(readEntryTurns(h.stateDir, 3)).toEqual([userTurn("earlier")]);
   });
 
   test("a spill reads back in a later invocation, and a rollback's change keeps it", async () => {
@@ -1122,10 +1150,6 @@ describe("durable conversation store across invocations of one key", () => {
     await parking.storage.writeMetadata({
       pendingOperations: [gate("c1")],
       tokenUsage: tokenUsage(1),
-    });
-    await parking.storage.commit({
-      message: "turn",
-      cycle: emptyCycleRecord(),
     });
     await settleAndCommit(parking);
     expect(
@@ -1144,7 +1168,7 @@ describe("durable conversation store across invocations of one key", () => {
     await pushAndSettle(next, [], [userTurn("next event")], {
       tokenUsageInput: 2,
     });
-    expect(entryNumbers(h.stateDir)).toEqual([1]);
+    expect(entryNumbers(h.stateDir)).toEqual([1, 2]);
 
     const later = await makeStore(h, invocation(1, "run-body-3"));
     await later.restoreFromSubstrate();
@@ -1156,7 +1180,7 @@ describe("durable conversation store across invocations of one key", () => {
     await pushAndSettle(later, [userTurn("next event")], [userTurn("again")], {
       tokenUsageInput: 3,
     });
-    expect(entryNumbers(h.stateDir)).toEqual([1, 2]);
+    expect(entryNumbers(h.stateDir)).toEqual([1, 2, 3]);
   });
 
   test("a rollback's change keeps the replaced entries in the repo's history, and later entries number above them", async () => {
@@ -1190,8 +1214,9 @@ describe("durable conversation store across invocations of one key", () => {
     const replacedTurns = [userTurn("earlier"), userTurn("next event")];
     const replaced = await readCommitted(h);
     expect(replaced?.turns).toEqual(replacedTurns);
-    expect(entryNumbers(h.stateDir)).toEqual([2]);
-    expect(readEntryTurns(h.stateDir, 2)).toEqual(replacedTurns);
+    expect(entryNumbers(h.stateDir)).toEqual([2, 3]);
+    expect(readEntryTurns(h.stateDir, 2)).toEqual([userTurn("earlier")]);
+    expect(readEntryTurns(h.stateDir, 3)).toEqual([userTurn("next event")]);
 
     // The commit before the replace still holds the deleted entries.
     const reads = await h.substrate.openCommittedReadsAtCommit(
@@ -1211,8 +1236,8 @@ describe("durable conversation store across invocations of one key", () => {
       turns: (prior) => [...prior, userTurn("later")],
       pendingOperations: [],
     });
-    expect(entryNumbers(h.stateDir)).toEqual([2, 3]);
-    expect(readEntryTurns(h.stateDir, 3)).toEqual([userTurn("later")]);
+    expect(entryNumbers(h.stateDir)).toEqual([2, 3, 4]);
+    expect(readEntryTurns(h.stateDir, 4)).toEqual([userTurn("later")]);
   });
 
   test("an invocation keeps its own park, and resumes it", async () => {
@@ -1315,7 +1340,238 @@ describe("durable conversation store across invocations of one key", () => {
     }
   });
 
-  test("a rollback over entries in two buckets replaces them with one entry", async () => {
+  test("each commit of the inference loop adds an entry with its cycle record, and the settle adds a base", async () => {
+    const cycle = (callId: string) => ({
+      ...emptyCycleRecord(),
+      decisions: [{ callId, outcome: "allow" as const, approved: false }],
+    });
+    const store = await makeStore(h, invocation(1, "run-body-1"));
+    await store.restoreFromSubstrate();
+    await store.beginTurn({});
+    const turns = [userTurn("charge it"), toolCall("c1")];
+    await store.storage.writeTurns(turns);
+    await store.storage.commit({ message: "write-ahead", cycle: cycle("c1") });
+    await store.storage.writeTurns([...turns, toolResult("c1")]);
+    await store.storage.commit({ message: "results", cycle: cycle("c2") });
+    await store.storage.writeTurns([
+      ...turns,
+      toolResult("c1"),
+      userTurn("done"),
+    ]);
+    await settleAndCommit(store);
+
+    expect(entryNumbers(h.stateDir)).toEqual([0, 1, 2]);
+    const sha = await head();
+    expect(await readEntryAt(sha, 0)).toMatchObject({
+      turns,
+      cycle: cycle("c1"),
+    });
+    expect(await readEntryAt(sha, 1)).toMatchObject({
+      turns: [toolResult("c1")],
+      cycle: cycle("c2"),
+    });
+    expect(await readEntryAt(sha, 2)).not.toHaveProperty("cycle");
+    expect((await readCommitted(h))?.turns).toEqual([
+      ...turns,
+      toolResult("c1"),
+      userTurn("done"),
+    ]);
+  });
+
+  test("a restore leaves out the entries no settle confirmed, and the first write deletes them", async () => {
+    await runTurn(invocation(1, "run-body-1"), {
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    await runTurn(invocation(1, "run-body-2"), {
+      turns: (prior) => [...prior, userTurn("lost")],
+      pendingOperations: [],
+      outcome: "crashed",
+    });
+    const crashedHead = await head();
+    expect(entryNumbers(h.stateDir)).toEqual([0, 1]);
+    expect((await readCommitted(h))?.turns).toEqual([userTurn("earlier")]);
+
+    await runTurn(invocation(1, "run-body-3"), {
+      turns: (prior) => [...prior, userTurn("next")],
+      pendingOperations: [],
+    });
+    expect(entryNumbers(h.stateDir)).toEqual([0, 2]);
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("earlier"),
+      userTurn("next"),
+    ]);
+    // The commit before the delete still holds the unsettled entry.
+    expect(await readEntryAt(crashedHead, 1)).toMatchObject({
+      turns: [userTurn("lost")],
+    });
+  });
+
+  test("an approval resume continues its own park and deletes what its crashed resume left", async () => {
+    const own = invocation(1, "run-body-1");
+    await runTurn(own, {
+      turns: () => [userTurn("charge it"), toolCall("c1")],
+      pendingOperations: [gate("c1")],
+      parkOn: "c1",
+    });
+    await runTurn(own, {
+      resume: "c1",
+      turns: (prior) => [...prior, toolResult("c1")],
+      pendingOperations: [],
+      outcome: "crashed",
+    });
+
+    const resumed = await makeStore(h, own);
+    await resumed.restoreFromSubstrate();
+    const loaded = await resumed.storage.load();
+    expect(loaded.turns).toEqual([userTurn("charge it"), toolCall("c1")]);
+    expect(loaded.pendingOperations).toEqual([gate("c1")]);
+
+    await runTurn(own, {
+      resume: "c1",
+      turns: (prior) => [...prior, toolResult("c1"), userTurn("charged")],
+      pendingOperations: [],
+    });
+    expect(entryNumbers(h.stateDir)).toEqual([0, 2]);
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("charge it"),
+      toolCall("c1"),
+      toolResult("c1"),
+      userTurn("charged"),
+    ]);
+  });
+
+  test("a restore with no base starts with no conversation and deletes the unsettled entries", async () => {
+    await runTurn(invocation(1, "run-body-1"), {
+      turns: () => [userTurn("lost")],
+      pendingOperations: [],
+      outcome: "crashed",
+    });
+    expect(await readCommitted(h)).toBeNull();
+
+    const next = await makeStore(h, invocation(1, "run-body-2"));
+    expect(await next.restoreFromSubstrate()).toBe(false);
+    await pushAndSettle(next, [], [userTurn("fresh")], { tokenUsageInput: 1 });
+    expect(entryNumbers(h.stateDir)).toEqual([1]);
+    expect((await readCommitted(h))?.turns).toEqual([userTurn("fresh")]);
+  });
+
+  test("a crash after the first write over a rolled-back state keeps the rolled-back turns", async () => {
+    const first = invocation(1, "run-body-1");
+    await runTurn(first, {
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    await runTurn(first, {
+      mail: "<m1@example.com>",
+      turns: (prior) => [...prior, userTurn("charge it"), toolCall("c1")],
+      pendingOperations: [gate("c1")],
+      parkOn: "c1",
+    });
+
+    await runTurn(invocation(1, "run-body-2"), {
+      turns: (prior) => [...prior, userTurn("lost")],
+      pendingOperations: [],
+      outcome: "crashed",
+    });
+    expect(entryNumbers(h.stateDir)).toEqual([2, 3]);
+    const rolled = await readCommitted(h);
+    expect(rolled?.turns).toEqual([userTurn("earlier")]);
+    expect(rolled?.pendingOperations).toEqual([]);
+    expect(rolled?.invocation.runId).toBe("run-body-2");
+
+    await runTurn(invocation(1, "run-body-3"), {
+      turns: (prior) => [...prior, userTurn("next")],
+      pendingOperations: [],
+    });
+    expect(entryNumbers(h.stateDir)).toEqual([2, 4]);
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("earlier"),
+      userTurn("next"),
+    ]);
+  });
+
+  test("a failed write of a loop entry fails its commit, and the next invocation continues from the last base", async () => {
+    await runTurn(invocation(1, "run-body-1"), {
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    const refusing = new Proxy(h.substrate, {
+      get(target, prop, receiver): unknown {
+        if (prop === "writeTreeDelta") {
+          const write: RepoStore["writeTreeDelta"] = () =>
+            Promise.reject(new Error("write refused"));
+          return write;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const failing = createDurableConversationStore({
+      ...optsOf(await makeStore(h, invocation(1, "run-body-2"))),
+      substrate: refusing,
+    });
+    await failing.restoreFromSubstrate();
+    await failing.storage.writeTurns([userTurn("earlier"), userTurn("lost")]);
+    await expect(
+      failing.storage.commit({ message: "turn", cycle: emptyCycleRecord() }),
+    ).rejects.toThrow(/write refused/);
+    expect(entryNumbers(h.stateDir)).toEqual([0]);
+
+    await runTurn(invocation(1, "run-body-3"), {
+      turns: (prior) => [...prior, userTurn("next")],
+      pendingOperations: [],
+    });
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("earlier"),
+      userTurn("next"),
+    ]);
+  });
+
+  test("a loop write that lands but reports a failure stops the settle, and the next invocation sees no turn twice", async () => {
+    await runTurn(invocation(1, "run-body-1"), {
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    const landsThenFails = new Proxy(h.substrate, {
+      get(target, prop, receiver): unknown {
+        if (prop === "writeTreeDelta") {
+          const write: RepoStore["writeTreeDelta"] = async (
+            principal,
+            repoId,
+            ref,
+            args,
+          ) => {
+            await target.writeTreeDelta(principal, repoId, ref, args);
+            throw new Error("acknowledgement lost");
+          };
+          return write;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const failing = createDurableConversationStore({
+      ...optsOf(await makeStore(h, invocation(1, "run-body-2"))),
+      substrate: landsThenFails,
+    });
+    await failing.restoreFromSubstrate();
+    await failing.storage.writeTurns([userTurn("earlier"), userTurn("once")]);
+    await expect(
+      failing.storage.commit({ message: "turn", cycle: emptyCycleRecord() }),
+    ).rejects.toThrow(/acknowledgement lost/);
+    await expect(failing.settle()).rejects.toThrow(/refuses to settle/);
+    expect(entryNumbers(h.stateDir)).toEqual([0, 1]);
+
+    await runTurn(invocation(1, "run-body-3"), {
+      turns: (prior) => [...prior, userTurn("next")],
+      pendingOperations: [],
+    });
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("earlier"),
+      userTurn("next"),
+    ]);
+  });
+
+  test("a rollback over entries in two buckets replaces them with its base and its entry", async () => {
     let a = await makeStore(h, invocation(1, "run-a"));
     await a.restoreFromSubstrate();
     const turns: ConversationTurn[] = [];
@@ -1328,7 +1584,6 @@ describe("durable conversation store across invocations of one key", () => {
         pendingOperations: i === 129 ? [gate("c1")] : [],
         tokenUsage: tokenUsage(i),
       });
-      await a.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
       await settleAndCommit(a);
     }
     const parked = await readCommitted(h);
@@ -1344,8 +1599,148 @@ describe("durable conversation store across invocations of one key", () => {
     });
 
     const after = await readCommitted(h);
-    expect(entryNumbers(h.stateDir)).toEqual([130]);
+    expect(entryNumbers(h.stateDir)).toEqual([130, 131]);
     expect(after?.turns).toHaveLength(130);
+  }, 60_000);
+
+  test("a rollback, loop entries and a settle in one invocation add the rolled base, the entries and the base once", async () => {
+    const first = invocation(1, "run-body-1");
+    await runTurn(first, {
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    await runTurn(first, {
+      mail: "<m1@example.com>",
+      turns: (prior) => [...prior, userTurn("charge it"), toolCall("c1")],
+      pendingOperations: [gate("c1")],
+      parkOn: "c1",
+    });
+    const s = await makeStore(h, invocation(1, "run-body-2"));
+    await s.restoreFromSubstrate();
+    await s.beginTurn({});
+    const prior = (await s.storage.load()).turns;
+    expect(prior).toEqual([userTurn("earlier")]);
+    await s.storage.writeTurns([...prior, userTurn("q"), toolCall("c9")]);
+    await s.storage.commit({ message: "wa", cycle: emptyCycleRecord() });
+    await s.storage.writeTurns([
+      ...prior,
+      userTurn("q"),
+      toolCall("c9"),
+      toolResult("c9"),
+    ]);
+    await s.storage.commit({ message: "res", cycle: emptyCycleRecord() });
+    await s.storage.writeTurns([
+      ...prior,
+      userTurn("q"),
+      toolCall("c9"),
+      toolResult("c9"),
+      userTurn("a"),
+    ]);
+    await settleAndCommit(s);
+    // The rolled base, two loop entries and the settle's base.
+    expect(entryNumbers(h.stateDir)).toEqual([2, 3, 4, 5]);
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("earlier"),
+      userTurn("q"),
+      toolCall("c9"),
+      toolResult("c9"),
+      userTurn("a"),
+    ]);
+    const later = await makeStore(h, invocation(1, "run-body-3"));
+    await later.restoreFromSubstrate();
+    expect((await later.storage.load()).turns).toHaveLength(5);
+  });
+
+  test("another invocation rolls back to the original turn start after a resume with loop entries parks again", async () => {
+    const own = invocation(1, "run-body-1");
+    await runTurn(own, {
+      turns: () => [userTurn("earlier")],
+      pendingOperations: [],
+    });
+    {
+      const s = await makeStore(h, own);
+      await s.restoreFromSubstrate();
+      await s.beginTurn({});
+      await s.seedInbound(mail("<m1@example.com>"));
+      const prior = (await s.storage.load()).turns;
+      await s.storage.writeTurns([
+        ...prior,
+        userTurn("charge it"),
+        toolCall("c1"),
+      ]);
+      await s.storage.writeMetadata({
+        pendingOperations: [gate("c1")],
+        tokenUsage: tokenUsage(2),
+      });
+      await s.storage.commit({ message: "suspend", cycle: emptyCycleRecord() });
+      await s.parkTurn("c1");
+      await settleAndCommit(s);
+    }
+    expect((await readCommitted(h))?.parkedTurnStart).toBe(1);
+    {
+      const s = await makeStore(h, own);
+      await s.restoreFromSubstrate();
+      await s.beginTurn({ resume: "c1" });
+      const prior = (await s.storage.load()).turns;
+      await s.storage.writeTurns([...prior, toolResult("c1")]);
+      await s.storage.writeMetadata({
+        pendingOperations: [],
+        tokenUsage: tokenUsage(3),
+      });
+      await s.storage.commit({ message: "results", cycle: emptyCycleRecord() });
+      await s.storage.writeTurns([...prior, toolResult("c1"), toolCall("c2")]);
+      await s.storage.writeMetadata({
+        pendingOperations: [gate("c2")],
+        tokenUsage: tokenUsage(4),
+      });
+      await s.storage.commit({ message: "suspend", cycle: emptyCycleRecord() });
+      await s.parkTurn("c2");
+      await settleAndCommit(s);
+    }
+    const parked = await readCommitted(h);
+    expect(parked?.turns).toHaveLength(5);
+    expect(parked?.parkedTurnStart).toBe(1);
+    const next = await makeStore(h, invocation(1, "run-body-2"));
+    await next.restoreFromSubstrate();
+    expect((await next.storage.load()).turns).toEqual([userTurn("earlier")]);
+    await pushAndSettle(next, [userTurn("earlier")], [userTurn("n")], {
+      tokenUsageInput: 1,
+    });
+    expect((await readCommitted(h))?.turns).toEqual([
+      userTurn("earlier"),
+      userTurn("n"),
+    ]);
+  });
+
+  test("the first write deletes an unsettled tail that crosses a bucket boundary", async () => {
+    let a = await makeStore(h, invocation(1, "run-a"));
+    await a.restoreFromSubstrate();
+    const turns: ConversationTurn[] = [];
+    for (let i = 0; i < 127; i += 1) {
+      if (i > 0) a = await reopen(a);
+      turns.push(userTurn(`t${String(i)}`));
+      await a.beginTurn({});
+      await a.storage.writeTurns([...turns]);
+      await settleAndCommit(a);
+    }
+    // Bases 0 to 126, then a crashed turn's loop entries 127 to 129.
+    const c = await makeStore(h, invocation(1, "run-c"));
+    await c.restoreFromSubstrate();
+    for (let i = 0; i < 3; i += 1) {
+      turns.push(userTurn(`lost${String(i)}`));
+      await c.storage.writeTurns([...turns]);
+      await c.storage.commit({ message: "x", cycle: emptyCycleRecord() });
+    }
+    expect(entryNumbers(h.stateDir).slice(-4)).toEqual([126, 127, 128, 129]);
+    const d = await makeStore(h, invocation(1, "run-d"));
+    await d.restoreFromSubstrate();
+    const prior = (await d.storage.load()).turns;
+    expect(prior).toHaveLength(127);
+    await pushAndSettle(d, prior, [userTurn("d")], { tokenUsageInput: 1 });
+    const nums = entryNumbers(h.stateDir);
+    expect(nums.slice(-2)).toEqual([126, 130]);
+    expect(nums).toHaveLength(128);
+    expect((await readCommitted(h))?.turns).toHaveLength(128);
   }, 60_000);
 });
 
@@ -1408,7 +1803,6 @@ describe("an invocation's reply by mail", () => {
       pendingOperations: [],
       tokenUsage: tokenUsage(1),
     });
-    await store.storage.commit({ message: "reply", cycle: emptyCycleRecord() });
     const parts = store.composeReply();
     if (parts === null) throw new Error("expected a reply address");
     return { turns, references: parts.references ?? [] };

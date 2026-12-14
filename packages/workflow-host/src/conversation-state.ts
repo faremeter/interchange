@@ -20,24 +20,29 @@
 // (`DurableConversationLifetime`): it restores the key's committed
 // conversation into the in-memory store BEFORE the reactor loads,
 // and settles once the turn settles, so a conversational step continues
-// across turns, respawns and failover. The settle writes nothing: it returns
-// the change that records the turn, and the runtime commits that change in
-// the same commit as the run event that records the turn (its
-// `StepCompleted`, approval `SignalAwaited`, `StepFailed` or
-// `CancelPropagated`). The step's state and the run log therefore never
-// disagree about a turn. Many invocations share one key (loop iterations,
-// onTrigger events, a childWorkflow step run again, retries), and each
-// continues the conversation the last one committed. A turn that fails
-// commits nothing, so a retry continues from the last committed turn. The
-// committed state is stamped with the invocation that wrote it. An
-// invocation continues its own state as it is; any other invocation drops
-// the pending operations and parked reply targets, and rolls back a turn
-// parked on an approval to that turn's start (`parkedTurnStart`), since only
-// the invocation that parked can resume the gate.
+// across turns, respawns and failover. Each commit of the inference loop
+// adds an entry with its cycle record, durably, before the loop goes on, so
+// the repo's history records every step of the turn. The settle writes
+// nothing: it returns the change that adds the turn's base entry, and the
+// runtime commits that change in the same commit as the run event that
+// records the turn (its `StepCompleted`, approval `SignalAwaited`,
+// `StepFailed` or `CancelPropagated`). The state is the conversation up to
+// the last base, so the step's state and the run log never disagree about
+// a turn. Many invocations share one key (loop iterations, onTrigger events,
+// a childWorkflow step run again, retries), and each continues the
+// conversation the last one settled. A turn that fails settles nothing, so
+// its entries stay unsettled, and the next invocation deletes them in its
+// first commit and continues from the last base. The committed state is
+// stamped with the invocation that wrote it. An invocation continues its
+// own state as it is; any other invocation drops the pending operations and
+// parked reply targets, and rolls back a turn parked on an approval to that
+// turn's start (`parkedTurnStart`), since only the invocation that parked
+// can resume the gate.
 //
 // The in-memory store is working storage only. Each restore loads it from
-// the committed state: a turn that a crash stopped before its change
-// committed is lost, since the run log never recorded it.
+// the committed state: a turn that a crash stopped before its settle
+// committed is lost from the state, since the run log never recorded it.
+// The repo's history keeps its entries.
 //
 // A step can carry a seed: a snapshot the Hub commits beside its state
 // directory for the step to start from. A restore that continues no committed
@@ -48,31 +53,37 @@
 // The conversation is committed in the step-state format that
 // `@intx/hub-sessions/substrate` defines: append-only entry files, each with
 // the turns it adds and the full metadata, and the tool output spills the
-// turns name. A settle's change adds exactly one entry, even a turnless one,
-// so metadata advanced without a new turn is still durable, and puts every
-// spill the invocation wrote. A spill is named by the hash of its bytes, so
-// putting one the repo holds changes nothing. A change over a rolled-back
-// conversation (see `replacesCommitted`) deletes the entries and adds one
-// that holds every turn; it keeps the spills. Restore reconstructs through
-// the same format module, so it rebuilds the exact turn list and metadata
-// the change committed.
+// turns name. Each write adds the turns since the last write and puts the
+// spills written since then. A settle's change adds exactly one base, even
+// a turnless one, so metadata advanced without a new turn is still durable.
+// A spill is named by the hash of its bytes, so putting one the repo holds
+// changes nothing. The first write of an invocation deletes the unsettled
+// entries. Over a rolled-back conversation (see `rolledBase`) it deletes
+// every entry instead, and adds the rolled-back state as a base before its
+// own entry, so a crash after it still leaves a base to continue from. A
+// replace keeps the spills. Restore reconstructs through the same format
+// module, so it rebuilds the exact turn list and metadata the base
+// committed.
 //
 // Persistence sink. The store keeps its own connector router and persists
 // the router's `snapshot()` with the conversation; a restore hands the
-// committed connector state to the router's `restore()`. The change commits
-// through the proxy substrate with the run events. The supervisor is the
-// single writer and serializes every write to the workflow-run ref under a
-// per-repo lock.
+// committed connector state to the router's `restore()`. An entry of the
+// inference loop commits through the proxy substrate on its own, and the
+// settle's change commits with the run events. The supervisor is the single
+// writer and serializes every write to the workflow-run ref under a per-repo
+// lock.
 //
-// Commit granularity. The step invoker settles the store once per
-// invocation, after the turn settles. The seed and the park advance the
-// connector router, so the turn's change carries them with the turn's
-// conversation. The reply advances the connector router too: the change takes
-// the connector state from the router.
+// Commit granularity. Each commit of the reactor, one for each cycle it
+// records, writes a loop entry, and the step invoker settles the store once
+// per invocation, after the turn settles. The seed
+// and the park advance the connector router, so the next write carries them
+// with the turn's conversation. The reply advances the connector router
+// too: every write takes the connector state from the router.
 //
 // Defensive: a restore that finds entries but cannot parse them THROWS (a
 // lost or corrupt conversation on respawn is a correctness failure, not a
-// silently-fresh start). A failed commit of the change fails the run.
+// silently-fresh start). A failed write of an entry fails the turn, and a
+// failed commit of the settle's change fails the run.
 
 import { getLogger } from "@intx/log";
 import { createConnectorRouter } from "@intx/harness";
@@ -97,10 +108,12 @@ import {
   serializeStepStateEntry,
   stepStateEntryBucket,
   stepStateEntryPath,
+  STEP_STATE_ENTRY_FILE_RE,
   stepStateSpillPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions/substrate";
 import type { ContextStore } from "@intx/types/context-store";
+import type { CycleRecord } from "@intx/types/cycle-record";
 import type { InboundMessage, SendReceipt } from "@intx/types/mail-transport";
 import { emptyTokenUsage } from "@intx/types/conversation";
 import type { StepStateDelta } from "@intx/workflow";
@@ -175,14 +188,16 @@ export interface DurableConversationStore {
    */
   restoreFromSubstrate(): Promise<boolean>;
   /**
-   * End the invocation and build the change that records the in-memory
-   * store's new turn(s) as one added entry, or, over a rolled-back
-   * conversation, as one entry that replaces the committed ones, with every
-   * spill the invocation wrote. It writes nothing: the runtime commits the
-   * change in the same commit as the event that records the turn. The step
-   * invoker settles the store once, after the turn settles and the step's
-   * inference loop has closed. The change records the connector state the
-   * router holds. A settle before a restore throws.
+   * End the invocation and build the change that adds the turn's base: the
+   * in-memory store's turns since the last write and the full metadata, with
+   * the spills no write put yet. When nothing was written yet, the change
+   * also deletes the unsettled entries, or, over a rolled-back conversation,
+   * every entry, and adds the rolled-back state as a base first. It writes
+   * nothing: the runtime commits the change in the same commit as the event
+   * that records the turn. The step invoker settles the store once, after the
+   * turn settles and the step's inference loop has closed. The change records
+   * the connector state the router holds. A settle before a restore throws,
+   * and so does a settle after a loop entry write failed.
    *
    * After the settle, also one that throws, every other operation of the
    * store throws, except `storage`: the in-memory store stays usable, but no
@@ -274,14 +289,19 @@ export function createDurableConversationStore(
     stateDir: statePrefix,
     stepId: opts.stepId,
     connectorState: () => connectorRouter.snapshot(),
+    onCommit: (cycle) => serializeStateOp(() => writeLoopEntry(cycle)),
   });
 
   const entriesDir = `${statePrefix}${STEP_STATE_ENTRIES_DIR}`;
   const stamped = { invocation: opts.lifetime.invocation };
-  // Set when the change replaces the committed entries with one that holds
-  // every turn: the store continues a rolled-back conversation, which the
-  // entries do not end in.
-  let replacesCommitted = false;
+  // The first write of the invocation deletes every entry numbered above
+  // this one: the unsettled entries after the last base, or every entry
+  // (`-1`) over a rolled-back conversation. `null` once a write succeeded.
+  let deleteAbove: number | null = null;
+  // The rolled-back state the store continues, which the first write adds
+  // as a base before its own entry. `null` when the store continues the
+  // committed state as it is, and once a write succeeded.
+  let rolledBase: StepStateEntryContent | null = null;
 
   // The turn count at the start of the current logical turn, which the
   // change records as `parkedTurnStart` when the turn parked on an approval.
@@ -289,10 +309,15 @@ export function createDurableConversationStore(
   // `null` until a restore sets it.
   let turnStart: number | null = null;
 
-  // The number of turns the committed entries hold. The change adds only
-  // `turns.slice(committedTurnCount)`, which keeps each entry O(1) in the
-  // turn count.
-  let committedTurnCount = 0;
+  // The number of turns the written entries hold. A write adds only
+  // `turns.slice(writtenTurnCount)`, which keeps each entry O(1) in the turn
+  // count. It advances only after a write succeeds.
+  let writtenTurnCount = 0;
+  // The keys of the spills a write already put.
+  const writtenSpills = new Set<string>();
+  // Set when a loop write fails. The write can have landed although it
+  // reported a failure, so the settle refuses to record the turn again.
+  let loopWriteFailed = false;
 
   // Set by `settle`. The invocation has ended, so every later operation
   // other than `storage` throws.
@@ -334,7 +359,12 @@ export function createDurableConversationStore(
   function settle(): Promise<StepStateDelta> {
     return serializeStateOp(async () => {
       try {
-        return await buildChange();
+        if (loopWriteFailed) {
+          throw new Error(
+            `sidecar conversation-state: a loop entry write for ${opts.stepId} failed, so the store refuses to settle the turn`,
+          );
+        }
+        return entriesChange(pendingWrite());
       } finally {
         closed = true;
       }
@@ -430,8 +460,23 @@ export function createDurableConversationStore(
         ? null
         : await reconstructCommitted(reads, statePrefix, opts.stepId);
     const continued = continuedState(committed);
-    committedTurnCount = committed?.turns.length ?? 0;
-    replacesCommitted = continued !== committed;
+    if (continued !== null && continued !== committed) {
+      deleteAbove = -1;
+      rolledBase = {
+        turns: continued.turns,
+        metadata: {
+          pendingOperations: continued.pendingOperations,
+          tokenUsage: continued.tokenUsage,
+          connectorState: continued.connectorState,
+          parkedReplyTargets: continued.parkedReplyTargets,
+          ...stamped,
+        },
+      };
+    } else {
+      deleteAbove = committed?.baseNumber ?? -1;
+      rolledBase = null;
+    }
+    writtenTurnCount = continued?.turns.length ?? 0;
     // The seed applies only when the store continues no committed state.
     // Its turns are not yet the step's own state, so the change carries them
     // along with the step's first turn.
@@ -473,22 +518,18 @@ export function createDurableConversationStore(
   }
 
   /**
-   * The change that adds the entry `n = max + 1`, where `max` is the largest
-   * entry number of the parent tree, and puts `spills`. A replace also
-   * deletes every entry of the parent tree: each bucket other than the bucket
-   * of `n` whole, and the entries of that bucket one by one, since a delta
-   * cannot put a file under a directory it deletes. The parent tree holds the
-   * entries this store restored from, because two invocations of one key
-   * never settle at the same time (see `continuedState`). The run store
-   * checks the seq of the run event against the parent, which catches only a
-   * commit to the same run's log since the restore.
+   * The change that adds `entries` from `n = max + 1` on, where `max` is the
+   * largest entry number of the parent tree, and puts `spills`. It also
+   * deletes the entries the first write of the invocation deletes (see
+   * `deleteAbove`). The parent tree holds the entries this store restored
+   * from, because the supervisor is the single writer and two invocations
+   * of one key never run at the same time (see `continuedState`). The run
+   * store checks the seq of a settle's run event against the parent, which
+   * catches only a commit to the same run's log since the restore. An entry
+   * of the inference loop rides no run event, so nothing checks it.
    */
-  function entryChange(
-    turns: readonly unknown[],
-    metadata: StepStateMetadata,
-    spills: Record<string, Uint8Array>,
-    replace: boolean,
-  ): StepStateDelta {
+  function entriesChange(write: PendingWrite): StepStateDelta {
+    const drop = deleteAbove;
     return {
       changedPathPrefixes: [statePrefix],
       compute: async (prior) => {
@@ -497,43 +538,47 @@ export function createDurableConversationStore(
         const n =
           ((await maxStepStateEntryNumber(listNames, entriesDir)) ?? -1) + 1;
         const deletes: string[] = [];
-        if (replace) {
-          const ownBucket = String(stepStateEntryBucket(n));
+        if (drop !== null) {
           for (const bucket of await listNames(entriesDir)) {
-            const bucketDir = `${entriesDir}/${bucket}`;
-            if (bucket !== ownBucket) {
-              deletes.push(`${bucketDir}/`);
+            if (Number.parseInt(bucket, 10) < stepStateEntryBucket(drop + 1)) {
               continue;
             }
-            for (const file of await listNames(bucketDir)) {
-              deletes.push(`${bucketDir}/${file}`);
+            for (const file of await listNames(`${entriesDir}/${bucket}`)) {
+              const m = STEP_STATE_ENTRY_FILE_RE.exec(file)?.[1];
+              if (m !== undefined && Number.parseInt(m, 10) > drop) {
+                deletes.push(`${entriesDir}/${bucket}/${file}`);
+              }
             }
           }
         }
-        return {
-          puts: {
-            ...spills,
-            [stepStateEntryPath(statePrefix, n)]: serializeStepStateEntry(
-              turns,
-              metadata,
-            ),
-          },
-          deletes,
-        };
+        const puts: Record<string, string | Uint8Array> = { ...write.spills };
+        write.entries.forEach((entry, i) => {
+          puts[stepStateEntryPath(statePrefix, n + i)] =
+            serializeStepStateEntry(entry.turns, entry.metadata, entry.cycle);
+        });
+        return { puts, deletes };
       },
     };
   }
 
-  async function buildChange(): Promise<StepStateDelta> {
+  /**
+   * What the next write adds: the rolled-back base the first write adds,
+   * then an entry with the turns since the last write, the full metadata
+   * and `cycle`, and the spills no write put yet. Without `cycle` the entry
+   * is a base. Every write adds one entry, even a turnless one, so metadata
+   * advanced without a new turn is still durable.
+   */
+  function pendingWrite(cycle?: CycleRecord): PendingWrite {
     if (turnStart === null) {
       throw new Error(
-        `sidecar conversation-state: the store for ${opts.stepId} settled before it restored`,
+        `sidecar conversation-state: the store for ${opts.stepId} wrote before it restored`,
       );
     }
-    const turns = memory.turns().slice();
     const storeMetadata = memory.metadata();
     const spills: Record<string, Uint8Array> = {};
+    const spillKeys: string[] = [];
     for (const [key, bytes] of memory.spills()) {
+      if (writtenSpills.has(key)) continue;
       const spillPath = stepStateSpillPath(statePrefix, key);
       if (spillPath === null) {
         throw new Error(
@@ -541,6 +586,7 @@ export function createDurableConversationStore(
         );
       }
       spills[spillPath] = bytes;
+      spillKeys.push(key);
     }
 
     // A pending approval gate carries the call it re-runs
@@ -550,20 +596,55 @@ export function createDurableConversationStore(
       (op) => op.suspendedCall !== undefined,
     );
     // The router owns the connector state.
-    const metadata = {
+    const metadata: StepStateMetadata = {
       ...storeMetadata,
       connectorState: connectorRouter.snapshot(),
       parkedReplyTargets: connectorRouter.parkedReplyTargets(),
       ...stamped,
       ...(parkedOnGate ? { parkedTurnStart: turnStart } : {}),
     };
+    const entry: StepStateEntryContent = {
+      turns: memory.turns().slice(writtenTurnCount),
+      metadata,
+      ...(cycle !== undefined ? { cycle } : {}),
+    };
+    return {
+      entries: rolledBase === null ? [entry] : [rolledBase, entry],
+      spills,
+      spillKeys,
+      turnCount: writtenTurnCount + entry.turns.length,
+    };
+  }
 
-    // One entry per settle -- even when the turn added no turns -- so a
-    // settle that adds no turn still records its metadata (token usage,
-    // pending operations, connector state).
-    return replacesCommitted
-      ? entryChange(turns, metadata, spills, true)
-      : entryChange(turns.slice(committedTurnCount), metadata, spills, false);
+  /**
+   * Add the entry of one commit of the inference loop, with its cycle
+   * record, before the commit resolves. A failure rejects the commit, which
+   * fails the turn, and the settle then refuses to record the turn, so the
+   * store writes nothing more of it.
+   */
+  async function writeLoopEntry(cycle: CycleRecord): Promise<void> {
+    const write = pendingWrite(cycle);
+    const change = entriesChange(write);
+    try {
+      await opts.substrate.writeTreeDelta(
+        opts.principal,
+        opts.workflowRunRepoId,
+        opts.workflowRunRef,
+        {
+          changedPathPrefixes: new Set(change.changedPathPrefixes),
+          computeDelta: async (_parentCommitSha, prior) =>
+            change.compute(prior),
+          message: `add an inference loop entry (${String(write.turnCount - writtenTurnCount)} turn(s)) for ${opts.stepId}`,
+        },
+      );
+    } catch (cause) {
+      loopWriteFailed = true;
+      throw cause;
+    }
+    writtenTurnCount = write.turnCount;
+    deleteAbove = null;
+    rolledBase = null;
+    for (const key of write.spillKeys) writtenSpills.add(key);
   }
 
   // Classify an inbound message, treating a `route()` throw as passthrough.
@@ -687,6 +768,24 @@ function reconstructCommitted(
 
 /** The state a store continues, with the start of its parked turn. */
 type ContinuedState = StepStateContent & { parkedTurnStart?: number };
+
+/** The content of one entry. Without `cycle` the entry is a base. */
+type StepStateEntryContent = {
+  turns: readonly unknown[];
+  metadata: StepStateMetadata;
+  cycle?: CycleRecord;
+};
+
+/**
+ * The entries one write adds, the spills it puts, by path and by key, and
+ * the number of turns the written entries hold once it lands.
+ */
+type PendingWrite = {
+  entries: StepStateEntryContent[];
+  spills: Record<string, Uint8Array>;
+  spillKeys: string[];
+  turnCount: number;
+};
 
 /**
  * Roll a committed state back for an invocation that did not write it: drop

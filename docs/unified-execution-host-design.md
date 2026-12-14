@@ -423,11 +423,12 @@ multi-step durability model:
   natively because a real `runtimeRun` drives the step, and that projector has
   been deleted (§4).
 - **Conversation state across invocations.** The step's
-  connector/conversation state is committed to the workflow-run substrate at
-  turn boundaries, once per turn. No agent stays live between turns: each
-  invocation of the step's place builds the agent and restores that state
-  before its turn, so multi-turn continuity survives child respawns without
-  creating another top-level run.
+  connector/conversation state is committed to the workflow-run substrate as
+  the turn runs: each commit of the inference loop adds an entry, and the
+  settle of the turn adds the entry that confirms it. No agent stays live
+  between turns: each invocation of the step's place builds the agent and
+  restores that state before its turn, so multi-turn continuity survives
+  child respawns without creating another top-level run.
 - **Where step state lives.** A step's conversation state lives under the
   deployment's top-level run at the step's key,
   `runs/<topLevelRunId>/steps/<key>/`, whichever run the step runs in. The
@@ -447,15 +448,18 @@ multi-step durability model:
   restores its conversation state from the substrate. This is strictly more
   durable than the in-process runtime, which had no durable run log at all.
 
-**Commit granularity is per turn (§3h).** While a turn runs, the step's
-reactor commits each cycle to an in-memory store that lives for the
-invocation; the sidecar keeps no local repository of the conversation. The
-runtime commits a turn's conversation and its new tool output spills once
-the turn settles, in the same commit as the run event that settles it (its
-completion, park, failure or cancellation), so the conversation is committed
-**per turn**, however many times the step's place runs. A turn that fails
-before it settles commits nothing. Whether one commit per turn is acceptable
-write load on the single-writer ref is an empirical question flagged in §6.
+**Commit granularity is per reactor commit, settled per turn (§3h).** While
+a turn runs, the step's reactor works in an in-memory store that lives for
+the invocation; the sidecar keeps no local repository of the conversation.
+Each reactor commit adds an entry with its cycle record and new tool output
+spills to the workflow-run repo before the reactor goes on. The runtime
+commits the turn's base entry once the turn settles, in the same commit as
+the run event that settles it (its completion, park, failure or
+cancellation), so the state is settled **per turn**, however many times the
+step's place runs. A turn that fails before it settles leaves its entries
+unsettled, and the next invocation deletes them. Whether one commit per
+reactor commit is acceptable write load on the single-writer ref is an
+empirical question flagged in §6.
 
 ### 3d. Tool materialization and execution in the child (the other hard one)
 

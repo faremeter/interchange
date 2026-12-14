@@ -9,13 +9,21 @@
 //   <state dir>/tool-output/<shard>/<hex>
 //
 // A writer adds an entry and never changes it. An entry holds the turns it
-// adds and the full metadata at the time it was written, so the last entry
-// holds all of the metadata. A new entry takes the largest number in the
-// tree plus 1, so numbers grow in the order the entries were written.
-// `bucket = floor(n / STEP_STATE_ENTRY_BUCKET_SIZE)` bounds the size of one
-// directory, so no commit rewrites a tree that grows with the conversation.
-// To replace the conversation, a writer deletes the entries and adds one
-// that holds every turn. The repo's history keeps the deleted entries.
+// adds and the full metadata at the time it was written. A new entry takes
+// the largest number in the tree plus 1, so numbers grow in the order the
+// entries were written. `bucket = floor(n / STEP_STATE_ENTRY_BUCKET_SIZE)`
+// bounds the size of one directory, so no commit rewrites a tree that grows
+// with the conversation.
+//
+// Each commit of the inference loop adds an entry that holds the commit's
+// cycle record. An entry with no cycle record is a base: the entry the
+// settle of a turn adds, with the run event that records the turn, or the
+// state a rollback starts from. The state is the turns of every entry up to
+// the last base, with that base's metadata. An entry after the last base
+// is unsettled: no settle recorded it, because the turn failed or a crash
+// stopped it. The next writer deletes the unsettled entries, and to replace
+// the conversation it deletes every entry. The repo's history keeps the
+// deleted entries.
 //
 // A step stamps its metadata with the invocation that wrote the state: the
 // run it ran in, its scoped step id and its attempt. Many invocations share
@@ -48,6 +56,7 @@ import {
   ParkedReplyTargets,
 } from "@intx/types/context-store";
 import { ConversationTurn, TokenUsage } from "@intx/types/conversation";
+import { CycleRecord } from "@intx/types/cycle-record";
 import { PersistedPendingOperation } from "@intx/types/reactor";
 
 import type { CommittedReads, CommittedTreeEntry } from "./repo-store/types";
@@ -92,6 +101,7 @@ export type StepStateMetadata = typeof StepStateMetadata.infer;
 export const StepStateEntry = type({
   turns: ConversationTurn.array(),
   metadata: StepStateMetadata,
+  "cycle?": CycleRecord,
 });
 
 export type StepStateContent = {
@@ -103,10 +113,11 @@ export type StepStateContent = {
 };
 
 /**
- * The reconstructed state. `invocation` and `parkedTurnStart` are the last
- * entry's.
+ * The reconstructed state. `baseNumber` is the number of the last base, and
+ * `invocation` and `parkedTurnStart` are that base's.
  */
 export type ReconstructedStepState = StepStateContent & {
+  baseNumber: number;
   invocation: StepStateInvocation;
   parkedTurnStart?: number;
 };
@@ -201,12 +212,18 @@ export function stepStateSpillPath(
   return `${stateDir}${STEP_STATE_TOOL_OUTPUT_DIR}/${name.slice(0, 2)}/${name}`;
 }
 
-/** The bytes of an entry: the turns it adds and the full metadata. */
+/**
+ * The bytes of an entry: the turns it adds, the full metadata and, for an
+ * entry of an inference loop commit, the commit's cycle record.
+ */
 export function serializeStepStateEntry(
   turns: readonly unknown[],
   metadata: StepStateMetadata,
+  cycle?: CycleRecord,
 ): string {
-  return JSON.stringify({ turns, metadata });
+  return JSON.stringify(
+    cycle === undefined ? { turns, metadata } : { turns, metadata, cycle },
+  );
 }
 
 /**
@@ -239,27 +256,30 @@ export async function maxStepStateEntryNumber(
 }
 
 /**
- * Reconstruct a step's state: the turns of every entry in number order,
- * with the last entry's metadata. This is pure reconstruction from recorded
- * outputs, never re-inference. Returns `null` when the state has no entry.
- * Throws on a misnamed, unparseable or out-of-shape entry: a damaged durable
- * copy must surface, never silently start the agent fresh or drop a turn.
- * `label` names the state in error messages.
+ * Reconstruct a step's state: the turns of every entry in number order up
+ * to the last base, with that base's metadata. The unsettled entries after
+ * it are left out. This is pure reconstruction from recorded outputs, never
+ * re-inference. Returns `null` when the state has no base. Throws on a
+ * misnamed, unparseable or out-of-shape entry: a damaged durable copy must
+ * surface, never silently start the agent fresh or drop a turn. `label`
+ * names the state in error messages.
  */
 export async function reconstructStepState(
   reader: StepStateReader,
   label: string,
 ): Promise<ReconstructedStepState | null> {
   const entries = await readEntries(reader, label);
-  const last = entries.at(-1);
-  if (last === undefined) return null;
-  const { metadata } = last;
+  const baseIndex = entries.findLastIndex((entry) => entry.cycle === undefined);
+  const base = entries[baseIndex];
+  if (base === undefined) return null;
+  const { metadata } = base;
   return {
-    turns: entries.flatMap((entry) => entry.turns),
+    turns: entries.slice(0, baseIndex + 1).flatMap((entry) => entry.turns),
     pendingOperations: metadata.pendingOperations,
     tokenUsage: metadata.tokenUsage,
     connectorState: metadata.connectorState,
     parkedReplyTargets: metadata.parkedReplyTargets,
+    baseNumber: base.n,
     invocation: metadata.invocation,
     ...(metadata.parkedTurnStart !== undefined
       ? { parkedTurnStart: metadata.parkedTurnStart }
@@ -270,16 +290,10 @@ export async function reconstructStepState(
 async function readEntries(
   reader: StepStateReader,
   label: string,
-): Promise<
-  { n: number; turns: ConversationTurn[]; metadata: StepStateMetadata }[]
-> {
+): Promise<({ n: number } & typeof StepStateEntry.infer)[]> {
   const buckets = await reader.listDir(STEP_STATE_ENTRIES_DIR);
   if (buckets === null) return [];
-  const entries: {
-    n: number;
-    turns: ConversationTurn[];
-    metadata: StepStateMetadata;
-  }[] = [];
+  const entries: ({ n: number } & typeof StepStateEntry.infer)[] = [];
   for (const bucket of buckets) {
     const bucketPath = `${STEP_STATE_ENTRIES_DIR}/${bucket}`;
     for (const file of (await reader.listDir(bucketPath)) ?? []) {

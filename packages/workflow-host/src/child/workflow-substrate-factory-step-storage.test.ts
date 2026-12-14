@@ -1502,7 +1502,7 @@ describe("a step's reply over its place's committed state", () => {
   describe("after the reply is sent", () => {
     const replied = [text("user", "inbound"), text("assistant", "charged")];
 
-    test("the step writes nothing to the substrate itself, and hands back the change of its sent reply", async () => {
+    test("the step writes only the entries of its inference loop, and hands back the change that settles its sent reply", async () => {
       const real = await createSubstrate(await makeTempDir());
       const writes: string[] = [];
       const substrate: RepoStore = {
@@ -1542,8 +1542,10 @@ describe("a step's reply over its place's committed state", () => {
 
       const result = await uncommitted(mailTurn);
 
-      expect(writes).toEqual([]);
+      expect(writes.length).toBeGreaterThan(0);
+      expect(new Set(writes)).toEqual(new Set(["writeTreeDelta"]));
       expect(accepted.map((m) => m.content)).toEqual(["charged"]);
+      // No settle is committed yet, so the loop's entries are unsettled.
       expect(await readCommitted(real)).toBeNull();
       if (result.stepState === undefined) {
         throw new Error("a settled reply hands back its state change");

@@ -10,6 +10,7 @@ import {
 import type { RepoId } from "@intx/hub-sessions/substrate";
 import { createBlobReader, toolOutputKey } from "@intx/types/blob-reader";
 import type { ConnectorThreadState } from "@intx/types/context-store";
+import type { CycleRecord } from "@intx/types/cycle-record";
 import { emptyTokenUsage } from "@intx/types/conversation";
 import { emptyCycleRecord } from "@intx/types/testing";
 
@@ -29,6 +30,7 @@ afterAll(async () => {
 
 async function makeStore(
   connectorState: () => ConnectorThreadState | null = () => null,
+  onCommit: (cycle: CycleRecord) => Promise<void> = () => Promise.resolve(),
 ) {
   const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "memory-store-"));
   tempDirs.push(baseDir);
@@ -40,6 +42,7 @@ async function makeStore(
     stateDir: STATE_DIR,
     stepId: "reply",
     connectorState,
+    onCommit,
   });
   /** Commit `bytes` as a spill of the step in the stub's repo. */
   async function commitSpill(bytes: Uint8Array): Promise<string> {
@@ -154,6 +157,24 @@ describe("createMemoryContextStore", () => {
 
     expect(two.hash).not.toBe(one.hash);
     expect(two.message).toBe("two");
+  });
+
+  test("hands each commit's cycle record to its owner, and fails a commit the owner fails", async () => {
+    const cycles: CycleRecord[] = [];
+    let refuse = false;
+    const { store } = await makeStore(undefined, async (cycle) => {
+      if (refuse) throw new Error("write refused");
+      cycles.push(cycle);
+    });
+    const cycle = { ...emptyCycleRecord(), decisions: [] };
+
+    await store.commit({ message: "one", cycle });
+    refuse = true;
+
+    await expect(
+      store.commit({ message: "two", cycle: emptyCycleRecord() }),
+    ).rejects.toThrow(/write refused/);
+    expect(cycles).toEqual([cycle]);
   });
 
   test("loads the connector state from its owner and refuses a write of it", async () => {

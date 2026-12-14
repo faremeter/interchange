@@ -1,9 +1,10 @@
 // The `ContextStore` an inference step's reactor runs against: the step's
 // conversation, its metadata and the tool output spills of one invocation,
-// held in memory. Nothing here is durable. The step's durable copy is its
-// state in the workflow-run repo (`conversation-state.ts`), which seeds this
-// store before the reactor loads and takes the turns, metadata and spills
-// from it when the invocation settles.
+// held in memory. The step's durable copy is its state in the workflow-run
+// repo (`conversation-state.ts`), which seeds this store before the reactor
+// loads. Each commit of the reactor hands its cycle record to `onCommit`,
+// which makes the commit durable before the commit resolves, and the settle
+// of the invocation takes the turns, metadata and spills from the store.
 //
 // A spill is named by the hash of its bytes (`toolOutputKey`), so a spill
 // that the step committed in an earlier invocation reads back from the
@@ -19,6 +20,7 @@ import {
   type ConversationTurn,
   type TokenUsage,
 } from "@intx/types/conversation";
+import type { CycleRecord } from "@intx/types/cycle-record";
 import type { PersistedPendingOperation } from "@intx/types/reactor";
 import type {
   Principal,
@@ -48,6 +50,11 @@ export type MemoryContextStoreOpts = {
    * router, so the store holds no copy that can fall behind it.
    */
   connectorState: () => ConnectorThreadState | null;
+  /**
+   * Make a commit of the reactor durable, with its cycle record. A
+   * rejection fails the commit.
+   */
+  onCommit: (cycle: CycleRecord) => Promise<void>;
 };
 
 export interface MemoryContextStore extends ContextStore {
@@ -121,7 +128,8 @@ export function createMemoryContextStore(
         tokenUsage: next.tokenUsage,
       };
     },
-    async commit({ message }): Promise<ContextCommit> {
+    async commit({ message, cycle }): Promise<ContextCommit> {
+      await opts.onCommit(cycle);
       commitCount += 1;
       return {
         hash: `memory-${String(commitCount)}`,
