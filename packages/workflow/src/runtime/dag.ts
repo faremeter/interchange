@@ -261,7 +261,7 @@ export function isResumableChildWorkflowStep(
 export function nextSchedulable(
   def: WorkflowDefinition,
   state: RunState,
-  inFlight: ReadonlySet<string>,
+  inFlight: Pick<ReadonlySet<string>, "has">,
 ): readonly Primitive[] {
   // A primitive can only be started inside the `running` phase. The
   // state machine rejects StepStarted in any other phase; mirroring
@@ -323,7 +323,7 @@ function areDepsResolved(
   def: WorkflowDefinition,
   primitive: Primitive,
   state: RunState,
-  inFlight: ReadonlySet<string>,
+  inFlight: Pick<ReadonlySet<string>, "has">,
 ): boolean {
   const after = primitive.after;
   if (after === undefined || after.length === 0) return true;

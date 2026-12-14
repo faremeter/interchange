@@ -1,26 +1,5 @@
-// Production `DrainController` implementation for the workflow-host
-// child.
-//
-// The `@intx/workflow` runtime body observes drain at four sites
-// (main loop entry, retry-between-attempts in runStep, waitForTimer,
-// runAwaitSignal). Each observation consults `behaviorFor(stepId)`
-// to decide whether to abort the step's local controller. This file
-// supplies the production controller the workflow-process child wires
-// against the runtime env.
-//
-// The controller owns three pieces of state:
-//   1. An `AbortController` whose signal exposes drain status to the
-//      runtime body.
-//   2. A reference to the live `WorkflowDefinition` the child loaded;
-//      `behaviorFor` consults the primitive at the requested stepId
-//      and returns its declared drainBehavior.
-//   3. An `accumulatedCancelMs` counter the supervisor's drainTimeout
-//      accumulator reads. The runtime body increments it; the
-//      supervisor consults it without owning the writer.
-//
-// The supervisor calls `requestDrain()` when its control-loop receives
-// the `drain` mail; the controller flips its signal and the runtime
-// body's observation points pick up the change on their next tick.
+// The host signals drain once. Step listeners consult their own policies
+// immediately, even while the scheduler waits.
 
 import { resolveDrainBehavior, type DrainController } from "@intx/workflow";
 import type { DrainBehavior, WorkflowDefinition } from "@intx/workflow";

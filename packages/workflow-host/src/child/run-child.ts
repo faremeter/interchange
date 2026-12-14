@@ -31,7 +31,7 @@
 //          `runtimeRun` (the supervisor only sends this for an absent log).
 //        - `authority.set` -> replace the snapshot and the material.
 //        - `grants-updated` -> replace the credentialsSnapshot.
-//        - `drain` -> forward to the drain controller (no-op here).
+//        - `drain` -> signal active steps to apply their drain policies.
 //        - `quiet.request` -> answer whether every run only waits on
 //          input from outside, and the earliest queued timer.
 //        - `shutdown` -> stop the host scheduler, abort the host stop
@@ -45,14 +45,9 @@
 // every invocation so a live update applies to subsequent steps without
 // reconstructing the env.
 //
-// The DrainController is wired here against the production
-// `createWorkflowHostDrainController`: on receipt of the supervisor's
-// `drain` control mail the controller flips its signal, the runtime
-// body observes the change at its four observation points, and the
-// `behaviorFor` resolver derived from the loaded `WorkflowDefinition`
-// classifies each in-flight step as cancel-mode or wait-mode. The
-// supervisor's recycle policy is OS-driven (drain, SIGTERM, SIGKILL,
-// respawn) and does not require a child-side control frame.
+// Drain signals step listeners immediately, even while the scheduler waits.
+// The workflow defines which steps abort. The supervisor handles the
+// deadline and stops the child during a recycle.
 
 import { getLogger } from "@intx/log";
 import { generateKeyPair } from "@intx/crypto";
@@ -221,14 +216,7 @@ export type CredentialMaterialRef = {
  */
 export type StepSources = Readonly<Record<string, InferenceSource[]>>;
 
-/**
- * The workflow-host child's drain controller is the production
- * implementation defined in `../drain-controller.ts`. The control-loop
- * calls `requestDrain()` on receipt of the supervisor's `drain`
- * control mail; the controller flips its signal and the runtime body
- * observes the change at its four observation points. The `behaviorFor`
- * resolver consults the loaded `WorkflowDefinition`.
- */
+/** The child signals drain and the runtime consults each step's policy. */
 export type DrainController = WorkflowHostDrainController;
 
 /**
@@ -1864,13 +1852,7 @@ async function handleControlPayload(
       throw new Error("workflow-child received an upstream input reply");
     }
     case "drain": {
-      // The supervisor's `drain` control mail flips the controller's
-      // signal. The runtime body's four observation points read the
-      // signal on their next tick; cancel-mode steps abort their
-      // local controllers, wait-mode steps continue. The
-      // supervisor's drainTimeout accumulator (host-side) escalates
-      // to a signed CancelRequested if cancel-mode work outlasts the
-      // deadline.
+      // Step listeners run now. The supervisor owns deadline escalation.
       logger.info`workflow-child drain requested (deadlineMs=${String(payload.data.deadlineMs)})`;
       ctx.drainController.requestDrain();
       return false;

@@ -13,6 +13,87 @@ import {
   type RepoStore,
 } from "@intx/workflow";
 
+import {
+  isQuiet,
+  settleActivity,
+  waitIdle,
+  whenQuiet,
+  type ActivityDecision,
+} from "./activity";
+
+test("a completion during the scheduler's read survives a stale snapshot", async () => {
+  const definition = defineWorkflow({
+    id: "late-snapshot",
+    trigger: { type: "manual" },
+    steps: {
+      sibling: action({ handler: "sibling" }),
+      producer: action({ handler: "producer" }),
+      consumer: action({
+        handler: "consumer",
+        after: ["producer"],
+        input: { from: "steps.producer.output" },
+      }),
+    },
+  });
+  const inner = createInMemoryRepoStore();
+  expect(isQuiet()).toBe(true);
+  const producerStarted = Promise.withResolvers<undefined>();
+  const finishProducer = Promise.withResolvers<undefined>();
+  let beforeWake: ActivityDecision | undefined;
+  const repoStore: RepoStore = {
+    ...inner,
+    async read(...args) {
+      if (beforeWake === undefined || beforeWake.stillHolds()) {
+        return inner.read(...args);
+      }
+      beforeWake = undefined;
+      const snapshot = [...(await inner.read(...args))];
+      finishProducer.resolve(undefined);
+      // With the scheduler idle on this read, only the producer counts as
+      // work. Return the old tip once its runner has actually settled.
+      await waitIdle(() => whenQuiet());
+      return snapshot;
+    },
+  };
+  const clock = () => new Date();
+  const result = await runtimeRun(definition, {
+    repoStore,
+    scheduler: createInMemoryScheduler({ repoStore, clock }),
+    signalChannel: createInMemorySignalChannel(),
+    blobs: createInMemoryBlobSubstrate(),
+    directors: createDefaultDirectorRegistry(),
+    authorize: async () => ({
+      effect: "allow",
+      matchingGrants: [],
+      resolvedBy: null,
+    }),
+    invokeStep: async () => ({ output: null }),
+    invokeAction: async ({ handler, input }) => {
+      if (handler === "sibling") {
+        await producerStarted.promise;
+        // Both actions have started. Only the scheduler can resume next,
+        // when this sibling settles and wakes it.
+        beforeWake = await settleActivity();
+      }
+      if (handler === "producer") {
+        producerStarted.resolve(undefined);
+        await finishProducer.promise;
+        return { output: "ready" };
+      }
+      return { output: input };
+    },
+    spawnChild: async () => {
+      throw new Error("unexpected child workflow");
+    },
+    clock,
+    newId: (prefix) => `${prefix}-${crypto.randomUUID()}`,
+    drain: createNoopDrainController(definition),
+    hasUpstreamSignalResolver: true,
+  }).complete;
+  expect(result.terminalStatus).toBe("completed");
+  expect(result.outputs.consumer).toBe("ready");
+});
+
 test.each([
   {
     scenario: "dependent",

@@ -1,11 +1,8 @@
 // Supervisor-side drainTimeout accumulator and escalation path.
 //
-// When the supervisor's control loop sends `drain` to the workflow
-// process, the child's `DrainController` flips its signal and the
-// runtime body picks up the change on the next tick at each of the
-// four observation points. Steps whose declared `drainBehavior` is
-// `"cancel"` abort their local controller; steps whose behavior is
-// `"wait"` continue running.
+// The child signals active steps as soon as it receives the drain request.
+// Steps with cancel behavior abort their local controllers. Steps with
+// wait behavior continue running.
 //
 // The supervisor's accumulator tracks wall-clock time spent against
 // `"cancel"`-behavior work after drain has been issued. Time spent
