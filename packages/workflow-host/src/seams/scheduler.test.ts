@@ -786,7 +786,6 @@ describe("workflow-host scheduler against workflowRunKindHandler", () => {
       const fireAtMs = Date.now() + 40;
       await store.writeTree(hubPrincipal, repoId, REF, {
         files: {
-          ".gitignore": "",
           [`runs/${runId}/events/0.json`]: JSON.stringify({
             seq: 0,
             type: "TimerSet",

@@ -40,7 +40,6 @@ import {
   stepStateEntryPath,
   workflowRunKindHandler,
   workflowRunStepStatePrefix,
-  WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import {
   createDurableConversationStore as createStore,
@@ -138,15 +137,6 @@ async function makeHarness(): Promise<Harness> {
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: () => ({ allowed: true }),
   });
-  await substrate.writeTree(
-    { kind: "hub" },
-    workflowRunRepoId,
-    WORKFLOW_RUN_REF,
-    {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    },
-  );
   const signer = (payload: string): Promise<string> =>
     Promise.resolve(
       createSSHSignature(payload, signingKey.privateKey, signingKey.publicKey),

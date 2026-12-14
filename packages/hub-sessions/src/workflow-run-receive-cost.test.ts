@@ -14,7 +14,6 @@ import type { KeyPair } from "@intx/types/key-pair";
 import { workflowRunKindHandler } from "./workflow-run-kind";
 import {
   WORKFLOW_RUN_ADDRESSES_PREFIX,
-  WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_INBOX_DIR,
   WORKFLOW_RUN_MAILBOX_INBOX_DIR,
   WORKFLOW_RUN_MAILBOX_INDEX_FILE,
@@ -79,7 +78,6 @@ async function longRunFixture(commits: number): Promise<PackFixture> {
   const events = `${WORKFLOW_RUN_RUNS_PREFIX}/run-1/events`;
   await fixture.commit({
     puts: {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${events}/0.json`]: eventBody(0, "RunStarted"),
     },
   });
@@ -107,11 +105,10 @@ async function manyRunsFixture(commits: number): Promise<PackFixture> {
     await makeTempDir("wfr-cost-many-src-"),
     REF,
   );
-  await fixture.commit({ puts: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" } });
   const nextSeq = new Map<string, number>();
   const inbox: { filename: string; body: string }[] = [];
   let uid = 0;
-  for (let i = 1; i < commits; i++) {
+  for (let i = 1; i <= commits; i++) {
     const runId = `run-${String(i % RUNS)}`;
     const seq = nextSeq.get(runId) ?? 0;
     nextSeq.set(runId, seq + 1);
@@ -264,7 +261,6 @@ describe("workflow-run write cost", () => {
   async function seededStore() {
     const { store, repoId } = await freshStore();
     const seed: Record<string, string> = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${MAILBOX_INBOX}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`]: JSON.stringify({
         version: MAILBOX_INDEX_VERSION,
         uidValidity: 1,
@@ -376,7 +372,6 @@ describe("workflow-run write cost", () => {
     async function appendReads(queued: number): Promise<number> {
       const { store, repoId } = await freshStore();
       const seed: Record<string, string> = {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${events}/0.json`]: eventBody(0, "RunStarted"),
         [`${MAILBOX_INBOX}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`]: JSON.stringify(
           {

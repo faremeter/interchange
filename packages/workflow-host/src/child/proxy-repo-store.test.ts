@@ -12,10 +12,7 @@ import path from "node:path";
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/key-pair";
 import { base64Decode } from "@intx/types/base64";
-import {
-  createAgentRepoStore,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createAgentRepoStore } from "@intx/hub-sessions";
 import type {
   RepoId,
   RepoStore,
@@ -163,10 +160,6 @@ async function setup() {
     signingKey,
   }).repoStore;
   await supervisorStore.initRepo(REPO_ID);
-  await supervisorStore.writeTree({ kind: "hub" }, REPO_ID, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
-  });
   const standIn = createSupervisorStandIn(supervisorStore);
   const bridge = createChildSubstrateWriteBridge({
     upstreamSender: standIn.sender,

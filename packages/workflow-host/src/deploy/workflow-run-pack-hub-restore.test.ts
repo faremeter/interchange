@@ -7,7 +7,6 @@ import { generateKeyPair } from "@intx/crypto";
 import {
   createAgentRepoStore,
   readWorkflowRunRefTips,
-  WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import {
   enqueueInbox,
@@ -74,8 +73,8 @@ test("a Hub restored behind a sidecar gets the rest at the next welcome and take
       },
     });
     await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "Initialize workflow run",
+      files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
+      message: "Persist run grants",
     });
     const restore = createWorkflowRunPackRestorer({
       substrate: sidecar.repoStore,

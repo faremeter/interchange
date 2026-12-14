@@ -3,10 +3,7 @@
 // depends on the path, the bytes, or the principal.
 import { describe, test, expect } from "bun:test";
 import { workflowRunKindHandler } from "./workflow-run-kind";
-import {
-  WORKFLOW_RUN_GITIGNORE_PATH,
-  WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-layout";
+import { WORKFLOW_RUN_RUNS_PREFIX } from "./workflow-run-layout";
 import { validatePushArgs } from "./repo-store/validate-push.test-helpers";
 import type { Principal } from "./repo-store";
 
@@ -43,7 +40,6 @@ async function validateInScope(
 }
 
 const base = {
-  [WORKFLOW_RUN_GITIGNORE_PATH]: "",
   [`${EVENTS}/0.json`]: eventBody(0, "RunStarted"),
 };
 

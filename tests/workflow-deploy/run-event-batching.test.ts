@@ -55,7 +55,6 @@ import {
   stepStateEntryPath,
   workflowRunKindHandler,
   workflowRunStepStatePrefix,
-  WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
@@ -124,7 +123,7 @@ afterAll(async () => {
 /**
  * Build a real workflow-run substrate (production durable git store +
  * the workflow-run kind handler's append-only / seq-contiguity /
- * terminal-lock validator) genesised for one deployment.
+ * terminal-lock validator) for one deployment.
  */
 async function makeSubstrate(repoId: RepoId) {
   const dataDir = await makeTempDir("run-event-batching-");
@@ -135,10 +134,7 @@ async function makeSubstrate(repoId: RepoId) {
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: allowAll,
   });
-  await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
-  });
+  await substrate.initRepo(repoId);
   return { substrate, dataDir };
 }
 

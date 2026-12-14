@@ -5,11 +5,7 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/key-pair";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
   RepoId,
@@ -61,10 +57,6 @@ async function setup(anchorRunId: string) {
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: allowAll,
-  });
-  await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
   });
   const supervisor: WorkflowRunSupervisorPrincipal = {
     kind: "supervisor",

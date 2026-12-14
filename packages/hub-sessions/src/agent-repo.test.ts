@@ -5,6 +5,7 @@ import path from "node:path";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
 import {
+  collectReachableObjects,
   createDeployPack,
   createNodeStorageRuntime,
 } from "@intx/storage-isogit/node";
@@ -23,6 +24,20 @@ async function makeTempDir(prefix: string): Promise<string> {
 
 let signingKey: KeyPair;
 
+// Stage a run's first event in `dir`, a tree the workflow-run kind
+// handler accepts.
+async function addRunStarted(dir: string, runId: string): Promise<void> {
+  const filepath = `runs/${runId}/events/0.json`;
+  await fs.promises.mkdir(path.join(dir, path.dirname(filepath)), {
+    recursive: true,
+  });
+  await fs.promises.writeFile(
+    path.join(dir, filepath),
+    JSON.stringify({ seq: 0, type: "RunStarted" }),
+  );
+  await git.add({ fs, dir, filepath });
+}
+
 beforeAll(async () => {
   signingKey = await generateKeyPair();
 });
@@ -36,7 +51,7 @@ afterAll(async () => {
 });
 
 describe("AgentRepoStore", () => {
-  test("prepareWorkflowRunPack and commit index a workflow-run genesis pack and update the ref", async () => {
+  test("prepareWorkflowRunPack and commit index a first workflow-run pack and update the ref", async () => {
     const dataDir = await makeTempDir("agent-repo-wfr-");
     const store = createAgentRepoStore({
       runtime: createNodeStorageRuntime(),
@@ -44,18 +59,13 @@ describe("AgentRepoStore", () => {
       signingKey,
     });
 
-    // Construct a workflow-run pack carrying a `.gitignore`-only
-    // genesis tree (the workflow-run kind handler explicitly accepts
-    // this as the initial commit so deploy-time init can land before
-    // any run produces an event).
     const sourceDir = await makeTempDir("wfr-source-");
     await git.init({ fs, dir: sourceDir, defaultBranch: "main" });
-    await fs.promises.writeFile(path.join(sourceDir, ".gitignore"), "");
-    await git.add({ fs, dir: sourceDir, filepath: ".gitignore" });
+    await addRunStarted(sourceDir, "run-a");
     const wfrCommit = await git.commit({
       fs,
       dir: sourceDir,
-      message: "Workflow-run genesis",
+      message: "Start run-a",
       author: { name: "test", email: "test@test" },
     });
 
@@ -87,20 +97,18 @@ describe("AgentRepoStore", () => {
   });
 
   describe("a workflow-run receive with a tip the ref already holds", () => {
-    // Commits on one line over a `.gitignore`-only tree, which the
-    // workflow-run kind handler accepts; `packAt` packs the line up to
-    // one of them.
+    // Commits on one line over a tree that holds `runId`'s first event;
+    // `packAt` packs the line up to one of them.
     async function sourceLine(
       count: number,
-      root = "",
+      runId = "run-a",
     ): Promise<{
       commits: string[];
       packAt: (commitSha: string) => Promise<Uint8Array>;
     }> {
       const sourceDir = await makeTempDir("wfr-line-");
       await git.init({ fs, dir: sourceDir, defaultBranch: "main" });
-      await fs.promises.writeFile(path.join(sourceDir, ".gitignore"), root);
-      await git.add({ fs, dir: sourceDir, filepath: ".gitignore" });
+      await addRunStarted(sourceDir, runId);
       const commits: string[] = [];
       for (let i = 0; i < count; i++) {
         commits.push(
@@ -124,13 +132,12 @@ describe("AgentRepoStore", () => {
             ref: commitSha,
           })) {
             oids.add(entry.oid);
-            oids.add(entry.commit.tree);
-            const { tree } = await git.readTree({
-              fs,
-              dir: sourceDir,
-              oid: entry.commit.tree,
-            });
-            for (const e of tree) oids.add(e.oid);
+            for (const oid of await collectReachableObjects(
+              sourceDir,
+              entry.oid,
+            )) {
+              oids.add(oid);
+            }
           }
           const { packfile } = await git.packObjects({
             fs,
@@ -233,7 +240,7 @@ describe("AgentRepoStore", () => {
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-replaced" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const oldLine = await sourceLine(1);
-      const newLine = await sourceLine(1, "other\n");
+      const newLine = await sourceLine(1, "run-b");
       const oldTip = oldLine.commits[0];
       const newTip = newLine.commits[0];
       if (oldTip === undefined || newTip === undefined) throw new Error("line");
@@ -418,8 +425,7 @@ describe("AgentRepoStore", () => {
 
     const sourceDir = await makeTempDir("wfr-wrong-kind-source-");
     await git.init({ fs, dir: sourceDir, defaultBranch: "main" });
-    await fs.promises.writeFile(path.join(sourceDir, ".gitignore"), "");
-    await git.add({ fs, dir: sourceDir, filepath: ".gitignore" });
+    await addRunStarted(sourceDir, "run-a");
     const commit = await git.commit({
       fs,
       dir: sourceDir,

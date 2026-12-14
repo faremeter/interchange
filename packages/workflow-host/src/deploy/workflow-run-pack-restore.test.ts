@@ -4,10 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
-import {
-  createAgentRepoStore,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createAgentRepoStore } from "@intx/hub-sessions";
 import {
   enqueueInbox,
   type Principal,
@@ -48,10 +45,6 @@ test("a first deploy keeps its seeded refs and the next sidecar commit fast-forw
       anchorRunId: repoId.id,
     };
 
-    await source.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "Initialize workflow run",
-    });
     await source.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
       files: {
         "runs/run-seeded/grants.json": JSON.stringify({
@@ -185,8 +178,8 @@ async function seededDeployment(root: string) {
   const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
   const hubPrincipal: Principal = { kind: "hub" };
   await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "Initialize workflow run",
+    files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
+    message: "Persist run grants",
   });
   const pack = await hub.repoStore.createPack(
     hubPrincipal,
@@ -400,10 +393,6 @@ test("a restore and the run grants read stay inside the sidecar's runtime", asyn
     const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
     const hubPrincipal: Principal = { kind: "hub" };
     await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "Initialize workflow run",
-    });
-    await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
       files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
       message: "Persist run grants",
     });
@@ -475,10 +464,6 @@ test("a restore persists the working tree before it marks the restore done", asy
     const agentAddress = "run_flush@workflow.test";
     const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
     const hubPrincipal: Principal = { kind: "hub" };
-    await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "Initialize workflow run",
-    });
     await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
       files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
       message: "Persist run grants",

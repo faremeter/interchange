@@ -5,11 +5,7 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/key-pair";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import type { AuthorizeFn, Principal, RepoId } from "@intx/hub-sessions";
 import {
   createTerminalChildHandle,
@@ -335,13 +331,6 @@ describe("workflow-host SpawnChildWorkflow adapter - sub-namespace scoping", () 
       authorize: allowAll,
     });
     const runRepoId: RepoId = { kind: "workflow-run", id: "dep-scope" };
-    // workflow-run kind handler accepts the gitignore-only genesis;
-    // seed it so the first append has a coherent prior tree to extend.
-    await runSubstrate.writeTree({ kind: "hub" }, runRepoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    });
-
     const workflowRunPrincipalShape = {
       kind: "workflow-process",
       anchorRunId: "test-deployment",

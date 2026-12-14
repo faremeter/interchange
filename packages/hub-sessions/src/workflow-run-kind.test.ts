@@ -162,7 +162,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
 
   test("accepts a tree with a single run and a single non-terminal event", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -173,7 +172,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
 
   test("accepts a tree with multiple runs and many ordered events", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -196,7 +194,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
 
   test("accepts a terminal event as the last event in the run", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -216,7 +213,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
     // reject it as an unexpected entry, or the whole per-run grants channel
     // fails at the substrate boundary.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_GRANTS_FILE}`]:
         JSON.stringify({ grants: [] }),
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
@@ -233,7 +229,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
     // with no `events/` subtree yet. The handler must carry that transient
     // shape forward rather than reject it for a missing events subdirectory.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_GRANTS_FILE}`]:
         JSON.stringify({ grants: [] }),
     });
@@ -245,7 +240,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
     // leaves the sibling `grants.json` untouched. The resulting sealed shape
     // -- combined events file plus grants file -- must validate.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_GRANTS_FILE}`]:
         JSON.stringify({ grants: [] }),
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events.jsonl`]: `${eventBody(0, "RunStarted")}\n${eventBody(1, "RunCompleted")}\n`,
@@ -263,7 +257,6 @@ describe("workflowRunKindHandler.validatePush — accepts", () => {
     for (const { origin, principal } of matrix) {
       const r = await validate(
         {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
             0,
             "RunStarted",
@@ -320,7 +313,6 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     connectorState: null,
   });
   const runEvents = {
-    [WORKFLOW_RUN_GITIGNORE_PATH]: "",
     [`${WORKFLOW_RUN_RUNS_PREFIX}/${RUN}/events/0.json`]: eventBody(
       0,
       "RunStarted",
@@ -344,7 +336,6 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
   test("accepts entries across buckets, a map iteration's encoded step id, and a run with no events yet", async () => {
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         ...entry(0),
         ...entry(1),
         ...entry(127),
@@ -733,7 +724,6 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
 
   test("accepts a seed written before the run starts and carried beside the step's state", async () => {
     const seeded = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       ...seed(snapshot("imported")),
     };
     const written = await validate(seeded);
@@ -809,9 +799,8 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
       priorFiles: prior,
       changedPathPrefixes: new Set([`${stepsPrefix}/${STEP}/`]),
     });
-    await expectRejected({ [WORKFLOW_RUN_GITIGNORE_PATH]: "" }, missing, {
+    await expectRejected({}, missing, {
       priorFiles: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         ...seed(snapshot("imported")),
       },
     });
@@ -834,10 +823,7 @@ describe("workflowRunKindHandler.validatePush — approval wait changes", () => 
     files: Record<string, string>,
     opts: ValidateOpts = {},
   ) {
-    const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", ...files },
-      opts,
-    );
+    const r = await validate(files, opts);
     if (!r.ok) throw new Error(`expected ok, got: ${r.reason}`);
     return r.approvalWaitChanges;
   }
@@ -856,7 +842,6 @@ describe("workflowRunKindHandler.validatePush — approval wait changes", () => 
 
   test("reports an approval wait a run retires", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath("run-a", 0)]: eventBody(0, "RunStarted"),
       [eventPath("run-a", 1)]: awaited(1, signalName("c-1")),
     };
@@ -910,7 +895,6 @@ describe("workflowRunKindHandler.validatePush — approval wait changes", () => 
 
   test("rejects a SignalAwaited event with an unknown park kind", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath("run-a", 0)]: eventBody(0, "RunStarted"),
       [eventPath("run-a", 1)]: awaited(1, signalName("c-1"), "escalation"),
     });
@@ -920,7 +904,6 @@ describe("workflowRunKindHandler.validatePush — approval wait changes", () => 
 
   test("does not report a wait event already present in the prior tree", async () => {
     const files = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath("run-a", 0)]: eventBody(0, "RunStarted"),
       [eventPath("run-a", 1)]: awaited(1, signalName("c-1")),
     };
@@ -941,7 +924,6 @@ describe("workflowRunKindHandler.validatePush — approval wait changes", () => 
     "rejects a %s event that names no signal",
     async (type) => {
       const r = await validate({
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [eventPath("run-a", 0)]: eventBody(0, "RunStarted"),
         [eventPath("run-a", 1)]: eventBody(1, type, { stepId: "ask" }),
       });
@@ -954,7 +936,6 @@ describe("workflowRunKindHandler.validatePush — approval wait changes", () => 
 describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => {
   test("reports a run whose terminal event is newly added by this commit", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -983,7 +964,6 @@ describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => 
     // enforces no "RunStarted precedes terminal" rule, so this is accepted and
     // flips the run to `failed`.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/1.json`]: eventBody(
         1,
         "RunFailed",
@@ -1001,7 +981,6 @@ describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => 
 
   test("reports no terminal run for a commit that adds only non-terminal events", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1013,7 +992,6 @@ describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => 
 
   test("does not re-report a terminal event already present in the prior tree", async () => {
     const files = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1033,7 +1011,6 @@ describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => 
 
   test("reports every run whose terminal event is newly added in one commit", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1084,7 +1061,6 @@ describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => 
     // forward unchanged); only run-b's newly added terminal must fire.
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         ...carried,
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-b/events/0.json`]: eventBody(
           0,
@@ -1095,7 +1071,7 @@ describe("workflowRunKindHandler.validatePush — newly-terminal signal", () => 
           "RunCompleted",
         ),
       },
-      { priorFiles: { [WORKFLOW_RUN_GITIGNORE_PATH]: "", ...carried } },
+      { priorFiles: carried },
     );
     if (!r.ok) throw new Error(`expected ok, got: ${r.reason}`);
     expect(r.newlyTerminalRuns).toEqual([
@@ -1115,7 +1091,6 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
   const e0 = eventBody(0, "RunStarted");
   const e1 = eventBody(1, "RunCompleted");
   const perEventPrior: Record<string, string> = {
-    [WORKFLOW_RUN_GITIGNORE_PATH]: "",
     [`${eventsDir}/0.json`]: e0,
     [`${eventsDir}/1.json`]: e1,
   };
@@ -1123,7 +1098,7 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("accepts a faithful byte-for-byte fold of the prior per-event files", async () => {
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: fold(e0, e1) },
+      { [combinedPath]: fold(e0, e1) },
       { priorFiles: perEventPrior },
     );
     expect(r.ok).toBe(true);
@@ -1132,7 +1107,7 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
   test("rejects a fold that mutates a historical event's bytes", async () => {
     const tampered = fold(e0.replace("}", ',"tampered":1}'), e1);
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: tampered },
+      { [combinedPath]: tampered },
       { priorFiles: perEventPrior },
     );
     expect(r.ok).toBe(false);
@@ -1142,7 +1117,7 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("rejects a fold that drops a prior event", async () => {
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: fold(e1) },
+      { [combinedPath]: fold(e1) },
       { priorFiles: perEventPrior },
     );
     expect(r.ok).toBe(false);
@@ -1157,7 +1132,7 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
       eventBody(2, "RunCompleted"),
     );
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: extra },
+      { [combinedPath]: extra },
       { priorFiles: perEventPrior },
     );
     expect(r.ok).toBe(false);
@@ -1168,7 +1143,6 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
   test("rejects a run carrying both a combined file and a per-event directory", async () => {
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [combinedPath]: fold(e0, e1),
         [`${eventsDir}/0.json`]: e0,
         [`${eventsDir}/1.json`]: e1,
@@ -1182,17 +1156,15 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("a re-pushed sealed run is immutable", async () => {
     const sealedPrior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [combinedPath]: fold(e0, e1),
     };
     const unchanged = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: fold(e0, e1) },
+      { [combinedPath]: fold(e0, e1) },
       { priorFiles: sealedPrior },
     );
     expect(unchanged.ok).toBe(true);
     const mutated = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [combinedPath]: fold(e0.replace("}", ',"x":1}'), e1),
       },
       { priorFiles: sealedPrior },
@@ -1204,10 +1176,9 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
     // A tree has no bytes to hold immutable, so the sealed-file check
     // must not pass it as a newly added blob.
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [`${combinedPath}/a`]: "y" },
+      { [`${combinedPath}/a`]: "y" },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [`${combinedPath}/a`]: "x",
         },
       },
@@ -1220,10 +1191,9 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("rejects a sealed events.jsonl that the new commit replaces with a tree", async () => {
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [`${combinedPath}/a`]: "x" },
+      { [`${combinedPath}/a`]: "x" },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [combinedPath]: fold(e0, e1),
         },
       },
@@ -1236,10 +1206,9 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("rejects an events.jsonl blob where the prior commit held a tree", async () => {
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: fold(e0, e1) },
+      { [combinedPath]: fold(e0, e1) },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [`${combinedPath}/a`]: "x",
         },
       },
@@ -1252,7 +1221,6 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("rejects a freshly-sealed run with no terminal event", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [combinedPath]: fold(
         eventBody(0, "RunStarted"),
         eventBody(1, "StepStarted"),
@@ -1265,7 +1233,7 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 
   test("the compaction commit reports no newly-terminal run", async () => {
     const r = await validate(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "", [combinedPath]: fold(e0, e1) },
+      { [combinedPath]: fold(e0, e1) },
       { priorFiles: perEventPrior },
     );
     if (!r.ok) throw new Error(`expected ok, got: ${r.reason}`);
@@ -1280,14 +1248,12 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
     // express this, so drive the handler with raw bytes.
     const enc = new TextEncoder();
     const priorBytes: Record<string, Uint8Array> = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: enc.encode(""),
       [`${eventsDir}/0.json`]: enc.encode(e0),
       [`${eventsDir}/1.json`]: enc.encode(e1),
     };
     const trueFold = enc.encode(`${e0}\n${e1}\n`);
     const bomFold = new Uint8Array([0xef, 0xbb, 0xbf, ...trueFold]);
     const prospectiveBytes: Record<string, Uint8Array> = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: enc.encode(""),
       [combinedPath]: bomFold,
     };
     const r = await workflowRunKindHandler.validatePush(
@@ -1308,7 +1274,6 @@ describe("workflowRunKindHandler.validatePush — compaction (events.jsonl)", ()
 describe("workflowRunKindHandler.validatePush — rejects top-level shape", () => {
   test("rejects any path under control/ (unsupported subtree)", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "control/policy.json": "{}",
     });
     expect(r.ok).toBe(false);
@@ -1318,7 +1283,6 @@ describe("workflowRunKindHandler.validatePush — rejects top-level shape", () =
 
   test("rejects an arbitrary disallowed top-level entry and names the mailbox in the allowed list", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "stray.txt": "nope",
     });
     expect(r.ok).toBe(false);
@@ -1333,7 +1297,6 @@ describe("workflowRunKindHandler.validatePush — rejects top-level shape", () =
 describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
   test("rejects when a run directory has no events subdirectory", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/notes.txt`]: "stray",
     });
     expect(r.ok).toBe(false);
@@ -1347,7 +1310,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
     // rejected, and the rejection message enumerates grants.json among the
     // accepted children.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_GRANTS_FILE}`]:
         JSON.stringify({ grants: [] }),
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/stray.txt`]: "nope",
@@ -1367,7 +1329,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
     // is grants.json skips the events requirement. A blobs-only run dir
     // (no events, no grants) is still missing its required event log.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_BLOBS_DIR}/${"a".repeat(64)}`]:
         "payload",
     });
@@ -1378,7 +1339,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
 
   test("rejects an event file whose name is not <seq>.json", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/oops.json`]: eventBody(
         0,
         "RunStarted",
@@ -1391,7 +1351,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
 
   test("rejects an event whose body is not valid JSON", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: "{not-json",
     });
     expect(r.ok).toBe(false);
@@ -1401,7 +1360,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
 
   test("rejects an event missing the required seq and type envelope", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: JSON.stringify({
         data: "no envelope",
       }),
@@ -1413,7 +1371,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
 
   test("rejects an event whose body.seq does not match its filename seq", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         7,
         "RunStarted",
@@ -1428,7 +1385,6 @@ describe("workflowRunKindHandler.validatePush — rejects event shape", () => {
 describe("workflowRunKindHandler.validatePush — terminal-phase lock", () => {
   test("rejects an event whose seq is strictly greater than a prior terminal event's", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1449,7 +1405,6 @@ describe("workflowRunKindHandler.validatePush — terminal-phase lock", () => {
 
   test("rejects events after a RunFailed terminal event", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1470,7 +1425,6 @@ describe("workflowRunKindHandler.validatePush — terminal-phase lock", () => {
 
   test("rejects events after a RunCancelled terminal event", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1491,7 +1445,6 @@ describe("workflowRunKindHandler.validatePush — terminal-phase lock", () => {
 
   test("treats terminal lock per-run: another run is unaffected", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1516,7 +1469,6 @@ describe("workflowRunKindHandler.validatePush — terminal-phase lock", () => {
 describe("workflowRunKindHandler.validatePush — CancelRequested origin", () => {
   test("rejects a CancelRequested whose origin is not a CancelOrigin", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1534,7 +1486,6 @@ describe("workflowRunKindHandler.validatePush — CancelRequested origin", () =>
 
   test("rejects a CancelRequested missing the origin field", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1552,7 +1503,6 @@ describe("workflowRunKindHandler.validatePush — CancelRequested origin", () =>
 
   test("rejects a CancelRequested with an empty reason", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1577,7 +1527,6 @@ describe("workflowRunKindHandler.validatePush — CancelRequested principal-vs-o
 
   function cancelTree(origin: string): Record<string, string> {
     return {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "CancelRequested",
@@ -1668,7 +1617,6 @@ describe("workflowRunKindHandler.validatePush — CancelRequested principal-vs-o
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         ...prior,
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/2.json`]: eventBody(
           2,
@@ -1698,7 +1646,6 @@ describe("workflowRunKindHandler.validatePush — CancelRequested principal-vs-o
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -1729,12 +1676,10 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
     // it neither diverges nor throws, and its terminal event is new.
     const seq0 = eventBody(0, "RunStarted");
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: seq0,
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/1.json/nested`]: "nested",
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: seq0,
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/1.json`]: eventBody(
         1,
@@ -1756,7 +1701,6 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
     const eventPath = `${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`;
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${eventPath}/nested`]: "nested",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/1.json`]: eventBody(
           1,
@@ -1765,7 +1709,6 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
       },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [eventPath]: eventBody(0, "RunStarted"),
         },
       },
@@ -1786,7 +1729,6 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
       ),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1811,7 +1753,6 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: seq0,
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: seq0,
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/1.json`]: eventBody(
         1,
@@ -1824,7 +1765,6 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
 
   test("accepts the first push (no prior tree) as inherently append-only", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1842,7 +1782,6 @@ describe("workflowRunKindHandler.validatePush — append-only via prior-tree", (
       ),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-x/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1879,7 +1818,6 @@ describe("workflowRunKindHandler.validatePush — blobs subtree", () => {
     blobs: Record<string, string>,
   ): Record<string, string> {
     const tree: Record<string, string> = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -1994,9 +1932,7 @@ describe("workflowRunKindHandler.validatePush — mail parts subtree", () => {
     files: Record<string, string>,
     opts: { withEvent?: boolean } = {},
   ): Record<string, string> {
-    const tree: Record<string, string> = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
-    };
+    const tree: Record<string, string> = {};
     if (opts.withEvent !== false) {
       tree[`${WORKFLOW_RUN_RUNS_PREFIX}/${runId}/events/0.json`] = eventBody(
         0,
@@ -2025,7 +1961,6 @@ describe("workflowRunKindHandler.validatePush — mail parts subtree", () => {
     // The supervisor commits mail part bytes before firing the trigger, so
     // the mail parts land in a commit that carries no `events/` subtree yet.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_GRANTS_FILE}`]: "{}",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/${WORKFLOW_RUN_PARTS_DIR}/${SEGMENT}/0-photo.png`]:
         "png-bytes",
@@ -2196,9 +2131,7 @@ describe("workflowRunKindHandler.validatePush — mailbox subtree", () => {
   function mailboxTree(
     entries: Record<string, string>,
   ): Record<string, string> {
-    const tree: Record<string, string> = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
-    };
+    const tree: Record<string, string> = {};
     for (const [rel, body] of Object.entries(entries)) {
       tree[`${INBOX}/${rel}`] = body;
     }
@@ -2252,7 +2185,6 @@ describe("workflowRunKindHandler.validatePush — mailbox subtree", () => {
   test("accepts a mailbox alongside a runs sibling", async () => {
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -2282,7 +2214,6 @@ describe("workflowRunKindHandler.validatePush — mailbox subtree", () => {
 
   test("rejects an unexpected entry directly under mailbox/", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_MAILBOX_PREFIX}/OUTBOX/1.eml`]: "bytes",
     });
     expect(r.ok).toBe(false);
@@ -2339,7 +2270,6 @@ describe("workflowRunKindHandler.validatePush — mailbox subtree", () => {
     // an empty directory and must be rejected, mirroring the mail-parts
     // dangling-blob guard.
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [INBOX]: "not-a-directory",
     });
     expect(r.ok).toBe(false);
@@ -2413,7 +2343,7 @@ describe("workflowRunKindHandler.validatePush — mailbox subtree", () => {
       [WORKFLOW_RUN_MAILBOX_INDEX_FILE]: mailboxIndex(2),
       "1.eml": "raw-bytes",
     });
-    const prospective = { [WORKFLOW_RUN_GITIGNORE_PATH]: "" };
+    const prospective = {};
     const r = await validate(prospective, { priorFiles: prior });
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("unreachable");
@@ -2996,7 +2926,6 @@ function consumedBody(
 describe("workflowRunKindHandler.validatePush — claim-check subtree shape", () => {
   test("accepts an inbox entry carrying a since-removed envelope field", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: JSON.stringify({
         messageId: "msg-1",
         receivedAt: 100,
@@ -3009,7 +2938,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("accepts a single inbox entry with a well-formed envelope", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     });
     expect(r.ok).toBe(true);
@@ -3021,7 +2949,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxEntry,
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxEntry,
     };
     const r = await validate(prospective, { priorFiles: prior });
@@ -3030,7 +2957,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects an address segment that does not round-trip URL-encoding", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_ADDRESSES_PREFIX}/raw@addr/${WORKFLOW_RUN_INBOX_DIR}/100-msg-1.json`]:
         inboxBody("msg-1", 100, "raw@addr"),
     });
@@ -3041,7 +2967,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects an unexpected subdirectory under an address", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_ADDRESSES_PREFIX}/${ADDRESS_SEG}/stray/x.json`]: "{}",
     });
     expect(r.ok).toBe(false);
@@ -3051,7 +2976,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects an inbox filename that does not match <receivedAt>-<identity>.json", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_ADDRESSES_PREFIX}/${ADDRESS_SEG}/${WORKFLOW_RUN_INBOX_DIR}/no-receivedat.json`]:
         inboxBody("msg-1", 100),
     });
@@ -3064,7 +2988,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects an inbox body whose receivedAt does not match its filename", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 999),
     });
     expect(r.ok).toBe(false);
@@ -3074,7 +2997,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects an inbox body whose messageId does not match its filename", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-A")]: inboxBody("msg-B", 100),
     });
     expect(r.ok).toBe(false);
@@ -3086,7 +3008,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects an inbox body whose address does not match the decoded segment", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody(
         "msg-1",
         100,
@@ -3106,7 +3027,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
       [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_ADDRESSES_PREFIX}/${ADDRESS_SEG}/${WORKFLOW_RUN_CONSUMED_DIR}/no.dot.json.bogus`]:
         consumedBody("msg-1", 100, "run-1", 200),
     };
@@ -3121,7 +3041,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects a tree where the same messageId appears in inbox and processing", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
       [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     });
@@ -3138,7 +3057,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
         [consumedPathFor(ADDRESS_SEG, "msg-1")]: consumedBody(
           "msg-1",
@@ -3156,7 +3074,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects a processing entry that has no matching prior-tree inbox entry", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     });
     expect(r.ok).toBe(false);
@@ -3168,7 +3085,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
 
   test("rejects a consumed entry that has no matching prior-tree processing entry", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [consumedPathFor(ADDRESS_SEG, "msg-1")]: consumedBody(
         "msg-1",
         100,
@@ -3189,7 +3105,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [consumedPathFor(ADDRESS_SEG, "msg-1")]: consumedBody(
           "msg-1",
           999,
@@ -3217,7 +3132,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [consumedPathFor(ADDRESS_SEG, "msg-1")]: consumedBody(
           "msg-1",
           100,
@@ -3238,7 +3152,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxEntry,
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxEntry,
     };
     const r = await validate(prospective, { priorFiles: prior });
@@ -3250,7 +3163,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
       [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [consumedPathFor(ADDRESS_SEG, "msg-1")]: consumedBody(
         "msg-1",
         100,
@@ -3269,7 +3181,6 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
       [processingPathFor(ADDRESS_SEG, 101, "msg-2")]: inboxBody("msg-2", 101),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [consumedPathFor(ADDRESS_SEG, "msg-1")]: kept,
       [consumedPathFor(ADDRESS_SEG, "msg-2")]: consumedBody(
         "msg-2",
@@ -3306,7 +3217,6 @@ describe("workflowRunKindHandler.validatePush — unchanged subtrees", () => {
 
   test("a dequeue reads only the entry it moved", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
       [inboxPathFor(ADDRESS_SEG, 200, "msg-2")]: inboxBody("msg-2", 200),
       [inboxPathFor(OTHER_SEG, 100, "msg-9")]: inboxBody(
@@ -3329,7 +3239,6 @@ describe("workflowRunKindHandler.validatePush — unchanged subtrees", () => {
 
   test("an event append walks nothing outside the run's events", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
       ...RUN_FILES,
     };
@@ -3364,7 +3273,6 @@ describe("workflowRunKindHandler.validatePush — unchanged subtrees", () => {
   const MESSAGE_2 = encodeURIComponent("<msg-2@host>");
   const BLOB_KEY = "b".repeat(64);
   const SIBLINGS: Record<string, string> = {
-    [WORKFLOW_RUN_GITIGNORE_PATH]: "",
     [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     [processingPathFor(ADDRESS_SEG, 50, "msg-0")]: inboxBody("msg-0", 50),
     [inboxPathFor(OTHER_SEG, 100, "msg-9")]: inboxBody(
@@ -3729,7 +3637,6 @@ describe("claim-check API — markConsumed", () => {
     const removedField = { mailAuditRef: { store: "audit", path: "mail/x" } };
     await store.writeTree(HUB_PRINCIPAL, repoId, "refs/heads/events", {
       files: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 100, "msg-old")]: JSON.stringify({
           messageId: "msg-old",
           receivedAt: 100,
@@ -4824,7 +4731,6 @@ describe("claim-check API — enqueueInbox per-messageId atomicity in inbox", ()
 describe("workflowRunKindHandler.validatePush — claim-check intra-state atomicity", () => {
   test("rejects a tree with two inbox entries sharing a messageId at different receivedAt", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "msg-X")]: inboxBody("msg-X", 100),
       [inboxPathFor(ADDRESS_SEG, 200, "msg-X")]: inboxBody("msg-X", 200),
     });
@@ -4860,7 +4766,6 @@ describe("claim-check API — replayProcessingToInbox collision guard", () => {
     const body = inboxBody("msg-1", 100);
     await store.writeTree(HUB_PRINCIPAL, repoId, "refs/heads/events", {
       files: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: body,
         [processingPathFor(ADDRESS_SEG, 100, "msg-1")]: body,
       },
@@ -4896,7 +4801,6 @@ describe("claim-check API — dequeueToProcessing filename guard", () => {
     await store.initRepo(repoId);
     await store.writeTree(HUB_PRINCIPAL, repoId, "refs/heads/events", {
       files: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_ADDRESSES_PREFIX}/${ADDRESS_SEG}/${WORKFLOW_RUN_INBOX_DIR}/bad.json`]:
           "{}",
       },
@@ -5021,7 +4925,6 @@ describe("workflow-run substrate — per-commit pack validation", () => {
 // signs is byte-identical either way.
 describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
   const TWO_RUN_TREE: Record<string, string> = {
-    [WORKFLOW_RUN_GITIGNORE_PATH]: "",
     [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
       0,
       "RunStarted",
@@ -5042,7 +4945,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
 
     const scopedToA = await validate(TWO_RUN_TREE, {
       priorFiles: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5061,14 +4963,12 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
 
   test("an append-only overwrite in the TOUCHED run is still rejected under scoping", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
       ),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -5087,7 +4987,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
   test("a sequence gap in the TOUCHED run is still rejected under scoping", async () => {
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5111,7 +5010,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
   test("a post-terminal event in the TOUCHED run is still rejected under scoping", async () => {
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunCompleted",
@@ -5134,7 +5032,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
 
   test("dropping a prior event blob in the TOUCHED run is still rejected under scoping", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -5145,7 +5042,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
       ),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -5165,7 +5061,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
   test("a mutated content-addressed blob in the TOUCHED run is still rejected under scoping", async () => {
     const sha = "a".repeat(64);
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -5174,7 +5069,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
         "original",
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
         0,
         "RunStarted",
@@ -5197,7 +5091,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
     // is still caught.
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5224,7 +5117,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
     // pre-existing runs are carried forward by the substrate.
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5232,7 +5124,6 @@ describe("workflowRunKindHandler.validatePush — per-run scoping", () => {
       },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
             0,
             "RunStarted",
@@ -5532,7 +5423,6 @@ describe("workflow-run substrate — a subtree that keeps its OID but turns into
   test("a mailbox kept as a file is rejected as a dropped index", async () => {
     const { error, parent, tipRef } = await receiveRetyped(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${WORKFLOW_RUN_MAILBOX_PREFIX}/${WORKFLOW_RUN_MAILBOX_INBOX_DIR}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`]:
           JSON.stringify({
             version: MAILBOX_INDEX_VERSION,
@@ -5556,7 +5446,6 @@ describe("workflow-run substrate — a subtree that keeps its OID but turns into
   test("an addresses subtree kept as a file is rejected as dropped pending mail", async () => {
     const { error, parent, tipRef } = await receiveRetyped(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 1, "m1")]: inboxBody("m1", 1),
       },
       WORKFLOW_RUN_ADDRESSES_PREFIX,
@@ -5591,7 +5480,6 @@ describe("workflow-run substrate — an empty tree in the mailbox", () => {
   test("an empty tree in place of a message is rejected", async () => {
     const { error, parent, tipRef } = await receiveWithEmptyTrees(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [`${inbox}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`]: index,
       },
       [`${inbox}/1.eml`],
@@ -5603,10 +5491,9 @@ describe("workflow-run substrate — an empty tree in the mailbox", () => {
   });
 
   test("an empty tree in place of the index is rejected", async () => {
-    const { error, parent, tipRef } = await receiveWithEmptyTrees(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      [`${inbox}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`],
-    );
+    const { error, parent, tipRef } = await receiveWithEmptyTrees({}, [
+      `${inbox}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE}`,
+    ]);
     expect(String(error)).toContain(
       `mailbox ${inbox}/${WORKFLOW_RUN_MAILBOX_INDEX_FILE} is a directory; the mailbox index must be a single file`,
     );
@@ -5614,10 +5501,7 @@ describe("workflow-run substrate — an empty tree in the mailbox", () => {
   });
 
   test("an empty INBOX is rejected as an empty directory", async () => {
-    const { error, parent, tipRef } = await receiveWithEmptyTrees(
-      { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      [inbox],
-    );
+    const { error, parent, tipRef } = await receiveWithEmptyTrees({}, [inbox]);
     expect(String(error)).toContain(`mailbox ${inbox} is an empty directory`);
     expect(tipRef).toBe(parent);
   });
@@ -5644,18 +5528,22 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
     // changed run), the scoped walk would skip it and accept the gap.
     const srcDir = await makeClaimCheckTempDir("wfr-multirun-src-");
     await git.init({ fs, dir: srcDir, defaultBranch: "events" });
-    const genesis = await authorCommit(
+    const parent = await authorCommit(
       REF,
       srcDir,
-      { ".gitignore": "" },
+      {
+        [`${WORKFLOW_RUN_RUNS_PREFIX}/run-c/events/0.json`]: eventBody(
+          0,
+          "RunStarted",
+        ),
+      },
       [],
-      "g",
+      "run-c",
     );
     const tip = await authorCommit(
       REF,
       srcDir,
       {
-        ".gitignore": "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5669,10 +5557,10 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
           "StepCompleted",
         ),
       },
-      [genesis],
+      [parent],
       "two runs, gap in run-b",
     );
-    const pack = await packOids(srcDir, [genesis, tip]);
+    const pack = await packOids(srcDir, [parent, tip]);
 
     const tgtDataDir = await makeClaimCheckTempDir("wfr-multirun-tgt-");
     const store = createRepoStore({
@@ -5701,18 +5589,22 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
   test("a valid two-run pack commit is accepted (scope does not over-reject)", async () => {
     const srcDir = await makeClaimCheckTempDir("wfr-multirun-ok-src-");
     await git.init({ fs, dir: srcDir, defaultBranch: "events" });
-    const genesis = await authorCommit(
+    const parent = await authorCommit(
       REF,
       srcDir,
-      { ".gitignore": "" },
+      {
+        [`${WORKFLOW_RUN_RUNS_PREFIX}/run-c/events/0.json`]: eventBody(
+          0,
+          "RunStarted",
+        ),
+      },
       [],
-      "g",
+      "run-c",
     );
     const tip = await authorCommit(
       REF,
       srcDir,
       {
-        ".gitignore": "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5726,10 +5618,10 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
           "StepCompleted",
         ),
       },
-      [genesis],
+      [parent],
       "two valid runs",
     );
-    const pack = await packOids(srcDir, [genesis, tip]);
+    const pack = await packOids(srcDir, [parent, tip]);
 
     const tgtDataDir = await makeClaimCheckTempDir("wfr-multirun-ok-tgt-");
     const store = createRepoStore({
@@ -5758,7 +5650,6 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
       REF,
       srcDir,
       {
-        ".gitignore": "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5775,7 +5666,6 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
       REF,
       srcDir,
       {
-        ".gitignore": "",
         [`${WORKFLOW_RUN_RUNS_PREFIX}/run-b/events/0.json`]: eventBody(
           0,
           "RunStarted",
@@ -5867,7 +5757,6 @@ describe("workflow-run substrate — pack-path per-run scope completeness", () =
 
     const segment = encodeURIComponent("<msg-1@host>");
     const runA = (events: TreeSpec): TreeSpec => ({
-      ".gitignore": "",
       [WORKFLOW_RUN_RUNS_PREFIX]: {
         "run-a": {
           events,
@@ -5931,7 +5820,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(400),
         [consumedPathFor(ADDRESS_SEG, "msg-1")]: consumedBody(
           "msg-1",
@@ -5959,7 +5847,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     };
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(101),
       },
       { priorFiles: prior },
@@ -5999,7 +5886,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     // watermark, so every resubmit in that region is stale-rejected.
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(201),
         [consumedPathFor(ADDRESS_SEG, "msg-old")]: consumedBody(
           "msg-old",
@@ -6032,7 +5918,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     // (a) strictly above the watermark -> rejected.
     const droppedAbove = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(200),
       },
       {
@@ -6055,7 +5940,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     // that widening `>=` to `>` would open).
     const droppedAtBoundary = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(200),
       },
       {
@@ -6093,7 +5977,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     // a watermark-passed prune.
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(0),
       },
       { priorFiles: prior },
@@ -6127,7 +6010,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     // msg-new (300 >= 200).
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(200),
         [consumedPathFor(ADDRESS_SEG, "msg-new")]: consumedBody(
           "msg-new",
@@ -6157,7 +6039,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
     // new entry is exempt from the floor.
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(500),
         [consumedPathFor(ADDRESS_SEG, "msg-slow")]: consumedBody(
           "msg-slow",
@@ -6175,7 +6056,6 @@ describe("workflowRunKindHandler.validatePush — retention watermark contract",
   // unexpected-entry guard.
   test("accepts a watermark.json file as a permitted address child", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [watermarkPathFor(ADDRESS_SEG)]: watermarkBody(0),
       [inboxPathFor(ADDRESS_SEG, 100, "msg-1")]: inboxBody("msg-1", 100),
     });
@@ -6677,7 +6557,6 @@ describe("workflowRunKindHandler.validatePush -- dispatch evidence", () => {
 
   test("reports the dispatches only of the events a push adds", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath(0)]: eventBody(0, "RunStarted", {
         consumedDeliveryKey: "dk1:old",
       }),
@@ -6698,7 +6577,6 @@ describe("workflowRunKindHandler.validatePush -- dispatch evidence", () => {
 
   test("reports the dispatches of a run log that arrives already sealed", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events.jsonl`]: [
         eventBody(0, "RunStarted", { consumedDeliveryKey: "dk1:mail" }),
         received(1, "sig-1"),
@@ -6715,7 +6593,6 @@ describe("workflowRunKindHandler.validatePush -- dispatch evidence", () => {
 
   test("rejects a push that adds a malformed SignalReceived", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath(0)]: eventBody(0, "RunStarted"),
       [eventPath(1)]: received(1, 7),
     });
@@ -6726,7 +6603,6 @@ describe("workflowRunKindHandler.validatePush -- dispatch evidence", () => {
 
   test("rejects a push that adds a RunStarted with a malformed consumed mail", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath(0)]: eventBody(0, "RunStarted", { consumedDeliveryKey: 7 }),
     });
     expect(r.ok).toBe(false);
@@ -6736,7 +6612,6 @@ describe("workflowRunKindHandler.validatePush -- dispatch evidence", () => {
 
   test("accepts a push over a malformed SignalReceived the store already holds", async () => {
     const prior = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [eventPath(0)]: eventBody(0, "RunStarted"),
       [eventPath(1)]: received(1, 7),
     };
@@ -6759,7 +6634,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
   test("accepts an inbox entry filed under its delivery key", async () => {
     const { key, body } = await scopedBody(SENDER_A, "<m@x>", 100);
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, key)]: body,
     });
     expect(r).toEqual({
@@ -6772,7 +6646,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     const a = await scopedBody(SENDER_A, "<m@x>", 100);
     const b = await scopedBody(SENDER_B, "<m@x>", 101);
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, a.key)]: a.body,
       [inboxPathFor(ADDRESS_SEG, 101, b.key)]: b.body,
     });
@@ -6785,7 +6658,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
   test("rejects a delivery key that is not the key of its sender and Message-ID", async () => {
     const { key } = await scopedBody(SENDER_A, "<m@x>", 100);
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, key)]: JSON.stringify({
         messageId: "<m@x>",
         authenticatedSender: SENDER_B,
@@ -6807,7 +6679,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     ]) {
       const identity = "deliveryKey" in fields ? key : "<m@x>";
       const r = await validate({
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 100, identity)]: JSON.stringify({
           messageId: "<m@x>",
           ...fields,
@@ -6827,7 +6698,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     const { key } = await scopedBody(SENDER_A, "<m@x>", 100);
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [consumedPathFor(ADDRESS_SEG, key)]: JSON.stringify({
           messageId: "<m@x>",
           authenticatedSender: SENDER_A,
@@ -6840,7 +6710,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
       },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [processingPathFor(ADDRESS_SEG, 100, key)]: inboxBody(key, 100),
         },
       },
@@ -6856,7 +6725,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     const { key, body } = await scopedBody(SENDER_A, "<m@x>", 100);
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [consumedPathFor(ADDRESS_SEG, key)]: consumedBody(
           key,
           100,
@@ -6866,7 +6734,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
       },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [processingPathFor(ADDRESS_SEG, 100, key)]: body,
         },
       },
@@ -6882,12 +6749,10 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     const { key, body } = await scopedBody(SENDER_A, "<m@x>", 100);
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [processingPathFor(ADDRESS_SEG, 100, key)]: inboxBody(key, 100),
       },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [inboxPathFor(ADDRESS_SEG, 100, key)]: body,
         },
       },
@@ -6901,7 +6766,6 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
 
   test("rejects a sender that contains NUL without throwing", async () => {
     const r = await validate({
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [inboxPathFor(ADDRESS_SEG, 100, "mail-00")]: JSON.stringify({
         messageId: "<m@x>",
         authenticatedSender: "a\u0000b",
@@ -6919,12 +6783,10 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     const { key, body } = await scopedBody(SENDER_A, "<m@x>", 100);
     const r = await validate(
       {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [processingPathFor(ADDRESS_SEG, 100, key)]: body,
       },
       {
         priorFiles: {
-          [WORKFLOW_RUN_GITIGNORE_PATH]: "",
           [inboxPathFor(ADDRESS_SEG, 100, key)]: inboxBody(key, 100),
         },
       },
@@ -6944,7 +6806,6 @@ describe("claim-check API — sender-scoped entries", () => {
     const { key, body } = await scopedBody(SENDER_A, "<m@x>", 100);
     await store.writeTree(principal, repoId, "refs/heads/events", {
       files: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 100, key)]: body,
       },
       message: "seed a sender-scoped inbox entry",
@@ -6984,7 +6845,6 @@ describe("claim-check API — sender-scoped entries", () => {
     // end with another Message-ID.
     await store.writeTree(principal, repoId, REF, {
       files: {
-        [WORKFLOW_RUN_GITIGNORE_PATH]: "",
         [inboxPathFor(ADDRESS_SEG, 100, "x-abc")]: inboxBody("x-abc", 100),
       },
       message: "seed a legacy inbox entry",
@@ -7060,7 +6920,7 @@ describe("claim-check API — enqueueInbox sender-scoped de-duplication", () => 
     files: Record<string, string>,
   ): Promise<void> {
     await store.writeTree(HUB_PRINCIPAL, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "", ...files },
+      files,
       message: "seed claim-check entries",
     });
   }

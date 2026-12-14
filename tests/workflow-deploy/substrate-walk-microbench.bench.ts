@@ -225,12 +225,6 @@ describe("B3a substrate-walk microbench", () => {
       vpAll: number;
     }[] = [];
 
-    // Seed the gitignore so the repo has a stable top-level entry.
-    await store.writeTree(HUB, repoId, REF, {
-      files: { ".gitignore": "" },
-      message: "seed",
-    });
-
     for (let i = 0; i < TOTAL_RUNS; i++) {
       const runId = `run-${String(i).padStart(4, "0")}`;
       const prefix = `runs/${runId}/events/`;
@@ -443,10 +437,6 @@ describe("P2 consumed/-retention microbench", () => {
       workflowRunKindHandler.directoryPrefix,
       "bench",
     );
-    await store.writeTree(HUB, repoId, REF, {
-      files: { ".gitignore": "" },
-      message: "seed",
-    });
 
     const TOTAL = 200;
     const SAMPLE_EVERY = 20;
