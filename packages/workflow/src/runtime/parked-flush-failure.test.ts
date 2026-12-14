@@ -141,7 +141,9 @@ async function flushWhileParked(
   const buffered = Promise.withResolvers<undefined>();
   const spawnChild: WorkflowRuntimeEnv["spawnChild"] = async () => {
     await parked.happened;
-    buffered.resolve(whenRunNextBuffers(runId).then(() => undefined));
+    buffered.resolve(
+      whenRunNextBuffers({ repoStore }, runId).then(() => undefined),
+    );
     return createTerminalChildHandle("completed");
   };
   const complete = runtimeRun(

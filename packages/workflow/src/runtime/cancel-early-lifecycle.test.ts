@@ -93,6 +93,7 @@ function gatedRepoStore(): {
     releaseFirst = resolve;
   });
   const store: RepoStore = {
+    commitScope: inner.commitScope,
     async read(runId) {
       if (!firstReadHit) {
         firstReadHit = true;
@@ -146,12 +147,7 @@ describe("C5 regression: cancel before first StepStarted", () => {
     const env = buildEnv(store, invokeStep);
 
     const run = runtimeRun(def, env);
-    // The body's first `read` (inside executeRunBody's seed restore)
-    // is now waiting on the gate. Issue cancel; the cancel's
-    // `reloadState` calls store.read but the gate only blocks the
-    // FIRST read, which the body already consumed. So cancel's read
-    // resolves immediately and its CancelRequested commit reaches
-    // the per-runId chain first.
+    // Hold the body's first read so cancellation can beat RunStarted.
     const cancelPromise = run.cancel("supervisor-operator", "early cancel");
     // Yield a couple of microtasks so cancel's reload + commit are
     // queued before we release the body.

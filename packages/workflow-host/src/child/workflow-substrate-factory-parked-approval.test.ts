@@ -512,7 +512,7 @@ describe("createDeploymentHostScheduler", () => {
       ]);
     } finally {
       await scheduler.stop();
-      dropChain(runId);
+      dropChain({ repoStore: history }, runId);
     }
   });
 });

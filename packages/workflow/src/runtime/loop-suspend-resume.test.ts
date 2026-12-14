@@ -409,9 +409,7 @@ describe("loop iteration suspend crash-resume", () => {
       (e) => e.kind === "SignalAwaited" && e.signalName === "goB",
     );
     await waitForContainerPark(repoStore1, runId, "signal-relay", 1);
-    // Run 1 keeps going: it abandons the goA relay once the body surfaces goB
-    // and relays goB instead. Run 2 reuses the runId and so shares its commit
-    // buffer, so wait until run 1 is idle on that wait.
+    // Let the container finish switching relays before copying the logs.
     await channel1.awaitAwaitedCount("goB", 1);
 
     const bodyLog = await repoStore1.read(bodyRunId);
@@ -611,8 +609,6 @@ describe("loop iteration suspend crash-resume", () => {
     const parentLog = (await repoStore1.read(runId)).filter(
       (e) => e.seq <= lastSeq,
     );
-    // The commit chain is per run id, so the first run settles before the
-    // resumed one writes.
     await run1.cancel("supervisor-operator", "stop");
     await run1.complete.catch(() => undefined);
 

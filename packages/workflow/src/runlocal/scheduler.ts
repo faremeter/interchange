@@ -16,12 +16,7 @@ import { commit } from "../runtime/commit-chain";
 import type { WorkflowEvent } from "../state-machine/index";
 
 export type CreateInMemorySchedulerOpts = {
-  /**
-   * The same `RepoStore` instance the runtime body writes through.
-   * The scheduler commits `TimerFired` via this store, going through
-   * the shared per-runId commit chain so its writes serialize with
-   * the runtime body's concurrent commits.
-   */
+  /** Share the run's commit scope to serialize timer and step writes. */
   repoStore: RepoStore;
   /**
    * Clock the scheduler reads to compute delays from a `fireAt`

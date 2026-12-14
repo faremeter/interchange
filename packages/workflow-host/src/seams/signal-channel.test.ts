@@ -483,7 +483,7 @@ describe("workflow-host signal channel", () => {
     { timeout: 5000 },
   );
 
-  test("deliver flushes a buffered event before taking the next sequence", async () => {
+  test("delivery through another adapter flushes the run before numbering the signal", async () => {
     const dataDir = await makeTempDir("sigchan-buffered-");
     const store = createRepoStore({
       runtime: createNodeStorageRuntime(),
@@ -499,7 +499,7 @@ describe("workflow-host signal channel", () => {
     const at = "2026-01-01T00:00:00.000Z";
     const channel = createWorkflowHostSignalChannel({
       repoStore: store,
-      runtimeStore,
+      runtimeStore: runtimeStoreFor(store, { ...repoId }),
       principal,
       repoId,
       ref: REF,
@@ -530,7 +530,7 @@ describe("workflow-host signal channel", () => {
       ).toBe(2);
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -576,7 +576,7 @@ describe("workflow-host signal channel", () => {
       ).toEqual([{ kind: "SignalReceived", seq: 0 }]);
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -619,7 +619,7 @@ describe("workflow-host signal channel", () => {
       ).toEqual([{ kind: "RunFailed", seq: 1 }]);
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -674,7 +674,7 @@ describe("workflow-host signal channel", () => {
       ]);
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -708,9 +708,10 @@ describe("workflow-host signal channel", () => {
         ],
       ]),
     };
+    const runtimeStore = runtimeStoreFor(store, repoId);
     const channel = createWorkflowHostSignalChannel({
       repoStore: store,
-      runtimeStore: runtimeStoreFor(store, repoId),
+      runtimeStore,
       principal,
       repoId,
       ref: REF,
@@ -755,7 +756,7 @@ describe("workflow-host signal channel", () => {
       expect(skipped.signalId).toBe("sig-stop");
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
 
     const onlyCorrelated: RunState = {
@@ -766,7 +767,7 @@ describe("workflow-host signal channel", () => {
     };
     const isolated = createWorkflowHostSignalChannel({
       repoStore: store,
-      runtimeStore: runtimeStoreFor(store, repoId),
+      runtimeStore,
       principal,
       repoId,
       ref: REF,
@@ -796,7 +797,7 @@ describe("workflow-host signal channel", () => {
       void pending;
     } finally {
       await isolated.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -811,9 +812,10 @@ describe("workflow-host signal channel", () => {
     });
     const repoId: RepoId = { kind: "skill", id: "deployment-slots" };
     const runId = "r-slots";
+    const runtimeStore = runtimeStoreFor(store, repoId);
     const channel = createWorkflowHostSignalChannel({
       repoStore: store,
-      runtimeStore: runtimeStoreFor(store, repoId),
+      runtimeStore,
       principal,
       repoId,
       ref: REF,
@@ -842,7 +844,7 @@ describe("workflow-host signal channel", () => {
       expect(namedResult).not.toHaveProperty("correlationId");
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -862,9 +864,10 @@ describe("workflow-host signal channel", () => {
       id: "deployment-name-skip",
     };
     const runId = "r-name-skip";
+    const runtimeStore = runtimeStoreFor(store, repoId);
     const channel = createWorkflowHostSignalChannel({
       repoStore: store,
-      runtimeStore: runtimeStoreFor(store, repoId),
+      runtimeStore,
       principal,
       repoId,
       ref: REF,
@@ -893,7 +896,7 @@ describe("workflow-host signal channel", () => {
       });
     } finally {
       await channel.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 

@@ -4,12 +4,14 @@ import { createInMemoryRepoStore } from "../runlocal/repo-store";
 import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
 import type { RepoStore, StepStateDelta } from "./env";
 import {
+  bufferedEvents,
   commit,
   commitBuffered,
   commitFromWithStepState,
   dropChain,
   flushChain,
   reloadState,
+  whenRunNextBuffers,
   withRunCommitBarrier,
 } from "./commit-chain";
 
@@ -74,7 +76,7 @@ test("external cancellation flushes buffered progress and excludes later runtime
     ]);
     expect((await reloadState(env, runId)).phase).toBe("cancelled");
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -127,7 +129,7 @@ test("a failed barrier flush rejects the run's next flush with the same error", 
     expect(appendBatches).toBe(afterBarrier);
     expect(await env.repoStore.read(runId)).toEqual([]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -219,7 +221,7 @@ test("a step-state commit lands the buffer, its events and the change in one cal
       "StepCompleted",
     ]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -268,7 +270,7 @@ test("a step-state commit whose build returns no event throws before any write, 
       "RunStarted",
     ]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -290,7 +292,7 @@ test("a rejected transition does not poison the next flush", async () => {
     await flushChain(env, runId);
     expect(await env.repoStore.read(runId)).toEqual([]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -351,7 +353,7 @@ test("a repeated signal id is not appended again", async () => {
       { kind: "SignalReceived", seq: 2 },
     ]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -385,7 +387,7 @@ test("an immediate commit does not append a signal id the log already has", asyn
       { kind: "SignalReceived", seq: 2 },
     ]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -412,7 +414,7 @@ test("a repeated signal id on a finished run still rejects", async () => {
     ).rejects.toThrow(/terminal phase/);
     expect(await env.repoStore.read(runId)).toEqual(before);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -457,7 +459,7 @@ test("an immediate duplicate signal still flushes events already buffered", asyn
       expect.objectContaining({ signalId: "sig-1", payload: firstPayload }),
     ]);
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });
 
@@ -557,12 +559,12 @@ for (const ignoreHint of [false, true]) {
       expect(reads.at(-1)?.afterSeq).toBe(tip);
       if (!ignoreHint) expect(reads.at(-1)?.returned).toBe(1);
     } finally {
-      dropChain(runId);
+      dropChain(env, runId);
     }
   });
 }
 
-test("a fresh process reads the whole log and folds the same state", async () => {
+test("changing adapters or dropping the chain forces a full read of the same history", async () => {
   const runId = "run_folded_state_fresh";
   const inner = createInMemoryRepoStore();
   const first = recordingStore(inner, { ignoreHint: false });
@@ -572,13 +574,12 @@ test("a fresh process reads the whole log and folds the same state", async () =>
     }
     const before = await reloadState({ repoStore: first.repoStore }, runId);
 
-    // A process that starts over the same log holds no folded state.
-    // Its store is a new object; the same store after `dropChain` holds
-    // no folded state either.
+    // These adapters share a commit scope, but read hints belong to the
+    // adapter that produced the cached state.
     const fresh = recordingStore(inner, { ignoreHint: false });
     const dropped = recordingStore(inner, { ignoreHint: false });
     await reloadState({ repoStore: dropped.repoStore }, runId);
-    dropChain(runId);
+    dropChain(dropped, runId);
     dropped.reads.length = 0;
     for (const { repoStore, reads } of [dropped, fresh]) {
       const state = await reloadState({ repoStore }, runId);
@@ -589,7 +590,7 @@ test("a fresh process reads the whole log and folds the same state", async () =>
       expect(state).toEqual(resumeFromLog(runId, await inner.read(runId)));
     }
   } finally {
-    dropChain(runId);
+    dropChain(first, runId);
   }
 });
 
@@ -603,6 +604,63 @@ function runStarted(runId: string): WorkflowEvent {
     trigger: { type: "manual", payload: null },
   };
 }
+
+test("a failed flush and teardown leave another history with the same id alone", async () => {
+  const runId = "independent";
+  const owner = {};
+  const failure = new Error("write failed");
+  const first = {
+    repoStore: {
+      ...createInMemoryRepoStore(),
+      commitScope: { owner, key: "first" },
+      async appendBatch() {
+        throw failure;
+      },
+    },
+  };
+  const second = {
+    repoStore: {
+      ...createInMemoryRepoStore(),
+      commitScope: { owner, key: "second" },
+    },
+  };
+  try {
+    await commitBuffered(first, runId, runStarted(runId));
+    await commitBuffered(second, runId, runStarted(runId));
+    await expect(flushChain(first, runId)).rejects.toBe(failure);
+    dropChain(first, runId);
+    expect(bufferedEvents(second, runId)).toEqual([runStarted(runId)]);
+    await flushChain(second, runId);
+    expect(await second.repoStore.read(runId)).toEqual([runStarted(runId)]);
+  } finally {
+    dropChain(first, runId);
+    dropChain(second, runId);
+  }
+});
+
+test("a cached terminal run cannot capture another store's buffer waiter", async () => {
+  const runId = "cached-terminal";
+  const finished = { repoStore: createInMemoryRepoStore() };
+  const live = { repoStore: createInMemoryRepoStore() };
+  const started = runStarted(runId);
+  try {
+    await finished.repoStore.appendBatch(runId, [
+      started,
+      { kind: "RunCompleted", at: started.at, seq: 2 },
+    ]);
+    expect((await reloadState(finished, runId)).phase).toBe("completed");
+
+    const buffered = whenRunNextBuffers(live, runId);
+    await commitBuffered(live, runId, started);
+    await buffered;
+    expect(bufferedEvents(finished, runId)).toEqual([]);
+    dropChain(finished, runId);
+    expect(bufferedEvents(live, runId)).toEqual([started]);
+  } finally {
+    dropChain(finished, runId);
+    dropChain(live, runId);
+  }
+});
 
 test("the folded states keep the 64 most recently read runs", async () => {
   const inner = createInMemoryRepoStore();
@@ -624,7 +682,7 @@ test("the folded states keep the 64 most recently read runs", async () => {
     await reloadState(env, oldest);
     expect(reads.map((read) => read.afterSeq)).toEqual([1, undefined]);
   } finally {
-    for (const runId of runIds) dropChain(runId);
+    for (const runId of runIds) dropChain(env, runId);
   }
 });
 
@@ -670,6 +728,6 @@ test("a read that finishes late does not move the folded state back", async () =
     expect(hints).toEqual([2]);
     expect(after).toEqual(resumeFromLog(runId, await inner.read(runId)));
   } finally {
-    dropChain(runId);
+    dropChain(env, runId);
   }
 });

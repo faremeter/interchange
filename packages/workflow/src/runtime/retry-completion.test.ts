@@ -46,7 +46,11 @@ test("a sibling's durable completion cannot settle a run between failure and ret
     ...inner,
     async read(runId) {
       const events = [...(await inner.read(runId))];
-      if (bufferedEvents(runId).some((event) => event.kind === "StepFailed")) {
+      if (
+        bufferedEvents({ repoStore }, runId).some(
+          (event) => event.kind === "StepFailed",
+        )
+      ) {
         releaseSibling.resolve(undefined);
       }
       if (

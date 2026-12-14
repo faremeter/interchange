@@ -926,7 +926,7 @@ describe("workflow-host scheduler", () => {
       ).toBe(3);
     } finally {
       await scheduler.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -980,7 +980,7 @@ describe("workflow-host scheduler", () => {
       await whenDelivered();
     } finally {
       await scheduler.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -1133,7 +1133,7 @@ describe("workflow-host scheduler", () => {
       ).toBe(2);
     } finally {
       await scheduler.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -1188,7 +1188,7 @@ describe("workflow-host scheduler", () => {
       expect(fired[0]?.seq).toBe(2);
     } finally {
       await scheduler.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 
@@ -1248,7 +1248,7 @@ describe("workflow-host scheduler", () => {
       ]);
     } finally {
       await scheduler.stop();
-      dropChain(runId);
+      dropChain({ repoStore: runtimeStore }, runId);
     }
   });
 });

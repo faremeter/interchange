@@ -358,6 +358,7 @@ describe("childWorkflow signal relay", () => {
     const inner = createInMemoryRepoStore();
     let parentTip: WorkflowEvent | undefined;
     const repoStore: RepoStore = {
+      commitScope: inner.commitScope,
       read: (id) => inner.read(id),
       append: async (id, event) => {
         if (id === runId) parentTip = event;
@@ -1125,6 +1126,7 @@ describe("park-release watch", () => {
       let holdNextRead = false;
       let channelWait: Promise<unknown> | undefined;
       const repoStore: RepoStore = {
+        commitScope: inner.commitScope,
         read: async (id) => {
           if (holdNextRead && id === runId) {
             holdNextRead = false;
@@ -1190,6 +1192,7 @@ describe("park-release watch", () => {
       markReadStarted = resolve;
     });
     const repoStore: RepoStore = {
+      commitScope: inner.commitScope,
       read: async (runId) => {
         // Stall the read that follows subscribe(), which is the
         // watch's second snapshot. The first snapshot has to complete
@@ -1378,6 +1381,7 @@ async function raceLoggedSignalAgainstRelease(
   const runId = `run-logged-${release.kind}`;
   const inner = createInMemoryRepoStore();
   const repoStore: RepoStore = {
+    commitScope: inner.commitScope,
     read: async (id) => {
       const events = await inner.read(id);
       if (watchStarted && id === runId && !sawLogRead) {
@@ -1991,8 +1995,7 @@ describe("a parked childWorkflow survives a process restart", () => {
     const runId = "run-resume-empty";
     // ChildSpawned is flushed before the spawner runs. Holding the spawner
     // open keeps that crash window: the parent log names a child run whose
-    // own log was never written. Letting the child start would share this
-    // process's commit chain with the resume.
+    // own log was never written.
     const spawner = Promise.withResolvers<never>();
     const first = startRelayed({
       definition: parent,

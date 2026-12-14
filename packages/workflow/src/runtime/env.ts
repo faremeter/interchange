@@ -37,6 +37,11 @@ import type { DrainController } from "./drain";
  */
 export interface RepoStore {
   /**
+   * Writers to the same history must agree on both the owner object and
+   * the key. Wrappers forward the underlying store's scope unchanged.
+   */
+  readonly commitScope: { readonly owner: object; readonly key: string };
+  /**
    * Return every committed event in seq order. `afterSeq` is a hint: the
    * store may leave out the events whose seq is at or below it, so a
    * caller that already holds them does not pay to read them again. A

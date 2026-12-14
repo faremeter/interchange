@@ -80,10 +80,8 @@ export type SignalChannelOpts = {
    */
   repoStore: RepoStore;
   /**
-   * Runtime store that owns this run's commit chain. `deliver` flushes
-   * its pending buffer before the substrate append numbers the signal.
-   * One store serves every run in the deployment; the barrier selects
-   * the buffer by `runId`.
+   * Must share the runtime's commit scope. The barrier flushes that run's
+   * buffered events before delivery assigns a sequence to `SignalReceived`.
    */
   runtimeStore: RuntimeRepoStore;
   /**

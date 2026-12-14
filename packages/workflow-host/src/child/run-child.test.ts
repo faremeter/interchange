@@ -1503,6 +1503,7 @@ describe("runWorkflowChild", () => {
         trigger: { type: "manual", payload: null },
       });
     const repoStore: typeof inner = {
+      commitScope: inner.commitScope,
       read: (id) => inner.read(id),
       append: (id, event) => inner.append(id, event),
       appendBatch: async (id, events) => {

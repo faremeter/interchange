@@ -61,8 +61,11 @@ const collidedChild = defineWorkflow({
   },
 });
 
-function siblingCompletionBuffered(runId: string): boolean {
-  return bufferedEvents(runId).some(
+function siblingCompletionBuffered(
+  runId: string,
+  repoStore: RepoStore,
+): boolean {
+  return bufferedEvents({ repoStore }, runId).some(
     (event) => event.kind === "StepCompleted" && event.stepId === "sibling",
   );
 }
@@ -141,7 +144,10 @@ describe("a thrown run body", () => {
       async read(runId) {
         const events = [...(await inner.read(runId))];
         const last = events.at(-1);
-        if (last === undefined || !siblingCompletionBuffered(runId)) {
+        if (
+          last === undefined ||
+          !siblingCompletionBuffered(runId, repoStore)
+        ) {
           return events;
         }
         if (events.some((event) => event.kind === "SignalReceived")) {
@@ -212,7 +218,10 @@ describe("a thrown run body", () => {
       ...inner,
       async read(runId) {
         const events = await inner.read(runId);
-        const quickDone = [...events, ...bufferedEvents(runId)].some(
+        const quickDone = [
+          ...events,
+          ...bufferedEvents({ repoStore }, runId),
+        ].some(
           (event) => event.kind === "StepCompleted" && event.stepId === "quick",
         );
         if (quickDone && !readFailed) {
@@ -288,7 +297,10 @@ describe("a thrown run body", () => {
       ...inner,
       async read(runId) {
         const events = await inner.read(runId);
-        const quickDone = [...events, ...bufferedEvents(runId)].some(
+        const quickDone = [
+          ...events,
+          ...bufferedEvents({ repoStore }, runId),
+        ].some(
           (event) => event.kind === "StepCompleted" && event.stepId === "quick",
         );
         if (quickDone && !readFailed) {
@@ -525,7 +537,10 @@ describe("a thrown run body", () => {
       async read(runId) {
         const events = [...(await inner.read(runId))];
         const last = events.at(-1);
-        if (last === undefined || !siblingCompletionBuffered(runId)) {
+        if (
+          last === undefined ||
+          !siblingCompletionBuffered(runId, repoStore)
+        ) {
           return events;
         }
         if (events.some((event) => event.kind === "SignalReceived")) {

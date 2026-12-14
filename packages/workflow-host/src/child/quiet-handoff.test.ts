@@ -198,6 +198,7 @@ async function childStack(
     durable.set(runId, [...(durable.get(runId) ?? []), ...events]);
   };
   const runtimeStore: RuntimeRepoStore = {
+    commitScope: adapter.commitScope,
     read: (runId) => adapter.read(runId),
     subscribe: (runId, opts) => closingOnReturn(adapter, runId, opts),
     async append(runId, event) {
@@ -317,7 +318,7 @@ async function childStack(
   // Events a run has committed or buffered so far.
   const events = (runId: string): WorkflowEvent[] => [
     ...(durable.get(runId) ?? []),
-    ...bufferedEvents(runId),
+    ...bufferedEvents({ repoStore: runtimeStore }, runId),
   ];
 
   const nextTimer = (): Promise<Timer> =>
@@ -614,7 +615,7 @@ test("a parent holding a nested gate's signal counts as working once the resumed
     throw new Error("the parent did not relay the nested gate");
   }
   const childLog = before.durable(spawned.childRunId);
-  // Runs share the commit chain by run id, so the first child goes first.
+  // The quiet check counts work from both children in this process.
   await before.stop();
 
   // The parent took the signal; the child never got it before it stopped.

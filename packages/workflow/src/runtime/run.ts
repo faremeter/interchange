@@ -61,7 +61,7 @@ import {
   flushFailureCause,
   isRunFlushFailure,
   markRepoWriteFailure,
-  whenRunFlushFails,
+  onRunFlushFailure,
   whenRunDurable,
   reloadState as reloadStateInChain,
   runAfterDiscardingBuffer,
@@ -380,11 +380,7 @@ async function executeRun(
     // is discarded. The buffer is what a folding read just rejected.
     return await settleThrownBody(env, runId, cause);
   } finally {
-    // Always drop the per-runId commit chain entry, even on a thrown
-    // body, so long-running processes accumulating many workflows do
-    // not hold dead promise chains for runs that crashed during
-    // resume seeding or a stall guard.
-    dropChain(runId);
+    dropChain(env, runId);
     options.onSettle?.();
     endWork();
   }
@@ -617,7 +613,7 @@ async function settleThrownBody(
   if (isRepoWriteFailure(cause) || cause instanceof EphemeralResumeSeedError) {
     throw cause;
   }
-  return runAfterDiscardingBuffer(runId, async () => {
+  return runAfterDiscardingBuffer(env, runId, async () => {
     const state = await durableState(env, runId);
     if (isTerminalRunPhase(state.phase)) {
       try {
@@ -999,7 +995,7 @@ async function executeRunBody(
     }
   }
   if (issuedStartSeq !== undefined) {
-    void whenRunDurable(runId, issuedStartSeq).then(() => {
+    void whenRunDurable(env, runId, issuedStartSeq).then(() => {
       onStarted(true);
     });
   } else {
@@ -1087,11 +1083,11 @@ async function executeRunBody(
     Promise.allSettled(Array.from(runners.values(), (runner) => runner.done));
   let hostStoppedFailure: WorkflowHostStoppedError | undefined;
   let wakeLoop: (() => void) | undefined;
-  void whenRunFlushFails(runId, () => wakeLoop?.());
+  onRunFlushFailure(env, runId, () => wakeLoop?.());
 
   function throwIfStopped(): void {
     if (hostStoppedFailure !== undefined) throw hostStoppedFailure;
-    const failure = flushFailureCause(runId);
+    const failure = flushFailureCause(env, runId);
     if (failure !== undefined) throw failure;
   }
 
@@ -1623,7 +1619,7 @@ async function runPrimitiveSafe(
     // child. The parent still records this step's failure; rethrowing
     // the marker here would drop the buffered ChildCompleted and
     // leave the parent without a terminal event.
-    if (isRunFlushFailure(runId, cause)) throw cause;
+    if (isRunFlushFailure(env, runId, cause)) throw cause;
     let state = await reloadState(env, runId);
     const stepState = state.steps.get(primitive.id);
     if (!stepState) {

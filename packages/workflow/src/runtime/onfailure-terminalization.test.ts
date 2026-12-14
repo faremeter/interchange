@@ -121,10 +121,11 @@ function durableAfterUnitFailed(
   const inner = env.repoStore;
   let durable: readonly WorkflowEvent[] | undefined;
   env.repoStore = {
+    commitScope: inner.commitScope,
     read: async (id) => {
       const log = await inner.read(id);
       const committed =
-        log.some(isUnitFailed) || bufferedEvents(id).some(isUnitFailed);
+        log.some(isUnitFailed) || bufferedEvents(env, id).some(isUnitFailed);
       if (durable === undefined && committed) durable = [...log];
       return log;
     },
