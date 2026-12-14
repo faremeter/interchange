@@ -3,7 +3,11 @@ import { expect, test } from "bun:test";
 import type { EventDraft } from "@intx/workflow/runtime";
 
 import { createInMemoryRepoStore } from "../runlocal/repo-store";
-import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
+import {
+  emptyState,
+  resumeFromLog,
+  type WorkflowEvent,
+} from "../state-machine/index";
 import type { RepoStore, StepStateDelta } from "./env";
 import {
   bufferedEvents,
@@ -80,6 +84,73 @@ test("external cancellation flushes buffered progress and excludes later runtime
   }
 });
 
+test("teardown discards buffered events even for a read already in flight", async () => {
+  const runId = "drop-during-read";
+  const repoStore = createInMemoryRepoStore();
+  const env = { repoStore };
+  await commitBuffered(env, runId, runStarted(runId));
+
+  const snapshot = Promise.withResolvers<readonly WorkflowEvent[]>();
+  const reading = reloadState(
+    { repoStore: { ...repoStore, read: () => snapshot.promise } },
+    runId,
+  );
+  dropChain(env, runId);
+  snapshot.resolve([]);
+
+  expect(await reading).toEqual(emptyState(runId));
+});
+
+test("a read overtaken by a flush still sees the buffered completion", async () => {
+  const runId = "flush-during-read";
+  const repoStore = createInMemoryRepoStore();
+  const env = { repoStore };
+  try {
+    const expected = await commitBufferedFrom(env, runId, () =>
+      cachedStateEvents(runId),
+    );
+    // Hold only this read at the empty log. The writer uses the real store.
+    const snapshot = Promise.withResolvers<readonly WorkflowEvent[]>();
+    const reading = reloadState(
+      { repoStore: { ...repoStore, read: () => snapshot.promise } },
+      runId,
+    );
+    const flushing = flushChain(env, runId).finally(() => snapshot.resolve([]));
+    const [observed] = await Promise.all([reading, flushing]);
+
+    expect((await repoStore.read(runId)).at(-1)?.kind).toBe("StepCompleted");
+    expect(observed).toEqual(expected);
+  } finally {
+    dropChain(env, runId);
+  }
+});
+
+test("a flush exposes its buffered prefix exactly once across the append", async () => {
+  const runId = "visible-buffer";
+  const inner = createInMemoryRepoStore();
+  const seen: number[] = [];
+  const repoStore: RepoStore = {
+    ...inner,
+    async appendBatch(id, events) {
+      seen.push((await reloadState({ repoStore }, id)).lastSeq);
+      await inner.appendBatch(id, events);
+      seen.push((await reloadState({ repoStore }, id)).lastSeq);
+    },
+  };
+  const env = { repoStore };
+  try {
+    await commitBuffered(env, runId, runStarted(runId));
+    await commit(env, runId, {
+      kind: "RunCompleted",
+      at: new Date(0).toISOString(),
+    });
+    expect(seen).toEqual([1, 2]);
+    expect((await reloadState(env, runId)).phase).toBe("completed");
+  } finally {
+    dropChain(env, runId);
+  }
+});
+
 test("a failed barrier flush rejects the run's next flush with the same error", async () => {
   const runId = "run_barrier_flush_failure";
   const inner = createInMemoryRepoStore();
@@ -110,12 +181,24 @@ test("a failed barrier flush rejects the run's next flush with the same error", 
     });
     fail = true;
     let wrote = false;
-    await expect(
-      withRunCommitBarrier(env, runId, async () => {
-        wrote = true;
-      }),
-    ).rejects.toBe(boom);
+    // Readers holding the buffer must discard the failed batch too.
+    const snapshot = Promise.withResolvers<readonly WorkflowEvent[]>();
+    const reading = reloadState(
+      { repoStore: { ...inner, read: () => snapshot.promise } },
+      runId,
+    );
+    try {
+      await expect(
+        withRunCommitBarrier(env, runId, async () => {
+          wrote = true;
+        }),
+      ).rejects.toBe(boom);
+    } finally {
+      snapshot.resolve([]);
+      expect((await reading).phase).toBe("pending");
+    }
     expect(wrote).toBe(false);
+    expect(bufferedEvents(env, runId)).toEqual([]);
     const afterBarrier = appendBatches;
     await expect(flushChain(env, runId)).rejects.toBe(boom);
     await expect(

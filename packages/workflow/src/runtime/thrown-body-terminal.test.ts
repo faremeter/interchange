@@ -1,15 +1,5 @@
-// A body that throws while folding its log still has to leave a terminal
-// event. The collision here is an outside `SignalReceived` written at the
-// durable tip while a sibling `StepCompleted` is sitting in the pending
-// buffer. The fold throws `non-monotonic sequence`, and the run's
-// `complete` promise fulfills failed with that message on the `RunFailed`.
-//
-// The sibling is a child workflow because its completion is buffered; an
-// agent step's or an action's is written durably and never waits there.
-// The injection is the first read while the sibling's `StepCompleted` is
-// buffered. Injecting on an earlier read lets the sibling take the next
-// sequence, so nothing collides. The in-memory store returns its live log
-// array, so the read copies the log before appending the injected event.
+// A writer that bypasses the barrier can take a buffered event's sequence.
+// The resulting collision must still fail the run.
 
 import { describe, expect, test } from "bun:test";
 

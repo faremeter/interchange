@@ -55,6 +55,7 @@ export interface RepoStore {
    * `events` array is a no-op (no commit).
    *
    * The commit chain validates the whole batch before it reaches the store.
+   * A reader can see a published batch before this promise settles.
    */
   appendBatch(runId: string, events: readonly WorkflowEvent[]): Promise<void>;
   /**
