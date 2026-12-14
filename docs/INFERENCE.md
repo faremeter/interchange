@@ -1001,6 +1001,8 @@ Each commit the reactor makes carries a cycle record (`CycleRecord` in `@intx/ty
 
 The reactor takes the record when a commit starts to write, before its first await, so a fact that arrives while a commit writes goes to the next commit.
 
+A workflow step stores the record of each commit in the entry that commit adds to its step state in the workflow-run repository, so the repository's history holds every record of every turn.
+
 ### Context Window Tracking
 
 Token usage is tracked per-message from provider usage reports. The context store maintains a running total of consumption alongside the message history.

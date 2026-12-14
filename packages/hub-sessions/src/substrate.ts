@@ -88,6 +88,7 @@ export {
 
 export {
   STEP_STATE_ENTRIES_DIR,
+  STEP_STATE_ENTRY_FILE_RE,
   createCommittedStepStateReader,
   isSameStepStateInvocation,
   maxStepStateEntryNumber,

@@ -258,6 +258,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           `SignalReceived <message> (<correlation>) for run ${DEPLOYMENT_ID}`,
           `append workflow event ChildSpawned for run ${DEPLOYMENT_ID}`,
           "append 2 workflow events RunStarted..StepStarted for run <body>",
+          `add an inference loop entry (2 turn(s)) for ${SECTION_ID}.${STEP_ID}`,
           "append 2 workflow events StepCompleted..RunCompleted for run <body>, with a step-state change",
           "compact run <body> events",
           `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,

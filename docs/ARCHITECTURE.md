@@ -493,7 +493,7 @@ Payments between agents in different tenants work through standard x402 flows. T
 
 ## Change History
 
-A run's durable state lives in the deployment's workflow-run repository: its event log and each step's state entries and tool output spills. A workflow step's per-cycle commits stay in an in-memory store for one invocation, and the step's change commits the turn when the turn settles.
+A run's durable state lives in the deployment's workflow-run repository: its event log and each step's state entries and tool output spills. A workflow step works in an in-memory store for one invocation. Each of its per-cycle commits adds an entry with the commit's cycle record to its step state, and the step's change settles the turn when the turn settles.
 
 The reactor commits automatically at its commit points: before each tool call runs, after each batch of tool results, and at each suspend, reply, wait, done, compaction and abandon; an inference alone does not commit (see [Working State and Commits](./INFERENCE.md#working-state-and-commits)). The director's `checkpoint` action no longer decides _whether_ a commit happens; it supplies the human-meaningful message for the next auto-commit. Each commit records the authorization and outcome of each tool call in its cycle record (`cycle.json`). The agent has no awareness of or control over when commits occur (see Trust Boundary).
 

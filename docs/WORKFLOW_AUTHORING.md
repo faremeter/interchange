@@ -222,8 +222,8 @@ again:
 - An `onTrigger` body step continues it at the next event.
 - The body steps of a `childWorkflow` step continue it each time the
   `childWorkflow` step runs again, as in a loop.
-- A turn that fails commits nothing, so a retry continues from the last
-  committed turn and does not see the failed turn's partial work. A turn
+- A turn that fails settles nothing, so a retry continues from the last
+  settled turn and does not see the failed turn's partial work. A turn
   whose reply by mail was sent commits like any settled turn, and its record
   of the send on the connector thread commits with it. The step is not
   retried after the send, because a retry would send a second, different
@@ -236,7 +236,7 @@ again:
   example because its step failed after the park. It also applies when a
   resume parks again, because the resume keeps
   the start of the original turn, and when a resume fails, because that
-  resume commits nothing. Thus the conversation that the next invocation
+  resume settles nothing. Thus the conversation that the next invocation
   sees can lack an approved action that a resume ran. The effects of that
   action stay.
 

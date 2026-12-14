@@ -590,6 +590,33 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     );
   });
 
+  test("accepts an entry with a cycle record and rejects a malformed one", async () => {
+    const path = stepStateEntryPath(stateDir(), 0);
+    const r = await validate(
+      {
+        ...runEvents,
+        [path]: serializeStepStateEntry([turn("loop")], METADATA, {
+          decisions: [{ callId: "call-1", outcome: "allow", approved: false }],
+          inferences: [],
+          transforms: [],
+        }),
+      },
+      { principal: WORKFLOW_PROCESS_PRINCIPAL },
+    );
+    if (!r.ok) throw new Error(r.reason);
+    await expectRejected(
+      {
+        ...runEvents,
+        [path]: JSON.stringify({
+          turns: [],
+          metadata: METADATA,
+          cycle: { decisions: [{ callId: "call-1" }] },
+        }),
+      },
+      /failed validation: cycle/,
+    );
+  });
+
   // Export and a failover host both read the Hub's copy, so a malformed turn
   // or pending operation is refused when it is pushed, not when it is read.
   test("rejects changed step state whose turns or pending operations are malformed", async () => {
