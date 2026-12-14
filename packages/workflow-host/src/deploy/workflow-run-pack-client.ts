@@ -647,8 +647,9 @@ export const PUSH_RETRY_INITIAL_DELAY_MS = 1_000;
 export const PUSH_RETRY_MAX_DELAY_MS = 30_000;
 
 // Whether a push failure is worth sending again on a timer. A refusal is
-// not: `path_violation`, `corrupt`, `sha_mismatch`, a `missing_objects`
-// after the full-history resend, and a reason this build does not know.
+// not: `path_violation`, `non_fast_forward`, `corrupt`, `sha_mismatch`, a
+// `missing_objects` after the full-history resend, and a reason this build
+// does not know.
 // Each waits for the next `welcome` or tips report instead.
 // `conflict` is in the retry class on purpose: the Hub takes one transfer
 // per address at a time, so the two branches a `welcome` pushes together

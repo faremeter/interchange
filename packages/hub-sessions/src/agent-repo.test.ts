@@ -11,6 +11,7 @@ import {
 } from "@intx/storage-isogit/node";
 import { createAgentRepoStore } from "./agent-repo";
 import { applyWorkflowRunPack } from "./agent-repo.test-helpers";
+import { NonFastForwardError } from "./repo-store";
 import type { WorkflowRunSupervisorPrincipal } from "./workflow-run-kind";
 import type { KeyPair } from "@intx/types/key-pair";
 
@@ -263,7 +264,7 @@ describe("AgentRepoStore", () => {
 
       await expect(
         applyWorkflowRunPack(store, repoId, oldPack, wfrRef, oldTip),
-      ).rejects.toThrow(/does not build on the tip/);
+      ).rejects.toBeInstanceOf(NonFastForwardError);
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
         newTip,
       );
@@ -407,7 +408,7 @@ describe("AgentRepoStore", () => {
           first,
           last,
         ),
-      ).rejects.toThrow(/does not build on the tip/);
+      ).rejects.toBeInstanceOf(NonFastForwardError);
 
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
         last,

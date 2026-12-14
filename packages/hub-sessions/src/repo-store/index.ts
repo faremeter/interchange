@@ -29,6 +29,7 @@ export {
   IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
+  NonFastForwardError,
   RepoRemovedDuringReceiveError,
   UserPrincipal,
 } from "./types";

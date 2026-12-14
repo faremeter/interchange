@@ -874,6 +874,33 @@ export class IncorrectOldValueError extends Error {
 }
 
 /**
+ * A workflow-run receive found that the pushed commit does not build on
+ * the tip of its ref, so the ref does not move. `oldSha` is the ref's tip
+ * when the receive was prepared. A ref with no tip takes any first push.
+ */
+export class NonFastForwardError extends Error {
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly oldSha: string;
+
+  constructor(
+    ref: string,
+    commitSha: string,
+    oldSha: string,
+    options?: ErrorOptions,
+  ) {
+    super(
+      `non_fast_forward: commit ${commitSha} does not build on the tip ${oldSha} of ${ref}`,
+      options,
+    );
+    this.name = "NonFastForwardError";
+    this.ref = ref;
+    this.commitSha = commitSha;
+    this.oldSha = oldSha;
+  }
+}
+
+/**
  * A prepared receive found that its repository was removed after the
  * pack was staged. The pack is not at fault, and the error lets a caller
  * tell this case apart from a fault in the pack.

@@ -20,6 +20,7 @@ import {
 import {
   HeldCommitMovedOffError,
   IncorrectOldValueError,
+  NonFastForwardError,
   RepoRemovedDuringReceiveError,
 } from "./types";
 import type {
@@ -6808,14 +6809,25 @@ describe("RepoStore", () => {
       });
 
       const rewind = await source.createPack(principal, wfRepoId, REF);
-      await expect(
-        hub.receivePack(principal, wfRepoId, REF, rewind.pack, first, second),
-      ).rejects.toThrow(/does not build on the tip/);
-      await expect(push(fork, hub, REF)).rejects.toThrow(
-        /does not build on the tip/,
+      const refused = hub.receivePack(
+        principal,
+        wfRepoId,
+        REF,
+        rewind.pack,
+        first,
+        second,
       );
-      await expect(push(unrelated, hub, REF)).rejects.toThrow(
-        /does not build on the tip/,
+      await expect(refused).rejects.toBeInstanceOf(NonFastForwardError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        commitSha: first,
+        oldSha: second,
+      });
+      await expect(push(fork, hub, REF)).rejects.toBeInstanceOf(
+        NonFastForwardError,
+      );
+      await expect(push(unrelated, hub, REF)).rejects.toBeInstanceOf(
+        NonFastForwardError,
       );
       expect(await hub.resolveRef(principal, wfRepoId, REF)).toBe(second);
     });
@@ -6849,9 +6861,9 @@ describe("RepoStore", () => {
         message: "v1",
       });
 
-      await expect(push(source, hub, REF)).rejects.toThrow(
-        /does not build on the tip/,
-      );
+      const refused = push(source, hub, REF);
+      await expect(refused).rejects.toBeInstanceOf(NonFastForwardError);
+      await expect(refused).rejects.toMatchObject({ ref: REF, oldSha: start });
       expect(await hub.resolveRef(principal, wfRepoId, REF)).toBe(start);
     });
 
@@ -8855,12 +8867,17 @@ describe("RepoStore prepared pack receive", () => {
     ["incorrect_old_value", "stale"],
     ["sha_mismatch", "bogus"],
     ["path_violation", "rejected"],
+    ["non_fast_forward", "fork"],
   ] as const)(
     "a %s rejection on the one-call path never puts the pack in objects/pack",
     async (prefix, variant) => {
       const line = await sourceLine(["v1", "v2"]);
-      const [first, tip] = line.commits;
-      if (first === undefined || tip === undefined) throw new Error("line");
+      const [first, lineTip] = line.commits;
+      if (first === undefined || lineTip === undefined) throw new Error("line");
+      // A line with its own root, so its tip does not build on `first`.
+      const source = variant === "fork" ? await sourceLine(["w1"]) : line;
+      const tip = variant === "fork" ? source.commits[0] : lineTip;
+      if (tip === undefined) throw new Error("line");
       const { store, repoDirOf } = await targetStore(
         runsHandler(async (text) => !(variant === "rejected" && text === "v2")),
       );
@@ -8882,7 +8899,7 @@ describe("RepoStore prepared pack receive", () => {
             principal,
             repoId,
             REF,
-            await line.packAt(tip),
+            await source.packAt(tip),
             variant === "bogus" ? "0".repeat(40) : tip,
             variant === "stale" ? null : first,
           ),

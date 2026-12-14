@@ -37,6 +37,7 @@ import type { AgentRepoStore } from "./agent-repo";
 import { generateId } from "@intx/hub-common";
 import {
   HeldCommitMovedOffError,
+  NonFastForwardError,
   RepoRemovedDuringReceiveError,
   type ApprovalWaitChange,
 } from "./repo-store";
@@ -146,6 +147,10 @@ function packFailureReason(
     // sender may send the pack again against the ref as it now stands.
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a conflict: the ref moved while the receive was checked: ${err.message}`;
     return "conflict";
+  }
+  if (err instanceof NonFastForwardError) {
+    logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a non-fast-forward: ${err.message}`;
+    return "non_fast_forward";
   }
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.startsWith("path_violation")) {

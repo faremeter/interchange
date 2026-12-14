@@ -346,6 +346,7 @@ export {
   HeldCommitMovedOffError,
   IncorrectOldValueError,
   isPlainPathSegment,
+  NonFastForwardError,
   RepoRemovedDuringReceiveError,
   subscribeKind,
   UserPrincipal,
