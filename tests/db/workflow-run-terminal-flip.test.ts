@@ -231,11 +231,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentRepoStore: repoStore,
         historyReceives: createWorkflowHistoryReceiveTracker(),
       });
+      const repoId = { kind: "workflow-run", id: DEPLOYMENT_REPO_ID } as const;
       return lookups.receiveWorkflowRunPack(
-        { kind: "workflow-run", id: DEPLOYMENT_REPO_ID },
+        repoId,
         pack,
         ref,
         tip,
+        await repoStore.repoStore.resolveRef({ kind: "hub" }, repoId, ref),
         {
           kind: "allocated",
           agentAddress: DEPLOYMENT_ADDRESS,

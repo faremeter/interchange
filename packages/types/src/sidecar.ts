@@ -1095,11 +1095,12 @@ export const PackPushFrame = type({
 export type PackPushFrame = typeof PackPushFrame.infer;
 
 /**
- * Signals the end of a pack transfer. The receiver applies the pack and
- * updates `ref` to point at `commitSha`. If the post-apply HEAD does not
- * match `commitSha`, the receiver must reject with reason "sha_mismatch".
+ * Signals the end of a pack transfer the Hub sends to restore a repository
+ * on the sidecar. The receiver applies the pack and updates `ref` to point at
+ * `commitSha`. If the post-apply HEAD does not match `commitSha`, the
+ * receiver must reject with reason "sha_mismatch".
  */
-export const PackDoneFrame = type({
+export const PackRestoreDoneFrame = type({
   type: "'repo.pack.done'",
   agentAddress: "string",
   generation: Generation,
@@ -1108,7 +1109,21 @@ export const PackDoneFrame = type({
   ref: "string",
   commitSha: "string",
 });
-export type PackDoneFrame = typeof PackDoneFrame.infer;
+export type PackRestoreDoneFrame = typeof PackRestoreDoneFrame.infer;
+
+/**
+ * Signals the end of a pack transfer the sidecar sends to update a
+ * workflow-run ref on the Hub. The receiver applies the pack and updates
+ * `ref` to point at `commitSha`. If the post-apply HEAD does not match
+ * `commitSha`, the receiver must reject with reason "sha_mismatch".
+ *
+ * `oldSha` is the tip of `ref` the sender last saw on the Hub, or null when
+ * it saw none, as in a git ref-update command.
+ */
+export const PackUpdateDoneFrame = PackRestoreDoneFrame.merge({
+  oldSha: "string | null",
+});
+export type PackUpdateDoneFrame = typeof PackUpdateDoneFrame.infer;
 
 /**
  * Receiver acknowledges successful application of a pack transfer.
@@ -1267,7 +1282,7 @@ export const SidecarFrame = type.or(
   AgentUndeployErrorFrame,
   SignalCorrelationRegisterFrame,
   PackPushFrame,
-  PackDoneFrame,
+  PackUpdateDoneFrame,
   PackAckFrame,
   PackRejectFrame,
   MailInboundAckFrame,
@@ -1288,7 +1303,7 @@ export const HubFrame = type.or(
   PongFrame,
   CredentialsUpdateFrame,
   PackPushFrame,
-  PackDoneFrame,
+  PackRestoreDoneFrame,
   PackAckFrame,
   PackRejectFrame,
   SignalDeliverFrame.and(IncarnationStamp),

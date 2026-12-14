@@ -1470,6 +1470,8 @@ The following frames are additions to the hub-sidecar protocol:
 
 Each pack transfer is scoped to an `agentAddress` and the `generation` of its incarnation, and carries a `transferId` for correlation that the sender never reuses. Multiple transfers for different agents can be in flight concurrently.
 
+A `repo.pack.done` that a sidecar sends to update a workflow-run ref also carries `oldSha`: the tip of the ref that the sidecar last saw on the Hub, or null when it saw none, as in a git ref-update command. The sidecar sends the same `oldSha` on a full-history resend. A sidecar `repo.pack.done` without `oldSha` is malformed, and the Hub rejects it as `corrupt`. A `repo.pack.done` that the Hub sends to restore a repository does not carry `oldSha`.
+
 ### Encoding and Flow Control
 
 Packfile chunks are base64-encoded within JSON frames, consistent with how mail bytes are encoded in the protocol. Each `repo.pack.push` frame carries a bounded chunk (64 KiB before encoding) to avoid blocking the frame parser.

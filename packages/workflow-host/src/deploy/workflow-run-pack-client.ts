@@ -96,6 +96,7 @@ export type CreateWorkflowRunPackClientOpts = {
       pack: Uint8Array;
       ref: string;
       commitSha: string;
+      oldSha: string | null;
     }): Promise<void>;
   };
 };
@@ -147,7 +148,12 @@ export function createWorkflowRunPackClient(
       // already-shipped tip, such as the reconnect re-drive
       // (`notifyAddressRoutable`), returns without a wire send instead.
       const tip = await substrate.resolveRef(principal, repoId, ref);
-      if (tip === null || tip === substrate.packedTip(repoId, ref)) return;
+      // The packed tip is the tip of `ref` this sidecar last saw on the Hub.
+      // Every ship of this push names it as the old tip, the full-history
+      // resend too. The resend forgets the packed tip, so a later push
+      // names no old tip and adopts the Hub's tip from the refusal.
+      const oldSha = substrate.packedTip(repoId, ref);
+      if (tip === null || tip === oldSha) return;
       const ship = async () => {
         const { pack, commitSha } = await substrate.createPack(
           principal,
@@ -166,6 +172,7 @@ export function createWorkflowRunPackClient(
           pack,
           ref,
           commitSha,
+          oldSha,
         });
         return commitSha;
       };

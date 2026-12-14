@@ -249,6 +249,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
             await line.packAt(tip),
             WFR_REF,
             tip,
+            await repoStore.repoStore.resolveRef(
+              { kind: "hub" },
+              REPO,
+              WFR_REF,
+            ),
             {
               kind: "allocated",
               agentAddress: DEPLOYMENT_ADDRESS,

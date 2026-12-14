@@ -512,7 +512,7 @@ export function createHubSessionLookups(
       });
     },
 
-    async receiveWorkflowRunPack(repoId, pack, ref, commitSha, source) {
+    async receiveWorkflowRunPack(repoId, pack, ref, commitSha, oldSha, source) {
       if (repoId.kind !== "workflow-run") {
         throw new Error(
           `hub-session lookups receiveWorkflowRunPack received unsupported repo kind ${JSON.stringify(repoId.kind)}`,
@@ -603,6 +603,7 @@ export function createHubSessionLookups(
           pack,
           ref,
           commitSha,
+          oldSha,
         );
       } catch (err) {
         return {

@@ -196,6 +196,7 @@ describe("createWorkflowRunPackClient", () => {
       pack: Uint8Array;
       ref: string;
       commitSha: string;
+      oldSha: string | null;
     }[] = [];
     const client = createWorkflowRunPackClient({
       substrate: store,
@@ -221,6 +222,8 @@ describe("createWorkflowRunPackClient", () => {
     expect(sent[0]?.agentAddress).toBe("agent@example.com");
     expect(sent[0]?.commitSha).toBe("stub-pack-sha");
     expect(sent[0]?.ref).toBe("refs/heads/main");
+    // Nothing was acked before, so the push names no old tip.
+    expect(sent[0]?.oldSha).toBeNull();
     // The ack (pushWorkflowRunPack resolving) commits the packed tip
     // for the shipped commit, so the next createPack ships incrementally.
     expect(packedTipCommits).toHaveLength(1);
@@ -320,15 +323,48 @@ describe("createWorkflowRunPackClient", () => {
     expect(packedTipCommits).toHaveLength(0);
   });
 
-  test("push ships the full history once when the hub reports missing objects", async () => {
-    const { store, packs, packedTipCommits, forgottenTips } =
-      createRecordingUnderlyingRepoStore();
-    let attempts = 0;
+  test("push names the packed tip as the old tip", async () => {
+    const { store } = createRecordingUnderlyingRepoStore();
+    const repoId: RepoId = { kind: "workflow-run", id: "agent-example-com" };
+    store.commitPackedTip(repoId, "refs/heads/main", "acked-sha");
+    const oldShas: (string | null)[] = [];
     const client = createWorkflowRunPackClient({
       substrate: store,
       hubLink: {
-        pushWorkflowRunPack: () => {
+        async pushWorkflowRunPack({ oldSha }) {
+          oldShas.push(oldSha);
+        },
+      },
+    });
+
+    await client.push({
+      agentAddress: "agent@example.com",
+      generation: 1,
+      repoId,
+      ref: "refs/heads/main",
+      current: () => true,
+    });
+
+    expect(oldShas).toEqual(["acked-sha"]);
+  });
+
+  test("push ships the full history once when the hub reports missing objects", async () => {
+    const { store, packs, packedTipCommits, forgottenTips } =
+      createRecordingUnderlyingRepoStore();
+    store.commitPackedTip(
+      { kind: "workflow-run", id: "agent-example-com" },
+      "refs/heads/main",
+      "acked-sha",
+    );
+    packedTipCommits.splice(0);
+    let attempts = 0;
+    const oldShas: (string | null)[] = [];
+    const client = createWorkflowRunPackClient({
+      substrate: store,
+      hubLink: {
+        pushWorkflowRunPack: ({ oldSha }) => {
           attempts += 1;
+          oldShas.push(oldSha);
           return attempts === 1
             ? Promise.reject(new PackRejectedError("t1", "missing_objects"))
             : Promise.resolve();
@@ -354,6 +390,9 @@ describe("createWorkflowRunPackClient", () => {
     ]);
     expect(packs).toHaveLength(2);
     expect(packedTipCommits.map((c) => c.commitSha)).toEqual(["stub-pack-sha"]);
+    // Forgetting the cursor changes what the pack holds, not what the Hub
+    // holds, so the resend names the same old tip.
+    expect(oldShas).toEqual(["acked-sha", "acked-sha"]);
   });
 
   test("push fails when the full history is also missing objects", async () => {

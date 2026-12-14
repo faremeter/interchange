@@ -1663,6 +1663,7 @@ describe("sidecar↔hub integration", () => {
         pack,
         ref,
         commitSha,
+        oldSha: null,
       });
       const pushB = client.pushWorkflowRunPack({
         agentAddress,
@@ -1671,6 +1672,7 @@ describe("sidecar↔hub integration", () => {
         pack,
         ref,
         commitSha,
+        oldSha: null,
       });
 
       // A's receive is held, so the Hub has not answered A. Only the
@@ -1779,10 +1781,13 @@ describe("sidecar↔hub integration", () => {
           pack: new Uint8Array([1, 2, 3]),
           ref: "refs/heads/events",
           commitSha: "b".repeat(40),
+          oldSha: "a".repeat(40),
         });
 
         await expect(pushed).rejects.toThrow(new RegExp(`reason=${reason}`));
-        expect(doneFrames).toHaveLength(1);
+        expect(doneFrames.map((frame): unknown => JSON.parse(frame))).toEqual([
+          expect.objectContaining({ oldSha: "a".repeat(40) }),
+        ]);
       } finally {
         client.close();
         await waitUntil(
@@ -2896,6 +2901,7 @@ describe("initial handshake on connect", () => {
           pack: new Uint8Array([1, 2, 3]),
           ref: "refs/heads/events",
           commitSha: "a".repeat(40),
+          oldSha: null,
         }),
       ).rejects.toThrow("Connection lost");
       expect(

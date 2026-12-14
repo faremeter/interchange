@@ -256,6 +256,9 @@ export type LocalRepoStore = RepoStore & {
    * lock, so the kind's validatePush must hold no state for
    * onRefUpdated, and no pack may be removed during the validation.
    * Throws for any other kind.
+   *
+   * `expectedOldSha` is the tip of `ref` the sender last saw on this store,
+   * or null when it saw none.
    */
   prepareReceivePack(
     principal: Principal,
@@ -263,6 +266,7 @@ export type LocalRepoStore = RepoStore & {
     ref: string,
     pack: Uint8Array,
     commitSha: string,
+    expectedOldSha: string | null,
   ): Promise<PreparedReceivePack>;
 };
 
@@ -2259,10 +2263,12 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // holds the repo lock from stage to ref write, so the caller's
   // `expectedOldSha` still names the tip at the ref write. A prepared
   // receive validates with no lock held, so the ref can move before its
-  // commit; commit decides from the live tip instead.
+  // commit; commit decides from the live tip instead. A prepared
+  // receive carries the tip of the ref its sender last saw as
+  // `expectedOldSha`, which nothing reads.
   type ReceiveMode =
     | { readonly kind: "expected"; readonly expectedOldSha: string | null }
-    | { readonly kind: "prepared" };
+    | { readonly kind: "prepared"; readonly expectedOldSha: string | null };
 
   // A pack staged and walked under the repo lock, ready to validate.
   type StagedReceive = {
@@ -3108,6 +3114,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     ref: string,
     pack: Uint8Array,
     commitSha: string,
+    expectedOldSha: string | null,
   ): Promise<PreparedReceivePack> {
     gateAccess(principal, repoId, ref, "receivePack");
     // The validation runs with no lock, and commit runs onRefUpdated
@@ -3121,9 +3128,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         `prepareReceivePack: kind ${repoId.kind} is not workflow-run; a prepared receive validates with no repo lock, so it accepts only the workflow-run kind`,
       );
     }
-    // No `expectedOldSha`: the ref can move while this receive validates,
-    // so commit decides from the live tip instead of a CAS.
-    const mode = { kind: "prepared" } as const;
+    // The ref can move while this receive validates, so commit decides
+    // from the live tip instead of a CAS.
+    const mode = { kind: "prepared", expectedOldSha } as const;
     const prebuilt = await prebuildExistingCommits(repoId);
     const s = await withRepoLock(repoId, () =>
       stageReceive(principal, repoId, ref, pack, commitSha, mode, prebuilt),

@@ -24,6 +24,7 @@ describe("createPackSender", () => {
       pack,
       ref: "refs/heads/main",
       commitSha: "abc123",
+      oldSha: "0123ab",
     });
 
     const types = frames.map((f) => f.type);
@@ -39,6 +40,7 @@ describe("createPackSender", () => {
     if (done?.type !== "repo.pack.done") throw new Error("unreachable");
     expect(done.commitSha).toBe("abc123");
     expect(done.ref).toBe("refs/heads/main");
+    expect(done.oldSha).toBe("0123ab");
   });
 
   test("handleAck resolves the pending Promise and returns true", async () => {
@@ -51,6 +53,7 @@ describe("createPackSender", () => {
       pack: new Uint8Array([1, 2, 3]),
       ref: "refs/heads/main",
       commitSha: "deadbeef",
+      oldSha: null,
     });
     const matched = sender.handleAck({
       type: "repo.pack.ack",
@@ -79,6 +82,7 @@ describe("createPackSender", () => {
       pack: new Uint8Array([1, 2, 3]),
       ref: "refs/heads/main",
       commitSha: "deadbeef",
+      oldSha: null,
     });
     const matched = sender.handleReject({
       type: "repo.pack.reject",
@@ -103,6 +107,7 @@ describe("createPackSender", () => {
       pack: new Uint8Array([1]),
       ref: "refs/heads/main",
       commitSha: "a",
+      oldSha: null,
     });
     const b = sender.send({
       agentAddress: "agent@example.com",
@@ -112,6 +117,7 @@ describe("createPackSender", () => {
       pack: new Uint8Array([1]),
       ref: "refs/heads/main",
       commitSha: "b",
+      oldSha: null,
     });
     sender.cancelAll("connection closed");
     await expect(a).rejects.toThrow(/connection closed/);
@@ -139,6 +145,7 @@ describe("createPackSender", () => {
         pack: new Uint8Array([1]),
         ref: "refs/heads/main",
         commitSha: "a",
+        oldSha: null,
       }),
     ).rejects.toThrow(/transport closed/);
 
@@ -151,6 +158,7 @@ describe("createPackSender", () => {
       pack: new Uint8Array([1]),
       ref: "refs/heads/main",
       commitSha: "b",
+      oldSha: null,
     });
     // No "already in flight" rejection means the entry was cleaned up.
     sender.handleAck({
@@ -172,6 +180,7 @@ describe("createPackSender", () => {
       pack: new Uint8Array([1]),
       ref: "refs/heads/main",
       commitSha: "a",
+      oldSha: null,
     });
     await expect(
       sender.send({
@@ -182,6 +191,7 @@ describe("createPackSender", () => {
         pack: new Uint8Array([1]),
         ref: "refs/heads/main",
         commitSha: "b",
+        oldSha: null,
       }),
     ).rejects.toThrow(/already in flight/);
   });

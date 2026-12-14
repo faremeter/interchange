@@ -240,6 +240,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         new Uint8Array(),
         WORKFLOW_RUN_REF,
         "pack-tip",
+        null,
         {
           kind: "allocated",
           agentAddress: DEPLOY_ADDRESS,

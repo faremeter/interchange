@@ -7,15 +7,15 @@
 
 import type {
   PackAckFrame,
-  PackDoneFrame,
   PackPushFrame,
   PackRejectFrame,
+  PackUpdateDoneFrame,
 } from "@intx/types/sidecar";
 import type { RepoId } from "@intx/types/repo";
 
 import { chunkPack } from "./chunker";
 
-export type PackSendFrame = PackPushFrame | PackDoneFrame;
+export type PackSendFrame = PackPushFrame | PackUpdateDoneFrame;
 
 export type PackSendOpts = {
   agentAddress: string;
@@ -32,6 +32,11 @@ export type PackSendOpts = {
   ref: string;
   /** Commit SHA the receiver should pin the ref to after apply. */
   commitSha: string;
+  /**
+   * The tip of `ref` the sender last saw on the receiver, or null when it saw
+   * none.
+   */
+  oldSha: string | null;
 };
 
 export type PackSender = {
@@ -101,6 +106,7 @@ export function createPackSender(deps: PackSenderDeps): PackSender {
       pack,
       ref,
       commitSha,
+      oldSha,
     } = opts;
     if (pending.has(transferId)) {
       return Promise.reject(
@@ -129,6 +135,7 @@ export function createPackSender(deps: PackSenderDeps): PackSender {
           transferId,
           ref,
           commitSha,
+          oldSha,
         });
       } catch (cause) {
         // A synchronous throw out of `sendFrame` (closed transport,

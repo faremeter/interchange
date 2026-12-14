@@ -30,7 +30,7 @@ import {
   type IncarnationStamp,
   type MailInboundFrame,
   type PackPushFrame,
-  type PackDoneFrame,
+  type PackRestoreDoneFrame,
   type PackAckFrame,
   type PackRejectFrame,
   type PackRejectReason,
@@ -839,6 +839,8 @@ export type HubLink = {
     pack: Uint8Array;
     ref: string;
     commitSha: string;
+    /** The tip of `ref` the sidecar last saw on the Hub, or null for none. */
+    oldSha: string | null;
   }) => Promise<void>;
   /**
    * Report a deployment that stopped though the Hub did not stop it. Dropped
@@ -1355,7 +1357,7 @@ export function createHubLink(config: HubLinkConfig): HubLink {
   }
 
   async function handlePackDone(
-    frame: PackDoneFrame,
+    frame: PackRestoreDoneFrame,
     reply: Reply,
   ): Promise<void> {
     const result = packReceiver.handleDone(frame);
@@ -1883,6 +1885,7 @@ export function createHubLink(config: HubLinkConfig): HubLink {
     pack: Uint8Array;
     ref: string;
     commitSha: string;
+    oldSha: string | null;
   }): Promise<void> {
     const key = workflowRunPackKey(opts.repoId, opts.ref);
 
@@ -1900,6 +1903,7 @@ export function createHubLink(config: HubLinkConfig): HubLink {
           pack: opts.pack,
           ref: opts.ref,
           commitSha: opts.commitSha,
+          oldSha: opts.oldSha,
         }),
       );
     workflowRunPackQueues.set(key, next);

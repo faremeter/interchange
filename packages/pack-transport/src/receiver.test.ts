@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { createPackReceiver } from "./receiver";
 import { base64Encode } from "@intx/types";
-import type { PackPushFrame, PackDoneFrame } from "@intx/types/sidecar";
+import type { PackPushFrame, PackRestoreDoneFrame } from "@intx/types/sidecar";
 
 function makePush(overrides: Partial<PackPushFrame> = {}): PackPushFrame {
   const agentAddress = overrides.agentAddress ?? "agent@test";
@@ -17,7 +17,9 @@ function makePush(overrides: Partial<PackPushFrame> = {}): PackPushFrame {
   };
 }
 
-function makeDone(overrides: Partial<PackDoneFrame> = {}): PackDoneFrame {
+function makeDone(
+  overrides: Partial<PackRestoreDoneFrame> = {},
+): PackRestoreDoneFrame {
   const agentAddress = overrides.agentAddress ?? "agent@test";
   return {
     type: "repo.pack.done",

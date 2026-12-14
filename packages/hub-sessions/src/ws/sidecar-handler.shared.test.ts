@@ -13,6 +13,7 @@ import {
   createMockWs,
   deployReply,
   helloFrame,
+  packUpdateDoneFrame,
   parsedFrames,
   sidecarAuth,
   TEST_CONFIG,
@@ -2880,8 +2881,7 @@ describe("SidecarRouter pushes on a shared sidecar", () => {
     );
     router.handleMessage(
       ws,
-      JSON.stringify({
-        type: "repo.pack.done",
+      packUpdateDoneFrame({
         agentAddress: first.workflowRunAddress,
         generation: 1,
         repoId,

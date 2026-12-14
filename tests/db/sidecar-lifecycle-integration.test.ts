@@ -268,6 +268,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           new Uint8Array(),
           "refs/heads/main",
           UNACCEPTED_MAIN_TIP,
+          null,
           {
             kind: "allocated",
             agentAddress: copy.address,

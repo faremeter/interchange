@@ -32,6 +32,7 @@ import {
   createMockWs,
   deployReply,
   helloFrame,
+  packUpdateDoneFrame,
   parsedFrames,
   TEST_CONFIG,
   TEST_WORKFLOW,
@@ -80,8 +81,7 @@ function pushPack(
   }
   router.handleMessage(
     ws,
-    JSON.stringify({
-      type: "repo.pack.done",
+    packUpdateDoneFrame({
       agentAddress: TEST_IDENTITY.workflowRunAddress,
       generation: TEST_IDENTITY.generation,
       repoId: workflowRunRepoId,

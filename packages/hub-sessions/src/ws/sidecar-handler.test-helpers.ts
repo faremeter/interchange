@@ -1,5 +1,9 @@
 import type { HarnessConfig } from "@intx/types/inference-config";
-import type { AgentDeployFrame, HostedIncarnation } from "@intx/types/sidecar";
+import type {
+  AgentDeployFrame,
+  HostedIncarnation,
+  PackUpdateDoneFrame,
+} from "@intx/types/sidecar";
 
 import type { SidecarCredentials } from "../sidecar-allocation/contracts";
 import { permitAllMailSend } from "../testing";
@@ -159,6 +163,17 @@ export function helloFrame(
     capacity: DEFAULT_SIDECAR_CAPACITY,
     incarnations,
   });
+}
+
+/**
+ * The `repo.pack.done` a sidecar sends to end a workflow-run push. The old
+ * tip is none unless given, as on a first push.
+ */
+export function packUpdateDoneFrame(
+  fields: Omit<PackUpdateDoneFrame, "type" | "oldSha"> &
+    Partial<Pick<PackUpdateDoneFrame, "oldSha">>,
+): string {
+  return JSON.stringify({ type: "repo.pack.done", oldSha: null, ...fields });
 }
 
 /**

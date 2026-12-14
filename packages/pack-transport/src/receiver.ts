@@ -8,9 +8,18 @@
 import { base64Decode } from "@intx/types/base64";
 import type {
   PackPushFrame,
-  PackDoneFrame,
   PackRejectReason,
+  PackRestoreDoneFrame,
 } from "@intx/types/sidecar";
+
+/**
+ * The fields of a `repo.pack.done` frame the receiver reads. Both the Hub's
+ * restore frame and the sidecar's update frame carry them.
+ */
+type PackDoneFields = Pick<
+  PackRestoreDoneFrame,
+  "transferId" | "agentAddress" | "ref" | "commitSha"
+>;
 
 type InFlightTransfer = {
   agentAddress: string;
@@ -20,7 +29,7 @@ type InFlightTransfer = {
 
 export type PackReceiver = {
   handlePush(frame: PackPushFrame): PackRejectReason | null;
-  handleDone(frame: PackDoneFrame): {
+  handleDone(frame: PackDoneFields): {
     pack: Uint8Array;
     ref: string;
     commitSha: string;
@@ -78,7 +87,7 @@ export function createPackReceiver(): PackReceiver {
     return null;
   }
 
-  function handleDone(frame: PackDoneFrame): {
+  function handleDone(frame: PackDoneFields): {
     pack: Uint8Array;
     ref: string;
     commitSha: string;
