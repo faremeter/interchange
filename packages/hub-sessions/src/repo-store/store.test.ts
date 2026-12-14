@@ -14,6 +14,10 @@ import { createRepoStore, type LocalRepoStore } from "./store";
 import { workflowAuthorize, workflowKindHandler } from "../workflow-kind";
 import { createWorkflowRunReader } from "../workflow-run-reader";
 import {
+  WORKFLOW_RUN_CLAIM_CHECK_REF,
+  WORKFLOW_RUN_REF,
+} from "../workflow-run-layout";
+import {
   HeldCommitMovedOffError,
   IncorrectOldValueError,
   RepoRemovedDuringReceiveError,
@@ -6816,22 +6820,91 @@ describe("RepoStore", () => {
       expect(await hub.resolveRef(principal, wfRepoId, REF)).toBe(second);
     });
 
-    test("lets a pack replace a tip that holds only the initial .gitignore", async () => {
-      const source = await workflowRunStore("repo-store-ff-genesis-source-");
-      const hub = await workflowRunStore("repo-store-ff-genesis-hub-");
+    test("lets a first pack create an unborn ref", async () => {
+      const source = await workflowRunStore("repo-store-ff-unborn-source-");
+      const hub = await workflowRunStore("repo-store-ff-unborn-hub-");
       await hub.initRepo(wfRepoId);
-      const { commitSha } = await source.writeTree(
+      expect(await hub.resolveRef(principal, wfRepoId, REF)).toBeNull();
+      const { commitSha } = await source.writeTree(principal, wfRepoId, REF, {
+        files: { "runs/r1/events/0.json": "v1" },
+        message: "v1",
+      });
+
+      await push(source, hub, REF);
+
+      expect(await hub.resolveRef(principal, wfRepoId, REF)).toBe(commitSha);
+    });
+
+    test("refuses a pack that replaces a tip holding only a .gitignore", async () => {
+      const source = await workflowRunStore("repo-store-ff-gitignore-source-");
+      const hub = await workflowRunStore("repo-store-ff-gitignore-hub-");
+      const { commitSha: start } = await hub.writeTree(
         principal,
         wfRepoId,
-        "refs/heads/main",
-        { files: { "runs/r1/events/0.json": "v1" }, message: "v1" },
+        REF,
+        { files: { ".gitignore": "" }, message: "start" },
       );
+      await source.writeTree(principal, wfRepoId, REF, {
+        files: { "runs/r1/events/0.json": "v1" },
+        message: "v1",
+      });
 
-      await push(source, hub, "refs/heads/main");
+      await expect(push(source, hub, REF)).rejects.toThrow(
+        /does not build on the tip/,
+      );
+      expect(await hub.resolveRef(principal, wfRepoId, REF)).toBe(start);
+    });
 
-      expect(await hub.resolveRef(principal, wfRepoId, "refs/heads/main")).toBe(
+    test("a CAS on an unborn ref that expects a tip observes none", async () => {
+      const source = await workflowRunStore("repo-store-ff-cas-source-");
+      const hub = await workflowRunStore("repo-store-ff-cas-hub-");
+      await hub.initRepo(wfRepoId);
+      const { commitSha } = await source.writeTree(principal, wfRepoId, REF, {
+        files: { "runs/r1/events/0.json": "v1" },
+        message: "v1",
+      });
+      const { pack } = await source.createPack(principal, wfRepoId, REF);
+
+      const refused = hub.receivePack(
+        principal,
+        wfRepoId,
+        REF,
+        pack,
+        commitSha,
         commitSha,
       );
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: commitSha,
+        observed: null,
+      });
+      expect(await hub.resolveRef(principal, wfRepoId, REF)).toBeNull();
+    });
+
+    test("the first write to each ref commits a root", async () => {
+      const store = await workflowRunStore("repo-store-ff-roots-");
+      const dir = store.getRepoDir(wfRepoId);
+      const main = await store.writeTree(
+        principal,
+        wfRepoId,
+        WORKFLOW_RUN_REF,
+        {
+          files: { "runs/r1/events/0.json": "v1" },
+          message: "main",
+        },
+      );
+      const events = await store.writeTree(
+        principal,
+        wfRepoId,
+        WORKFLOW_RUN_CLAIM_CHECK_REF,
+        { files: { "runs/r1/events/1.json": "v2" }, message: "events" },
+      );
+
+      for (const oid of [main.commitSha, events.commitSha]) {
+        const { commit } = await git.readCommit({ fs, dir, oid });
+        expect(commit.parent).toEqual([]);
+      }
     });
   });
 
@@ -7996,10 +8069,7 @@ describe("RepoStore prepared pack receive", () => {
   }
 
   // A handler that reports one run per commit, named by the commit's
-  // `deploy/a.md`. A commit without `deploy/a.md` carries no run. The
-  // source line's genesis is such a commit, and a pack carries it when
-  // it differs from the target's genesis: each store writes its own,
-  // and the two match only when written in the same second.
+  // `deploy/a.md`. A commit without `deploy/a.md` carries no run.
   function runsHandler(
     check: (text: string) => Promise<boolean> = async () => true,
   ): TestHandler {
@@ -8830,12 +8900,10 @@ describe("RepoStore prepared pack receive", () => {
     },
   );
 
-  test("two first receives for a fresh repo leave the genesis branch at the pack tip", async () => {
+  test("two first receives for a fresh repo leave the main branch at the pack tip", async () => {
     const line = await sourceLine(["v1"]);
     const [tip] = line.commits;
     if (tip === undefined) throw new Error("line");
-    // The pack's history carries the source's genesis, which has no
-    // `deploy/a.md`, so the handler accepts every commit.
     const { store, repoDirOf } = await targetStore({
       ...createTestHandler(),
       kind: "workflow-run",
@@ -8861,25 +8929,25 @@ describe("RepoStore prepared pack receive", () => {
       return (await prepared.commit()).kind;
     }
 
-    // Holds the first genesis commit of the target repo, after its
-    // `git.init` and `git.add`, until the test releases it.
-    const originalCommit = git.commit.bind(git);
-    let markGenesisHeld: () => void = () => undefined;
-    const genesisHeld = new Promise<void>((resolve) => {
-      markGenesisHeld = resolve;
+    // Holds the first `git.init` of the target repo, which builds the
+    // repo, until the test releases it.
+    const originalInit = git.init.bind(git);
+    let markInitHeld: () => void = () => undefined;
+    const initHeld = new Promise<void>((resolve) => {
+      markInitHeld = resolve;
     });
-    let releaseGenesis: () => void = () => undefined;
-    const genesisReleased = new Promise<void>((resolve) => {
-      releaseGenesis = resolve;
+    let releaseInit: () => void = () => undefined;
+    const initReleased = new Promise<void>((resolve) => {
+      releaseInit = resolve;
     });
     let armed = true;
-    const commitSpy = spyOn(git, "commit").mockImplementation(async (args) => {
+    const initSpy = spyOn(git, "init").mockImplementation(async (args) => {
       if (armed && args.dir === dir) {
         armed = false;
-        markGenesisHeld();
-        await genesisReleased;
+        markInitHeld();
+        await initReleased;
       }
-      return originalCommit(args);
+      return originalInit(args);
     });
     const mkdirSpy = spyOn(fs.promises, "mkdir");
     const repoDirMkdirs = () =>
@@ -8889,7 +8957,7 @@ describe("RepoStore prepared pack receive", () => {
     let second: Promise<PackCommitResult["kind"]> | undefined;
     try {
       first = receive(tip);
-      await genesisHeld;
+      await initHeld;
       const mkdirsAtHold = repoDirMkdirs();
       second = receive(tip);
       // No await separates this check from the call above. An init
@@ -8898,7 +8966,7 @@ describe("RepoStore prepared pack receive", () => {
       // `mkdir` of the repo dir synchronously, before its first
       // pending await, so the count would already be higher.
       expect(repoDirMkdirs()).toBe(mkdirsAtHold);
-      releaseGenesis();
+      releaseInit();
 
       expect((await Promise.all([first, second])).sort()).toEqual([
         "already_applied",
@@ -8906,9 +8974,9 @@ describe("RepoStore prepared pack receive", () => {
       ]);
       expect(await store.resolveRef(principal, repoId, main)).toBe(tip);
     } finally {
-      releaseGenesis();
+      releaseInit();
       await Promise.allSettled([first, second]);
-      commitSpy.mockRestore();
+      initSpy.mockRestore();
       mkdirSpy.mockRestore();
     }
   });

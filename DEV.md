@@ -146,6 +146,8 @@ bin/db-reset --clean
 
 Without `--clean`, the postgres tables are wiped but any provisioner-managed local sidecar data may remain on disk. A later worker must not reuse that state against a fresh database because its allocation identity no longer exists. Use `--clean` whenever you want a fresh stack with no leftover worker state.
 
+A workflow-run repository starts with no commit. Older builds of the Hub and the sidecar created it with a `.gitignore` commit. A deployment's first push into a Hub repository whose `main` still holds only that commit fails, and so does a restore into a sidecar repository in the same state. Reset such an environment with `bin/db-reset --clean`, which wipes `HUB_DATA_DIR` and the `SIDECAR_DATA_DIR` that `.env.sidecar` sets (or its default). Delete by hand the data directory of a sidecar that a provisioner launched with another one.
+
 ### Applying Migrations Only
 
 If the database already exists and you just need to apply new migrations:

@@ -1,10 +1,8 @@
 import { flushRuntime } from "@intx/storage-isogit";
 import {
-  WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RESTORE_REFS,
   type LocalRepoStore,
   type RepoId,
-  type RepoStore,
 } from "@intx/hub-sessions/substrate";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
@@ -26,21 +24,6 @@ type MaterializedFile = {
   oid: string;
   read(): Promise<Uint8Array>;
 };
-
-async function holdsOnlyGenesis(
-  substrate: RepoStore,
-  repoId: RepoId,
-  ref: string,
-): Promise<boolean> {
-  const reads = await substrate.openCommittedReads(
-    { kind: "hub" },
-    repoId,
-    ref,
-  );
-  if (reads === null) return true;
-  const entries = await reads.listDir("");
-  return entries.every((entry) => entry.name === WORKFLOW_RUN_GITIGNORE_PATH);
-}
 
 async function materializeRestoredRefs(
   substrate: LocalRepoStore,
@@ -166,41 +149,27 @@ export function createWorkflowRunPackRestorer(args: {
 
     // History seeds only a first deploy. A branch this sidecar already has
     // holds what an earlier copy of the deployment left here, and moving it
-    // would mix that with the Hub's history, so only a missing branch or one
+    // would mix that with the Hub's history, so only an unborn branch or one
     // already at this commit, as a retried first deploy finds it, is taken.
-    // A branch holding nothing but the store's genesis counts as missing: an
-    // attempt that failed after creating the repository left it, and it has
-    // no history to lose.
+    // A workflow-run repository starts with unborn branches, so an attempt
+    // that failed after creating the repository left no history to lose.
     const current = await substrate.resolveRef(hubPrincipal, repoId, ref);
-    if (
-      current !== null &&
-      current !== commitSha &&
-      !(await holdsOnlyGenesis(substrate, repoId, ref))
-    ) {
+    if (current !== null && current !== commitSha) {
       throw new Error(
         `workflow_run_restore_conflict: ${ref} of ${agentAddress} is already at ${current} here`,
       );
     }
 
-    // `RepoStore` initializes a signed `.gitignore` genesis on main. Do that
-    // before resolving the CAS pre-image; resolving an absent on-disk repo to
-    // null and then letting `receivePack` initialize it would observe a new
-    // genesis inside the receive lock and reject the stale null pre-image.
-    await substrate.initRepo(repoId);
-    const expectedOldSha = await substrate.resolveRef(
-      hubPrincipal,
-      repoId,
-      ref,
-    );
-    // Receive even when the ref is already at the commit: an earlier attempt
-    // can leave it there unsynced, and the receive syncs it.
+    // An unborn branch makes the receive a create. Receive even when the ref
+    // is already at the commit: an earlier attempt can leave it there
+    // unsynced, and the receive syncs it.
     await substrate.receivePack(
       hubPrincipal,
       repoId,
       ref,
       pack,
       commitSha,
-      expectedOldSha,
+      current,
     );
     await materializeRestoredRefs(substrate, repoId);
 

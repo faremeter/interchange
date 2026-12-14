@@ -227,7 +227,7 @@ test("a retried first deploy takes the same seed again", async () => {
   }
 });
 
-test("a retried first deploy takes the seed over the genesis an earlier attempt left", async () => {
+test("a restore into an unborn repository creates the branch", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "wfr-restore-"));
   try {
     const {
@@ -239,12 +239,43 @@ test("a retried first deploy takes the seed over the genesis an earlier attempt 
       restored,
       sidecarMain,
     } = await seededDeployment(root);
-    // An attempt that failed after creating the repository left only the
-    // store's genesis on main.
+    // An attempt that failed after creating the repository left it with
+    // unborn branches.
     await sidecar.repoStore.initRepo(repoId);
-    const genesis = await sidecarMain();
-    expect(genesis).not.toBeNull();
-    expect(genesis).not.toBe(pack.commitSha);
+    expect(await sidecarMain()).toBeNull();
+
+    await restore({ agentAddress, repoId, ...pack });
+
+    expect(restored).toEqual([pack.commitSha]);
+    expect(await sidecarMain()).toBe(pack.commitSha);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a retry finds the branch at the seed an earlier attempt received", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "wfr-restore-"));
+  try {
+    const {
+      sidecar,
+      agentAddress,
+      repoId,
+      pack,
+      restore,
+      restored,
+      sidecarMain,
+    } = await seededDeployment(root);
+    // An attempt that failed after its receive moved the branch, before it
+    // marked the seed restored.
+    await sidecar.repoStore.receivePack(
+      { kind: "hub" },
+      repoId,
+      pack.ref,
+      pack.pack,
+      pack.commitSha,
+      null,
+    );
+    expect(await sidecarMain()).toBe(pack.commitSha);
 
     await restore({ agentAddress, repoId, ...pack });
 
@@ -295,6 +326,9 @@ test("a restore refuses a path outside the workflow-run repository", async () =>
     const { sidecar, agentAddress, repoId, pack } =
       await seededDeployment(root);
     const store = sidecar.repoStore;
+    await store.initRepo(repoId);
+    const leftInTree = path.join(store.getRepoDir(repoId), "left-in-tree");
+    await fs.writeFile(leftInTree, "");
     // isomorphic-git refuses to read back a `..` tree entry, so a store that
     // lists one stands in for any reads that let one through.
     const restored: string[] = [];
@@ -340,7 +374,7 @@ test("a restore refuses a path outside the workflow-run repository", async () =>
       fs.access(path.join(path.dirname(repoDir), "escaped")),
     ).rejects.toThrow();
     // Refused before the working tree is cleared.
-    await fs.access(path.join(repoDir, WORKFLOW_RUN_GITIGNORE_PATH));
+    await fs.access(leftInTree);
     expect(restored).toEqual([]);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
