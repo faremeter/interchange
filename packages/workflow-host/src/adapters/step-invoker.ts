@@ -49,6 +49,7 @@ import {
   type BaseEnv,
   type SendOptions,
   type SendResult,
+  TurnFailedError,
 } from "@intx/agent";
 import {
   NoActiveConnectorThreadError,
@@ -275,6 +276,11 @@ async function invokeStep(
         turnSettled = true;
         return turnResult;
       } catch (err) {
+        // A commit of the inference loop can fail after the tools of the
+        // turn ran, so a retry would run them again.
+        if (err instanceof TurnFailedError && err.kind === "commit_failed") {
+          throw new StepOutcomeCommitError(err, "commit");
+        }
         // In a turn, only a reply that was sent and that the connector
         // thread then refused throws this error (see `replyFailureError`).
         if (!(err instanceof StepOutcomeCommitError)) throw err;

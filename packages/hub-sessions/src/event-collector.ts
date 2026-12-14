@@ -279,6 +279,20 @@ export function createEventCollector(
             await finalizeRow(row, "completed", true, false);
             break;
           case "failed":
+            // A failed commit ends its turn before the fatal error, so the
+            // end records the reason on the row the error will not find.
+            if (ended.error.kind === "commit_failed") {
+              row.turnHadError = true;
+              row.accumulatedErrors.push({
+                category: "reactor_error",
+                message: ended.error.message,
+              });
+              await insertPart(row, "error", ended.error.message, {
+                category: "reactor_error",
+              });
+            }
+            await finalizeRow(row, "failed", true, false);
+            break;
           case "abandoned":
             // An abandoned turn's reply is not emitted, so its end is the
             // only event that closes its row.

@@ -1810,6 +1810,64 @@ describe("EventCollector — reactor turn end", () => {
     expect(rowStatuses()).toEqual(["failed"]);
   });
 
+  test("a failed commit records its reason on the row once, the end then the fatal error", async () => {
+    await start("turn-a");
+    const message = "Cycle commit failed: storage full";
+    await collector.onEvent(
+      event("reactor.turn.ended", 2, {
+        turnId: "turn-a",
+        outcome: "failed",
+        error: { message, kind: "commit_failed" },
+      }),
+    );
+    await collector.onEvent(
+      event("reactor.error", 3, { error: message, fatal: true }),
+    );
+    const errors = fakeDB.inserts.filter(
+      (i) => i.table === "turn_part" && i.values.type === "error",
+    );
+    expect(errors.map((i) => i.values.content)).toEqual([message]);
+    expect(rowStatuses()).toEqual(["failed"]);
+  });
+
+  test("a fatal error then a failed end records the reason on the row once", async () => {
+    await start("turn-a");
+    await collector.onEvent(
+      event("reactor.error", 2, { error: "boom", fatal: true }),
+    );
+    await collector.onEvent(
+      event("reactor.turn.ended", 3, {
+        turnId: "turn-a",
+        outcome: "failed",
+        error: { message: "boom", kind: "reactor_fatal" },
+      }),
+    );
+    const errors = fakeDB.inserts.filter(
+      (i) => i.table === "turn_part" && i.values.type === "error",
+    );
+    expect(errors.map((i) => i.values.content)).toEqual(["boom"]);
+    expect(rowStatuses()).toEqual(["failed"]);
+  });
+
+  test("an aborted end finalizes the row failed and records no error", async () => {
+    await start("turn-a");
+    await collector.onEvent(
+      event("reactor.turn.ended", 2, {
+        turnId: "turn-a",
+        outcome: "failed",
+        error: {
+          message: "Reactor aborted: user_disconnect",
+          kind: "aborted",
+        },
+      }),
+    );
+    const errors = fakeDB.inserts.filter(
+      (i) => i.table === "turn_part" && i.values.type === "error",
+    );
+    expect(errors).toEqual([]);
+    expect(rowStatuses()).toEqual(["failed"]);
+  });
+
   test("an abandoned end of the row's turn finalizes the row failed", async () => {
     await start("turn-a");
     await collector.onEvent(
