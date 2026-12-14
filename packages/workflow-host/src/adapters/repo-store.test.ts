@@ -1405,7 +1405,6 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
     expect((await adapter.read(TOP_RUN)).map((e) => e.seq)).toEqual([1, 2, 3]);
     const committed = await state();
     expect(committed?.turns).toEqual([userTurn("hello")]);
-    expect(committed?.entryNumbers).toEqual([0]);
   });
 
   test("a child run's events land with the top-level run's step state", async () => {

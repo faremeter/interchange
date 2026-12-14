@@ -60,7 +60,8 @@
 //
 // The child answers the re-query from the step's committed state: no agent
 // stays live while the run is parked, so the re-registration reads the park
-// the step's settle committed to the workflow-run substrate. The test reads
+// the runtime committed to the workflow-run substrate with the step's
+// `SignalAwaited`. The test reads
 // that committed state itself and asserts the re-emitted registration carries
 // its approval snapshot.
 //

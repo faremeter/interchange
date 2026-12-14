@@ -8,13 +8,15 @@ import type { DurableConversationStore } from "../conversation-state";
 
 /**
  * Bind a step conversation to `store`. `send` sends one composed connector
- * reply and returns its receipt; `settle` mirrors the store to the
- * workflow-run substrate.
+ * reply and returns its receipt; `settle` settles the store and returns its
+ * state change. The store refuses its own operations after the settle, and
+ * the conversation refuses a send, whose reply no change would record.
  */
 export function createStoreStepConversation(
   store: DurableConversationStore,
   send: (message: OutboundMessage) => Promise<SendReceipt>,
 ): StepConversation {
+  let settled = false;
   return {
     beginTurn: async (turn) => store.beginTurn(turn),
     seedInbound: async (message) => store.seedInbound(message),
@@ -23,7 +25,17 @@ export function createStoreStepConversation(
     composeReply: () => store.composeReply(),
     onReplySent: async (receipt, references) =>
       store.onReplySent(receipt, references),
-    send,
-    settle: async () => store.mirrorToSubstrate(),
+    send: async (message) => {
+      if (settled) {
+        throw new Error(
+          "step conversation: the conversation settled, so it refuses to send a reply",
+        );
+      }
+      return send(message);
+    },
+    settle: async () => {
+      settled = true;
+      return store.settle();
+    },
   };
 }

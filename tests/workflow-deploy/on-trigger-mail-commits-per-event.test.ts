@@ -10,8 +10,8 @@
 // change from run to run. The deployment is the latency gate's: an
 // `onTrigger({ on: mail })` section whose body is one agent step that sets
 // `replyByMail: true`, so each mail gets a reply. The reply adds no commit
-// of its own: its record on the thread commits with the turn's conversation
-// entry.
+// of its own: its record on the thread commits with the turn's conversation,
+// in the commit of the event that settles the turn.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -143,7 +143,7 @@ function settled(subjects: Subjects, mails: number): boolean {
   if (lastConsume === undefined) return false;
   const main = subjects["refs/heads/main"];
   return main.every((subject) => {
-    const completed = /RunCompleted for run (\S+)$/.exec(subject);
+    const completed = /RunCompleted for run ([^\s,]+)/.exec(subject);
     return (
       completed === null || main.includes(`compact run ${completed[1]} events`)
     );
@@ -158,8 +158,7 @@ function normalize(subject: string): string {
     .replace(new RegExp(`${DEPLOYMENT_ID}__${SECTION_ID}__\\d+`, "g"), "<body>")
     .replace(/mail-[0-9a-f]{64}/g, "<message>")
     .replace(/__signal__:\S+\)/g, "<correlation>)")
-    .replace(/INBOX \(\d+ message/g, "INBOX (<n> message")
-    .replace(/conversation entry \d+/g, "conversation entry <n>");
+    .replace(/INBOX \(\d+ message/g, "INBOX (<n> message");
 }
 
 describe.skipIf(!harnessDbEnvAvailable())(
@@ -259,8 +258,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           `SignalReceived <message> (<correlation>) for run ${DEPLOYMENT_ID}`,
           `append workflow event ChildSpawned for run ${DEPLOYMENT_ID}`,
           "append 2 workflow events RunStarted..StepStarted for run <body>",
-          `add conversation entry <n> (2 turn(s)) for ${SECTION_ID}.${STEP_ID}`,
-          "append 2 workflow events StepCompleted..RunCompleted for run <body>",
+          "append 2 workflow events StepCompleted..RunCompleted for run <body>, with a step-state change",
           "compact run <body> events",
           `append 2 workflow events ChildCompleted..SignalAwaited for run ${DEPLOYMENT_ID}`,
         ].sort(),

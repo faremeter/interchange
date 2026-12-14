@@ -204,8 +204,9 @@ export interface BootWorkflowChildOpts {
  * child in the same realm is refused here while the first is running or any
  * of its runs or deliveries remain unsettled. When the child stops, parked
  * runs detach cleanly and active step/action invocations receive a host-stop
- * abort without writing `StepFailed` or `RunFailed` (an unfinished invocation
- * settles under crash-mid-invocation on resume), so a host can await
+ * abort without writing `StepFailed` or `RunFailed`, except the `StepFailed`
+ * of a turn that settled (an unfinished invocation settles under
+ * crash-mid-invocation on resume), so a host can await
  * `whenRealmSettled()` and reuse or drop the realm once teardown, the storage
  * cleanup of settled child runs included, settles.
  */

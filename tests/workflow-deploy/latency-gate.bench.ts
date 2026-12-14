@@ -27,9 +27,9 @@
 //     dispatch loop -> trigger.fire (the first mail) or signal.deliver
 //     (each later mail) IPC -> the section spawns the body run -> step
 //     build (agent, conversation restore from the workflow-run substrate)
-//     -> agent.send -> the reply mail to the Hub -> settle (commit of the
-//     turn) -> close -> body terminal -> the section parks for the next
-//     event, which the supervisor sees as the run's park.
+//     -> agent.send -> the reply mail to the Hub -> settle (the turn's
+//     state change) -> close -> body terminal -> the section parks for
+//     the next event, which the supervisor sees as the run's park.
 //     Timed inside the supervisor (which runs in
 //     the sidecar subprocess, so both ends of the IPC round-trip are
 //     visible in one process) via the `onDispatchTiming` observability
@@ -51,8 +51,8 @@
 //     build-send-close turn the baseline times, PLUS exactly the infra the
 //     unified path adds per event: claim-check read, IPC down, child
 //     bytes-read, the body run's spawn and log, step env and durable
-//     conversation restore, the send of the reply mail, the settle commit
-//     to the substrate, the park IPC up + commit.
+//     conversation restore, the send of the reply mail, the commit of the
+//     turn's state with its run event, the park IPC up + commit.
 //   So DELTA = UNIFIED - BASELINE isolates the unified infra tax.
 //
 // Both paths measure the SUSTAINED interactive case: back-to-back

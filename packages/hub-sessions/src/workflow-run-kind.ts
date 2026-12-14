@@ -265,6 +265,7 @@ import {
   STEP_STATE_ENTRIES_DIR,
   STEP_STATE_ENTRY_FILE_RE,
   StepStateEntry,
+  maxStepStateEntryNumber,
   stepStateEntryBucket,
 } from "./step-state";
 
@@ -1596,7 +1597,7 @@ async function validateStepStateDir(
           reason: `step state entry ${entryPath} diverges from the prior tree; an entry is immutable once written`,
         };
       }
-      priorMax ??= priorMaxEntryNumber(args, entriesPath);
+      priorMax ??= maxStepStateEntryNumber(args.priorListDir, entriesPath);
       const max = await priorMax;
       if (max !== null && n <= max) {
         return {
@@ -1609,27 +1610,6 @@ async function validateStepStateDir(
     }
   }
   return { ok: true };
-}
-
-/**
- * The largest entry number under `entriesPath` in the prior tree, or `null`
- * when it holds none. The prior tree passed validation, so its largest
- * entry is in its largest bucket.
- */
-async function priorMaxEntryNumber(
-  args: StepsWalkArgs,
-  entriesPath: string,
-): Promise<number | null> {
-  const buckets = (await args.priorListDir(entriesPath)).map((bucket) =>
-    Number.parseInt(bucket, 10),
-  );
-  if (buckets.length === 0) return null;
-  const files = await args.priorListDir(
-    `${entriesPath}/${String(Math.max(...buckets))}`,
-  );
-  return Math.max(
-    ...files.map((file) => Number.parseInt(file.slice(0, -".json".length), 10)),
-  );
 }
 
 /**

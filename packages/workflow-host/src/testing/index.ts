@@ -39,4 +39,5 @@ export {
   TEST_DEFINITION,
   TEST_DEFINITION_HASH,
 } from "./child-handshake";
+export { commitStepStateDelta } from "./step-state";
 export { unusedWorkflowClosure } from "./unused-closure";

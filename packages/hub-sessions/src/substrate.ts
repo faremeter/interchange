@@ -87,8 +87,10 @@ export {
 } from "./workflow-run-event-log";
 
 export {
+  STEP_STATE_ENTRIES_DIR,
   createCommittedStepStateReader,
   isSameStepStateInvocation,
+  maxStepStateEntryNumber,
   reconstructStepState,
   serializeStepStateEntry,
   stepStateEntryBucket,

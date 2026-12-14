@@ -24,8 +24,7 @@
 //     untimed gate nothing can answer. Carrying it silently would leave the
 //     other half of that guard invisible from here, where a future change to
 //     the spread could drop it without a reader noticing.
-// Everything else -- including `readParkedApprovalOps`, the child's own
-// mid-park crash-recovery read hook -- is inherited unchanged.
+// Everything else is inherited unchanged.
 
 import type { WorkflowDefinition } from "../definition/index";
 import { createNoopDrainController } from "./drain";

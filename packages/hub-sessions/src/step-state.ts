@@ -94,12 +94,10 @@ export type StepStateContent = {
 };
 
 /**
- * The reconstructed state plus what a writer needs to add to it: the
- * numbers of the entries it was read from, in order. `invocation` and
- * `parkedTurnStart` are the last entry's.
+ * The reconstructed state. `invocation` and `parkedTurnStart` are the last
+ * entry's.
  */
 export type ReconstructedStepState = StepStateContent & {
-  entryNumbers: number[];
   invocation: StepStateInvocation;
   parkedTurnStart?: number;
 };
@@ -187,6 +185,29 @@ export function serializeStepStateEntry(
 export const STEP_STATE_ENTRY_FILE_RE = /^(0|[1-9][0-9]{0,14})\.json$/;
 
 /**
+ * The largest entry number under `entriesDir`, the repo-relative entries
+ * directory of a step's state with no trailing slash, or `null` when it
+ * holds none. `listNames` lists the child names of a directory, and none for
+ * an absent one. An entry is in the bucket of its number, so the largest
+ * entry is in the largest bucket.
+ */
+export async function maxStepStateEntryNumber(
+  listNames: (path: string) => Promise<readonly string[]>,
+  entriesDir: string,
+): Promise<number | null> {
+  const buckets = (await listNames(entriesDir)).map((bucket) =>
+    Number.parseInt(bucket, 10),
+  );
+  if (buckets.length === 0) return null;
+  const files = await listNames(
+    `${entriesDir}/${String(Math.max(...buckets))}`,
+  );
+  return Math.max(
+    ...files.map((file) => Number.parseInt(file.slice(0, -".json".length), 10)),
+  );
+}
+
+/**
  * Reconstruct a step's state: the turns of every entry in number order,
  * with the last entry's metadata. This is pure reconstruction from recorded
  * outputs, never re-inference. Returns `null` when the state has no entry.
@@ -208,7 +229,6 @@ export async function reconstructStepState(
     tokenUsage: metadata.tokenUsage,
     connectorState: metadata.connectorState,
     parkedReplyTargets: metadata.parkedReplyTargets,
-    entryNumbers: entries.map((entry) => entry.n),
     invocation: metadata.invocation,
     ...(metadata.parkedTurnStart !== undefined
       ? { parkedTurnStart: metadata.parkedTurnStart }

@@ -35,7 +35,6 @@ import { deriveWorkflowRunId } from "@intx/types/workflow-run-id";
 import { hexDecode } from "@intx/types/hex";
 import type { AssertReadsSource } from "@intx/types/type-equality";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
-import type { ConversationTurn } from "@intx/types/conversation";
 import type { MessageTransport } from "@intx/types/mail-transport";
 import type { PersistedPendingOperation } from "@intx/types/reactor";
 import type { MailSigner } from "@intx/types/mail-signer";
@@ -97,9 +96,6 @@ import {
   type ActionHandler,
   type LoadParkedApproval,
   type LoopFnRegistry,
-  type ParkedApprovalOp,
-  type PersistRecoveredPark,
-  type ReadParkedApprovalOps,
   type Scheduler,
   type StepInvokeRequest,
   type StepInvokeResult,
@@ -131,7 +127,6 @@ import {
 } from "../adapters/step-invoker";
 import {
   createDurableConversationStore,
-  isLocalStateCurrent,
   readStepState,
 } from "../conversation-state";
 import { readRunGrants } from "../run-grants";
@@ -142,7 +137,6 @@ import {
 } from "../seams/index";
 import {
   hashGrants,
-  isErrnoNotFound,
   type CredentialsSnapshot,
 } from "../supervisor/credentials";
 import {
@@ -517,19 +511,20 @@ function createStepStorageSigner(signingKey: {
  * workflow-run repo id keeps every step's storage isolated per run and
  * per step while never touching the run-event tree.
  *
- * Resume-attempt invariant: a suspended agent step commits its pending-op
- * + turns under the `attempt-N` directory where N is the step's attempt
- * at suspend time. On crash-resume the runtime (`runStep` in
- * `packages/workflow`) recovers that attempt from the reduced state's
- * `currentAttempt` and re-invokes with it, so this function reopens the
- * SAME `attempt-N` store and the reactor's `rehydrateGates` finds the
- * pending-op the delivered decision correlates against. This is why the
- * resume path recovers `currentAttempt` rather than assuming attempt 1:
- * attempt 1 is correct only for a step that never retried before
- * suspending; a retried-then-suspended step lives under `attempt-2`+, and
- * reopening `attempt-1` would rehydrate an empty store and hang on a
- * decision that correlates nothing. `createSidecarStepBuildEnv` asserts
- * this invariant loudly (a resume opening a store that lacks the resumed
+ * Resume-attempt invariant: a suspended step commits its pending-op +
+ * turns to its committed state, stamped with the invocation, whose
+ * attempt N is the step's attempt at suspend time. On crash-resume the
+ * runtime (`runStep` in `packages/workflow`) recovers that attempt from the
+ * reduced state's `currentAttempt` and re-invokes with it, so the restore
+ * finds the state as its own, writes it into the `attempt-N` store, and the
+ * reactor's `rehydrateGates` finds the pending-op the delivered decision
+ * correlates against. This is why the resume path recovers
+ * `currentAttempt` rather than assuming attempt 1: attempt 1 is correct
+ * only for a step that never retried before suspending. A resume of a
+ * retried-then-suspended step under `attempt-1` would find state another
+ * invocation stamped, roll it back, drop the gate and hang on a decision
+ * that correlates nothing. `createSidecarStepBuildEnv` asserts this
+ * invariant loudly (a resume opening a store that lacks the resumed
  * correlationId's pending-op throws).
  */
 export function stepStorageRoot(args: {
@@ -610,11 +605,12 @@ function runStepStorageRoot(args: {
  * runs its teardown when the run settles, and the teardown calls this only on
  * a `terminal` settlement: the run's `complete` resolved, so its terminal
  * event is durable. After a durable terminal nothing
- * opens that subtree again: a resume reads the run log and the step's
- * committed state, not the local store. A run whose `complete` rejects has no
- * terminal in its log. Recovery of a parked step in that run reads the local
- * store, so nothing calls this for that run, and the subtree stays for
- * recovery. When nothing recovers the run, it stays until undeploy.
+ * opens that subtree again. A run whose `complete` rejects has no terminal
+ * in its log, so nothing calls this for that run, and its subtree stays
+ * until undeploy. Until then the subtree holds the run's attempt
+ * workspaces, and an approval resume in the same attempt on the same host
+ * keeps its workspace. No read of a step's state uses the local store: a
+ * restore and a park read use the step's committed state.
  *
  * The top-level run's subtree belongs to the deployment and stays for
  * inspection until allocation cleanup, so a call with `topLevelRunId` does
@@ -679,12 +675,9 @@ function findApprovalSnapshot(
  * state lives under the deployment's top-level run at the key of the step's
  * place, which many invocations share. The invocation (`runId`, the scoped
  * `stepId` and `attempt`) names the one invocation whose stamp makes that
- * state its own, and roots the invocation's local store.
+ * state its own.
  */
 type StepStateArgs = {
-  dataDir: string;
-  /** Storage the step's local store lives in. */
-  isogit: IsogitStorage;
   substrate: RepoStore;
   workflowRunRepoId: RepoId;
   workflowRunRef: string;
@@ -729,201 +722,33 @@ async function readOwnState(
 }
 
 /**
- * Read a parked step's durable pending operations. Every invocation
- * commits the step's state to the workflow-run substrate
- * before it returns, including one that suspends on an approval, but the
- * reactor records a suspension in the attempt's local store first. A crash
- * between the two leaves the park only in the local store, so the attempt's
- * local store answers while it is current (`isLocalStateCurrent`), which on
- * the host that ran the attempt is whenever it holds anything. Otherwise --
- * on a replacement host -- the committed state stamped with the invocation
- * answers. Returns an empty list when neither holds state for that invocation.
+ * The approval snapshot of the park on `correlationId` that a step invocation
+ * recorded. A step's state lands in the same commit as the `SignalAwaited` that
+ * records its park, so only the committed state the invocation owns answers.
  */
-export async function readParkedPendingOperations(
-  args: StepStateArgs,
-): Promise<PersistedPendingOperation[]> {
-  const own = await readOwnState(args);
-  const local = await readLocalState(args);
-  if (
-    local !== null &&
-    isLocalStateCurrent(local, own === null ? null : own.turns)
-  ) {
-    return local.pendingOperations;
-  }
-  return own === null ? [] : own.pendingOperations;
-}
-
-/**
- * Commit the state behind a step's recovered park before the runtime
- * records the park. `readParkedPendingOperations` answers from the
- * attempt's local store when a crash beat the settle mirror, and a park
- * recorded over state only this host holds names a pending operation a
- * replacement host cannot find. When the committed state already holds the
- * operation this writes nothing; otherwise it commits the local store the way
- * the settle mirror would have.
- */
-export async function commitRecoveredPark(
-  args: StepStateArgs & {
-    signer: (payload: string) => Promise<string>;
-    correlationId: string;
-    mailboxAddress: string;
-  },
-): Promise<void> {
-  const key = stepPlaceKey(args.place);
-  const label = `recovered park ${args.correlationId} of step ${args.stepId} (run ${args.runId}, attempt ${String(args.attempt)})`;
-  const own = await readOwnState(args);
-  if (holdsPendingOperation(own, args.correlationId)) return;
-  const local = await readLocalState(args);
-  // The park came from the local store only if it is current; persisting a
-  // store that is not would overwrite it with the committed copy instead.
-  if (
-    local === null ||
-    !isLocalStateCurrent(local, own === null ? null : own.turns)
-  ) {
-    throw new Error(
-      `${label}: neither the committed step state nor a current local store holds its pending operation`,
-    );
-  }
-  const store = await createDurableConversationStore({
-    isogit: args.isogit,
-    localStoreDir: stepStorageRoot({
-      ...args,
-      path: args.isogit.normalizedRuntime.path,
-    }),
-    signer: args.signer,
-    substrate: args.substrate,
-    workflowRunRepoId: args.workflowRunRepoId,
-    workflowRunRef: args.workflowRunRef,
-    principal: args.principal,
-    runId: args.topLevelRunId,
-    stepId: key,
-    lifetime: { invocation: stepStateInvocation(args) },
-    mailboxAddress: args.mailboxAddress,
-  });
-  await store.restoreFromSubstrate();
-  await store.mirrorToSubstrate();
-  if (!holdsPendingOperation(await readOwnState(args), args.correlationId)) {
-    throw new Error(
-      `${label}: committing the local store left the pending operation out of the committed step state`,
-    );
-  }
-}
-
-function holdsPendingOperation(
-  state: { pendingOperations: readonly PersistedPendingOperation[] } | null,
-  correlationId: string,
-): boolean {
-  return (
-    state !== null &&
-    state.pendingOperations.some((op) => op.correlationId === correlationId)
-  );
-}
-
-/**
- * The conversation and pending operations in a step attempt's local
- * store, or `null` when the store directory is absent. Checked first rather
- * than manufacturing an empty repo on the read path: `createIsogitStore`
- * calls `initAgentRepo`, which would `mkdir` and init a fresh repo for a
- * non-existent dir. On an existing store `initAgentRepo` finds a repo and
- * commits nothing, so no signer is needed (`load()` never signs).
- */
-async function readLocalState(args: {
-  dataDir: string;
-  /** Storage the step's local store lives in. */
-  isogit: IsogitStorage;
-  workflowRunRepoId: RepoId;
-  runId: string;
-  stepId: string;
-  attempt: number;
-}): Promise<{
-  turns: ConversationTurn[];
-  pendingOperations: PersistedPendingOperation[];
-} | null> {
-  const storeDir = stepStorageRoot({
-    ...args,
-    path: args.isogit.normalizedRuntime.path,
-  });
-  if (!(await directoryExists(args.isogit, storeDir))) return null;
-  const store = await args.isogit.createIsogitStore(storeDir);
-  return store.load();
-}
-
-async function directoryExists(
-  isogit: IsogitStorage,
-  dir: string,
-): Promise<boolean> {
-  try {
-    return (await isogit.normalizedRuntime.fs.stat(dir)).isDirectory();
-  } catch (cause) {
-    if (isErrnoNotFound(cause)) return false;
-    throw cause;
-  }
-}
-
 export async function readParkedApprovalSnapshot(
   args: StepStateArgs & { correlationId: string },
 ): Promise<ApprovalSnapshot | undefined> {
-  return findApprovalSnapshot(
-    await readParkedPendingOperations(args),
-    args.correlationId,
-  );
+  const own = await readOwnState(args);
+  return own === null
+    ? undefined
+    : findApprovalSnapshot(own.pendingOperations, args.correlationId);
 }
 
 /**
- * Project a parked step's durable pending operations down to the minimal
- * approval records the resume classifier needs. Filters to `approval` (the only
- * control-plane kind today) and keeps only the correlationId and the optional
- * epoch-ms deadline; the runtime reconstructs the lost `SignalAwaited` from
- * those alone, and must not see the reactor's pending-operation internals.
+ * The durable park read for every run of a deployment. Every step's state
+ * lives under the deployment's top-level run, `topLevelRunId`, at the key of
+ * the step's place, so one read serves the top-level run and every spawned
+ * run.
  */
-export function toParkedApprovalOps(
-  pendingOperations: PersistedPendingOperation[],
-): ParkedApprovalOp[] {
-  return pendingOperations
-    .filter((op) => op.kind === "approval")
-    .map((op) => ({
-      correlationId: op.correlationId,
-      ...(op.timeoutAt !== undefined ? { timeoutAtMs: op.timeoutAt } : {}),
-    }));
-}
-
-export interface ParkedApprovalHooks {
-  loadParkedApproval: LoadParkedApproval;
-  readParkedApprovalOps: ReadParkedApprovalOps;
-  persistRecoveredPark: PersistRecoveredPark;
-}
-
-/**
- * The durable park reads, and the recovered-park write, for every run of a
- * deployment. Every step's state lives under the deployment's top-level run,
- * `topLevelRunId`, at the key of the step's place. One step invoker runs
- * every run of the sidecar's deployments: the top-level run, each loop
- * iteration body, each `childWorkflow` child and each onTrigger body. It
- * stamps each step's state with the invocation that wrote it.
- */
-export function createParkedApprovalHooks(args: {
-  dataDir: string;
-  /** Storage the step's local store lives in. */
-  isogit: IsogitStorage;
+export function createLoadParkedApproval(args: {
   substrate: RepoStore;
   workflowRunRepoId: RepoId;
   workflowRunRef: string;
   principal: Principal;
-  signer: (payload: string) => Promise<string>;
-  mailboxAddress: string;
   topLevelRunId: string;
-}): ParkedApprovalHooks {
-  const { signer, mailboxAddress, ...store } = args;
-  return {
-    loadParkedApproval: (park) =>
-      readParkedApprovalSnapshot({ ...store, ...park }),
-    readParkedApprovalOps: async (step) =>
-      toParkedApprovalOps(
-        await readParkedPendingOperations({ ...store, ...step }),
-      ),
-    persistRecoveredPark: (park) =>
-      commitRecoveredPark({ ...store, signer, mailboxAddress, ...park }),
-  };
+}): LoadParkedApproval {
+  return (park) => readParkedApprovalSnapshot({ ...args, ...park });
 }
 
 export interface SidecarStepBuildEnvDeps {
@@ -1063,7 +888,8 @@ async function materializeSourcePluginFactories(
  *
  * A step's build returns the connector conversation over the store it
  * opened for the invocation, which sends replies through the outbound
- * bridge and whose `settle` commits the store to the substrate.
+ * bridge and whose `settle` returns the store's change to the step's state,
+ * which the runtime commits with the event that records the turn.
  */
 export function createSidecarStepBuildEnv(
   deps: SidecarStepBuildEnvDeps,
@@ -1119,6 +945,7 @@ export function createSidecarStepBuildEnv(
       path: deps.isogit.normalizedRuntime.path,
     };
     const storeDir = stepStorageRoot(attemptScratch);
+    const placeKey = stepPlaceKey(req.place);
     // Conversation storage. Every agent step's conversation is committed to
     // its state directory in the workflow-run substrate (design §3c) and
     // restored from there before the agent's reactor loads, so it survives a
@@ -1126,10 +953,11 @@ export function createSidecarStepBuildEnv(
     // belongs to the step's place, under the deployment's top-level run,
     // whichever run the step runs in. A step opens a store per invocation
     // over the per-attempt local store, and stamps the state with the
-    // invocation. Its conversation's `settle` commits it once the turn
-    // settles, so the next invocation of the step's place, or a resume of the
-    // same invocation, continues the conversation that turn left. The workdir
-    // and tools stay local.
+    // invocation. Its conversation's `settle` returns the change that records
+    // the turn once the turn settles, and the runtime commits it with the
+    // turn's run event, so the next invocation of the step's place, or a
+    // resume of the same invocation, continues the conversation that turn
+    // left. The workdir and tools stay local.
     const store = await createDurableConversationStore({
       isogit: deps.isogit,
       localStoreDir: storeDir,
@@ -1139,7 +967,7 @@ export function createSidecarStepBuildEnv(
       workflowRunRef: deps.workflowRunRef,
       principal: deps.principal,
       runId: deps.topLevelRunId,
-      stepId: stepPlaceKey(req.place),
+      stepId: placeKey,
       lifetime: {
         invocation: { runId, stepId, attempt },
       },
@@ -1152,21 +980,28 @@ export function createSidecarStepBuildEnv(
     // the resume-attempt invariant documented on `stepStorageRoot`). An
     // APPROVAL resume re-invocation delivers the correlated decision to the
     // reactor, which rehydrates its gate from THIS store's pending
-    // operations. A re-dispatchable ask-rail approval gate carries a
-    // `suspendedCall` (the call the approval re-runs); an async-tool pending
-    // marker shares `kind: "approval"` but has no `suspendedCall`, and on
-    // resume the reactor clears its gate WITHOUT re-running the approved
-    // call. So the resume must find a `suspendedCall`-bearing op for its
-    // correlationId, mirroring the reactor's own discriminator. Three failure
-    // modes make that false: the runtime reopened the wrong `attempt`'s
-    // store (`stepStorageRoot` above), so no pending op matches at all and
-    // the reactor comes up gateless -- a silent forever-hang; the only
-    // match is an async marker, so the gate clears and the approved call is
-    // silently skipped; or the committed state carries another invocation's
-    // stamp, so the store rolled it back and dropped the gate. Make each
-    // loud here, at the single seam that both
-    // opened the store AND knows an approval resume must find its gate,
-    // rather than letting it surface as a hang or a skipped call.
+    // operations, and the store restores only the step's committed state.
+    // A re-dispatchable ask-rail approval gate carries a `suspendedCall`
+    // (the call the approval re-runs); an async-tool pending marker shares
+    // `kind: "approval"` but has no `suspendedCall`, and on resume the
+    // reactor clears its gate WITHOUT re-running the approved call. So the
+    // resume must find a `suspendedCall`-bearing op for its correlationId,
+    // mirroring the reactor's own discriminator. Each of these makes that
+    // false:
+    // - the committed state carries another invocation's stamp, also when
+    //   the runtime passed the wrong `attempt`, so the store rolled it back
+    //   and dropped its pending operations;
+    // - the invocation's own committed state holds a gate only for another
+    //   correlationId;
+    // - no committed state holds the park, because an earlier version
+    //   recorded it only in a host's local store, which no restore reads,
+    //   or committed it under the run the step ran in, a key no restore
+    //   reads;
+    // - the only match is an async marker.
+    // Without a gate the reactor comes up gateless and hangs forever, and
+    // with only a marker the approved call is silently skipped. Make each
+    // loud here, at the single seam that both opened the store AND knows an
+    // approval resume must find its gate.
     if (req.resume !== undefined) {
       const resumeCorrelationId = req.resume.correlationId;
       const loaded = await storage.load();
@@ -1177,7 +1012,7 @@ export function createSidecarStepBuildEnv(
       );
       if (!hasPendingGate) {
         throw new Error(
-          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}) reopened a ContextStore with no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. The local store is per invocation, keyed by run, step and attempt (${storeDir}), and the durable conversation is keyed by the step's place; a resume that finds no suspendedCall-bearing pending operation here means it reopened the wrong attempt's store (the reactor would come up gateless and the decision would correlate against nothing), matched only an async pending marker (the reactor would clear the gate without re-running the approved call), or found the committed state of the step's place stamped by another invocation, so the store rolled that state back and dropped its pending operations. This is a keying violation, not a recoverable state.`,
+          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}, state of place ${JSON.stringify(placeKey)} under run ${JSON.stringify(deps.topLevelRunId)}) found no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. A resume reads only the committed state of the step's place. A resume that finds no suspendedCall-bearing pending operation there means one of these: the committed state carries the stamp of another invocation, also when this resume ran under the wrong attempt, so the store rolled the state back and dropped its pending operations; the invocation's own committed state holds a gate only for another correlationId; no committed state holds the park, because an earlier version recorded it only in a host's local store or committed it under the run the step ran in, which no restore reads; or the only match is an async pending marker, which would clear the gate without a re-run of the approved call. This is a keying violation, not a recoverable state.`,
         );
       }
     }
@@ -1354,13 +1189,6 @@ interface SidecarRunChildDeps {
    * relay an approval its own body parked and it never relayed.
    */
   loadParkedApproval?: LoadParkedApproval;
-  /**
-   * The step store's pending approval read and recovered-park write, so a
-   * nested run's step that crashed after it stored its approval park
-   * re-commits that park on resume, as a top-level step does.
-   */
-  readParkedApprovalOps?: ReadParkedApprovalOps;
-  persistRecoveredPark?: PersistRecoveredPark;
   /**
    * Reclaim the local storage of a spawned run once its terminal event is
    * durable (see `createRunStorageCleanup`). Every handle this factory
@@ -2217,12 +2045,6 @@ async function buildChildRunEnv(args: {
     ...(args.deps.loadParkedApproval !== undefined
       ? { loadParkedApproval: args.deps.loadParkedApproval }
       : {}),
-    ...(args.deps.readParkedApprovalOps !== undefined
-      ? { readParkedApprovalOps: args.deps.readParkedApprovalOps }
-      : {}),
-    ...(args.deps.persistRecoveredPark !== undefined
-      ? { persistRecoveredPark: args.deps.persistRecoveredPark }
-      : {}),
     ...(inherited !== undefined ? { hostStop: inherited.hostStop } : {}),
   };
   // Wire loop-iteration spawning for a `loop` nested in this body. Assigned
@@ -2682,8 +2504,7 @@ export function createSidecarSubstrateFactory(
     // Every agent step is built for each turn: the adapter builds the agent,
     // runs one turn, and closes it.
     // The step's conversation continues through the store `buildStepEnv`
-    // opens, which restores the committed state and commits the turn once it
-    // settles.
+    // opens.
     const invokeStep: RunWorkflowChildBindings["invokeStep"] = async (
       req,
       onEvent,
@@ -2714,18 +2535,13 @@ export function createSidecarSubstrateFactory(
 
     // Recover a parked correlation's approval snapshot, for the child's
     // re-registration enumeration and for a resume that relays a body's
-    // approval its container never did, and recover a crashed step's park.
-    // One set serves every env, since a container reads its bodies' parks
-    // through its own.
-    const parkHooks = createParkedApprovalHooks({
-      dataDir: validated.SIDECAR_DATA_DIR,
-      isogit,
+    // approval its container never did. One read serves every env, since a
+    // container reads its bodies' parks through its own.
+    const loadParkedApproval = createLoadParkedApproval({
       substrate,
       workflowRunRepoId,
       workflowRunRef: validated.WORKFLOW_RUN_REF,
       principal,
-      signer: conversationSigner,
-      mailboxAddress: env.spawn.mailboxAddress,
       topLevelRunId,
     });
 
@@ -2765,7 +2581,7 @@ export function createSidecarSubstrateFactory(
       // closure-composed registry the parent's steps use.
       directors: stepDirectors,
       mailSigner: env.mailSigner,
-      ...parkHooks,
+      loadParkedApproval,
       cleanupRunStorage,
     };
     // Terminal childWorkflow executor. `run-child` builds the in-memory
@@ -2816,7 +2632,7 @@ export function createSidecarSubstrateFactory(
       earliestQueuedTimer: () => hostScheduler.earliestQueuedTimer(),
       stopScheduler: () => hostScheduler.stop(),
       evaluateGrants: evaluateGrantsAdapter,
-      ...parkHooks,
+      loadParkedApproval,
       // The same registry each step agent's transport registers `watch`
       // callbacks into; `runWorkflowChild` routes each `mailbox.notify` to it.
       mailboxWatchRegistry,

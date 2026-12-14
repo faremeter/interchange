@@ -443,12 +443,13 @@ multi-step durability model:
   restores its conversation state from the substrate. This is strictly more
   durable than the in-process runtime, which had no durable run log at all.
 
-**Commit granularity is per turn (§3h).** The step invoker commits a turn's
-conversation once the turn settles (with output or on a park), so the
-conversation is mirrored **per turn**, however many times the step's place
-runs. A turn that fails commits nothing. Whether one substrate mirror per
-turn is acceptable write load on the single-writer ref is an empirical question
-flagged in §6.
+**Commit granularity is per turn (§3h).** The runtime commits a turn's
+conversation once the turn settles, in the same commit as the run event that
+settles it (its completion, park, failure or cancellation), so the
+conversation is committed **per turn**, however many times the step's place
+runs. A turn that fails before it settles commits nothing. Whether one
+commit per turn is acceptable write load on the single-writer ref is an
+empirical question flagged in §6.
 
 ### 3d. Tool materialization and execution in the child (the other hard one)
 

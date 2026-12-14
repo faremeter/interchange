@@ -1,13 +1,14 @@
 // The connector conversation one step turn drives, bound to one durable
 // conversation store (design §3c). The step invoker runs each turn through
 // it: the turn start, the inbound mail seed, the approval park, the reply,
-// and the mirror to the workflow-run substrate after the turn. The step
+// and the settle that yields the turn's change to the step's state. The step
 // invoker sends a reply only from a turn that answers mail, and only when
 // the step sets `replyByMail`. It sends the reply from the turn that
 // produced it: it reads the store to address the reply, sends it through
 // the outbound bridge, and advances the connector thread from the receipt.
 
 import type { ConnectorReplyParts } from "@intx/harness";
+import type { StepStateDelta } from "@intx/workflow";
 import type {
   InboundMessage,
   OutboundMessage,
@@ -35,8 +36,8 @@ export interface StepConversation {
   seedInbound(message: InboundMessage): Promise<void>;
   /**
    * File the turn mode of a mail turn that parked on an approval gate under
-   * the gate's correlation id, so the mirror persists it for the approval
-   * resume.
+   * the gate's correlation id, so the settled state records it for the
+   * approval resume.
    */
   parkTurn(correlationId: string): Promise<void>;
   /**
@@ -56,6 +57,12 @@ export interface StepConversation {
   ): Promise<void>;
   /** Send one composed reply through the outbound bridge. */
   send(message: OutboundMessage): Promise<SendReceipt>;
-  /** Mirror the conversation to the workflow-run substrate. */
-  settle(): Promise<void>;
+  /**
+   * End the invocation's conversation and return the change to the step's
+   * state that records the turn, or `null` when there is nothing to
+   * record. It writes nothing: the runtime commits the change with the
+   * event that records the turn. Every later call on the conversation
+   * throws, also when the settle throws.
+   */
+  settle(): Promise<StepStateDelta | null>;
 }

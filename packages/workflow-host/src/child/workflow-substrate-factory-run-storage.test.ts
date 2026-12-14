@@ -609,8 +609,7 @@ describe("a spawned run reclaims its local storage once its terminal is durable"
 
 // A body whose log write fails after its step parked in the local store.
 // `complete` rejects with a repo write failure and the log has no terminal,
-// so a restart recovers the body from the durable prefix of its log. That
-// recovery reads the parked step's local store, so the directory must stay.
+// so the cleanup leaves the directory until undeploy.
 describe("a spawned run whose terminal never commits", () => {
   test("keeps its local storage when the run's log write fails", async () => {
     const base = await makeSubstrate();

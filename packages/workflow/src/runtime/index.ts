@@ -9,11 +9,8 @@ export type {
   LoopFn,
   LoadParkedApproval,
   LoopFnRegistry,
-  ParkedApprovalOp,
   PerformScope,
-  PersistRecoveredPark,
   PrimitiveKind,
-  ReadParkedApprovalOps,
   RepoStore,
   RunResult,
   RuntimeWorkflowRun,
@@ -39,7 +36,7 @@ export {
   type EffectContextConfig,
 } from "./effect-context";
 
-export { bodyLogForRelays, runtimeRun, type RuntimeRunOptions } from "./run";
+export { runtimeRun, type RuntimeRunOptions } from "./run";
 export {
   loopIterationCursor,
   loopOccurrenceReattach,

@@ -16,20 +16,16 @@
 // `childWorkflow` parks the container on the body's correlation, and the
 // snapshot stays in the body's step store. The container's own store has
 // none. Enumeration follows the spawned child that is still awaiting that
-// correlation, including a child that relays it onward. It reads a body's log
-// as the container's resume plan does, so a park the body stored but has not
-// logged yet is found too.
+// correlation, including a child that relays it onward.
 
 import type {
   RepoId,
   RepoStore as SubstrateRepoStore,
 } from "@intx/hub-sessions/substrate";
 import {
-  bodyLogForRelays,
   controlParkKindOf,
   findParkedApprovalSnapshot,
   type LoadParkedApproval,
-  type ReadParkedApprovalOps,
   type RepoStore as RuntimeRepoStore,
 } from "@intx/workflow";
 import type {
@@ -57,7 +53,6 @@ export interface CollectParkedApprovalCorrelationsOpts {
   repoId: RepoId;
   runtimeRepoStore: RuntimeRepoStore;
   loadParkedApproval?: LoadParkedApproval;
-  readParkedApprovalOps?: ReadParkedApprovalOps;
 }
 
 /**
@@ -76,13 +71,6 @@ export async function collectParkedApprovalCorrelations(
     repoId: opts.repoId,
     runtimeRepoStore: opts.runtimeRepoStore,
   });
-  const bodyEnv = {
-    repoStore: opts.runtimeRepoStore,
-    clock: () => new Date(),
-    ...(opts.readParkedApprovalOps !== undefined
-      ? { readParkedApprovalOps: opts.readParkedApprovalOps }
-      : {}),
-  };
   const out: ParkedApprovalCorrelation[] = [];
   for (const run of discovered) {
     for (const step of run.resumedState.steps.values()) {
@@ -117,8 +105,7 @@ export async function collectParkedApprovalCorrelations(
       // prefix is empty. The walk extends it down to a body that holds the
       // park.
       const snapshot = await findParkedApprovalSnapshot({
-        readLog: (id, stepPathPrefix) =>
-          bodyLogForRelays(bodyEnv, id, stepPathPrefix),
+        repoStore: opts.runtimeRepoStore,
         load: opts.loadParkedApproval,
         runId: run.runId,
         stepPathPrefix: [],

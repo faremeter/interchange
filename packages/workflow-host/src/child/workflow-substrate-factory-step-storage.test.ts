@@ -13,14 +13,7 @@
 // invocation (a retried attempt, or a later run of the same place) continues
 // the conversation the last invocation committed.
 
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  test,
-  expect,
-} from "bun:test";
+import { afterAll, describe, test, expect } from "bun:test";
 import fs from "node:fs/promises";
 import { emptyCycleRecord } from "@intx/types/cycle-record";
 import os from "node:os";
@@ -53,6 +46,7 @@ import {
 import { createBuiltinRegistry } from "@intx/inference/providers";
 import {
   createDefaultDirectorRegistry,
+  defineAgent,
   type Agent,
   type BaseEnv,
   type SendResult,
@@ -65,14 +59,25 @@ import {
   type StepSources,
   type StepBuild,
 } from "@intx/workflow-host";
-import { createLogCapture } from "@intx/log/testing";
+import { commitStepStateDelta } from "@intx/workflow-host/testing";
 import { enumerateInertBodies } from "@intx/workflow-deploy";
 import {
+  createInMemoryBlobSubstrate,
+  createInMemoryRepoStore,
+  createInMemoryScheduler,
+  createInMemorySignalChannel,
+  createNoopDrainController,
+  createTerminalChildHandle,
+  defineWorkflow,
+  runtimeRun,
   scopedStepId,
+  step,
   StepOutcomeCommitError,
   type StepInvokeRequest,
+  type StepInvoker,
   unavailableMailSigner,
   type WorkflowAuthorizeFn,
+  type WorkflowRuntimeEnv,
 } from "@intx/workflow";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import {
@@ -88,6 +93,7 @@ import {
   type SidecarStepBuildEnvDeps,
 } from "./substrate-factory";
 import { createMailboxWatchRegistry } from "./mailbox-watch-registry";
+import type { StepConversation } from "../adapters/step-conversation";
 import type { SupervisorBackedTransportInbound } from "./supervisor-backed-transport";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
@@ -476,7 +482,59 @@ async function seedStore(
     pendingOperations,
     tokenUsage: ZERO_USAGE,
   });
-  await store.mirrorToSubstrate();
+  await commitStepStateDelta(target(substrate), await store.settle());
+}
+
+type CommitTarget = Parameters<typeof commitStepStateDelta>[0];
+
+function target(substrate: RepoStore): CommitTarget {
+  return {
+    substrate,
+    workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
+    workflowRunRef: WORKFLOW_RUN_REF,
+    principal: PRINCIPAL,
+  };
+}
+
+/**
+ * Settle a step's conversation and commit its change, as the runtime commits
+ * it with the event that records the turn.
+ */
+async function commitSettle(
+  into: CommitTarget,
+  conversation: StepConversation,
+): Promise<void> {
+  const delta = await conversation.settle();
+  if (delta === null) {
+    throw new Error("a settled step conversation returns its state change");
+  }
+  await commitStepStateDelta(into, delta);
+}
+
+/**
+ * `invoke` with each state change it hands back committed on its own, as the
+ * runtime commits it with the event that records the turn: from a result,
+ * and from a `StepOutcomeCommitError` that carries one.
+ */
+function committing(substrate: RepoStore, invoke: StepInvoker): StepInvoker {
+  return async (req) => {
+    let result: Awaited<ReturnType<StepInvoker>>;
+    try {
+      result = await invoke(req);
+    } catch (cause) {
+      if (
+        cause instanceof StepOutcomeCommitError &&
+        cause.stepState !== undefined
+      ) {
+        await commitStepStateDelta(target(substrate), cause.stepState);
+      }
+      throw cause;
+    }
+    if (result.stepState !== undefined) {
+      await commitStepStateDelta(target(substrate), result.stepState);
+    }
+    return result;
+  };
 }
 
 function approvalResumeRequest(
@@ -571,14 +629,45 @@ describe("createSidecarStepBuildEnv approval-resume keying", () => {
   test("rejects a resume whose correlationId has no pending op at all", async () => {
     const dataDir = await makeTempDir();
     const substrate = await createSubstrate(dataDir);
-    // A real gate exists, but for a different correlationId: the resumed
-    // correlationId finds nothing -- the wrong-attempt forever-hang guard.
+    // The invocation's own committed state holds a real gate, but for a
+    // different correlationId, so the resumed correlationId finds nothing
+    // and the reactor would hang on a decision that correlates nothing.
     await seedStore(substrate, "run-1", [
       approvalOp("other", { suspendedCall: SUSPENDED_CALL }),
     ]);
     const buildEnv = createSidecarStepBuildEnv(
       buildDeps({ dataDir, substrate }),
     );
+
+    await expect(
+      buildEnv(approvalResumeRequest("run-1", "corr-1"), stepSourcesFor()),
+    ).rejects.toThrow(/keying violation/);
+  });
+
+  test("rejects a resume of a park held only in the attempt's local store", async () => {
+    const dataDir = await makeTempDir();
+    const substrate = await createSubstrate(dataDir);
+    const buildEnv = createSidecarStepBuildEnv(
+      buildDeps({ dataDir, substrate }),
+    );
+    // The invocation parks in its local store on this host, and no commit
+    // of the step's state follows, as an earlier version recorded a park.
+    const parked = await buildEnv(requestForRun("run-1"), stepSourcesFor());
+    await parked.env.storage.writeMetadata({
+      pendingOperations: [
+        approvalOp("corr-1", { suspendedCall: SUSPENDED_CALL }),
+      ],
+      tokenUsage: ZERO_USAGE,
+    });
+    await parked.env.storage.commit({
+      message: "park",
+      cycle: emptyCycleRecord(),
+    });
+    expect(
+      (await parked.env.storage.load()).pendingOperations.map(
+        (op) => op.correlationId,
+      ),
+    ).toEqual(["corr-1"]);
 
     await expect(
       buildEnv(approvalResumeRequest("run-1", "corr-1"), stepSourcesFor()),
@@ -600,7 +689,11 @@ describe("createSidecarStepBuildEnv step state", () => {
     );
   }
 
-  async function takeTurn(build: StepBuild, turns: ReturnType<typeof turn>[]) {
+  async function takeTurn(
+    substrate: RepoStore,
+    build: StepBuild,
+    turns: ReturnType<typeof turn>[],
+  ) {
     if (build.conversation === undefined) {
       throw new Error("a step build returns its conversation");
     }
@@ -609,7 +702,7 @@ describe("createSidecarStepBuildEnv step state", () => {
       message: "turn",
       cycle: emptyCycleRecord(),
     });
-    await build.conversation.settle();
+    await commitSettle(target(substrate), build.conversation);
   }
 
   test("a replacement host restores the conversation the last turn committed", async () => {
@@ -617,7 +710,7 @@ describe("createSidecarStepBuildEnv step state", () => {
     const first = await (
       await host(substrate)
     )(requestForRun("run-1"), stepSourcesFor());
-    await takeTurn(first, [turn("first")]);
+    await takeTurn(substrate, first, [turn("first")]);
 
     const committed = await readStepState({
       substrate,
@@ -646,6 +739,7 @@ describe("createSidecarStepBuildEnv step state", () => {
     const substrate = await createSubstrate(await makeTempDir());
     const buildEnv = await host(substrate);
     await takeTurn(
+      substrate,
       await buildEnv(requestForRun("run-1", 1), stepSourcesFor()),
       [turn("attempt one")],
     );
@@ -654,7 +748,10 @@ describe("createSidecarStepBuildEnv step state", () => {
     expect((await retry.env.storage.load()).turns).toEqual([
       turn("attempt one"),
     ]);
-    await takeTurn(retry, [turn("attempt one"), turn("attempt two")]);
+    await takeTurn(substrate, retry, [
+      turn("attempt one"),
+      turn("attempt two"),
+    ]);
 
     const committed = await readStepState({
       substrate,
@@ -734,7 +831,7 @@ describe("createSidecarStepBuildEnv step state", () => {
       const build = await (
         await host(substrate)
       )(placedRequest("run-body-1", stepPath), stepSourcesFor());
-      await takeTurn(build, [turn("body turn")]);
+      await takeTurn(substrate, build, [turn("body turn")]);
 
       const key = stepPath.join(".");
       expect((await readKey(substrate, TOP_LEVEL_RUN_ID, key))?.turns).toEqual([
@@ -769,7 +866,7 @@ describe("createSidecarStepBuildEnv step state", () => {
       stepSourcesFor(),
     );
     expect((await first.env.storage.load()).turns).toEqual([turn("seeded")]);
-    await takeTurn(first, [turn("seeded"), turn("first event")]);
+    await takeTurn(substrate, first, [turn("seeded"), turn("first event")]);
 
     // The seed applies only while the key holds no committed state.
     const second = await buildEnv(
@@ -780,7 +877,7 @@ describe("createSidecarStepBuildEnv step state", () => {
       turn("seeded"),
       turn("first event"),
     ]);
-    await takeTurn(second, [
+    await takeTurn(substrate, second, [
       turn("seeded"),
       turn("first event"),
       turn("second event"),
@@ -806,6 +903,7 @@ describe("createSidecarStepBuildEnv step state", () => {
     const buildEnv = await host(substrate);
 
     await takeTurn(
+      substrate,
       await buildEnv(placedRequest("run_loop__0", stepPath), stepSourcesFor()),
       [turn("iteration 0")],
     );
@@ -832,7 +930,10 @@ describe("createSidecarStepBuildEnv step state", () => {
     expect((await retry.env.storage.load()).turns).toEqual([
       turn("iteration 0"),
     ]);
-    await takeTurn(retry, [turn("iteration 0"), turn("iteration 1")]);
+    await takeTurn(substrate, retry, [
+      turn("iteration 0"),
+      turn("iteration 1"),
+    ]);
 
     const next = await buildEnv(
       placedRequest("run_loop__2", stepPath),
@@ -858,6 +959,7 @@ describe("createSidecarStepBuildEnv step state", () => {
 
     for (const index of [0, 1]) {
       await takeTurn(
+        substrate,
         await buildEnv(item("run_loop__0", index), stepSourcesFor()),
         [turn(`item ${String(index)} iteration 0`)],
       );
@@ -880,6 +982,7 @@ describe("createSidecarStepBuildEnv step state", () => {
     const key = stepPath.join(".");
 
     await takeTurn(
+      substrate,
       await buildEnv(placedRequest("run_child_a", stepPath), stepSourcesFor()),
       [turn("first child run")],
     );
@@ -891,7 +994,10 @@ describe("createSidecarStepBuildEnv step state", () => {
     expect((await second.env.storage.load()).turns).toEqual([
       turn("first child run"),
     ]);
-    await takeTurn(second, [turn("first child run"), turn("second child run")]);
+    await takeTurn(substrate, second, [
+      turn("first child run"),
+      turn("second child run"),
+    ]);
 
     const committed = await readKey(substrate, TOP_LEVEL_RUN_ID, key);
     expect(committed?.turns).toEqual([
@@ -914,7 +1020,7 @@ describe("createSidecarStepBuildEnv step state", () => {
       place: { stepPath: [STEP_ID], mapIndex: 0 },
     };
     const build = await (await host(substrate))(request, stepSourcesFor());
-    await takeTurn(build, [turn("item turn")]);
+    await takeTurn(substrate, build, [turn("item turn")]);
 
     const reads = await substrate.openCommittedReads(
       PRINCIPAL,
@@ -935,13 +1041,14 @@ describe("createSidecarStepBuildEnv step state", () => {
     });
   });
 
-  test("an invocation keeps its own crashed turn, and another continues it once committed", async () => {
+  test("an invocation restores its committed state over its own crashed turn", async () => {
     const substrate = await createSubstrate(await makeTempDir());
     const stepPath = ["section", STEP_ID];
     const key = stepPath.join(".");
     const sameHost = await host(substrate);
 
     await takeTurn(
+      substrate,
       await sameHost(placedRequest("run-body-1", stepPath), stepSourcesFor()),
       [turn("body one")],
     );
@@ -955,7 +1062,7 @@ describe("createSidecarStepBuildEnv step state", () => {
     expect((await crashed.env.storage.load()).turns).toEqual([
       turn("body one"),
     ]);
-    await crashed.env.storage.writeTurns([turn("body one"), turn("body two")]);
+    await crashed.env.storage.writeTurns([turn("body one"), turn("lost")]);
     await crashed.env.storage.commit({
       message: "turn",
       cycle: emptyCycleRecord(),
@@ -967,12 +1074,8 @@ describe("createSidecarStepBuildEnv step state", () => {
     );
     expect((await rebuilt.env.storage.load()).turns).toEqual([
       turn("body one"),
-      turn("body two"),
     ]);
-    if (rebuilt.conversation === undefined) {
-      throw new Error("a step build returns its conversation");
-    }
-    await rebuilt.conversation.settle();
+    await takeTurn(substrate, rebuilt, [turn("body one"), turn("body two")]);
     const committed = await readKey(substrate, TOP_LEVEL_RUN_ID, key);
     expect(committed?.turns).toEqual([turn("body one"), turn("body two")]);
     expect(committed?.invocation).toEqual({
@@ -1026,6 +1129,43 @@ describe("createSidecarStepBuildEnv step state", () => {
     expect(submitted).toEqual([
       { sender: "run_deployment-keying@example.com", message },
     ]);
+  });
+
+  // A reply sent after the settle is in no change, so nothing would record
+  // it on the connector thread.
+  test("a build's conversation sends nothing once it settles", async () => {
+    const dataDir = await makeTempDir();
+    const submitted: OutboundMessage[] = [];
+    const buildEnv = createSidecarStepBuildEnv(
+      buildDeps({
+        dataDir,
+        substrate: await createSubstrate(dataDir),
+        outboundMailBridge: {
+          ...stubOutboundMailBridge(),
+          submit: async (_sender, message) => {
+            submitted.push(message);
+            return { messageId: "<sent@example.com>", status: "delivered" };
+          },
+        },
+      }),
+    );
+    const { conversation } = await buildEnv(
+      requestForRun("run-1"),
+      stepSourcesFor(),
+    );
+    if (conversation === undefined) {
+      throw new Error("a step build returns its conversation");
+    }
+    await conversation.settle();
+
+    await expect(
+      conversation.send({
+        to: "alice@example.com",
+        type: "conversation.message",
+        content: "hello",
+      }),
+    ).rejects.toThrow("the conversation settled, so it refuses to send");
+    expect(submitted).toEqual([]);
   });
 });
 
@@ -1140,11 +1280,14 @@ describe("a step's reply over its attempt's durable store", () => {
         },
       }),
     );
-    return createWorkflowStepInvoker({
-      workflowAuthorize: allow,
-      buildEnv: (req) => buildEnv(req, stepSourcesFor()),
-      agentFactory: async (_def, env) => parkThenReply(env, sends.count++),
-    });
+    return committing(
+      substrate,
+      createWorkflowStepInvoker({
+        workflowAuthorize: allow,
+        buildEnv: (req) => buildEnv(req, stepSourcesFor()),
+        agentFactory: async (_def, env) => parkThenReply(env, sends.count++),
+      }),
+    );
   }
 
   const mailTurn: StepInvokeRequest = {
@@ -1203,6 +1346,8 @@ describe("a step's reply over its attempt's durable store", () => {
    * `agents`. Each agent's send runs against the env it was built with. The
    * bridge records every reply it accepts; `submit` may refuse one first.
    * `localSigner` signs the commits of each invocation's local store.
+   * `invoke` commits each state change it hands back on its own;
+   * `uncommitted` hands it back to the caller to commit.
    */
   async function scriptedInvoker(
     substrate: RepoStore,
@@ -1230,7 +1375,7 @@ describe("a step's reply over its attempt's durable store", () => {
       }),
     );
     let built = 0;
-    const invoke = createWorkflowStepInvoker({
+    const uncommitted = createWorkflowStepInvoker({
       workflowAuthorize: allow,
       buildEnv: (req) => buildEnv(req, stepSourcesFor()),
       agentFactory: async (_def, env) => {
@@ -1239,7 +1384,11 @@ describe("a step's reply over its attempt's durable store", () => {
         return stepAgent(() => send(env));
       },
     });
-    return { invoke, accepted };
+    return {
+      invoke: committing(substrate, uncommitted),
+      uncommitted,
+      accepted,
+    };
   }
 
   const text = (role: "user" | "assistant", value: string) =>
@@ -1404,14 +1553,9 @@ describe("a step's reply over its attempt's durable store", () => {
   });
 
   describe("after the reply is sent", () => {
-    const logs = createLogCapture();
-    beforeAll(logs.install);
-    afterAll(logs.restore);
-    beforeEach(logs.reset);
-
     const replied = [text("user", "inbound"), text("assistant", "charged")];
 
-    test("a local thread record that fails to save leaves the step a success, and the next invocation continues the thread", async () => {
+    test("a local store that cannot commit after the send leaves the step a success, and the next invocation continues the thread", async () => {
       const substrate = await createSubstrate(await makeTempDir());
       // Set once the bridge accepts the reply, so only the local store's
       // commits after the send fail. The substrate signs with its own key.
@@ -1448,21 +1592,61 @@ describe("a step's reply over its attempt's durable store", () => {
       expect(committed?.connectorState?.lastMessageId).toBe(
         "<sent-1@example.com>",
       );
-      expect(
-        logs
-          .records()
-          .filter(
-            (record) =>
-              record.level === "warning" &&
-              record.message.includes("local copy of its thread record"),
-          ),
-      ).toHaveLength(1);
-
       await invoke(requestForRun("run-2"));
       expect(accepted.map((m) => m.content)).toEqual(["charged"]);
     });
 
-    test("a commit that fails after the send fails the step without a retry and commits nothing", async () => {
+    test("the step writes nothing to the substrate itself, and hands back the change of its sent reply", async () => {
+      const real = await createSubstrate(await makeTempDir());
+      const writes: string[] = [];
+      const substrate: RepoStore = {
+        ...real,
+        initRepo: async (...args) => {
+          writes.push("initRepo");
+          return real.initRepo(...args);
+        },
+        writeTree: async (...args) => {
+          writes.push("writeTree");
+          return real.writeTree(...args);
+        },
+        writeTreePreservingPrefix: async (...args) => {
+          writes.push("writeTreePreservingPrefix");
+          return real.writeTreePreservingPrefix(...args);
+        },
+        writeTreeDelta: async (...args) => {
+          writes.push("writeTreeDelta");
+          return real.writeTreeDelta(...args);
+        },
+        receivePack: async (...args) => {
+          writes.push("receivePack");
+          return real.receivePack(...args);
+        },
+        commitPackedTip: (...args) => {
+          writes.push("commitPackedTip");
+          real.commitPackedTip(...args);
+        },
+        forgetPackedTip: (...args) => {
+          writes.push("forgetPackedTip");
+          real.forgetPackedTip(...args);
+        },
+      };
+      const { uncommitted, accepted } = await scriptedInvoker(substrate, [
+        replyWith("charged", replied),
+      ]);
+
+      const result = await uncommitted(mailTurn);
+
+      expect(writes).toEqual([]);
+      expect(accepted.map((m) => m.content)).toEqual(["charged"]);
+      expect(await readCommitted(real)).toBeNull();
+      if (result.stepState === undefined) {
+        throw new Error("a settled reply hands back its state change");
+      }
+      await commitStepStateDelta(target(real), result.stepState);
+      expect((await readCommitted(real))?.turns).toEqual(replied);
+    });
+
+    test("a failed commit of the change of a sent reply lands nothing", async () => {
       const real = await createSubstrate(await makeTempDir());
       let commitsFail = false;
       const substrate: RepoStore = {
@@ -1484,12 +1668,7 @@ describe("a step's reply over its attempt's durable store", () => {
         },
       );
 
-      const thrown = await invoke(mailTurn).then(
-        () => undefined,
-        (cause: unknown) => cause,
-      );
-
-      expect(thrown).toBeInstanceOf(StepOutcomeCommitError);
+      await expect(invoke(mailTurn)).rejects.toThrow(/substrate write refused/);
       expect(accepted.map((m) => m.content)).toEqual(["charged"]);
       expect(await readCommitted(real)).toBeNull();
     });
@@ -1594,6 +1773,107 @@ describe("a step's reply over its attempt's durable store", () => {
       stepId: stepPath.join("."),
     });
     expect(committed?.turns).toEqual([...before, text("user", "third event")]);
+  });
+
+  test("a park whose state and SignalAwaited failed to commit lands neither, and the next invocation continues from the turns before it", async () => {
+    const substrate = await createSubstrate(await makeTempDir());
+    const earlier = [text("user", "earlier"), text("assistant", "noted")];
+    const { uncommitted } = await scriptedInvoker(substrate, [
+      replyWith("noted", earlier),
+      parkOn("c1", [text("user", "charge the card"), toolCall("call-c1")]),
+      async (env) => {
+        const loaded = await env.storage.load();
+        expect(loaded.turns).toEqual(earlier);
+        expect(loaded.pendingOperations).toEqual([]);
+        return replyWith("done", [text("user", "next")])(env);
+      },
+    ]);
+    const def = defineWorkflow({
+      id: "failed-park-commit",
+      trigger: { type: "manual" },
+      steps: {
+        [STEP_ID]: step({
+          agent: defineAgent({
+            id: "a",
+            systemPrompt: "s",
+            tools: [],
+            capabilities: [],
+            inference: {
+              sources: [{ provider: SOURCE.provider, model: SOURCE.model }],
+            },
+          }),
+        }),
+      },
+    });
+    // A run log whose combined commit writes the step's state and then the
+    // events, or, while `crashing` is set, neither.
+    let crashing = false;
+    const runLog = (): WorkflowRuntimeEnv["repoStore"] => {
+      const log = createInMemoryRepoStore();
+      return {
+        ...log,
+        appendBatchWithStepState: async (runId, events, delta) => {
+          if (crashing) throw new Error("the host crashed mid-commit");
+          await commitStepStateDelta(target(substrate), delta);
+          await log.appendBatch(runId, events);
+        },
+      };
+    };
+    const runEnv = (
+      repoStore: WorkflowRuntimeEnv["repoStore"],
+    ): WorkflowRuntimeEnv => {
+      const clock = (): Date => new Date();
+      return {
+        repoStore,
+        scheduler: createInMemoryScheduler({ repoStore, clock }),
+        signalChannel: createInMemorySignalChannel(),
+        blobs: createInMemoryBlobSubstrate(),
+        directors: createDefaultDirectorRegistry(),
+        authorize: allow,
+        invokeStep: uncommitted,
+        spawnChild: async () => createTerminalChildHandle("completed"),
+        clock,
+        newId: (prefix) => `${prefix}-${Math.random().toString(36).slice(2)}`,
+        drain: createNoopDrainController(def),
+        hasUpstreamSignalResolver: true,
+      };
+    };
+
+    const first = await runtimeRun(def, runEnv(runLog()), {
+      runId: "run-0",
+    }).complete;
+    expect(first.terminalStatus).toBe("completed");
+    expect((await readCommitted(substrate))?.turns).toEqual(earlier);
+
+    const parkedLog = runLog();
+    crashing = true;
+    await expect(
+      runtimeRun(def, runEnv(parkedLog), { runId: "run-1" }).complete,
+    ).rejects.toThrow(/crashed mid-commit/);
+    crashing = false;
+    expect(
+      (await parkedLog.read("run-1")).map((event) => event.kind),
+    ).not.toContain("SignalAwaited");
+    const unparked = await readCommitted(substrate);
+    expect(unparked?.turns).toEqual(earlier);
+    expect(unparked?.pendingOperations).toEqual([]);
+    expect(unparked?.parkedTurnStart).toBeUndefined();
+
+    const resumed = await runtimeRun(def, runEnv(parkedLog), {
+      runId: "run-1",
+    }).complete;
+    const failed = resumed.events.find((e) => e.kind === "StepFailed");
+    if (failed?.kind !== "StepFailed") throw new Error("no StepFailed");
+    expect(failed.error.code).toBe("crash-mid-invocation");
+
+    const next = await runtimeRun(def, runEnv(runLog()), {
+      runId: "run-2",
+    }).complete;
+    expect(next.terminalStatus).toBe("completed");
+    const committed = await readCommitted(substrate);
+    expect(committed?.turns).toEqual([...earlier, text("user", "next")]);
+    expect(committed?.pendingOperations).toEqual([]);
+    expect(committed?.parkedTurnStart).toBeUndefined();
   });
 
   test("the approval resume of a parked mail turn replies on the thread", async () => {
@@ -1706,10 +1986,11 @@ describe("two steps that reply by mail to the same mail", () => {
 
   test("each step sends its own reply on the inbound thread", async () => {
     const submitted: OutboundMessage[] = [];
+    const substrate = await createSubstrate(await makeTempDir());
     const buildEnv = createSidecarStepBuildEnv(
       buildDeps({
         dataDir: await makeTempDir(),
-        substrate: await createSubstrate(await makeTempDir()),
+        substrate,
         outboundMailBridge: {
           ...stubOutboundMailBridge(),
           submit: async (_sender, message) => {
@@ -1727,15 +2008,18 @@ describe("two steps that reply by mail to the same mail", () => {
       [OTHER_STEP_ID]: [{ ...SOURCE, id: OTHER_STEP_ID }],
     };
     const replies = [`reply from ${STEP_ID}`, `reply from ${OTHER_STEP_ID}`];
-    const invoke = createWorkflowStepInvoker({
-      workflowAuthorize: allow,
-      buildEnv: (req) => buildEnv(req, stepSources),
-      agentFactory: async () => {
-        const reply = replies.shift();
-        if (reply === undefined) throw new Error("no scripted reply");
-        return replyingAgent(reply);
-      },
-    });
+    const invoke = committing(
+      substrate,
+      createWorkflowStepInvoker({
+        workflowAuthorize: allow,
+        buildEnv: (req) => buildEnv(req, stepSources),
+        agentFactory: async () => {
+          const reply = replies.shift();
+          if (reply === undefined) throw new Error("no scripted reply");
+          return replyingAgent(reply);
+        },
+      }),
+    );
 
     await invoke(mailTurnOf(STEP_ID));
     await invoke(mailTurnOf(OTHER_STEP_ID));
@@ -1778,7 +2062,11 @@ describe("a conversation moved from a top-level step to an onTrigger body step",
     timestamp: 2,
   });
 
-  async function takeTurn(build: StepBuild, turns: ConversationTurn[]) {
+  async function takeTurn(
+    into: CommitTarget,
+    build: StepBuild,
+    turns: ConversationTurn[],
+  ) {
     if (build.conversation === undefined) {
       throw new Error("a step build returns its conversation");
     }
@@ -1787,7 +2075,7 @@ describe("a conversation moved from a top-level step to an onTrigger body step",
       message: "turn",
       cycle: emptyCycleRecord(),
     });
-    await build.conversation.settle();
+    await commitSettle(into, build.conversation);
   }
 
   function placedRequest(runId: string, stepPath: string[]): StepInvokeRequest {
@@ -1813,6 +2101,7 @@ describe("a conversation moved from a top-level step to an onTrigger body step",
       assistantTurn("second answer"),
     ];
     await takeTurn(
+      target(substrate),
       await oneStep(placedRequest(TOP_LEVEL_RUN_ID, [REPLY]), sources),
       earlier,
     );
@@ -1892,7 +2181,11 @@ describe("a conversation moved from a top-level step to an onTrigger body step",
       userTurn("third mail"),
       assistantTurn("third answer"),
     ];
-    await takeTurn(firstEvent, continued);
+    await takeTurn(
+      { ...target(substrate), workflowRunRepoId: repoId, principal },
+      firstEvent,
+      continued,
+    );
 
     const moved = await readStepStateSnapshot({
       repoStore: substrate,

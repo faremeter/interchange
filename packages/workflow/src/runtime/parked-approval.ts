@@ -2,22 +2,9 @@ import type { StepPlace } from "@intx/types";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import { signalName } from "@intx/types/signals";
 
-import {
-  resumeFromLog,
-  type RunState,
-  type WorkflowEvent,
-} from "../state-machine/index";
-import type { LoadParkedApproval } from "./env";
+import { resumeFromLog, type RunState } from "../state-machine/index";
+import type { LoadParkedApproval, RepoStore } from "./env";
 import { baseStepId, scopedStepIndex } from "./step-scope";
-
-/**
- * Reads a body run's log. `stepPathPrefix` is that body run's step path
- * prefix.
- */
-type ReadBodyLog = (
-  runId: string,
-  stepPathPrefix: readonly string[],
-) => Promise<readonly WorkflowEvent[]>;
 
 /**
  * The place of a step that can hold a parked approval, from its run's step
@@ -25,7 +12,7 @@ type ReadBodyLog = (
  * on an approval, and the only scoped agent step id is a map item's, so a
  * scoped id decodes to the item's map index.
  */
-export function parkedStepPlace(
+function parkedStepPlace(
   stepPathPrefix: readonly string[],
   stepId: string,
 ): StepPlace {
@@ -44,7 +31,7 @@ export function parkedStepPlace(
  * `stepPathPrefix` is the step path prefix of `runId`.
  */
 export async function findParkedApprovalSnapshot(args: {
-  readLog: ReadBodyLog;
+  repoStore: RepoStore;
   load: LoadParkedApproval;
   runId: string;
   stepPathPrefix: readonly string[];
@@ -73,7 +60,7 @@ export async function findParkedApprovalSnapshot(args: {
 // A run is read once.
 async function relayedSnapshot(
   args: {
-    readLog: ReadBodyLog;
+    repoStore: RepoStore;
     load: LoadParkedApproval;
     correlationId: string;
   },
@@ -94,7 +81,7 @@ async function relayedSnapshot(
     // the same container step id when it spawns the child, so a caller that
     // walks the logs gets the prefix the runtime gave the child.
     const childPrefix = [...stepPathPrefix, child.spawnedBy];
-    const events = [...(await args.readLog(child.childRunId, childPrefix))];
+    const events = [...(await args.repoStore.read(child.childRunId))];
     if (events.length === 0) continue;
     const childState = resumeFromLog(child.childRunId, events);
     for (const childStep of childState.steps.values()) {

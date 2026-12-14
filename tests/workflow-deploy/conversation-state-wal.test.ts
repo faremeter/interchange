@@ -1,14 +1,19 @@
 // Unit tests for the durable conversation store's entry layout. These
 // cover:
 //
-//   (a) one entry per mirror: each entry holds only the turns its mirror
-//       adds, never the whole conversation, and a turnless mirror still adds
+//   (a) one entry per settle: each entry holds only the turns its settle
+//       adds, never the whole conversation, and a turnless settle still adds
 //       an entry with its metadata;
 //   (b) exact restore: reconstruct the EXACT turn list + metadata from the
 //       entries, across a bucket boundary;
-//   (c) replace: a mirror over a conversation the entries do not end in
-//       deletes the entries and adds one that holds every turn, while the
-//       repo's history keeps the deleted entries.
+//   (c) replace: a settle over a rolled-back conversation deletes the
+//       entries and adds one that holds every turn, while the repo's history
+//       keeps the deleted entries.
+//
+// A store settles once, so a test that takes several turns of one
+// invocation opens a store for each, as the step invoker does (`reopen`).
+// The runtime commits a settle's change with the run event that records the
+// turn; these tests commit it on its own (`settleAndCommit`).
 //
 // The tests drive a REAL `createRepoStore` workflow-run substrate and a
 // REAL isogit local store (the production path), so the entry commits and
@@ -47,16 +52,73 @@ import {
 import { userTurn } from "@intx/inference-testing";
 import { createInboundMessage } from "@intx/mime";
 import {
-  createDurableConversationStore,
+  createDurableConversationStore as createStore,
   readStepState,
   type DurableConversationLifetime,
   type DurableConversationStore,
+  type DurableConversationStoreOpts,
 } from "@intx/workflow-host";
+import { commitStepStateDelta } from "@intx/workflow-host/testing";
 
 import {
   createNodeStorageRuntime,
   createIsogitStorage,
 } from "@intx/storage-isogit/node";
+
+// The options each store was created with: its change commits to the
+// substrate and repo it reads, so a test that wraps the substrate commits
+// through the wrapper, and the store of its next turn opens with them.
+const storeOpts = new WeakMap<
+  DurableConversationStore,
+  DurableConversationStoreOpts
+>();
+
+async function createDurableConversationStore(
+  opts: DurableConversationStoreOpts,
+): Promise<DurableConversationStore> {
+  const store = await createStore(opts);
+  storeOpts.set(store, opts);
+  return store;
+}
+
+function optsOf(store: DurableConversationStore): DurableConversationStoreOpts {
+  const opts = storeOpts.get(store);
+  if (opts === undefined) {
+    throw new Error("the store was not created through this file's helper");
+  }
+  return opts;
+}
+
+/**
+ * Settle the store and commit its change, as the runtime commits it with
+ * the event that records the turn.
+ */
+async function settleAndCommit(store: DurableConversationStore): Promise<void> {
+  const opts = optsOf(store);
+  await commitStepStateDelta(
+    {
+      substrate: opts.substrate,
+      workflowRunRepoId: opts.workflowRunRepoId,
+      workflowRunRef: opts.workflowRunRef,
+      principal: opts.principal,
+    },
+    await store.settle(),
+  );
+}
+
+/**
+ * The store of the next turn of `store`'s invocation, restored over the
+ * same local store, as the step invoker opens one for each turn: a store
+ * settles once.
+ */
+async function reopen(
+  store: DurableConversationStore,
+): Promise<DurableConversationStore> {
+  const next = await createDurableConversationStore(optsOf(store));
+  await next.restoreFromSubstrate();
+  return next;
+}
+
 const WORKFLOW_RUN_REF = "refs/heads/main";
 const RUN_ID = "run_durability";
 const STEP_ID = "step-1";
@@ -193,11 +255,11 @@ async function makeStore(
 
 /**
  * Append turns to the store's local isogit store exactly as the step
- * agent's reactor would (writeTurns + writeMetadata + commit), then run the
- * synchronous run-boundary mirror. Returns the full turn list so callers
+ * agent's reactor would (writeTurns + writeMetadata + commit), then settle
+ * the store and commit its change. Returns the full turn list so callers
  * can assert exact reconstruction.
  */
-async function pushAndMirror(
+async function pushAndSettle(
   store: DurableConversationStore,
   priorTurns: ConversationTurn[],
   newTurns: ConversationTurn[],
@@ -210,12 +272,23 @@ async function pushAndMirror(
     tokenUsage: tokenUsage(meta.tokenUsageInput),
   });
   await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
-  await store.mirrorToSubstrate();
+  await settleAndCommit(store);
   return all;
 }
 
 function entryBucketDir(stateDir: string, bucket: number): string {
   return path.join(stateDir, "entries", String(bucket));
+}
+
+/** The numbers of every entry across every bucket, in order. */
+function entryNumbers(stateDir: string): number[] {
+  const entriesRoot = path.join(stateDir, "entries");
+  if (!fs.existsSync(entriesRoot)) return [];
+  return fs
+    .readdirSync(entriesRoot)
+    .flatMap((bucket) => fs.readdirSync(path.join(entriesRoot, bucket)))
+    .map((file) => Number.parseInt(file, 10))
+    .sort((a, b) => a - b);
 }
 
 /** Count every entry blob across every bucket. */
@@ -262,15 +335,17 @@ describe("durable conversation store entries", () => {
     await fs.promises.rm(h.baseDir, { recursive: true, force: true });
   });
 
-  test("each mirror's entry holds only its new turns, not the whole conversation", async () => {
+  test("each settle's entry holds only its new turns, not the whole conversation", async () => {
     // The anti-regression test for the O(N^2) bug: a whole-blob mirror
-    // re-serialized every prior turn on every message. Each mirror's entry
-    // carries only that mirror's new turns (here exactly one), so its size
+    // re-serialized every prior turn on every message. Each settle's entry
+    // carries only that settle's new turns (here exactly one), so its size
     // is independent of how many turns precede it.
-    const store = await makeStore(h, localDir);
+    let store = await makeStore(h, localDir);
+    await store.restoreFromSubstrate();
 
     const built: ConversationTurn[] = [];
     for (let i = 0; i < 8; i += 1) {
+      if (i > 0) store = await reopen(store);
       const turn = userTurn(`m${String(i)}`);
       built.push(turn);
       await store.storage.writeTurns([...built]);
@@ -282,9 +357,9 @@ describe("durable conversation store entries", () => {
         message: "turn",
         cycle: emptyCycleRecord(),
       });
-      await store.mirrorToSubstrate();
+      await settleAndCommit(store);
 
-      // The entry just written for mirror i carries exactly that mirror's
+      // The entry just written for settle i carries exactly that settle's
       // one new turn and not any prior turn.
       expect(readEntryTurns(h.stateDir, i)).toEqual([turn]);
     }
@@ -300,15 +375,16 @@ describe("durable conversation store entries", () => {
     expect(Math.abs(last - first)).toBeLessThan(64);
   });
 
-  test("a turnless mirror still durably persists advanced metadata", async () => {
+  test("a turnless settle still durably persists advanced metadata", async () => {
     // The regression the per-turn keying caused: a mirror with NO new turns
     // dropped its metadata, so a respawn restored STALE metadata. The store
-    // adds one entry per mirror, also for a mirror that adds no turn, so
-    // each mirror commits its metadata UNCONDITIONALLY. A step mirrors only
+    // adds one entry per settle, also for a settle that adds no turn, so
+    // each settle records its metadata UNCONDITIONALLY. A step settles only
     // after a turn that settled, with a reply or on a park, and such a turn
-    // writes new turns, so no step drives a turnless mirror. The test calls
+    // writes new turns, so no step drives a turnless settle. The test calls
     // the store directly to hold that contract for any caller.
-    const store = await makeStore(h, localDir);
+    let store = await makeStore(h, localDir);
+    await store.restoreFromSubstrate();
 
     // Mirror 0: one turn, baseline metadata (tokenUsage.input=10).
     const turns = [userTurn("only")];
@@ -318,7 +394,8 @@ describe("durable conversation store entries", () => {
       tokenUsage: tokenUsage(10),
     });
     await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
-    await store.mirrorToSubstrate();
+    await settleAndCommit(store);
+    store = await reopen(store);
 
     // Mirror 1: NO new turns, but metadata advances (tokenUsage.input
     // 10->99, pendingOperations 0->1). The turn list is unchanged.
@@ -339,7 +416,7 @@ describe("durable conversation store entries", () => {
       message: "metadata-only",
       cycle: emptyCycleRecord(),
     });
-    await store.mirrorToSubstrate();
+    await settleAndCommit(store);
 
     // Two entries exist: entry 0 (one turn) and entry 1 (zero turns,
     // advanced metadata).
@@ -354,12 +431,13 @@ describe("durable conversation store entries", () => {
     expect(reconstructed.turns).toEqual(turns);
     expect(reconstructed.tokenUsage).toEqual(tokenUsage(99));
     expect(reconstructed.pendingOperations).toEqual([pendingOp]);
-    expect(reconstructed.entryNumbers).toEqual([0, 1]);
+    expect(entryNumbers(h.stateDir)).toEqual([0, 1]);
   });
 
-  test("a mirror after a failed local checkpoint commits nothing until a later checkpoint completes", async () => {
+  test("a settle after a failed local checkpoint commits nothing until a later checkpoint completes", async () => {
     const store = await makeStore(h, localDir);
-    const first = await pushAndMirror(store, [], [userTurn("one")], {
+    await store.restoreFromSubstrate();
+    const first = await pushAndSettle(store, [], [userTurn("one")], {
       tokenUsageInput: 1,
     });
     const pendingOp: PendingOperation = {
@@ -378,53 +456,106 @@ describe("durable conversation store entries", () => {
 
     // A directory where the cycle record goes fails the commit, so the
     // checkpoint that carries the pending approval does not complete.
-    const cyclePath = path.join(localDir, "cycle.json");
-    await store.storage.writeTurns(second);
-    await store.storage.writeMetadata(metadata);
-    await fs.promises.rm(cyclePath);
-    await fs.promises.mkdir(cyclePath);
-    await expect(
-      store.storage.commit({ message: "turn", cycle: emptyCycleRecord() }),
-    ).rejects.toThrow();
-    await fs.promises.rmdir(cyclePath);
+    async function failCheckpoint(
+      into: DurableConversationStore,
+      dir: string,
+    ): Promise<void> {
+      const cyclePath = path.join(dir, "cycle.json");
+      await into.storage.writeTurns(second);
+      await into.storage.writeMetadata(metadata);
+      await fs.promises.rm(cyclePath);
+      await fs.promises.mkdir(cyclePath);
+      await expect(
+        into.storage.commit({ message: "turn", cycle: emptyCycleRecord() }),
+      ).rejects.toThrow();
+      await fs.promises.rmdir(cyclePath);
+    }
 
-    await expect(store.mirrorToSubstrate()).rejects.toThrow(
+    // A connector-state save commits the stale metadata again but does not
+    // complete the failed checkpoint.
+    const failed = await reopen(store);
+    await failCheckpoint(failed, localDir);
+    await failed.storage.writeMetadata({
+      pendingOperations: [],
+      tokenUsage: tokenUsage(1),
+    });
+    await failed.storage.commit({
+      message: "connector state",
+      cycle: emptyCycleRecord(),
+    });
+    await expect(settleAndCommit(failed)).rejects.toThrow(
       /failed its last checkpoint/,
     );
     const unchanged = await readCommitted(h);
     expect(unchanged?.turns).toEqual(first);
     expect(unchanged?.pendingOperations).toEqual([]);
 
-    // A connector-state save commits the stale metadata again but does not
-    // complete the failed checkpoint.
-    await store.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: tokenUsage(1),
-    });
-    await store.storage.commit({
-      message: "connector state",
+    const retryDir = path.join(h.baseDir, "retry");
+    const retried = await makeStore(h, retryDir);
+    await retried.restoreFromSubstrate();
+    await failCheckpoint(retried, retryDir);
+    await retried.storage.writeTurns(second);
+    await retried.storage.writeMetadata(metadata);
+    await retried.storage.commit({
+      message: "turn",
       cycle: emptyCycleRecord(),
     });
-    await expect(store.mirrorToSubstrate()).rejects.toThrow(
-      /failed its last checkpoint/,
-    );
-
-    await store.storage.writeTurns(second);
-    await store.storage.writeMetadata(metadata);
-    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
-    await store.mirrorToSubstrate();
+    await settleAndCommit(retried);
     const mirrored = await readCommitted(h);
     expect(mirrored?.turns).toEqual(second);
     expect(mirrored?.pendingOperations).toEqual([pendingOp]);
   });
 
-  test("restore reconstructs the EXACT turn list and metadata across entry buckets", async () => {
+  test("a settled store returns its change once and refuses every later operation but its local store", async () => {
     const store = await makeStore(h, localDir);
+    await store.restoreFromSubstrate();
+    await store.storage.writeTurns([userTurn("only")]);
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
 
-    // One entry per mirror, so the last entries land in bucket 1.
+    await settleAndCommit(store);
+    expect((await readCommitted(h))?.turns).toEqual([userTurn("only")]);
+
+    await expect(store.settle()).rejects.toThrow(/settled/);
+    await expect(store.restoreFromSubstrate()).rejects.toThrow(/settled/);
+    await expect(store.beginTurn({})).rejects.toThrow(/settled/);
+    await expect(store.parkTurn("c1")).rejects.toThrow(/settled/);
+    await expect(
+      store.seedInbound(
+        createInboundMessage({
+          from: "alice@example.com",
+          to: "agent@example.com",
+          content: "after the settle",
+          messageId: "<late@example.com>",
+          interchangeType: "conversation.message",
+        }),
+      ),
+    ).rejects.toThrow(/settled/);
+    await expect(
+      store.onReplySent(
+        { messageId: "<r@example.com>", status: "delivered" },
+        [],
+      ),
+    ).rejects.toThrow(/settled/);
+    expect(() => store.turnAnswersMail()).toThrow(/settled/);
+    expect(() => store.composeReply()).toThrow(/settled/);
+    // The local store stays usable, and holds nothing the store commits.
+    expect((await store.storage.load()).turns).toEqual([userTurn("only")]);
+  });
+
+  test("a settle before a restore throws", async () => {
+    const store = await makeStore(h, localDir);
+    await expect(store.settle()).rejects.toThrow(/before it restored/);
+  });
+
+  test("restore reconstructs the EXACT turn list and metadata across entry buckets", async () => {
+    let store = await makeStore(h, localDir);
+    await store.restoreFromSubstrate();
+
+    // One entry per settle, so the last entries land in bucket 1.
     const n = 128 + 2;
     const built: ConversationTurn[] = [];
     for (let i = 0; i < n; i += 1) {
+      if (i > 0) store = await reopen(store);
       // Distinct content + model per turn so an off-by-one or reordering in
       // the reconstruction would change the reconstructed list. Assistant
       // turns carry a `model`; user turns omit the optional field entirely
@@ -452,7 +583,7 @@ describe("durable conversation store entries", () => {
         message: "turn",
         cycle: emptyCycleRecord(),
       });
-      await store.mirrorToSubstrate();
+      await settleAndCommit(store);
     }
 
     // Sanity: the conversation now spans two buckets, which the restore
@@ -493,7 +624,8 @@ describe("durable conversation store entries", () => {
 
   test("a corrupt entry throws on reconstruction (no silent fresh start)", async () => {
     const store = await makeStore(h, localDir);
-    await pushAndMirror(store, [], [userTurn("only")], { tokenUsageInput: 1 });
+    await store.restoreFromSubstrate();
+    await pushAndSettle(store, [], [userTurn("only")], { tokenUsageInput: 1 });
 
     await unvalidatedSubstrate(h).writeTree(
       PRINCIPAL,
@@ -514,12 +646,18 @@ describe("durable conversation store entries", () => {
 
   test("a restore reads the committed state, not a working tree a crashed write left behind", async () => {
     const store = await makeStore(h, localDir);
-    const first = await pushAndMirror(store, [], [userTurn("one")], {
+    await store.restoreFromSubstrate();
+    const first = await pushAndSettle(store, [], [userTurn("one")], {
       tokenUsageInput: 1,
     });
-    const committed = await pushAndMirror(store, first, [userTurn("two")], {
-      tokenUsageInput: 2,
-    });
+    const committed = await pushAndSettle(
+      await reopen(store),
+      first,
+      [userTurn("two")],
+      {
+        tokenUsageInput: 2,
+      },
+    );
 
     // A crashed write can leave the working tree missing entries, and a
     // commit that fails leaves an entry no commit holds.
@@ -543,272 +681,15 @@ describe("durable conversation store entries", () => {
     expect(loaded.turns).toEqual(committed);
     expect(loaded.tokenUsage).toEqual(tokenUsage(2));
 
-    await pushAndMirror(respawned, committed, [userTurn("three")], {
+    await pushAndSettle(respawned, committed, [userTurn("three")], {
       tokenUsageInput: 3,
     });
     const after = await readCommitted(h);
     expect(after?.turns).toEqual([...committed, userTurn("three")]);
-    expect(after?.entryNumbers).toEqual([0, 1, 2]);
-  });
-
-  test("a turn appended during the entry write is not skipped by the next mirror", async () => {
-    // Regression guard: mirrorToSubstrate slices its new-turn delta from the
-    // reactor's live array BEFORE the entry write's await, then advances the
-    // mirrored turn count AFTER it. peekTurns returns that array by reference,
-    // so a turn the reactor appends DURING the await must be counted as the
-    // count actually persisted -- not the post-await live length -- or the
-    // next mirror slices past it and drops it from the entries permanently.
-    const liveTurns: ConversationTurn[] = [userTurn("a")];
-    let injected = false;
-
-    // Wrap the substrate so the first entry write (entry 0) appends a turn
-    // to the reactor's live array mid-write, reproducing the concurrent
-    // append in the between-slice-and-count window.
-    const writeTreeDelta: RepoStore["writeTreeDelta"] = (
-      principal,
-      repoId,
-      ref,
-      args,
-    ) => {
-      if (
-        !injected &&
-        args.changedPathPrefixes !== undefined &&
-        [...args.changedPathPrefixes].some((prefix) =>
-          prefix.includes("/entries/"),
-        )
-      ) {
-        injected = true;
-        liveTurns.push(userTurn("b"));
-      }
-      return h.substrate.writeTreeDelta(principal, repoId, ref, args);
-    };
-    const wrappedSubstrate = new Proxy(h.substrate, {
-      get(target, prop, receiver): unknown {
-        if (prop === "writeTreeDelta") {
-          return writeTreeDelta;
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-
-    const store = await createDurableConversationStore({
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
-      localStoreDir: localDir,
-      signer: h.signer,
-      substrate: wrappedSubstrate,
-      workflowRunRepoId: h.workflowRunRepoId,
-      workflowRunRef: WORKFLOW_RUN_REF,
-      principal: PRINCIPAL,
-      runId: RUN_ID,
-      stepId: STEP_ID,
-      lifetime: invocation(1),
-      mailboxAddress: "agent@example.com",
-    });
-
-    // Mirror 0: the local store holds [a]; during its entry write the
-    // wrapper appends b to the reactor's live array.
-    await store.storage.writeTurns(liveTurns);
-    await store.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: tokenUsage(0),
-    });
-    await store.storage.commit({
-      message: "turn-a",
-      cycle: emptyCycleRecord(),
-    });
-    await store.mirrorToSubstrate();
-    expect(injected).toBe(true);
-
-    // Mirror 1: the reactor has since persisted [a, b] locally. The mirror
-    // must pick up b. The pre-fix code counted b as already mirrored at
-    // mirror 0 (reading the live array length after the await) and sliced
-    // past it here, so entry 1 was an empty delta and b was lost from the
-    // durable log.
-    await store.storage.writeTurns(liveTurns);
-    await store.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: tokenUsage(1),
-    });
-    await store.storage.commit({
-      message: "turn-b",
-      cycle: emptyCycleRecord(),
-    });
-    await store.mirrorToSubstrate();
-
-    expect(readEntryTurns(h.stateDir, 1)).toEqual([userTurn("b")]);
-
-    // Reconstruction yields both turns; under the bug it would yield only [a].
-    const reconstructed = await readCommitted(h);
-    if (reconstructed === null) throw new Error("expected a reconstruction");
-    expect(reconstructed.turns).toEqual([userTurn("a"), userTurn("b")]);
-  });
-
-  test("overlapping mirror runs serialize onto distinct entries and lose no turns", async () => {
-    // The race this guards against: two mirrors of one store share the
-    // mirrored-count state with no serialization. Two overlapping runs both
-    // read the same entry number AND the same mirroredTurnCount, so they
-    // collide on one entry and double-advance the turn count -- and a
-    // following mirror then slices past a genuinely new turn and drops it
-    // from the log.
-    //
-    // The barrier makes the interleave deterministic: the first entry write
-    // is held until a would-be-concurrent second mirror has had time to reach
-    // its own write. Without serialization the second write runs on the
-    // stale counts; with it the second mirror does not start until the first
-    // advances them.
-    let releaseFirstAppend!: () => void;
-    const firstAppendHeld = new Promise<void>((resolve) => {
-      releaseFirstAppend = resolve;
-    });
-    let heldOnce = false;
-    const writeTreeDelta: RepoStore["writeTreeDelta"] = async (
-      principal,
-      repoId,
-      ref,
-      args,
-    ) => {
-      if (
-        !heldOnce &&
-        args.changedPathPrefixes !== undefined &&
-        [...args.changedPathPrefixes].some((prefix) =>
-          prefix.includes("/entries/"),
-        )
-      ) {
-        heldOnce = true;
-        await firstAppendHeld;
-      }
-      return h.substrate.writeTreeDelta(principal, repoId, ref, args);
-    };
-    const wrappedSubstrate = new Proxy(h.substrate, {
-      get(target, prop, receiver): unknown {
-        if (prop === "writeTreeDelta") {
-          return writeTreeDelta;
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-
-    const store = await createDurableConversationStore({
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
-      localStoreDir: localDir,
-      signer: h.signer,
-      substrate: wrappedSubstrate,
-      workflowRunRepoId: h.workflowRunRepoId,
-      workflowRunRef: WORKFLOW_RUN_REF,
-      principal: PRINCIPAL,
-      runId: RUN_ID,
-      stepId: STEP_ID,
-      lifetime: invocation(1),
-      mailboxAddress: "agent@example.com",
-    });
-
-    // The local store holds [a, b]; fire two overlapping mirrors of it.
-    const ab = [userTurn("a"), userTurn("b")];
-    await store.storage.writeTurns(ab);
-    await store.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: tokenUsage(0),
-    });
-    await store.storage.commit({ message: "ab", cycle: emptyCycleRecord() });
-
-    const both = Promise.all([
-      store.mirrorToSubstrate(),
-      store.mirrorToSubstrate(),
-    ]);
-    // Let a would-be-concurrent second mirror reach its append before the
-    // first is released. Under serialization the second has not started, so
-    // only the first append is held here.
-    //
-    // The duration is load-bearing and must stay a sleep: it IS the interleave
-    // window this test measures. Under the correct implementation nothing
-    // happens during it, so there is no state to wait for -- a predicate would
-    // hold immediately and the second append would land after the release,
-    // where it can no longer collide.
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    releaseFirstAppend();
-    await both;
-    expect(heldOnce).toBe(true);
-
-    // A following mirror carries a genuinely new turn. If the overlapping
-    // pair over-counted the mirrored turn count, this mirror slices past `c`
-    // and drops it from the durable log.
-    const abc = [...ab, userTurn("c")];
-    await store.storage.writeTurns(abc);
-    await store.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: tokenUsage(1),
-    });
-    await store.storage.commit({ message: "abc", cycle: emptyCycleRecord() });
-    await store.mirrorToSubstrate();
-
-    const reconstructed = await readCommitted(h);
-    if (reconstructed === null) throw new Error("expected a reconstruction");
-    expect(reconstructed.turns).toEqual(abc);
-    expect(reconstructed.entryNumbers).toEqual([0, 1, 2]);
-  });
-
-  test("a write that commits but reports a failure does not stop the next mirror", async () => {
-    let failNext = false;
-    const substrate = new Proxy(h.substrate, {
-      get(target, prop, receiver): unknown {
-        if (prop === "writeTreeDelta") {
-          const writeTreeDelta: RepoStore["writeTreeDelta"] = async (
-            principal,
-            repoId,
-            ref,
-            args,
-          ) => {
-            const result = await target.writeTreeDelta(
-              principal,
-              repoId,
-              ref,
-              args,
-            );
-            if (failNext) {
-              failNext = false;
-              throw new Error("acknowledgement lost");
-            }
-            return result;
-          };
-          return writeTreeDelta;
-        }
-        return Reflect.get(target, prop, receiver);
-      },
-    });
-    const store = await createDurableConversationStore({
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
-      localStoreDir: path.join(h.baseDir, "local"),
-      signer: h.signer,
-      substrate,
-      workflowRunRepoId: h.workflowRunRepoId,
-      workflowRunRef: WORKFLOW_RUN_REF,
-      principal: PRINCIPAL,
-      runId: RUN_ID,
-      stepId: STEP_ID,
-      lifetime: invocation(1),
-      mailboxAddress: "agent@example.com",
-    });
-    await store.restoreFromSubstrate();
-    const one = await pushAndMirror(store, [], [userTurn("one")], {
-      tokenUsageInput: 1,
-    });
-    failNext = true;
-    const two = [...one, userTurn("two")];
-    await expect(
-      pushAndMirror(store, one, [userTurn("two")], { tokenUsageInput: 2 }),
-    ).rejects.toThrow(/acknowledgement lost/);
-
-    const three = await pushAndMirror(store, two, [userTurn("three")], {
-      tokenUsageInput: 3,
-    });
-
-    const reconstructed = await readCommitted(h);
-    expect(reconstructed?.turns).toEqual(three);
-    expect(reconstructed?.entryNumbers).toEqual([0, 1, 2]);
   });
 });
 
-describe("durable conversation store attempt-scoped local store", () => {
+describe("durable conversation store restore over the attempt's local store", () => {
   let h: Harness;
   let localDir: string;
   const attemptOne = invocation(1);
@@ -822,19 +703,18 @@ describe("durable conversation store attempt-scoped local store", () => {
     await fs.promises.rm(h.baseDir, { recursive: true, force: true });
   });
 
-  test("an invocation after a crash that beat the mirror resumes from the local store", async () => {
+  test("a restore after a crash that beat the settle restores the committed state, not the uncommitted turn", async () => {
     const first = await makeStore(h, localDir, attemptOne);
     await first.restoreFromSubstrate();
-    const committedTurns = await pushAndMirror(first, [], [userTurn("first")], {
+    const committedTurns = await pushAndSettle(first, [], [userTurn("first")], {
       tokenUsageInput: 1,
     });
 
     // The next invocation's reactor commits its turn locally, then the host
-    // dies before the settle mirror.
+    // dies before the settle commits.
     const crashed = await makeStore(h, localDir, attemptOne);
     await crashed.restoreFromSubstrate();
-    const localTurns = [...committedTurns, userTurn("second")];
-    await crashed.storage.writeTurns(localTurns);
+    await crashed.storage.writeTurns([...committedTurns, userTurn("second")]);
     await crashed.storage.writeMetadata({
       pendingOperations: [],
       tokenUsage: tokenUsage(2),
@@ -847,30 +727,35 @@ describe("durable conversation store attempt-scoped local store", () => {
     const resumed = await makeStore(h, localDir, attemptOne);
     expect(await resumed.restoreFromSubstrate()).toBe(true);
     const loaded = await resumed.storage.load();
-    expect(loaded.turns).toEqual(localTurns);
-    expect(loaded.tokenUsage).toEqual(tokenUsage(2));
+    expect(loaded.turns).toEqual(committedTurns);
+    expect(loaded.tokenUsage).toEqual(tokenUsage(1));
 
-    await pushAndMirror(resumed, loaded.turns, [userTurn("third")], {
+    await pushAndSettle(resumed, loaded.turns, [userTurn("third")], {
       tokenUsageInput: 3,
     });
     const committed = await readCommitted(h);
-    expect(committed?.turns).toEqual([...localTurns, userTurn("third")]);
+    expect(committed?.turns).toEqual([...committedTurns, userTurn("third")]);
     expect(committed?.invocation?.attempt).toBe(1);
+    // The entry carries only the new turn on top of the committed one.
+    expect(readEntryTurns(h.stateDir, 1)).toEqual([userTurn("third")]);
   });
 
-  test("a restore whose read of the state ref fails throws instead of starting over from the local store", async () => {
+  test("a restore whose read of the state ref fails throws instead of starting over", async () => {
     const first = await makeStore(h, localDir, attemptOne);
     await first.restoreFromSubstrate();
-    const once = await pushAndMirror(first, [], [userTurn("one")], {
+    const once = await pushAndSettle(first, [], [userTurn("one")], {
       tokenUsageInput: 1,
     });
-    const committedTurns = await pushAndMirror(first, once, [userTurn("two")], {
-      tokenUsageInput: 2,
-    });
+    const committedTurns = await pushAndSettle(
+      await reopen(first),
+      once,
+      [userTurn("two")],
+      { tokenUsageInput: 2 },
+    );
 
     // An emptied ref file reads as a missing ref to isomorphic-git. Taken as
-    // "no state", the local store would count as ahead and the next commit
-    // would replace the committed entries.
+    // "no state", the restore would start the step with no conversation and
+    // the next commit would add entry 0 over the committed history.
     const refFile = path.join(
       h.substrate.getRepoDir(h.workflowRunRepoId),
       ".git",
@@ -878,7 +763,11 @@ describe("durable conversation store attempt-scoped local store", () => {
     );
     const sha = await fs.promises.readFile(refFile, "utf8");
     await fs.promises.writeFile(refFile, "");
-    const blind = await makeStore(h, localDir, attemptOne);
+    const blind = await makeStore(
+      h,
+      path.join(h.baseDir, "other-host"),
+      attemptOne,
+    );
     await expect(blind.restoreFromSubstrate()).rejects.toThrow(
       /exists but could not be read/,
     );
@@ -887,32 +776,7 @@ describe("durable conversation store attempt-scoped local store", () => {
     expect((await readCommitted(h))?.turns).toEqual(committedTurns);
   });
 
-  test("a local store that no longer extends the committed turns is replaced by them", async () => {
-    const elsewhere = await makeStore(
-      h,
-      path.join(h.baseDir, "other-host"),
-      attemptOne,
-    );
-    await elsewhere.restoreFromSubstrate();
-    const committedTurns = await pushAndMirror(
-      elsewhere,
-      [],
-      [userTurn("committed")],
-      { tokenUsageInput: 1 },
-    );
-    const leftBehind = await makeStore(h, localDir, attemptOne);
-    await leftBehind.storage.writeTurns([userTurn("left behind")]);
-    await leftBehind.storage.commit({
-      message: "turn",
-      cycle: emptyCycleRecord(),
-    });
-
-    const resumed = await makeStore(h, localDir, attemptOne);
-    await resumed.restoreFromSubstrate();
-    expect((await resumed.storage.load()).turns).toEqual(committedTurns);
-  });
-
-  test("a seeded attempt whose first turn crashed before its mirror resumes from its local store, not the seed", async () => {
+  test("a seeded attempt whose first turn crashed before its settle starts again from the seed", async () => {
     const seedTurns = [userTurn("imported question")];
     await h.substrate.writeTree(
       { kind: "hub" },
@@ -940,8 +804,7 @@ describe("durable conversation store attempt-scoped local store", () => {
     };
     const crashed = await makeStore(h, localDir, attemptOne);
     await crashed.restoreFromSubstrate();
-    const localTurns = [...seedTurns, userTurn("asked")];
-    await crashed.storage.writeTurns(localTurns);
+    await crashed.storage.writeTurns([...seedTurns, userTurn("asked")]);
     await crashed.storage.writeMetadata({
       pendingOperations: [parked],
       tokenUsage: tokenUsage(12),
@@ -955,52 +818,8 @@ describe("durable conversation store attempt-scoped local store", () => {
     const resumed = await makeStore(h, localDir, attemptOne);
     await resumed.restoreFromSubstrate();
     const loaded = await resumed.storage.load();
-    expect(loaded.turns).toEqual(localTurns);
-    expect(loaded.pendingOperations).toEqual([parked]);
-  });
-
-  test("a seeded attempt resumed from its local store commits every turn in its first entry", async () => {
-    const seedTurns = [userTurn("imported question")];
-    await h.substrate.writeTree(
-      { kind: "hub" },
-      h.workflowRunRepoId,
-      WORKFLOW_RUN_REF,
-      {
-        files: {
-          [workflowRunStepSeedPath(RUN_ID, STEP_ID)]: JSON.stringify({
-            version: 1,
-            turns: seedTurns,
-            tokenUsage: tokenUsage(11),
-            connectorState: null,
-          }),
-        },
-        message: "write the step's seed",
-      },
-    );
-    const crashed = await makeStore(h, localDir, attemptOne);
-    await crashed.restoreFromSubstrate();
-    const localTurns = [...seedTurns, userTurn("asked")];
-    await crashed.storage.writeTurns(localTurns);
-    await crashed.storage.writeMetadata({
-      pendingOperations: [],
-      tokenUsage: tokenUsage(12),
-    });
-    await crashed.storage.commit({
-      message: "turn",
-      cycle: emptyCycleRecord(),
-    });
-    expect(await readCommitted(h)).toBeNull();
-
-    const resumed = await makeStore(h, localDir, attemptOne);
-    await resumed.restoreFromSubstrate();
-    const all = await pushAndMirror(resumed, localTurns, [userTurn("next")], {
-      tokenUsageInput: 13,
-    });
-
-    const committed = await readCommitted(h);
-    expect(committed?.turns).toEqual(all);
-    expect(committed?.entryNumbers).toEqual([0]);
-    expect(readEntryTurns(h.stateDir, 0)).toEqual(all);
+    expect(loaded.turns).toEqual(seedTurns);
+    expect(loaded.pendingOperations).toEqual([]);
   });
 });
 
@@ -1048,7 +867,7 @@ describe("durable conversation store with a seed", () => {
     expect(loaded.connectorState).toEqual(seed.connectorState);
     expect(loaded.pendingOperations).toEqual([]);
 
-    await pushAndMirror(store, loaded.turns, [userTurn("next")], {
+    await pushAndSettle(store, loaded.turns, [userTurn("next")], {
       tokenUsageInput: 12,
     });
     const committed = await readCommitted(h);
@@ -1056,30 +875,19 @@ describe("durable conversation store with a seed", () => {
     expect(committed?.connectorState).toEqual(seed.connectorState);
 
     // The seeded turns land in the first entry with the first turn.
-    expect(committed?.entryNumbers).toEqual([0]);
+    expect(entryNumbers(h.stateDir)).toEqual([0]);
     expect(readEntryTurns(h.stateDir, 0)).toEqual([
       ...seed.turns,
       userTurn("next"),
     ]);
   });
 
-  test("a seeded first mirror that fails is retried by the next mirror", async () => {
-    let refused = false;
+  test("a seeded first change whose commit fails commits nothing", async () => {
     const substrate = new Proxy(h.substrate, {
       get(target, prop, receiver): unknown {
         if (prop === "writeTreeDelta") {
-          const write: RepoStore["writeTreeDelta"] = (
-            principal,
-            repoId,
-            ref,
-            args,
-          ) => {
-            if (!refused) {
-              refused = true;
-              return Promise.reject(new Error("write refused"));
-            }
-            return target.writeTreeDelta(principal, repoId, ref, args);
-          };
+          const write: RepoStore["writeTreeDelta"] = () =>
+            Promise.reject(new Error("write refused"));
           return write;
         }
         return Reflect.get(target, prop, receiver);
@@ -1100,31 +908,25 @@ describe("durable conversation store with a seed", () => {
     });
     await store.restoreFromSubstrate();
 
-    const one = [...seed.turns, userTurn("one")];
-    await store.storage.writeTurns(one);
+    await store.storage.writeTurns([...seed.turns, userTurn("one")]);
     await store.storage.writeMetadata({
       pendingOperations: [],
       tokenUsage: tokenUsage(12),
     });
     await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
-    await expect(store.mirrorToSubstrate()).rejects.toThrow(/write refused/);
+    await expect(settleAndCommit(store)).rejects.toThrow(/write refused/);
     expect(await readCommitted(h)).toBeNull();
 
-    const two = await pushAndMirror(store, one, [userTurn("two")], {
-      tokenUsageInput: 13,
-    });
-    const committed = await readCommitted(h);
-    expect(committed?.turns).toEqual(two);
-    expect(committed?.invocation?.attempt).toBe(1);
-    // The retry still commits the seeded turns, in one entry with both turns.
-    expect(committed?.entryNumbers).toEqual([0]);
-    expect(readEntryTurns(h.stateDir, 0)).toEqual(two);
+    // The next invocation starts from the seed again.
+    const next = await makeStore(h, path.join(h.baseDir, "next"));
+    await next.restoreFromSubstrate();
+    expect((await next.storage.load()).turns).toEqual(seed.turns);
   });
 
   test("a step's own state wins over its seed", async () => {
     const first = await makeStore(h, path.join(h.baseDir, "first"));
     await first.restoreFromSubstrate();
-    await pushAndMirror(first, seed.turns, [userTurn("own turn")], {
+    await pushAndSettle(first, seed.turns, [userTurn("own turn")], {
       tokenUsageInput: 12,
     });
 
@@ -1142,7 +944,7 @@ describe("durable conversation store with a seed", () => {
       invocation(1),
     );
     await attemptOne.restoreFromSubstrate();
-    await pushAndMirror(attemptOne, seed.turns, [userTurn("attempt one")], {
+    await pushAndSettle(attemptOne, seed.turns, [userTurn("attempt one")], {
       tokenUsageInput: 12,
     });
 
@@ -1155,7 +957,7 @@ describe("durable conversation store with a seed", () => {
     const loaded = await attemptTwo.storage.load();
     expect(loaded.turns).toEqual([...seed.turns, userTurn("attempt one")]);
 
-    await pushAndMirror(attemptTwo, loaded.turns, [userTurn("attempt two")], {
+    await pushAndSettle(attemptTwo, loaded.turns, [userTurn("attempt two")], {
       tokenUsageInput: 13,
     });
     const committed = await readCommitted(h);
@@ -1174,7 +976,7 @@ describe("durable conversation store with a seed", () => {
       invocation(1, "run-body-1"),
     );
     await first.restoreFromSubstrate();
-    await pushAndMirror(first, seed.turns, [userTurn("first run")], {
+    await pushAndSettle(first, seed.turns, [userTurn("first run")], {
       tokenUsageInput: 12,
     });
 
@@ -1187,7 +989,7 @@ describe("durable conversation store with a seed", () => {
     const loaded = await second.storage.load();
     expect(loaded.turns).toEqual([...seed.turns, userTurn("first run")]);
 
-    await pushAndMirror(second, loaded.turns, [userTurn("second run")], {
+    await pushAndSettle(second, loaded.turns, [userTurn("second run")], {
       tokenUsageInput: 13,
     });
     const committed = await readCommitted(h);
@@ -1197,7 +999,7 @@ describe("durable conversation store with a seed", () => {
       userTurn("second run"),
     ]);
     // A plain continue adds an entry to the committed entries.
-    expect(committed?.entryNumbers).toEqual([0, 1]);
+    expect(entryNumbers(h.stateDir)).toEqual([0, 1]);
     expect(readEntryTurns(h.stateDir, 1)).toEqual([userTurn("second run")]);
     expect(committed?.invocation).toEqual({
       runId: "run-body-2",
@@ -1301,7 +1103,7 @@ describe("durable conversation store across invocations of one key", () => {
   /**
    * One turn of an invocation the way the step invoker drives it: restore,
    * begin the turn, seed its mail, record its turns and pending operations
-   * locally, park on `parkOn`, and mirror. A resume passes the gate it
+   * locally, park on `parkOn`, and settle. A resume passes the gate it
    * resumes and no mail.
    */
   async function runTurn(
@@ -1313,7 +1115,7 @@ describe("durable conversation store across invocations of one key", () => {
       turns: (prior: ConversationTurn[]) => ConversationTurn[];
       pendingOperations: PendingOperation[];
       parkOn?: string;
-      outcome?: "mirrored" | "crashed";
+      outcome?: "committed" | "crashed";
     },
   ): Promise<DurableConversationStore> {
     const store = await makeStore(h, turn.localDir, lifetime);
@@ -1330,7 +1132,7 @@ describe("durable conversation store across invocations of one key", () => {
     });
     await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
     if (turn.parkOn !== undefined) await store.parkTurn(turn.parkOn);
-    if (turn.outcome !== "crashed") await store.mirrorToSubstrate();
+    if (turn.outcome !== "crashed") await settleAndCommit(store);
     return store;
   }
 
@@ -1410,7 +1212,7 @@ describe("durable conversation store across invocations of one key", () => {
     expect(loaded.connectorState).toEqual(parked.connectorState);
     expect(loaded.tokenUsage).toEqual(parked.tokenUsage);
 
-    await pushAndMirror(next, loaded.turns, [userTurn("next event")], {
+    await pushAndSettle(next, loaded.turns, [userTurn("next event")], {
       tokenUsageInput: 9,
     });
     const committed = await readCommitted(h);
@@ -1422,13 +1224,13 @@ describe("durable conversation store across invocations of one key", () => {
     expect(committed?.parkedReplyTargets).toEqual({});
     expect(committed?.parkedTurnStart).toBeUndefined();
     expect(committed?.invocation?.runId).toBe("run-body-2");
-    // The rollback is not a prefix of the committed history, so its mirror
-    // replaces the entries with one that holds every turn.
-    expect(committed?.entryNumbers).toEqual([3]);
-    expect(countEntries(h.stateDir)).toBe(1);
+    // The rollback is not a prefix of the committed history, so its change
+    // replaces the entries with one that holds every turn. The new entry
+    // lands in the bucket that held the replaced ones.
+    expect(entryNumbers(h.stateDir)).toEqual([3]);
   });
 
-  test("a rollback's mirror keeps the replaced entries in the repo's history, and later entries number above them", async () => {
+  test("a rollback's change keeps the replaced entries in the repo's history, and later entries number above them", async () => {
     const first = invocation(1, "run-body-1");
     await runTurn(first, {
       localDir: local("first"),
@@ -1451,7 +1253,7 @@ describe("durable conversation store across invocations of one key", () => {
     if (parked === null || parkedHead === null) {
       throw new Error("expected committed step state");
     }
-    expect(parked.entryNumbers).toEqual([0, 1]);
+    expect(entryNumbers(h.stateDir)).toEqual([0, 1]);
 
     const next = invocation(1, "run-body-2");
     await runTurn(next, {
@@ -1462,7 +1264,7 @@ describe("durable conversation store across invocations of one key", () => {
     const replacedTurns = [userTurn("earlier"), userTurn("next event")];
     const replaced = await readCommitted(h);
     expect(replaced?.turns).toEqual(replacedTurns);
-    expect(replaced?.entryNumbers).toEqual([2]);
+    expect(entryNumbers(h.stateDir)).toEqual([2]);
     expect(readEntryTurns(h.stateDir, 2)).toEqual(replacedTurns);
 
     // The commit before the replace still holds the deleted entries.
@@ -1477,7 +1279,6 @@ describe("durable conversation store across invocations of one key", () => {
       "parked",
     );
     expect(history?.turns).toEqual(parked.turns);
-    expect(history?.entryNumbers).toEqual([0, 1]);
     expect(history?.pendingOperations).toEqual([gate("c1")]);
 
     await runTurn(next, {
@@ -1485,8 +1286,7 @@ describe("durable conversation store across invocations of one key", () => {
       turns: (prior) => [...prior, userTurn("later")],
       pendingOperations: [],
     });
-    const continued = await readCommitted(h);
-    expect(continued?.entryNumbers).toEqual([2, 3]);
+    expect(entryNumbers(h.stateDir)).toEqual([2, 3]);
     expect(readEntryTurns(h.stateDir, 3)).toEqual([userTurn("later")]);
   });
 
@@ -1505,13 +1305,13 @@ describe("durable conversation store across invocations of one key", () => {
     expect(loaded.pendingOperations).toEqual([gate("c1")]);
   });
 
-  test("a park recorded locally over a rolled-back state survives a crash before its mirror", async () => {
+  test("a park held only in the local store over a rolled-back state does not survive a crash before its settle", async () => {
     await runTurn(invocation(1, "run-body-1"), {
       localDir: local("first"),
       turns: () => [userTurn("earlier"), userTurn("first"), toolCall("c1")],
       pendingOperations: [gate("c1")],
     });
-    // The earlier turn was committed before the park in the same checkpoint,
+    // The earlier turn was committed before the park in the same entry,
     // so the park records the start of a turn that began with nothing.
     expect((await readCommitted(h))?.parkedTurnStart).toBe(0);
 
@@ -1526,16 +1326,11 @@ describe("durable conversation store across invocations of one key", () => {
     const resumed = await makeStore(h, local("second"), second);
     await resumed.restoreFromSubstrate();
     const loaded = await resumed.storage.load();
-    expect(loaded.turns).toEqual([userTurn("second"), toolCall("c2")]);
-    expect(loaded.pendingOperations).toEqual([gate("c2")]);
-    await resumed.mirrorToSubstrate();
-    const committed = await readCommitted(h);
-    expect(committed?.turns).toEqual([userTurn("second"), toolCall("c2")]);
-    expect(committed?.pendingOperations).toEqual([gate("c2")]);
-    expect(committed?.parkedTurnStart).toBe(0);
+    expect(loaded.turns).toEqual([]);
+    expect(loaded.pendingOperations).toEqual([]);
   });
 
-  test("a park's turn start survives the first mirror over a seed", async () => {
+  test("a park's turn start survives the first settle over a seed", async () => {
     const seedTurns = [userTurn("imported question"), userTurn("imported")];
     await h.substrate.writeTree(
       { kind: "hub" },
@@ -1559,7 +1354,7 @@ describe("durable conversation store across invocations of one key", () => {
       pendingOperations: [gate("c1")],
     });
     const committed = await readCommitted(h);
-    expect(committed?.entryNumbers).toEqual([0]);
+    expect(entryNumbers(h.stateDir)).toEqual([0]);
     expect(committed?.parkedTurnStart).toBe(2);
 
     const next = await makeStore(h, local("next"), invocation(1, "run-body-2"));
@@ -1600,10 +1395,11 @@ describe("durable conversation store across invocations of one key", () => {
   });
 
   test("a rollback over entries in two buckets replaces them with one entry", async () => {
-    const a = await makeStore(h, local("run-a"), invocation(1, "run-a"));
+    let a = await makeStore(h, local("run-a"), invocation(1, "run-a"));
     await a.restoreFromSubstrate();
     const turns: ConversationTurn[] = [];
     for (let i = 0; i < 130; i += 1) {
+      if (i > 0) a = await reopen(a);
       turns.push(userTurn(`t${String(i)}`));
       await a.beginTurn({});
       await a.storage.writeTurns([...turns]);
@@ -1612,24 +1408,23 @@ describe("durable conversation store across invocations of one key", () => {
         tokenUsage: tokenUsage(i),
       });
       await a.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
-      await a.mirrorToSubstrate();
+      await settleAndCommit(a);
     }
     const parked = await readCommitted(h);
-    expect(parked?.entryNumbers).toHaveLength(130);
+    expect(entryNumbers(h.stateDir)).toHaveLength(130);
     expect(parked?.parkedTurnStart).toBe(129);
 
     const b = await makeStore(h, local("run-b"), invocation(1, "run-b"));
     await b.restoreFromSubstrate();
     const loaded = await b.storage.load();
     expect(loaded.turns).toHaveLength(129);
-    await pushAndMirror(b, loaded.turns, [userTurn("b")], {
+    await pushAndSettle(b, loaded.turns, [userTurn("b")], {
       tokenUsageInput: 1,
     });
 
     const after = await readCommitted(h);
-    expect(after?.entryNumbers).toEqual([130]);
+    expect(entryNumbers(h.stateDir)).toEqual([130]);
     expect(after?.turns).toHaveLength(130);
-    expect(countEntries(h.stateDir)).toBe(1);
   }, 60_000);
 });
 
@@ -1709,17 +1504,15 @@ describe("an invocation's reply by mail", () => {
     return { turns, references: parts.references ?? [] };
   }
 
-  test("a reply whose local thread record fails to save commits its turn and the thread advance", async () => {
+  test("a reply commits its turn and the thread advance", async () => {
     const store = await storeFor("own", invocation(1, "run-body-1"));
     const { turns, references } = await replyTurn(store);
 
-    localCommitsFail = true;
     await store.onReplySent(
       { messageId: SENT, status: "delivered" },
       references,
     );
-    await store.mirrorToSubstrate();
-    localCommitsFail = false;
+    await settleAndCommit(store);
 
     const committed = await readCommitted(h);
     expect(committed?.turns).toEqual(turns);
@@ -1732,29 +1525,22 @@ describe("an invocation's reply by mail", () => {
     expect(loaded.connectorState?.lastMessageId).toBe(SENT);
   });
 
-  test("a same-host restore of the invocation after its local thread record failed commits the thread from before the reply", async () => {
+  test("a same-host restore of the invocation continues the committed thread advance, which its local store lacks", async () => {
     const store = await storeFor("own", invocation(1, "run-body-1"));
     const { turns, references } = await replyTurn(store);
     await store.onReplySent(
       { messageId: SENT, status: "delivered" },
       references,
     );
-    // The local metadata write fails on the file system, so the local store
-    // keeps the thread from before the reply.
-    fs.chmodSync(path.join(h.baseDir, "own"), 0o555);
-    try {
-      await store.mirrorToSubstrate();
-    } finally {
-      fs.chmodSync(path.join(h.baseDir, "own"), 0o755);
-    }
-    expect((await readCommitted(h))?.connectorState?.lastMessageId).toBe(SENT);
+    await settleAndCommit(store);
+    expect((await store.storage.load()).connectorState?.lastMessageId).toBe(
+      "<a@example.com>",
+    );
 
-    // An input resume of the same invocation on the same host keeps the
-    // local store, and its next turn commits the older thread.
     const again = await storeFor("own", invocation(1, "run-body-1"));
     await again.restoreFromSubstrate();
     expect((await again.storage.load()).connectorState?.lastMessageId).toBe(
-      "<a@example.com>",
+      SENT,
     );
     await again.beginTurn({});
     await again.storage.writeTurns([...turns, userTurn("next input")]);
@@ -1763,28 +1549,8 @@ describe("an invocation's reply by mail", () => {
       tokenUsage: tokenUsage(2),
     });
     await again.storage.commit({ message: "next", cycle: emptyCycleRecord() });
-    await again.mirrorToSubstrate();
-    expect((await readCommitted(h))?.connectorState?.lastMessageId).toBe(
-      "<a@example.com>",
-    );
-  });
-
-  test("a sent reply's thread advance reaches the local store once its turn commits", async () => {
-    const store = await storeFor("own", invocation(1, "run-body-1"));
-    const { references } = await replyTurn(store);
-
-    await store.onReplySent(
-      { messageId: SENT, status: "delivered" },
-      references,
-    );
-    expect((await store.storage.load()).connectorState?.lastMessageId).toBe(
-      "<a@example.com>",
-    );
-    await store.mirrorToSubstrate();
-
-    expect((await store.storage.load()).connectorState?.lastMessageId).toBe(
-      SENT,
-    );
+    await settleAndCommit(again);
+    expect((await readCommitted(h))?.connectorState?.lastMessageId).toBe(SENT);
   });
 
   test("a sent reply the thread refuses commits the turn without the thread advance", async () => {
@@ -1796,14 +1562,14 @@ describe("an invocation's reply by mail", () => {
     await expect(
       store.onReplySent({ messageId: SENT, status: "delivered" }, references),
     ).rejects.toThrow();
-    await store.mirrorToSubstrate();
+    await settleAndCommit(store);
 
     const committed = await readCommitted(h);
     expect(committed?.turns).toEqual(turns);
     expect(committed?.connectorState?.lastMessageId).toBe("<a@example.com>");
   });
 
-  test("a failed reactor checkpoint still stops the mirror of a turn whose reply was sent", async () => {
+  test("a failed reactor checkpoint still stops the settle of a turn whose reply was sent", async () => {
     const store = await storeFor("own", invocation(1, "run-body-1"));
     const { references } = await replyTurn(store);
     // The reactor's next local commit fails, so the local files can lag the
@@ -1819,7 +1585,7 @@ describe("an invocation's reply by mail", () => {
       { messageId: SENT, status: "delivered" },
       references,
     );
-    await expect(store.mirrorToSubstrate()).rejects.toThrow(
+    await expect(settleAndCommit(store)).rejects.toThrow(
       /failed its last checkpoint/,
     );
     expect(await readCommitted(h)).toBeNull();

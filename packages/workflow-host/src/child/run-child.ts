@@ -79,8 +79,6 @@ import type {
   RunResult,
   RuntimeWorkflowRun,
   Scheduler,
-  PersistRecoveredPark,
-  ReadParkedApprovalOps,
   RepoStore,
   StepInvokeRequest,
   StepInvokeResult,
@@ -409,24 +407,6 @@ export interface RunWorkflowChildBindings {
    * hub is waiting to register.
    */
   loadParkedApproval?: LoadParkedApproval;
-  /**
-   * Enumerate the durable pending approval operations a crashed-mid-invocation
-   * step left behind, so the resume classifier can recover a step that crashed
-   * across the park boundary (durable `StepStarted`, unflushed `SignalAwaited`)
-   * as `awaiting-signal` rather than failing the run. Reads the same per-step
-   * durable storage as `loadParkedApproval`, so
-   * it is a host binding for the same reason. Optional so tests inject a stub
-   * and the recursive child-workflow adapter can omit it; absent, a crashed
-   * invocation step settles as a terminal failure, the pre-recovery behavior.
-   */
-  readParkedApprovalOps?: ReadParkedApprovalOps;
-  /**
-   * Make durable the step state behind a park the resume classifier
-   * recovered through `readParkedApprovalOps`, before the park is committed
-   * to the run log. Wired wherever `readParkedApprovalOps` can answer from a
-   * local store the crash left ahead of the durable copy.
-   */
-  persistRecoveredPark?: PersistRecoveredPark;
   /**
    * Mailbox watch registry backing a step agent's `mail_wait` (INBOUND half
    * of mailbox ownership, §3b). The host's substrate factory builds ONE
@@ -2096,9 +2076,6 @@ async function handleControlPayload(
         ...(ctx.bindings.loadParkedApproval !== undefined
           ? { loadParkedApproval: ctx.bindings.loadParkedApproval }
           : {}),
-        ...(ctx.bindings.readParkedApprovalOps !== undefined
-          ? { readParkedApprovalOps: ctx.bindings.readParkedApprovalOps }
-          : {}),
       });
       // The read is committed history, which can still show a wait this
       // child released ahead of a write that has not landed. A register for
@@ -2314,15 +2291,6 @@ function buildRuntimeEnv(args: {
     },
     ...(args.onSignalAwaiter !== undefined
       ? { onSignalAwaiter: args.onSignalAwaiter }
-      : {}),
-    // Let the resume classifier recover a step that crashed across the park
-    // boundary. Absent (tests, the recursive child-workflow adapter) leaves a
-    // crashed invocation a terminal failure.
-    ...(args.bindings.readParkedApprovalOps !== undefined
-      ? { readParkedApprovalOps: args.bindings.readParkedApprovalOps }
-      : {}),
-    ...(args.bindings.persistRecoveredPark !== undefined
-      ? { persistRecoveredPark: args.bindings.persistRecoveredPark }
       : {}),
     // Let a resume relay a body's approval its container never did.
     ...(args.bindings.loadParkedApproval !== undefined
