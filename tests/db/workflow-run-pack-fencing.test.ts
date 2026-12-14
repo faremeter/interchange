@@ -985,6 +985,27 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
+    test("a pack that does not build on the Hub's tip is rejected as non_fast_forward", async () => {
+      const agentRepoStore = await createRepoStore();
+      const lookups = createLookups(agentRepoStore);
+      const line = await runLine([[{ runId: "run-a" }]]);
+      // A line with its own root, as a sidecar that lost its history
+      // starts.
+      const other = await runLine([[{ runId: "run-b" }]]);
+      const tip = commitAt(line, 0);
+
+      expect(await receivePack(lookups, await pushOf(line, 0))).toEqual({
+        accepted: true,
+      });
+      expect(await receivePack(lookups, await pushOf(other, 0))).toEqual({
+        accepted: false,
+        reason: "non_fast_forward",
+      });
+      expect(await refTip(agentRepoStore)).toBe(tip);
+      expect(await stagedEntries(agentRepoStore)).toEqual([]);
+      expect(await pendingRows()).toEqual([]);
+    });
+
     test("a commit that finds its repository removed clears its pending projection", async () => {
       const agentRepoStore = await createRepoStore(() =>
         preparedWith(async () => {

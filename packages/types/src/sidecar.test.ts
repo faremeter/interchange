@@ -150,6 +150,12 @@ describe("PackRejectFrame reason forward-compat", () => {
   test("PackRejectReason names a receiver fault apart from a bad pack", () => {
     expect(PackRejectReason("unavailable") instanceof type.errors).toBe(false);
   });
+
+  test("PackRejectReason names a pack that does not build on the tip", () => {
+    expect(PackRejectReason("non_fast_forward") instanceof type.errors).toBe(
+      false,
+    );
+  });
 });
 
 describe("AgentDeployFrame", () => {

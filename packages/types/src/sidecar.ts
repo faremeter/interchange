@@ -1127,6 +1127,7 @@ export type PackAckFrame = typeof PackAckFrame.infer;
 export const PackRejectReason = type.enumerated(
   "path_violation",
   "conflict",
+  "non_fast_forward",
   "corrupt",
   "sha_mismatch",
   "missing_objects",

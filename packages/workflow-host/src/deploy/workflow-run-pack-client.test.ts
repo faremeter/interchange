@@ -1926,6 +1926,7 @@ describe("createWorkflowRunPackPushingRepoStore push failures", () => {
 
   test.each([
     "path_violation",
+    "non_fast_forward",
     "corrupt",
     "sha_mismatch",
     "missing_objects",

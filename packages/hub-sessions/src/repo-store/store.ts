@@ -48,6 +48,7 @@ import {
   IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
+  NonFastForwardError,
   RepoRemovedDuringReceiveError,
   SAFE_REPO_ID,
   WriteNotDurableError,
@@ -1566,15 +1567,14 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   }
 
   // A push that does not build on the ref's tip would drop whatever the tip
-  // holds past the point the push branched from. An unborn ref has nothing
-  // to drop, so a first push creates it.
+  // holds past the point the push branched from.
   async function buildsOnTip(
     reads: ObjectReads,
     commitSha: string,
-    tipSha: string | null,
+    tipSha: string,
     chain: readonly string[],
   ): Promise<boolean> {
-    if (tipSha === null || commitSha === tipSha) return true;
+    if (commitSha === tipSha) return true;
     const oldest = chain[0];
     return (
       oldest !== undefined &&
@@ -2668,10 +2668,12 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           // findings.
           const baseHoldsHistory =
             mode.kind === "prepared" && !held && base !== null;
-          // A held tip leaves the ref in place, so it drops nothing.
+          // A held tip leaves the ref in place, and an unborn ref has
+          // nothing to drop, so neither can lose history.
           if (
             repoId.kind === "workflow-run" &&
             !held &&
+            priorTip !== null &&
             !(await buildsOnTip(
               readsWith(dir, staged.fs, cache),
               commitSha,
@@ -2679,9 +2681,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
               chain,
             ))
           ) {
-            const reason = `commit ${commitSha} does not build on the tip ${String(priorTip)} of ${ref}; a workflow-run history only grows`;
-            logger.debug`validatePush rejected ${repoId.kind}/${repoId.id} on ${ref}: ${reason}`;
-            throw new Error(`path_violation: ${reason}`);
+            throw new NonFastForwardError(ref, commitSha, priorTip);
           }
           return {
             principal,
