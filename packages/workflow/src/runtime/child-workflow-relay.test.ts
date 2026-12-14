@@ -1291,7 +1291,6 @@ describe("park-release watch", () => {
     try {
       await commit({ repoStore }, childRunId, {
         kind: "SignalReceived",
-        seq: 0,
         at: new Date().toISOString(),
         signalName: "go",
         signalId: "sig-go",
@@ -1450,7 +1449,6 @@ async function raceLoggedSignalAgainstRelease(
   await logReadAfterWatch;
   await commit({ repoStore }, runId, {
     kind: "SignalReceived",
-    seq: 0,
     at: new Date().toISOString(),
     signalName: "fast",
     signalId: "sig-fast",

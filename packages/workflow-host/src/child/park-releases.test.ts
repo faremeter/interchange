@@ -253,7 +253,6 @@ describe("createParkReleases", () => {
     log.length = 0;
     await commitBuffered({ repoStore: runtime }, runId, {
       kind: "RunFailed",
-      seq: 2,
       at,
       error: { message: "boom" },
     });

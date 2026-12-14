@@ -511,7 +511,6 @@ describe("workflow-host signal channel", () => {
     try {
       await commitBuffered({ repoStore: runtimeStore }, runId, {
         kind: "RunStarted",
-        seq: 0,
         at,
         runId,
         definitionHash: "definition",

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 
+import type { EventDraft } from "@intx/workflow/runtime";
+
 import { createInMemoryRepoStore } from "../runlocal/repo-store";
 import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
 import type { RepoStore, StepStateDelta } from "./env";
@@ -7,6 +9,7 @@ import {
   bufferedEvents,
   commit,
   commitBuffered,
+  commitBufferedFrom,
   commitFromWithStepState,
   dropChain,
   flushChain,
@@ -21,7 +24,6 @@ test("external cancellation flushes buffered progress and excludes later runtime
   const at = "2026-01-01T00:00:00.000Z";
   await commit(env, runId, {
     kind: "RunStarted",
-    seq: 1,
     at,
     runId,
     definitionHash: "definition",
@@ -29,7 +31,6 @@ test("external cancellation flushes buffered progress and excludes later runtime
   });
   await commit(env, runId, {
     kind: "StepStarted",
-    seq: 2,
     at,
     stepId: "work",
     attempt: 1,
@@ -37,7 +38,6 @@ test("external cancellation flushes buffered progress and excludes later runtime
   });
   await commitBuffered(env, runId, {
     kind: "StepCompleted",
-    seq: 3,
     at,
     stepId: "work",
     attempt: 1,
@@ -60,7 +60,7 @@ test("external cancellation flushes buffered progress and excludes later runtime
     });
   });
   await Promise.race([prepared.promise, cancellation]);
-  const terminal = commit(env, runId, { kind: "RunCancelled", seq: 4, at });
+  const terminal = commit(env, runId, { kind: "RunCancelled", at });
   finishCancellation.resolve(undefined);
   try {
     await cancellation;
@@ -103,7 +103,6 @@ test("a failed barrier flush rejects the run's next flush with the same error", 
   try {
     await commitBuffered(env, runId, {
       kind: "RunStarted",
-      seq: 0,
       at,
       runId,
       definitionHash: "definition",
@@ -122,7 +121,6 @@ test("a failed barrier flush rejects the run's next flush with the same error", 
     await expect(
       commit(env, runId, {
         kind: "RunCompleted",
-        seq: 0,
         at,
       }),
     ).rejects.toBe(boom);
@@ -162,9 +160,8 @@ test("a step-state commit lands the buffer, its events and the change in one cal
     },
   };
   const at = "2026-01-01T00:00:00.000Z";
-  const stepCompleted: WorkflowEvent = {
+  const stepCompleted: EventDraft = {
     kind: "StepCompleted",
-    seq: 0,
     at,
     stepId: "work",
     attempt: 1,
@@ -173,7 +170,6 @@ test("a step-state commit lands the buffer, its events and the change in one cal
   try {
     await commitBuffered(env, runId, {
       kind: "RunStarted",
-      seq: 0,
       at,
       runId,
       definitionHash: "definition",
@@ -181,7 +177,6 @@ test("a step-state commit lands the buffer, its events and the change in one cal
     });
     await commitBuffered(env, runId, {
       kind: "StepStarted",
-      seq: 0,
       at,
       stepId: "work",
       attempt: 1,
@@ -194,7 +189,6 @@ test("a step-state commit lands the buffer, its events and the change in one cal
 
     await commitBuffered(env, runId, {
       kind: "StepStarted",
-      seq: 0,
       at,
       stepId: "other",
       attempt: 1,
@@ -211,9 +205,9 @@ test("a step-state commit lands the buffer, its events and the change in one cal
     ).rejects.toBe(boom);
     const afterFailure = calls.length;
     await expect(flushChain(env, runId)).rejects.toBe(boom);
-    await expect(
-      commit(env, runId, { kind: "RunCompleted", seq: 0, at }),
-    ).rejects.toBe(boom);
+    await expect(commit(env, runId, { kind: "RunCompleted", at })).rejects.toBe(
+      boom,
+    );
     expect(calls).toHaveLength(afterFailure);
     expect((await env.repoStore.read(runId)).map((e) => e.kind)).toEqual([
       "RunStarted",
@@ -253,7 +247,6 @@ test("a step-state commit whose build returns no event throws before any write, 
   try {
     await commitBuffered(env, runId, {
       kind: "RunStarted",
-      seq: 0,
       at,
       runId,
       definitionHash: "definition",
@@ -282,7 +275,6 @@ test("a rejected transition does not poison the next flush", async () => {
     await expect(
       commitBuffered(env, runId, {
         kind: "StepStarted",
-        seq: 1,
         at,
         stepId: "work",
         attempt: 1,
@@ -301,7 +293,6 @@ const atSignal = "2026-01-01T00:00:00.000Z";
 function signalReceived(signalId: string, payload: unknown) {
   return {
     kind: "SignalReceived" as const,
-    seq: 0,
     at: atSignal,
     signalName: "go",
     signalId,
@@ -397,14 +388,13 @@ test("a repeated signal id on a finished run still rejects", async () => {
   try {
     await commit(env, runId, {
       kind: "RunStarted",
-      seq: 0,
       at: atSignal,
       runId,
       definitionHash: "definition",
       trigger: { type: "manual", payload: null },
     });
     await commit(env, runId, signalReceived("sig-1", { n: 1 }));
-    await commit(env, runId, { kind: "RunCompleted", seq: 0, at: atSignal });
+    await commit(env, runId, { kind: "RunCompleted", at: atSignal });
     const before = await env.repoStore.read(runId);
     await expect(
       commit(env, runId, signalReceived("sig-1", { n: 2 })),
@@ -425,7 +415,6 @@ test("an immediate duplicate signal still flushes events already buffered", asyn
   try {
     await commit(env, runId, {
       kind: "RunStarted",
-      seq: 0,
       at: atSignal,
       runId,
       definitionHash: "definition",
@@ -434,7 +423,6 @@ test("an immediate duplicate signal still flushes events already buffered", asyn
     await commit(env, runId, signalReceived("sig-1", firstPayload));
     await commitBuffered(env, runId, {
       kind: "StepStarted",
-      seq: 0,
       at: atSignal,
       stepId: "work",
       attempt: 1,
@@ -490,12 +478,11 @@ function recordingStore(
   };
 }
 
-function cachedStateEvents(runId: string): WorkflowEvent[] {
+function cachedStateEvents(runId: string): EventDraft[] {
   const at = "2026-01-01T00:00:00.000Z";
   return [
     {
       kind: "RunStarted",
-      seq: 0,
       at,
       runId,
       definitionHash: "definition",
@@ -503,7 +490,6 @@ function cachedStateEvents(runId: string): WorkflowEvent[] {
     },
     {
       kind: "StepStarted",
-      seq: 0,
       at,
       stepId: "work",
       attempt: 1,
@@ -511,7 +497,6 @@ function cachedStateEvents(runId: string): WorkflowEvent[] {
     },
     {
       kind: "SignalAwaited",
-      seq: 0,
       at,
       stepId: "work",
       signalName: "go",
@@ -519,7 +504,6 @@ function cachedStateEvents(runId: string): WorkflowEvent[] {
     signalReceived("sig-1", { n: 1 }),
     {
       kind: "StepCompleted",
-      seq: 0,
       at,
       stepId: "work",
       attempt: 1,
@@ -594,16 +578,42 @@ test("changing adapters or dropping the chain forces a full read of the same his
   }
 });
 
-function runStarted(runId: string): WorkflowEvent {
+function runStarted(runId: string): EventDraft {
   return {
     kind: "RunStarted",
-    seq: 1,
     at: "2026-01-01T00:00:00.000Z",
     runId,
     definitionHash: "definition",
     trigger: { type: "manual", payload: null },
   };
 }
+
+test("a rejected batch leaves the next sequence and pending events untouched", async () => {
+  const runId = "batch-sequence";
+  const env = { repoStore: createInMemoryRepoStore() };
+  const started = runStarted(runId);
+  try {
+    await commitBuffered(env, runId, started);
+    const step = {
+      kind: "StepStarted" as const,
+      at: started.at,
+      stepId: "work",
+      attempt: 1,
+      input: { ref: "inline:null" },
+    };
+    await expect(
+      commitBufferedFrom(env, runId, () => [step, step]),
+    ).rejects.toThrow(/already has state/);
+    expect(bufferedEvents(env, runId)).toEqual([{ ...started, seq: 1 }]);
+    await commit(env, runId, step);
+    expect(await env.repoStore.read(runId)).toEqual([
+      { ...started, seq: 1 },
+      { ...step, seq: 2 },
+    ]);
+  } finally {
+    dropChain(env, runId);
+  }
+});
 
 test("a failed flush and teardown leave another history with the same id alone", async () => {
   const runId = "independent";
@@ -629,9 +639,13 @@ test("a failed flush and teardown leave another history with the same id alone",
     await commitBuffered(second, runId, runStarted(runId));
     await expect(flushChain(first, runId)).rejects.toBe(failure);
     dropChain(first, runId);
-    expect(bufferedEvents(second, runId)).toEqual([runStarted(runId)]);
+    expect(bufferedEvents(second, runId)).toEqual([
+      { ...runStarted(runId), seq: 1 },
+    ]);
     await flushChain(second, runId);
-    expect(await second.repoStore.read(runId)).toEqual([runStarted(runId)]);
+    expect(await second.repoStore.read(runId)).toEqual([
+      { ...runStarted(runId), seq: 1 },
+    ]);
   } finally {
     dropChain(first, runId);
     dropChain(second, runId);
@@ -645,7 +659,7 @@ test("a cached terminal run cannot capture another store's buffer waiter", async
   const started = runStarted(runId);
   try {
     await finished.repoStore.appendBatch(runId, [
-      started,
+      { ...started, seq: 1 },
       { kind: "RunCompleted", at: started.at, seq: 2 },
     ]);
     expect((await reloadState(finished, runId)).phase).toBe("completed");
@@ -655,7 +669,7 @@ test("a cached terminal run cannot capture another store's buffer waiter", async
     await buffered;
     expect(bufferedEvents(finished, runId)).toEqual([]);
     dropChain(finished, runId);
-    expect(bufferedEvents(live, runId)).toEqual([started]);
+    expect(bufferedEvents(live, runId)).toEqual([{ ...started, seq: 1 }]);
   } finally {
     dropChain(finished, runId);
     dropChain(live, runId);
@@ -708,7 +722,7 @@ test("a read that finishes late does not move the folded state back", async () =
   };
   const env = { repoStore };
   try {
-    await inner.append(runId, runStarted(runId));
+    await inner.append(runId, { ...runStarted(runId), seq: 1 });
     const slowRead = reloadState(env, runId);
     await slowReadDone.promise;
     await inner.append(runId, {

@@ -1,9 +1,5 @@
-// A container records its relay await while a sibling step of the same run is
-// still running. The container reads the run state before it commits the
-// `SignalAwaited`. A sibling commit that lands between that read and that
-// commit moves the seq the commit chain gives the `SignalAwaited`. The
-// container must then find the signal its await paired with at the seq the
-// await landed at, not at the seq its read predicted.
+// A sibling can commit between the container's read and its SignalAwaited.
+// Bind the relay to the sequence returned by the commit.
 //
 // A loop container addresses its relay by name. Its await consumes a signal
 // queued before it, and the container binds that signal from the log.
