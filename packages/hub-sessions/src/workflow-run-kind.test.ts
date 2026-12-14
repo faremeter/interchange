@@ -27,7 +27,6 @@ import {
 } from "./workflow-run-kind";
 import {
   WORKFLOW_RUN_CLAIM_CHECK_REF,
-  WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_RUNS_PREFIX,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_INBOX_DIR,
@@ -155,11 +154,6 @@ describe("workflowRunKindHandler metadata", () => {
 });
 
 describe("workflowRunKindHandler.validatePush — accepts", () => {
-  test("accepts a .gitignore-only genesis tree", async () => {
-    const r = await validate({ [WORKFLOW_RUN_GITIGNORE_PATH]: "" });
-    expect(r.ok).toBe(true);
-  });
-
   test("accepts a tree with a single run and a single non-terminal event", async () => {
     const r = await validate({
       [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
@@ -1291,6 +1285,26 @@ describe("workflowRunKindHandler.validatePush — rejects top-level shape", () =
     // The allowed-list in the rejection message must enumerate every
     // accepted top-level, including mailbox/.
     expect(r.reason).toContain(WORKFLOW_RUN_MAILBOX_PREFIX);
+  });
+
+  test("rejects a tree that holds only a .gitignore", async () => {
+    const r = await validate({ ".gitignore": "" });
+    expect(r.ok).toBe(false);
+    if (r.ok) throw new Error("unreachable");
+    expect(r.reason).toMatch(/unexpected top-level entry "\.gitignore"/);
+  });
+
+  test("rejects a .gitignore next to runs/", async () => {
+    const r = await validate({
+      ".gitignore": "",
+      [`${WORKFLOW_RUN_RUNS_PREFIX}/run-a/events/0.json`]: eventBody(
+        0,
+        "RunStarted",
+      ),
+    });
+    expect(r.ok).toBe(false);
+    if (r.ok) throw new Error("unreachable");
+    expect(r.reason).toMatch(/unexpected top-level entry "\.gitignore"/);
   });
 });
 
@@ -3192,6 +3206,8 @@ describe("workflowRunKindHandler.validatePush — claim-check subtree shape", ()
     const r = await validate(prospective, { priorFiles: prior });
     expect(r).toEqual({
       ok: true,
+      newlyTerminalRuns: [],
+      approvalWaitChanges: [],
       dispatchEvidence: {
         consumed: [{ messageId: "msg-2", address: ADDRESS }],
         accepted: [],
@@ -6638,6 +6654,8 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     });
     expect(r).toEqual({
       ok: true,
+      newlyTerminalRuns: [],
+      approvalWaitChanges: [],
       dispatchEvidence: { consumed: [], accepted: [], pruned: [] },
     });
   });
@@ -6651,6 +6669,8 @@ describe("workflowRunKindHandler.validatePush — sender-scoped claim-check entr
     });
     expect(r).toEqual({
       ok: true,
+      newlyTerminalRuns: [],
+      approvalWaitChanges: [],
       dispatchEvidence: { consumed: [], accepted: [], pruned: [] },
     });
   });
