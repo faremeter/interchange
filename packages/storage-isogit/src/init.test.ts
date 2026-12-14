@@ -121,6 +121,82 @@ describe("initRepo gitignore override", () => {
   });
 });
 
+describe("initRepo unborn", () => {
+  test("makes a repository whose main branch has no commit", async () => {
+    const dir = await tempDir();
+    await initRepo(dir, { unborn: true });
+
+    const head = await fs.promises.readFile(
+      path.join(dir, ".git", "HEAD"),
+      "utf-8",
+    );
+    expect(head.trim()).toBe("ref: refs/heads/main");
+    expect(fs.existsSync(path.join(dir, ".git", "refs", "heads", "main"))).toBe(
+      false,
+    );
+    await expect(
+      git.resolveRef({ fs, dir, ref: "refs/heads/main" }),
+    ).rejects.toThrow();
+    await expect(git.resolveRef({ fs, dir, ref: "HEAD" })).rejects.toThrow();
+  });
+
+  test("writes no .gitignore", async () => {
+    const dir = await tempDir();
+    await initRepo(dir, { unborn: true });
+
+    expect(fs.existsSync(path.join(dir, ".gitignore"))).toBe(false);
+  });
+
+  test("is idempotent and stays unborn", async () => {
+    const dir = await tempDir();
+    await initRepo(dir, { unborn: true });
+    await initRepo(dir, { unborn: true });
+
+    await expect(
+      git.resolveRef({ fs, dir, ref: "refs/heads/main" }),
+    ).rejects.toThrow();
+    expect(fs.existsSync(path.join(dir, ".gitignore"))).toBe(false);
+  });
+
+  test("leaves the first commit a caller wrote", async () => {
+    const dir = await tempDir();
+    await initRepo(dir, { unborn: true });
+    const blob = await git.writeBlob({
+      fs,
+      dir,
+      blob: new TextEncoder().encode("x"),
+    });
+    const tree = await git.writeTree({
+      fs,
+      dir,
+      tree: [{ mode: "100644", path: "x", oid: blob, type: "blob" }],
+    });
+    const root = await git.writeCommit({
+      fs,
+      dir,
+      commit: {
+        tree,
+        parent: [],
+        author: { name: "a", email: "a@b", timestamp: 0, timezoneOffset: 0 },
+        committer: {
+          name: "a",
+          email: "a@b",
+          timestamp: 0,
+          timezoneOffset: 0,
+        },
+        message: "first\n",
+      },
+    });
+    await git.writeRef({ fs, dir, ref: "refs/heads/main", value: root });
+
+    await initRepo(dir, { unborn: true });
+
+    expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(
+      root,
+    );
+  });
+});
+
 describe("initRepo with signing callback", () => {
   test("produces a signed genesis commit authored as interchange-hub", async () => {
     const keyPair = await generateKeyPair();

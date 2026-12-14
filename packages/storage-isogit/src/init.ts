@@ -198,22 +198,27 @@ function recordHoldersSynced(
  *     first call in a process that finds the repository syncs them again.
  *     The directory that holds `durableRoot` is synced only when this call
  *     makes `durableRoot` (see `makeDurableRoot`).
+ *   - `unborn`: makes the repository with no commit. `HEAD` names
+ *     `refs/heads/main`, which does not exist until a caller writes the
+ *     first commit, with no parent. No `.gitignore` is written, so the
+ *     type does not accept `signer` or `gitignore` with it.
  */
-export type InitRepoOpts = {
-  signer?: CommitSigner;
-  gitignore?: string;
-  durableRoot?: string;
-};
+export type InitRepoOpts = { durableRoot?: string } & (
+  | { unborn: true; signer?: never; gitignore?: never }
+  | { unborn?: false; signer?: CommitSigner; gitignore?: string }
+);
 
 /**
- * Initialize a git repository with a .gitignore and an empty initial commit.
+ * Initialize a git repository with a .gitignore and an initial commit
+ * that holds it, or, with `unborn`, with no commit.
  * Idempotent: safe to call on a directory that already contains a git repo.
  * Callers serialize calls for one `dir`, since a call replaces any
  * `.git-init` it finds.
  *
  * Used by the hub for repos that don't need sidecar-specific scaffolding.
- * isomorphic-git requires at least one commit before branching operations
- * work, so the initial commit is always created.
+ * isomorphic-git resolves a branch only when it holds a commit. The
+ * initial commit gives `refs/heads/main` a tip at once; with `unborn`, the
+ * branch resolves only after the caller writes its first commit.
  *
  * The repository is built in `.git-init`, made durable whole, and renamed
  * to `.git`, so a crash never leaves a partial `.git`; the directories
@@ -265,28 +270,29 @@ export async function initRepo(
     gitdir: building,
     defaultBranch: "main",
   });
+  if (opts.unborn !== true) {
+    const gitignoreBody = opts.gitignore ?? DEFAULT_GITIGNORE;
+    await runtime.fs.writeFile(
+      runtime.path.join(dir, ".gitignore"),
+      gitignoreBody,
+    );
+    await git.add({
+      fs: runtime.fs.git,
+      dir,
+      gitdir: building,
+      filepath: ".gitignore",
+    });
 
-  const gitignoreBody = opts.gitignore ?? DEFAULT_GITIGNORE;
-  await runtime.fs.writeFile(
-    runtime.path.join(dir, ".gitignore"),
-    gitignoreBody,
-  );
-  await git.add({
-    fs: runtime.fs.git,
-    dir,
-    gitdir: building,
-    filepath: ".gitignore",
-  });
-
-  const author = opts.signer === undefined ? AUTHOR : HUB_AUTHOR;
-  await git.commit({
-    fs: runtime.fs.git,
-    dir,
-    gitdir: building,
-    message: "Initialize repository",
-    author,
-    ...buildSigningArgs(opts.signer),
-  });
+    const author = opts.signer === undefined ? AUTHOR : HUB_AUTHOR;
+    await git.commit({
+      fs: runtime.fs.git,
+      dir,
+      gitdir: building,
+      message: "Initialize repository",
+      author,
+      ...buildSigningArgs(opts.signer),
+    });
+  }
   await syncTree(runtime, building);
   await flushRuntime(runtime);
   const gitdir = runtime.path.join(dir, ".git");
