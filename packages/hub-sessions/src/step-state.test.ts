@@ -103,7 +103,6 @@ describe("step state reconstruction", () => {
       turn("127"),
       turn("128"),
     ]);
-    expect(state.entryNumbers).toEqual([1, 2, 10, 127, 128]);
   });
 
   test("takes the metadata of the last entry", async () => {
@@ -142,7 +141,6 @@ describe("step state reconstruction", () => {
       tokenUsage: last.tokenUsage,
       connectorState: thread,
       parkedReplyTargets: TARGETS,
-      entryNumbers: [3, 200],
       invocation: last.invocation,
       parkedTurnStart: 1,
     });
@@ -215,7 +213,6 @@ describe("step state parked reply targets", () => {
       [stepStateEntryPath("", 1)]: serializeStepStateEntry([], METADATA),
     });
 
-    expect(state.entryNumbers).toEqual([0, 1]);
     expect(state.parkedReplyTargets).toEqual({});
   });
 });

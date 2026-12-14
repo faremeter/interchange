@@ -11,8 +11,8 @@
 // agent, restores the step's committed conversation from the workflow-run
 // substrate (its state directory `runs/<runId>/steps/<stepId>/state/`, a
 // directory of append-only entry files, beside the run's event log),
-// runs one turn and closes the agent, and the turn's settle commits the
-// conversation once the turn settles.
+// runs one turn and closes the agent, and the runtime commits the
+// conversation with the run event that settles the turn.
 //
 // Harness choice (in-process run-loop). A respawn IS a second
 // `runWorkflowChild` invocation against the SAME on-disk substrate. The

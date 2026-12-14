@@ -226,16 +226,24 @@ export interface SignalChannel {
 }
 
 /**
- * Per-call hook that determines the step's `AgentResult`. The runtime
- * delegates the actual reactor invocation to this callback so the same
- * runtime body works against a real agent (production) or a stub
- * (tests). The callback's contract: invoke the agent's send-and-respond
- * loop with the materialized input, and return the captured
- * `AgentResult`. Any thrown error propagates as `StepFailed`. An invoker
- * whose agent ran but whose host could not commit the turn or close the agent
- * throws `StepOutcomeCommitError`, which lands with retries exhausted and is
- * never retried or routed within its run, since the step's work already
- * happened. A parent run handles the failed child run like any other.
+ * Per-call hook that determines the step's `AgentResult`. The runtime delegates
+ * the actual reactor invocation to this callback so the same runtime body works
+ * against a real agent (production) or a stub (tests). The callback's contract:
+ * invoke the agent's send-and-respond loop with the materialized input, and
+ * return the captured `AgentResult`. Any thrown error propagates as
+ * `StepFailed`. An invoker whose inference loop ran but whose host could not
+ * settle the turn or close the inference loop throws `StepOutcomeCommitError`,
+ * which lands with retries exhausted and is never retried or routed within its
+ * run, since the step's work already happened. A parent run handles the failed
+ * child run like any other.
+ *
+ * A turn that settled hands back the change to the step's state that
+ * records it (`StepInvokeResult.stepState`, or the error's `stepState`).
+ * The invoker writes nothing durable itself: the runtime commits the change
+ * in the same durable commit as the event that settles the step, its
+ * `StepCompleted`, its approval `SignalAwaited`, its `StepFailed` or its
+ * `CancelPropagated`, so the step's state never holds a turn the run log
+ * does not record, and the reverse.
  *
  * The callback receives the per-step `AuthorizeContext` so it can
  * build an `env.authorize` closure that delegates to the runtime's
@@ -294,7 +302,7 @@ export interface StepInvokeRequest {
  * An invoker can ONLY suspend as an approval: a step runs one turn per
  * invocation, and the workflow decides when it runs again.
  */
-export type StepInvokeResult =
+export type StepInvokeResult = (
   | { output: unknown }
   | {
       suspend: {
@@ -302,7 +310,15 @@ export type StepInvokeResult =
         kind: "approval";
         approvalSnapshot: ApprovalSnapshot;
       };
-    };
+    }
+) & {
+  /**
+   * The change to the step's state that records the settled turn, absent
+   * when the step keeps no state. The runtime commits it with the event that
+   * records the outcome.
+   */
+  stepState?: StepStateDelta;
+};
 
 /**
  * Per-action deterministic effect handler invocation, the effect analog
@@ -730,42 +746,6 @@ export type WorkflowSignalPark = {
 };
 
 /**
- * The minimal durable record of a control-plane approval suspension the resume
- * classifier needs to recover a step that crashed mid-park -- one whose
- * `StepStarted` flushed but whose `SignalAwaited` did not. The reactor commits
- * its pending operation to durable storage before the park flush, so this
- * record survives the crash even when the workflow log does not carry the
- * `SignalAwaited`. Deliberately narrow: the runtime reconstructs the missing
- * `SignalAwaited` from the correlationId (and optional timeout) alone and must
- * not learn the reactor's pending-operation internals (`gateId`,
- * `suspendedCall`), which stay the host's concern. A relay that needs the
- * snapshot reads it through `LoadParkedApproval`.
- */
-export type ParkedApprovalOp = {
-  correlationId: string;
-  /**
-   * Absolute deadline in epoch milliseconds, as the reactor's pending operation
-   * stores it. Absent for the indefinite-hold approval parks that are the norm.
-   * The runtime converts it to the ISO string a `SignalAwaited` carries.
-   */
-  timeoutAtMs?: number;
-};
-
-/**
- * Read-only recovery hook the resume classifier consults: enumerate the durable
- * pending approval operations a step left behind, keyed by
- * `{ runId, stepId, attempt }`. `place` is the step's place in the run tree,
- * as its `StepInvokeRequest` carried it. See
- * `WorkflowRuntimeEnv.readParkedApprovalOps`.
- */
-export type ReadParkedApprovalOps = (args: {
-  runId: string;
-  stepId: string;
-  attempt: number;
-  place: StepPlace;
-}) => Promise<ParkedApprovalOp[]>;
-
-/**
  * Read the approval snapshot a parked step stored with its pending operation.
  * See `WorkflowRuntimeEnv.loadParkedApproval`.
  */
@@ -776,21 +756,6 @@ export type LoadParkedApproval = (args: {
   place: StepPlace;
   correlationId: string;
 }) => Promise<ApprovalSnapshot | undefined>;
-
-/**
- * Recovery hook the resume classifier awaits before it commits the
- * `SignalAwaited` of a park it recovered through `ReadParkedApprovalOps`: make
- * the step state behind the park durable wherever the run log is, so a host
- * that later resumes the run from the log finds the pending operation the
- * park names. See `WorkflowRuntimeEnv.persistRecoveredPark`.
- */
-export type PersistRecoveredPark = (args: {
-  runId: string;
-  stepId: string;
-  attempt: number;
-  place: StepPlace;
-  correlationId: string;
-}) => Promise<void>;
 
 /**
  * The runtime body's full env surface. The two implementations
@@ -898,12 +863,11 @@ export interface WorkflowRuntimeEnv {
    * routing + approval rows so the resolver can route a delivered decision
    * back to the parked run). It fires exactly once per suspension, on the
    * initial park: a resume that finds the step already `awaiting-signal`
-   * (including a crash-mid-park step the classifier recovers to
-   * `awaiting-signal` via `readParkedApprovalOps`) skips the fresh-emit branch
-   * and does not re-fire. Recovering a registration lost across a crash is
-   * driven from durable state on a later re-establishment (the supervisor's
-   * re-emit), whose hub write is idempotent on the correlationId. A host that
-   * does not wire it does not register suspensions -- runLocal leaves it unset.
+   * skips the fresh-emit branch and does not re-fire. Recovering a
+   * registration lost across a crash is driven from durable state on a later
+   * re-establishment (the supervisor's re-emit), whose hub write is
+   * idempotent on the correlationId. A host that does not wire it does not
+   * register suspensions -- runLocal leaves it unset.
    */
   onPark?: (park: WorkflowPark) => void;
   /**
@@ -932,29 +896,6 @@ export interface WorkflowRuntimeEnv {
    */
   onSignalAwaiter?: (park: { runId: string; name: string }) => void;
   /**
-   * Optional read-only recovery hook: enumerate the durable pending approval
-   * operations a step left behind, keyed by `{ runId, stepId, attempt }`. The
-   * resume classifier consults it for a step that crashed mid-invocation (a
-   * durable `StepStarted` with no `StepCompleted`) to distinguish a step that
-   * crashed AFTER the reactor durably recorded an approval suspension but
-   * BEFORE the `SignalAwaited` flushed -- resumable, by reconstructing the
-   * missing `SignalAwaited` and re-parking -- from a genuine crash mid-agent
-   * turn, which stays a terminal failure. Production wires it to the sidecar's
-   * durable step store. A host that does not
-   * wire it -- runLocal -- leaves every crashed invocation a terminal failure,
-   * the pre-recovery behavior.
-   */
-  readParkedApprovalOps?: ReadParkedApprovalOps;
-  /**
-   * Optional companion to `readParkedApprovalOps`, awaited once per recovered
-   * park before its `SignalAwaited` is committed. The read can answer from
-   * state only this host holds (a store the crash left ahead of the durable
-   * copy); a park recorded over such state would name a pending operation no
-   * other host can find. A rejection leaves the `SignalAwaited` uncommitted.
-   * A host whose read answers only from durable state leaves it unset.
-   */
-  persistRecoveredPark?: PersistRecoveredPark;
-  /**
    * Optional read of the approval snapshot a parked step stored with its
    * pending operation. A restart can find a container's body parked on an
    * approval the container never relayed; resume relays it from this
@@ -969,7 +910,8 @@ export interface WorkflowRuntimeEnv {
    * the run log. Active `invokeStep` / `invokeAction` calls also observe this
    * signal as an abort and unwind without writing `StepFailed` or `RunFailed`
    * (resume settles an unfinished invocation under the crash-mid-invocation
-   * path, while an invocation that already returned an output still commits if
+   * path, while an invocation that already returned an output, or a failure
+   * that carries the state change of a turn that settled, still commits if
    * writes remain open).
    */
   hostStop?: AbortSignal;

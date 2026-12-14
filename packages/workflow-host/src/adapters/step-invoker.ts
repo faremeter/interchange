@@ -29,10 +29,11 @@
 //   5. Tear down the agent (close + lock release) on every exit path,
 //      whether the step completed cleanly, the abort signal fired, or
 //      the underlying `agent.send` rejected. After a turn that settled,
-//      settle the step's conversation, when `buildEnv` returned one, so the
-//      host can commit the step's durable state before the result is
-//      returned. `invokeStep` states which turns commit and when a step
-//      fails without a retry.
+//      settle the step's conversation, when `buildEnv` returned one, and
+//      hand its state change back with the result, so the runtime commits
+//      the step's state with the event that records the turn. `invokeStep`
+//      states which turns hand back a change and when a step fails without
+//      a retry.
 //
 // Abort handling: when `signal.aborted` fires mid-step, the adapter
 // closes the agent (which drains the send queue with
@@ -70,6 +71,7 @@ import {
   type StepInvokeRequest,
   type StepInvokeResult,
   type StepInvoker,
+  type StepStateDelta,
   type WorkflowAuthorizeFn,
 } from "@intx/workflow";
 
@@ -93,8 +95,8 @@ export type StepEnvBase = Omit<BaseEnv, "authorize">;
 /**
  * What `buildEnv` returns for one step invocation: the step's env, and the
  * connector conversation over the durable store the env's `storage` is
- * built over. The adapter settles `conversation` after each turn that
- * settled. It is `undefined` when the step has no durable conversation
+ * built over. The adapter settles `conversation` after the turn, when the
+ * turn settled. It is `undefined` when the step has no durable conversation
  * state.
  */
 export type StepBuild = {
@@ -123,9 +125,9 @@ export interface WorkflowStepInvokerOpts {
    * The adapter drives the turn through the returned conversation: the turn
    * start, the mail seed, the approval park, and the reply of a step that sets
    * `replyByMail`. After a turn that settled, it awaits the conversation's
-   * `settle` and returns the step's result only once it resolves. The
-   * sidecar's `settle` commits the step's durable state. `invokeStep` states
-   * which turns commit and how a failed commit fails the step.
+   * `settle` and returns the state change it yields with the step's result.
+   * `invokeStep` states which turns hand back a change and how a failed
+   * settle fails the step.
    */
   buildEnv: (req: StepInvokeRequest) => Promise<StepBuild>;
   /**
@@ -196,7 +198,7 @@ async function invokeStep(
 
   // The agent is built, sent one message, and torn down on every exit
   // path; the result returns only once the step's conversation, when
-  // `buildEnv` returned one, has settled.
+  // `buildEnv` returned one, has settled, and carries its state change.
   const { agent, conversation } = await buildStepAgent(opts, agentFactory, req);
 
   // Subscribe the agent's event stream BEFORE `agent.send` so the
@@ -227,48 +229,58 @@ async function invokeStep(
   // cleanup cannot mask either error.
   //
   // The turn sends its reply, when it has one to send, in the body, before
-  // the close and the settle. A crash after the send and before the settle
-  // commits leaves the turn uncommitted, and the step fails without
-  // running again, so a step's reply is sent at most once.
+  // the close and the settle. A crash after the send and before the runtime
+  // commits the turn leaves the turn uncommitted, and the step fails without
+  // running again, so a step's reply is sent at most once. The next
+  // invocation of the step's place does not see the turn or its reply.
   //
-  // Only a turn that settled, with output or on a park, is committed. The
-  // settle runs once the agent has closed, whether or not the close succeeded:
-  // the agent's own close waits for its in-flight commits before the tool
-  // disposers that can fail it run. The step's result is returned only once the
-  // settle resolves, so every settled turn is durable before the run records
-  // it, and a replacement host resumes the step where that turn left it. A turn
-  // that throws, also on an abort, commits nothing, so the next invocation of
-  // the step, a retry or the next run of its place, continues from the last
+  // Only a turn that settled, with output or on a park, has a state change.
+  // The settle runs once `agent.close()` has returned, whether or not the close
+  // succeeded: the inference loop's own close waits for its in-flight commits
+  // before the tool disposers that can fail it run. The settle writes nothing.
+  // It returns the change that records the turn, and the runtime commits it in
+  // the same durable commit as the event that records the turn's outcome, so a
+  // replacement host resumes the step where that turn left it. A turn that
+  // throws, also on an abort, hands back nothing, so the next invocation of the
+  // step, a retry or the next run of its place, continues from the last
   // committed turn and not from the failed turn's partial work. A turn whose
-  // reply by mail was sent commits like any settled turn, and its record of the
-  // send on the connector thread commits with it. The step is not retried after
-  // the send, because a retry would send a second, different reply. If that
-  // commit fails, the step fails without a retry, and the next invocation does
-  // not see the turn: not its inbound mail and not its reply. The thread
+  // reply by mail was sent settles like any settled turn, and its record of the
+  // send on the connector thread is in its change. The step is not retried
+  // after the send, because a retry would send a second, different reply. If
+  // the commit fails, the step fails without a retry, and the next invocation
+  // does not see the turn: not its inbound mail and not its reply. The thread
   // continues when the recipient answers, because their References name the
   // thread. When the connector thread refuses the send (see
-  // `replyFailureError`), the reply still went out, so the turn commits without
+  // `replyFailureError`), the reply still went out, so the turn settles without
   // the thread advance and the step fails without a retry.
   //
   // A settle failure rejects the step with a `StepOutcomeCommitError`, which
   // the runtime neither retries nor routes, because the turn's work already
-  // happened. A close that fails after a turn that did not fail rejects the
-  // step the same way.
+  // happened. A close that fails after a turn that did not fail, and a reply
+  // the connector thread refused, reject the step the same way, and the
+  // error carries the settled turn's change, so the runtime commits it with
+  // the step's failure.
   let turnSettled = false;
-  return runBodyThenCleanup(
+  // The refused reply's failure, which the cleanup throws once the settle
+  // has produced the change the failure carries.
+  let replyRefused: StepOutcomeCommitError | undefined;
+  let stepState: StepStateDelta | undefined;
+  const result = await runBodyThenCleanup(
     async () => {
       try {
-        const result = await runConversationTurn(agent, req, {
+        const turnResult = await runConversationTurn(agent, req, {
           conversation,
           mailPartReader: opts.mailPartReader,
         });
         turnSettled = true;
-        return result;
+        return turnResult;
       } catch (err) {
         // In a turn, only a reply that was sent and that the connector
         // thread then refused throws this error (see `replyFailureError`).
-        if (err instanceof StepOutcomeCommitError) turnSettled = true;
-        throw err;
+        if (!(err instanceof StepOutcomeCommitError)) throw err;
+        turnSettled = true;
+        replyRefused = err;
+        return undefined;
       }
     },
     async () => {
@@ -280,24 +292,56 @@ async function invokeStep(
       } finally {
         await eventForward;
       }
+      if (closeFailure !== undefined && replyRefused !== undefined) {
+        logger.error`step invoker: ${describeStep(req)}: closing the step's inference loop failed after the connector thread refused its sent reply: ${describeCause(closeFailure.cause)}`;
+      }
       if (conversation !== undefined && turnSettled) {
         try {
-          await conversation.settle();
+          stepState = (await conversation.settle()) ?? undefined;
         } catch (cause) {
+          // The refusal is the turn's own failure, so it surfaces, without
+          // a state change.
+          if (replyRefused !== undefined) {
+            logger.error`step invoker: ${describeStep(req)}: settling the step's turn failed after the connector thread refused its sent reply; surfacing the refusal, settle failure: ${describeCause(cause)}`;
+            throw replyRefused;
+          }
           if (closeFailure !== undefined) {
-            logger.error`step invoker: ${describeStep(req)}: closing the step's agent failed before its settle failed: ${closeFailure.cause instanceof Error ? closeFailure.cause.message : String(closeFailure.cause)}`;
+            logger.error`step invoker: ${describeStep(req)}: closing the step's inference loop failed before its settle failed: ${describeCause(closeFailure.cause)}`;
           }
           throw new StepOutcomeCommitError(cause, "commit");
         }
       }
+      if (replyRefused !== undefined) {
+        throw new StepOutcomeCommitError(
+          replyRefused.cause,
+          "commit",
+          stepState,
+        );
+      }
       // The turn's work already happened, so a retry would repeat it.
       if (closeFailure !== undefined) {
-        throw new StepOutcomeCommitError(closeFailure.cause, "close");
+        throw new StepOutcomeCommitError(
+          closeFailure.cause,
+          "close",
+          stepState,
+        );
       }
     },
     (cause) =>
-      logger.error`step invoker: ${describeStep(req)}: closing the step's agent or committing its turn failed while unwinding a step error; surfacing the step error, cleanup failure: ${cause instanceof Error ? cause.message : String(cause)}`,
+      logger.error`step invoker: ${describeStep(req)}: closing the step's inference loop or settling its turn failed while unwinding a step error; surfacing the step error, cleanup failure: ${cause instanceof Error ? cause.message : String(cause)}`,
   );
+  // The cleanup throws whenever the body kept a refused reply instead of a
+  // result.
+  if (result === undefined) {
+    throw new Error(
+      `step invoker: ${describeStep(req)}: the turn returned no result`,
+    );
+  }
+  return stepState === undefined ? result : { ...result, stepState };
+}
+
+function describeCause(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
 }
 
 function describeStep(req: StepInvokeRequest): string {

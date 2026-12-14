@@ -18,72 +18,58 @@
 // Each invocation opens the store scoped to that invocation
 // (`DurableConversationLifetime`): it restores the key's committed
 // conversation into the agent's local store BEFORE the agent's reactor loads,
-// and is mirrored once the turn settles, so a conversational step continues
-// across turns, respawns and failover. Many invocations share one key (loop
-// iterations, onTrigger events, a childWorkflow step run again, retries),
-// and each continues the conversation the last one committed. A turn that
-// fails commits nothing, so a retry continues from the last committed turn.
-// The committed state is stamped with the invocation that wrote it. An
+// and settles once the turn settles, so a conversational step continues
+// across turns, respawns and failover. The settle writes nothing: it returns
+// the change that records the turn, and the runtime commits that change in
+// the same commit as the run event that records the turn (its
+// `StepCompleted`, approval `SignalAwaited`, `StepFailed` or
+// `CancelPropagated`). The step's state and the run log therefore never
+// disagree about a turn. Many invocations share one key (loop iterations,
+// onTrigger events, a childWorkflow step run again, retries), and each
+// continues the conversation the last one committed. A turn that fails
+// commits nothing, so a retry continues from the last committed turn. The
+// committed state is stamped with the invocation that wrote it. An
 // invocation continues its own state as it is; any other invocation drops
 // the pending operations and parked reply targets, and rolls back a turn
 // parked on an approval to that turn's start (`parkedTurnStart`), since only
-// the invocation that parked can resume the gate. On the host that ran the
-// attempt, the per-attempt local store can be one turn ahead of the
-// committed copy: a crash between the reactor's local commit and the mirror
-// leaves that turn only there. A restore there keeps the local store while
-// it still extends the state the invocation continues
-// (`isLocalStateCurrent`), so the turn is not lost and a crash-recovered
-// approval park resumes against the gate it recorded. The lead is only
-// meaningful over the history it was built on, and that history is never
-// replaced under it: the workflow-run pack restorer refuses Hub history that
-// would move a branch the host already holds.
+// the invocation that parked can resume the gate.
+//
+// The per-attempt local store is working storage only. Each restore loads
+// it from the committed state, and nothing reads it back: a turn that a
+// crash left there before its change committed is lost, since the run log
+// never recorded it.
 //
 // A step can carry a seed: a snapshot the Hub commits beside its state
 // directory for the step to start from. A restore that continues no committed
-// state starts from the seed instead, and the first mirror commits the
-// seeded turns as the step's own state. A restore that finds neither, and no
-// current attempt lead, starts the step with no conversation: the committed
-// history, not the local store, decides what the agent continues.
+// state starts from the seed instead, and the first change carries the
+// seeded turns as the step's own state. A restore that finds neither starts
+// the step with no conversation.
 //
 // The conversation is committed in the step-state format that
 // `@intx/hub-sessions/substrate` defines: append-only entry files, each with
-// the turns it adds and the full metadata. `mirrorToSubstrate` adds exactly
-// one entry per mirror, even a turnless one, so metadata advanced without a
-// new turn is still durable. A mirror over a conversation the entries do not
-// end in (see `replaceNextMirror`) deletes the entries and adds one that
-// holds every turn, in the same commit. Restore reconstructs through the same
-// format module, so it rebuilds the exact turn list and metadata the mirror
-// committed.
+// the turns it adds and the full metadata. A settle's change adds exactly one
+// entry, even a turnless one, so metadata advanced without a new turn is
+// still durable. A change over a rolled-back conversation (see
+// `replacesCommitted`) deletes the entries and adds one that holds every
+// turn. Restore reconstructs through the same format module, so it rebuilds
+// the exact turn list and metadata the change committed.
 //
 // Persistence sink. The store keeps its own connector router and persists
 // the router's `snapshot()` with the conversation; a restore hands the
-// committed connector state to the router's `restore()`. The sink is the
-// workflow-run substrate, not the agent's local isogit store. Each mirror is
-// one `writeTreeDelta` through the proxy substrate. The supervisor is the
+// committed connector state to the router's `restore()`. The change commits
+// through the proxy substrate with the run events. The supervisor is the
 // single writer and serializes every write to the workflow-run ref under a
-// per-repo lock, and the state directory is disjoint from the run-event
-// prefix (`runs/<runId>/events/`), so the conversation write never races
-// nor clobbers the run-event log.
+// per-repo lock.
 //
-// Timing. The step invoker awaits the step conversation's `settle` ->
-// `mirrorToSubstrate` at the end of each settled turn, so the turn is
-// durable before the step result is observed. The run log does not hold
-// the conversation, so the copy here is its only durable copy, and the
-// write is synchronous for that reason.
-//
-// Commit granularity. The step invoker mirrors the store once per turn,
-// after the turn settles; a change of the connector state does not mirror
-// it. The seed and the park advance the connector router and the local
-// store, so the turn's mirror commits them with the turn's conversation. The
-// reply advances only the connector router: the mirror takes the connector
-// state from the router, and the local store records the sent reply after
-// the mirror commits it (see `saveSentReplyLocally`).
+// Commit granularity. The step invoker settles the store once per
+// invocation, after the turn settles. The seed and the park advance the
+// connector router and the local store, so the turn's change carries them
+// with the turn's conversation. The reply advances only the connector
+// router: the change takes the connector state from the router.
 //
 // Defensive: a restore that finds entries but cannot parse them THROWS (a
 // lost or corrupt conversation on respawn is a correctness failure, not a
-// silently-fresh start). A mirror write failure surfaces so a dropped
-// durability write is visible rather than leaving the next respawn to read a
-// stale snapshot.
+// silently-fresh start). A failed commit of the change fails the run.
 
 import { getLogger } from "@intx/log";
 import { emptyCycleRecord } from "@intx/types/cycle-record";
@@ -101,19 +87,21 @@ import type {
   StepStateMetadata,
 } from "@intx/hub-sessions/substrate";
 import {
+  STEP_STATE_ENTRIES_DIR,
   createCommittedStepStateReader,
   isSameStepStateInvocation,
+  maxStepStateEntryNumber,
   readCommittedStepStateSeed,
   reconstructStepState,
   serializeStepStateEntry,
   stepStateEntryBucket,
-  stepStateEntryBucketPrefix,
   stepStateEntryPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions/substrate";
 import type { ContextStore } from "@intx/types/context-store";
 import type { InboundMessage, SendReceipt } from "@intx/types/mail-transport";
 import { emptyTokenUsage } from "@intx/types/conversation";
+import type { StepStateDelta } from "@intx/workflow";
 
 const logger = getLogger(["sidecar", "workflow-child", "conversation-state"]);
 
@@ -134,8 +122,8 @@ export interface DurableConversationStoreOpts {
    * Local per-agent isogit store root. It must be unique to the
    * invocation, so another invocation, a retried attempt included, never
    * loads an earlier invocation's store and continues from the committed
-   * state instead. The substrate is the cross-respawn durable mirror of this
-   * store's conversation content.
+   * state instead. It is working storage only: each restore loads it from
+   * the committed state.
    */
   localStoreDir: string;
   /** Storage the local isogit store lives in. */
@@ -170,10 +158,11 @@ export interface DurableConversationStoreOpts {
 
 /**
  * A `ContextStore` for an agent step whose conversation content is
- * durably mirrored to the workflow-run substrate. The reactor sees a
+ * durably committed to the workflow-run substrate. The reactor sees a
  * normal `ContextStore` (its per-cycle commits land in the fast local
- * isogit store); `restoreFromSubstrate` and `mirrorToSubstrate` move the
- * conversation between the local store and the durable substrate layout.
+ * isogit store); `restoreFromSubstrate` reads the conversation from the
+ * durable substrate layout into the local store, and `settle` returns the
+ * change that records the local store's turn back.
  */
 export interface DurableConversationStore {
   /**
@@ -185,10 +174,9 @@ export interface DurableConversationStore {
    * Pull the prior conversation from the substrate (every entry, in order)
    * into the local store so the agent's reactor `load()` sees it.
    * The store continues the committed state, rolled back when another
-   * invocation wrote it, and keeps its local store instead while that is
-   * still current (see `isLocalStateCurrent`). A step that continues no
-   * committed state starts from its seed, when there is one, and with no
-   * conversation when there is none, whatever its local store held. A
+   * invocation wrote it. A step that continues no committed state starts
+   * from its seed, when there is one, and with no conversation when there
+   * is none. The restore replaces whatever the local store held. A
    * committed `parkedTurnStart` past the committed turns throws. Called
    * before the agent is built. Returns `false` only when the step starts
    * with no conversation. A read that finds entries or a seed but cannot
@@ -197,22 +185,27 @@ export interface DurableConversationStore {
    */
   restoreFromSubstrate(): Promise<boolean>;
   /**
-   * Commit the local store's new turn(s) to the substrate as one added
-   * entry. Called synchronously at the run boundary (after
-   * the agent's send settles). A write failure surfaces, and so does a
-   * mirror attempted while the local store's last checkpoint has failed.
-   * The mirror commits the connector state the router holds. After the
-   * commit, it records a sent reply's thread advance in the local store, and
-   * logs a failure of that record as a warning.
+   * End the invocation and build the change that records the local store's
+   * new turn(s) as one added entry, or, over a rolled-back conversation, as
+   * one entry that replaces the committed ones. It writes nothing: the
+   * runtime commits the change in the same commit as the event that records
+   * the turn. The step invoker settles the store once, after the turn
+   * settles and the step's inference loop has closed. The change records the
+   * connector state the router holds. A settle before a restore, or while
+   * the local store's last checkpoint has failed, throws.
+   *
+   * After the settle, also one that throws, every other operation of the
+   * store throws, except `storage`: the local store stays usable, but no
+   * change of the store carries a later write to it.
    */
-  mirrorToSubstrate(): Promise<void>;
+  settle(): Promise<StepStateDelta>;
   /**
    * Advance the connector router from a received inbound message so the
    * step agent's reply path has thread state. Runs the router's pure
    * `route()` then `commit()`; the router owns what each decision does to
    * the thread. The advanced connector state is flushed into the local
-   * store's metadata. The run-boundary mirror commits it from the router,
-   * and a respawn restore re-seeds the router from the commit. Called before
+   * store's metadata. The settle's change carries it from the router, and a
+   * respawn restore re-seeds the router from the commit. Called before
    * the step agent's send so `composeReply()` can compose a threaded reply.
    * A start or continue sets the router's turn mode to `thread`. A
    * passthrough message leaves the thread unchanged and sets the turn mode
@@ -235,7 +228,7 @@ export interface DurableConversationStore {
   /**
    * Park the current turn on the approval gate `correlationId` (the
    * router's `parkTurn`): file the turn mode under that id and flush it
-   * into the local store's metadata. The run-boundary mirror commits it from
+   * into the local store's metadata. The settle's change carries it from
    * the router, so the approval resume answers the same mail, also after a
    * child respawn. A turn that answers no mail writes nothing. A metadata
    * write failure surfaces.
@@ -264,9 +257,8 @@ export interface DurableConversationStore {
    * next one: `lastMessageId` becomes its Message-ID, so the next inbound
    * continuation matches, and `lastReferences` becomes `references`, the
    * chain it carried. A reply to a passthrough sender leaves the thread
-   * unchanged. The store writes nothing here: the turn's mirror commits
-   * the advance from the router, and only then does the local store record
-   * it. Called by the step invoker after the outbound send of its turn's
+   * unchanged. The store writes nothing here: the settle's change takes the
+   * advance from the router. Called by the step invoker after the outbound send of its turn's
    * reply settles. Throws `TurnAnswersNoMailError` when the turn answers no
    * mail, and `NoActiveConnectorThreadError` when a thread turn has no active
    * thread -- advancing outbound state has no meaning without a seeded
@@ -289,56 +281,62 @@ export async function createDurableConversationStore(
     opts.signer,
   );
 
-  // The turn's mirror takes the connector state from the router.
+  // The settle's change takes the connector state from the router.
   const connectorRouter = createConnectorRouter({
     ownAddress: opts.mailboxAddress,
   });
 
   const statePrefix = workflowRunStepStatePrefix(opts.runId, opts.stepId);
+  const entriesDir = `${statePrefix}${STEP_STATE_ENTRIES_DIR}`;
   const stamped = { invocation: opts.lifetime.invocation };
-  // Set when the next mirror replaces the committed entries with one that
-  // holds every turn: the store continues a conversation the entries do not
-  // end in, such as a rolled-back state, a seed's turns, or a local copy's
-  // that resumed before its first mirror.
-  let replaceNextMirror = false;
+  // Set when the change replaces the committed entries with one that holds
+  // every turn: the store continues a rolled-back conversation, which the
+  // entries do not end in.
+  let replacesCommitted = false;
 
-  // The turn count at the start of the current logical turn, which a mirror
-  // records as `parkedTurnStart` when the turn parked on an approval. An
-  // approval resume continues the turn it resumes, so it keeps the start.
-  // `null` until a restore, a mirror or a turn sets it.
+  // The turn count at the start of the current logical turn, which the
+  // change records as `parkedTurnStart` when the turn parked on an approval.
+  // An approval resume continues the turn it resumes, so it keeps the start.
+  // `null` until a restore sets it.
   let turnStart: number | null = null;
 
-  // Set when the store advanced the connector thread for a sent reply and
-  // its local store does not record the advance yet. The next mirror records
-  // it there after it commits.
-  let sentReplyUnsaved = false;
-
-  // The numbers of the committed entries, in order. `null` until learned --
-  // lazily from the substrate on the first mirror, so a respawn-rebuilt
-  // store that did NOT restore never reuses a number the substrate holds.
-  let committedEntries: number[] | null = null;
-  // The number of turns already durably committed. The next mirror adds
-  // only `turns.slice(mirroredTurnCount)`, which keeps each entry O(1) in the
+  // The number of turns the committed entries hold. The change adds only
+  // `turns.slice(committedTurnCount)`, which keeps each entry O(1) in the
   // turn count.
-  let mirroredTurnCount = 0;
+  let committedTurnCount = 0;
 
-  // Serialize the shared-counter critical section. Both `mirrorToSubstrate`
-  // and `restoreFromSubstrate` read and advance the state above, and
-  // the connector ops write the local store's metadata that a mirror reads.
-  // A single per-instance tail runs every such op one-at-a-time regardless
-  // of entry point, so two overlapping runs cannot read the same entry
-  // number and add two entries at it. The stored tail swallows rejections
-  // so one failed op does not poison the chain, while each caller still
-  // observes its own op's result (or rejection) through the returned promise.
+  // Set by `settle`. The invocation has ended, so every later operation
+  // other than `storage` throws.
+  let closed = false;
+
+  function throwIfClosed(): void {
+    if (closed) {
+      throw new Error(
+        `sidecar conversation-state: the store for ${opts.stepId} settled, so it refuses every later state operation`,
+      );
+    }
+  }
+
+  // Serialize the store's state operations. `restoreFromSubstrate` sets the
+  // state above and `settle` reads it, and the connector ops write the local
+  // store's metadata that the settle reads. A single per-instance tail runs
+  // every such op one-at-a-time regardless of entry point, so the settle
+  // never reads state an op is still changing. The stored tail swallows
+  // rejections so one failed op does not poison the chain, while each caller
+  // still observes its own op's result (or rejection) through the returned
+  // promise.
   //
-  // This serializes the store's own ops: mirror, restore, and the connector
-  // ops. It does NOT address the reactor-vs-mirror peek-snapshot window
-  // documented on `commitMirror` below (nothing must append to the reactor's
-  // turn array between its last writeTurns and the mirror's peekTurns) --
+  // This does NOT address the reactor-vs-settle peek-snapshot window
+  // documented on `buildChange` below (nothing must append to the reactor's
+  // turn array between its last writeTurns and the settle's peekTurns) --
   // that is a different concurrency axis and is out of scope here.
   let stateOpTail: Promise<unknown> = Promise.resolve();
   function serializeStateOp<T>(op: () => Promise<T>): Promise<T> {
-    const result = stateOpTail.then(op, op);
+    const guarded = (): Promise<T> => {
+      throwIfClosed();
+      return op();
+    };
+    const result = stateOpTail.then(guarded, guarded);
     stateOpTail = result.then(
       () => undefined,
       () => undefined,
@@ -350,8 +348,14 @@ export async function createDurableConversationStore(
     return serializeStateOp(runRestore);
   }
 
-  function mirrorToSubstrate(): Promise<void> {
-    return serializeStateOp(runMirror);
+  function settle(): Promise<StepStateDelta> {
+    return serializeStateOp(async () => {
+      try {
+        return await buildChange();
+      } finally {
+        closed = true;
+      }
+    });
   }
 
   function seedInbound(message: InboundMessage): Promise<void> {
@@ -367,10 +371,12 @@ export async function createDurableConversationStore(
   }
 
   function turnAnswersMail(): boolean {
+    throwIfClosed();
     return connectorRouter.turnAnswersMail();
   }
 
   function composeReply(): ConnectorReplyParts | null {
+    throwIfClosed();
     return connectorRouter.composeReply();
   }
 
@@ -402,7 +408,7 @@ export async function createDurableConversationStore(
    * cannot be continued. A later attempt of the same run and step is never
    * continued over.
    *
-   * This relies on two invocations of one key never mirroring at the same
+   * This relies on two invocations of one key never settling at the same
    * time: onTrigger drives one body at a time, loop iterations and map items
    * run in sequence, and a retry starts after the failure it retries.
    */
@@ -434,66 +440,31 @@ export async function createDurableConversationStore(
     return rollBack(committed);
   }
 
-  /**
-   * Adopt the key's committed state as the base of this store's next
-   * mirror: learn the committed entries and turn count, and replace the
-   * entries at the next mirror when the store continues a state other than
-   * the committed one. Returns the state the store continues.
-   */
-  function adoptCommitted(
-    committed: ReconstructedStepState | null,
-  ): ContinuedState | null {
-    const continued = continuedState(committed);
-    committedEntries = committed?.entryNumbers ?? [];
-    mirroredTurnCount = committed?.turns.length ?? 0;
-    if (continued !== committed) replaceNextMirror = true;
-    return continued;
-  }
-
-  async function readCommittedState(
-    reads: CommittedReads | null,
-  ): Promise<ReconstructedStepState | null> {
-    if (reads === null) return null;
-    return reconstructCommitted(reads, statePrefix, opts.stepId);
-  }
-
   async function runRestore(): Promise<boolean> {
-    // Learn the committed entries before the connector state is restored
-    // into the router. They reflect the substrate state they were read from,
-    // which is durable independent of the local-store commit.
     const reads = await openCommittedReads();
-    const continued = adoptCommitted(await readCommittedState(reads));
+    const committed =
+      reads === null
+        ? null
+        : await reconstructCommitted(reads, statePrefix, opts.stepId);
+    const continued = continuedState(committed);
+    committedTurnCount = committed?.turns.length ?? 0;
+    replacesCommitted = continued !== committed;
     // The seed applies only when the store continues no committed state.
+    // Its turns are not yet the step's own state, so the change carries them
+    // along with the step's first turn.
     const seed =
       continued !== null || reads === null
         ? null
         : await readCommittedStepStateSeed(reads, opts.runId, opts.stepId);
-    // The seed's turns are not yet the step's own state, so the first
-    // mirror commits them along with the step's first turn.
     const seeded: StepStateContent | null =
       seed === null
         ? null
         : { ...seed, pendingOperations: [], parkedReplyTargets: {} };
-    if (seeded !== null) replaceNextMirror = true;
-    const base = continued ?? seeded;
-    turnStart = startOfTurn(base);
-    // Writing the local state back re-seeds the store's turn snapshot and
-    // connector buffer, which a fresh store instance starts without; the
-    // next mirror then commits the turns the committed copy lacks. The
-    // local store is compared with the state this invocation continues, so
-    // a park recorded locally over a rolled-back state is kept.
-    const local = {
-      turns: (await baseStorage.load()).turns,
-      ...(await baseStorage.loadMetadata()),
-    };
-    if (isLocalStateCurrent(local, base === null ? null : base.turns)) {
-      await loadIntoLocalStore(
-        local,
-        `resume ${opts.stepId} from its local attempt store`,
-      );
-      if (base === null) replaceNextMirror = true;
-      return true;
-    }
+    turnStart = startOfTurn(continued ?? seeded);
+    // Writing the state back re-seeds the store's turn snapshot and
+    // connector buffer, which a fresh store instance starts without. It
+    // replaces what the local store holds, so the change builds only on the
+    // state restored here.
     if (continued !== null) {
       await loadIntoLocalStore(
         continued,
@@ -501,24 +472,21 @@ export async function createDurableConversationStore(
       );
       return true;
     }
-    if (seeded === null) {
-      // The local store holds no turns and no pending operations here, or it
-      // would be current and the restore would have returned above. The
-      // write clears any other state it holds, such as a connector state.
-      await loadIntoLocalStore(
-        {
-          turns: [],
-          pendingOperations: [],
-          tokenUsage: emptyTokenUsage(),
-          connectorState: null,
-          parkedReplyTargets: {},
-        },
-        `start ${opts.stepId} with no conversation`,
-      );
-      return false;
+    if (seeded !== null) {
+      await loadIntoLocalStore(seeded, `start ${opts.stepId} from its seed`);
+      return true;
     }
-    await loadIntoLocalStore(seeded, `start ${opts.stepId} from its seed`);
-    return true;
+    await loadIntoLocalStore(
+      {
+        turns: [],
+        pendingOperations: [],
+        tokenUsage: emptyTokenUsage(),
+        connectorState: null,
+        parkedReplyTargets: {},
+      },
+      `start ${opts.stepId} with no conversation`,
+    );
+    return false;
   }
 
   /**
@@ -526,10 +494,7 @@ export async function createDurableConversationStore(
    * the agent's reactor `load()` reads it. `setConnectorState` and
    * `setParkedReplyTargets` buffer the connector state and the parked reply
    * targets for the metadata write; the router takes both so the next
-   * connector op starts from the restored state. The metadata goes first: a
-   * crash before the turns then leaves a store `isLocalStateCurrent`
-   * refuses, where turns written alone would pass as current without their
-   * pending operations.
+   * connector op starts from the restored state.
    */
   async function loadIntoLocalStore(
     state: StepStateContent,
@@ -548,124 +513,80 @@ export async function createDurableConversationStore(
   }
 
   /**
-   * Add the entry `n` through a delta write, so the other entries carry
-   * forward by object id without being read or rewritten. `deletes` names
-   * the committed entries the write removes in the same commit.
+   * The change that adds the entry `n = max + 1`, where `max` is the largest
+   * entry number of the parent tree. A replace also deletes every entry of
+   * the parent tree: each bucket other than the bucket of `n` whole, and the
+   * entries of that bucket one by one, since a delta cannot put a file under
+   * a directory it deletes. The parent tree holds the entries this store
+   * restored from, because two invocations of one key never settle at the
+   * same time (see `continuedState`). The run store checks the seq of the
+   * run event against the parent, which catches only a commit to the same
+   * run's log since the restore.
    */
-  async function writeEntry(
-    n: number,
-    turns: unknown[],
+  function entryChange(
+    turns: readonly unknown[],
     metadata: StepStateMetadata,
-    deletes: readonly number[],
-  ): Promise<void> {
-    const buckets = new Set(
-      [n, ...deletes].map((m) =>
-        stepStateEntryBucketPrefix(statePrefix, stepStateEntryBucket(m)),
-      ),
-    );
-    await opts.substrate.writeTreeDelta(
-      opts.principal,
-      opts.workflowRunRepoId,
-      opts.workflowRunRef,
-      {
-        changedPathPrefixes: buckets,
-        computeDelta: async () => ({
+    replace: boolean,
+  ): StepStateDelta {
+    return {
+      changedPathPrefixes: [`${entriesDir}/`],
+      compute: async (prior) => {
+        const listNames = async (path: string) =>
+          (await prior.listDirOids(path)).map((entry) => entry.name);
+        const n =
+          ((await maxStepStateEntryNumber(listNames, entriesDir)) ?? -1) + 1;
+        const deletes: string[] = [];
+        if (replace) {
+          const ownBucket = String(stepStateEntryBucket(n));
+          for (const bucket of await listNames(entriesDir)) {
+            const bucketDir = `${entriesDir}/${bucket}`;
+            if (bucket !== ownBucket) {
+              deletes.push(`${bucketDir}/`);
+              continue;
+            }
+            for (const file of await listNames(bucketDir)) {
+              deletes.push(`${bucketDir}/${file}`);
+            }
+          }
+        }
+        return {
           puts: {
             [stepStateEntryPath(statePrefix, n)]: serializeStepStateEntry(
               turns,
               metadata,
             ),
           },
-          deletes: deletes.map((m) => stepStateEntryPath(statePrefix, m)),
-        }),
-        message: `add conversation entry ${String(n)} (${String(turns.length)} turn(s)) for ${opts.stepId}`,
+          deletes,
+        };
       },
-    );
+    };
   }
 
-  /**
-   * `writeEntry`, but a failure forgets the committed entries, so the next
-   * mirror learns them again. A write can commit and still report a
-   * failure, and an entry is never rewritten, so a retry at the same number
-   * would be refused.
-   */
-  async function writeEntryOrForget(
-    n: number,
-    turns: unknown[],
-    metadata: StepStateMetadata,
-    deletes: readonly number[],
-  ): Promise<void> {
-    try {
-      await writeEntry(n, turns, metadata, deletes);
-    } catch (cause) {
-      committedEntries = null;
-      throw cause;
-    }
-  }
-
-  async function runMirror(): Promise<void> {
-    await commitMirror();
-    if (sentReplyUnsaved) await saveSentReplyLocally();
-  }
-
-  /**
-   * Record a sent reply's thread advance in the local store, after the mirror
-   * committed it. The record waits for the mirror because a failed local
-   * write marks the local store's checkpoint failed, and the mirror then
-   * refuses to commit the turn. Of the reads of the local store, only a
-   * later restore of this invocation on this host reads the record, through
-   * `isLocalStateCurrent`. When the write fails, or the process stops before
-   * it, that restore continues the thread from the mail the reply answered,
-   * and its next mirror commits that older thread over the committed
-   * advance, so the committed thread no longer names the reply. The next
-   * mail on the thread still continues it, because its References name the
-   * thread.
-   */
-  async function saveSentReplyLocally(): Promise<void> {
-    sentReplyUnsaved = false;
-    try {
-      await writeConnectorMetadata(
-        `record the sent reply on the connector thread for ${opts.stepId}`,
+  async function buildChange(): Promise<StepStateDelta> {
+    if (turnStart === null) {
+      throw new Error(
+        `sidecar conversation-state: the store for ${opts.stepId} settled before it restored`,
       );
-    } catch (cause) {
-      logger.warn`the reply of ${opts.stepId} was sent and its turn committed, but the local copy of its thread record was not saved: ${cause instanceof Error ? cause.message : String(cause)}`;
     }
-  }
-
-  async function commitMirror(): Promise<void> {
     // After a failed local checkpoint the files lag the agent's state, and
-    // mirroring them would commit that older state as this boundary's.
+    // the change would record that older state as this turn's.
     if (baseStorage.hasFailedCheckpoint()) {
       throw new Error(
-        `sidecar conversation-state: the local store for ${opts.stepId} failed its last checkpoint, so its state cannot be mirrored`,
+        `sidecar conversation-state: the local store for ${opts.stepId} failed its last checkpoint, so its state cannot be settled`,
       );
     }
 
     // Slice the new turns from the reactor's in-memory array (retained
     // by the local single-writer store at the last writeTurns) instead
-    // of re-reading and re-parsing the whole turns.jsonl every
-    // boundary; only the bounded metadata.json is read from disk. This
-    // rests on a sequencing invariant the store cannot enforce: nothing
-    // mutates the reactor's turn array between its last writeTurns and
-    // this read. The mirror runs at the run boundary after send() settles,
-    // and the reactor only appends inside a cycle (each ending in
-    // writeTurns), so peekTurns() equals the on-disk state here.
-    // Serializing the mirror entry points keeps two mirrors from
-    // overlapping this read, but the reactor must still not append
-    // between its writeTurns and this peek -- that axis is not serialized.
-    const turns = baseStorage.peekTurns();
+    // of re-reading and re-parsing the whole turns.jsonl; only the bounded
+    // metadata.json is read from disk. This rests on a sequencing invariant
+    // the store cannot enforce: nothing mutates the reactor's turn array
+    // between its last writeTurns and this read. The settle runs after the
+    // step's inference loop has closed, and the reactor only appends inside a
+    // cycle (each ending in writeTurns), so peekTurns() equals the on-disk
+    // state here.
+    const turns = baseStorage.peekTurns().slice();
     const localMetadata = await baseStorage.loadMetadata();
-
-    // First mirror in this store's lifetime that did not run through
-    // `restoreFromSubstrate` (which learns the entries): learn them from the
-    // substrate so the entry takes a number the substrate does not hold.
-    if (committedEntries === null) {
-      const continued = adoptCommitted(
-        await readCommittedState(await openCommittedReads()),
-      );
-      turnStart ??= startOfTurn(continued);
-    }
-    const committed: readonly number[] = committedEntries ?? [];
 
     // A pending approval gate carries the call it re-runs
     // (`suspendedCall`); an async-tool marker does not. Only a park on a gate
@@ -674,40 +595,21 @@ export async function createDurableConversationStore(
       (op) => op.suspendedCall !== undefined,
     );
     // The router owns the connector state. The local metadata does not hold
-    // a sent reply's thread advance until after the mirror (see
-    // `saveSentReplyLocally`).
+    // a sent reply's thread advance (see `runReplySent`).
     const metadata = {
       ...localMetadata,
       connectorState: connectorRouter.snapshot(),
       parkedReplyTargets: connectorRouter.parkedReplyTargets(),
       ...stamped,
-      ...(parkedOnGate && turnStart !== null
-        ? { parkedTurnStart: turnStart }
-        : {}),
+      ...(parkedOnGate ? { parkedTurnStart: turnStart } : {}),
     };
 
-    const n = (committed.at(-1) ?? -1) + 1;
-    if (replaceNextMirror) {
-      const all = turns.slice();
-      await writeEntryOrForget(n, all, metadata, committed);
-      committedEntries = [n];
-      mirroredTurnCount = all.length;
-      replaceNextMirror = false;
-      return;
-    }
-
-    // One entry per mirror -- even when no new turns were added since the
-    // last mirror -- so a mirror that adds no turn still durably commits its
-    // metadata (token usage, pending operations, connector state).
-    const newTurns = turns.slice(mirroredTurnCount);
-    await writeEntryOrForget(n, newTurns, metadata, []);
-    committedEntries = [...committed, n];
-    // Advance by the count actually persisted -- newTurns is a pre-await
-    // snapshot -- not by turns.length. `turns` is the reactor's live array
-    // by reference; reading its length after the await would count any turn
-    // appended during writeEntry as mirrored, so the next mirror would
-    // slice past it and drop it from the entries permanently.
-    mirroredTurnCount = mirroredTurnCount + newTurns.length;
+    // One entry per settle -- even when the turn added no turns -- so a
+    // settle that adds no turn still records its metadata (token usage,
+    // pending operations, connector state).
+    return replacesCommitted
+      ? entryChange(turns, metadata, true)
+      : entryChange(turns.slice(committedTurnCount), metadata, false);
   }
 
   // Classify an inbound message, treating a `route()` throw as passthrough.
@@ -728,11 +630,9 @@ export async function createDurableConversationStore(
 
   // Advance the connector router from a received inbound message and flush
   // the resulting connector state into the local store's metadata. The
-  // turn's mirror takes the connector state from the router; the write
-  // records it in the local store, which a restore of this invocation on
-  // this host continues while it is current. The write preserves the
-  // reactor's staged pendingOperations / tokenUsage -- a seed advances only
-  // connectorState.
+  // settle's change takes the connector state from the router. The write
+  // preserves the reactor's staged pendingOperations / tokenUsage -- a seed
+  // advances only connectorState.
   // A passthrough commit sets only the router's in-memory turn mode and
   // leaves the thread unchanged, so it writes nothing.
   async function runSeed(message: InboundMessage): Promise<void> {
@@ -744,8 +644,8 @@ export async function createDurableConversationStore(
 
   // An approval resume removes the turn mode its parked turn filed, so
   // the removal is flushed the same way `runSeed` flushes a thread advance.
-  // It reaches the substrate at this turn's run-boundary mirror, so a child
-  // respawn before that mirror restores the mode still filed.
+  // It reaches the substrate with this turn's settle, so a child respawn
+  // before that commit restores the mode still filed.
   //
   // A turn that is not an approval resume starts a new logical turn at the
   // store's current turn count; an approval resume continues the turn that
@@ -780,8 +680,7 @@ export async function createDurableConversationStore(
   // Advance the connector thread after a reply was sent. `onReplySent` makes
   // the reply the thread's parent. The store does not write: the reply went
   // out, so its turn must commit, and a failed local write would stop the
-  // mirror. The mirror commits the advance from the router and then records
-  // it locally.
+  // settle. The settle's change takes the advance from the router.
   // `onReplySent` throws when the turn answers no mail or when no thread is
   // active, which fails the reply's settlement in its persist phase rather
   // than persisting a phantom advance.
@@ -790,13 +689,12 @@ export async function createDurableConversationStore(
     references: readonly string[],
   ): Promise<void> {
     connectorRouter.onReplySent(receipt, references);
-    sentReplyUnsaved = true;
   }
 
   return {
     storage: baseStorage,
     restoreFromSubstrate,
-    mirrorToSubstrate,
+    settle,
     seedInbound,
     beginTurn,
     parkTurn,
@@ -899,37 +797,4 @@ function rollBack(committed: ReconstructedStepState): ContinuedState {
 function startOfTurn(state: ContinuedState | null): number {
   if (state === null) return 0;
   return state.parkedTurnStart ?? state.turns.length;
-}
-
-/**
- * Whether a step attempt's local store holds the attempt's current
- * state, given the turns of the state the attempt continues (`null` when
- * there are none). On the host that runs an attempt the local store never
- * trails what that host committed: a restore fills it before the agent
- * loads, the reactor commits every cycle to it, and the settle mirror commits
- * from it. It leads by the turn in flight when a crash beat the mirror. A
- * store that holds nothing was just created on this host, and one whose turns
- * no longer extend the committed ones was left by a host the attempt has
- * since moved away from; neither is current. A thrown turn can also leave a
- * lead, such as a park recorded locally before an abort or a failed
- * `parkTurn`. When a crash beats the step's failure record, same-host
- * recovery adopts that park, and `commitRecoveredPark` commits it before
- * the runtime records it, so a later host agrees.
- */
-export function isLocalStateCurrent(
-  local: {
-    readonly turns: readonly unknown[];
-    readonly pendingOperations: readonly unknown[];
-  },
-  committedTurns: readonly unknown[] | null,
-): boolean {
-  if (local.turns.length === 0 && local.pendingOperations.length === 0) {
-    return false;
-  }
-  if (committedTurns === null) return true;
-  if (local.turns.length < committedTurns.length) return false;
-  return committedTurns.every(
-    (turn, index) =>
-      JSON.stringify(turn) === JSON.stringify(local.turns[index]),
-  );
 }

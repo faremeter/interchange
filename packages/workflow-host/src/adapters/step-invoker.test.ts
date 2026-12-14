@@ -44,6 +44,7 @@ import {
   type AuthorizeContext,
   type StepInvokeRequest,
   type StepInvokeResult,
+  type StepStateDelta,
   type WorkflowAuthorizeFn,
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
@@ -109,8 +110,18 @@ function stubStepConversation(
     send: async () => {
       throw new Error("stub send() not used");
     },
-    settle: async () => undefined,
+    settle: async () => null,
     ...overrides,
+  };
+}
+
+/** A step-state change no test commits; tests compare it by identity. */
+function stubStepState(): StepStateDelta {
+  return {
+    changedPathPrefixes: ["runs/run-test/steps/s/state/"],
+    compute: async () => {
+      throw new Error("stub step-state compute() not used");
+    },
   };
 }
 
@@ -769,13 +780,63 @@ describe("workflow-host StepInvoker adapter - settle hook", () => {
     resolvedBy: null,
   });
 
-  // A step build whose conversation's `settle` runs `settle`.
-  function settlingBuild(settle: () => Promise<void>): StepBuild {
+  // A step build whose conversation's `settle` runs `settle` and returns
+  // `stepState`.
+  function settlingBuild(
+    settle: () => Promise<void>,
+    stepState: StepStateDelta | null = null,
+  ): StepBuild {
     return {
       env: stubBuildEnv(),
-      conversation: stubStepConversation({ settle }),
+      conversation: stubStepConversation({
+        settle: async () => {
+          await settle();
+          return stepState;
+        },
+      }),
     };
   }
+
+  test("a settled turn returns the settle's state change with its output or its park", async () => {
+    for (const sent of [
+      replySendResult("ok"),
+      {
+        type: "suspended" as const,
+        turnId: "turn-test",
+        correlationId: "corr-1",
+        approvalSnapshot: {
+          name: "tool_a",
+          description: "needs approval",
+          inputSchema: { type: "object" },
+          arguments: {},
+        },
+      },
+    ]) {
+      const stepState = stubStepState();
+      const invoker = createWorkflowStepInvoker({
+        workflowAuthorize: allow,
+        buildEnv: async () => settlingBuild(async () => undefined, stepState),
+        agentFactory: async () => buildResultStubAgent(sent).agent,
+      });
+
+      const result = await invoker(buildRequest({ input: "turn" }));
+
+      expect(result.stepState).toBe(stepState);
+    }
+  });
+
+  test("a turn whose settle returns no change returns no state change", async () => {
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      buildEnv: async () => settlingBuild(async () => undefined),
+      agentFactory: async () =>
+        buildResultStubAgent(replySendResult("ok")).agent,
+    });
+
+    const result = await invoker(buildRequest({ input: "turn" }));
+
+    expect("stepState" in result).toBe(false);
+  });
 
   test("settles the conversation buildEnv returned, after the agent closes, before the result returns", async () => {
     const stub = buildStubAgent();
@@ -941,6 +1002,65 @@ describe("workflow-host StepInvoker adapter - settle hook", () => {
       "message",
       "closing the step's agent failed after its turn: disposer boom",
     );
+  });
+
+  test("a close failure after a clean turn carries the settle's state change", async () => {
+    const stub = buildStubAgent();
+    const stepState = stubStepState();
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      buildEnv: async () => settlingBuild(async () => undefined, stepState),
+      agentFactory: async () => closeFails(stub),
+    });
+
+    const pending = invoker(buildRequest({ input: "turn" }));
+    await Promise.resolve();
+    stub.resolveSend({
+      type: "reply",
+      turnId: "turn-test",
+      reply: "ok",
+      turn: replyTurn,
+    });
+    const failure = await pending.then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    if (!(failure instanceof StepOutcomeCommitError)) {
+      throw new Error("expected a StepOutcomeCommitError");
+    }
+    expect(failure.stepState).toBe(stepState);
+  });
+
+  test("a settle failure carries no state change", async () => {
+    const stub = buildStubAgent();
+    const invoker = createWorkflowStepInvoker({
+      workflowAuthorize: allow,
+      buildEnv: async () =>
+        settlingBuild(async () => {
+          throw new Error("settle boom");
+        }),
+      agentFactory: async () => closeFails(stub),
+    });
+
+    const pending = invoker(buildRequest({ input: "turn" }));
+    await Promise.resolve();
+    stub.resolveSend({
+      type: "reply",
+      turnId: "turn-test",
+      reply: "ok",
+      turn: replyTurn,
+    });
+    const failure = await pending.then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    if (!(failure instanceof StepOutcomeCommitError)) {
+      throw new Error("expected a StepOutcomeCommitError");
+    }
+    expect(failure.message).toContain("settle boom");
+    expect(failure.stepState).toBeUndefined();
   });
 
   test("a close failure after a clean turn fails the step without a retry when the step has no conversation", async () => {
@@ -1433,6 +1553,7 @@ describe("workflow-host StepInvoker adapter - reply", () => {
       },
       settle: async () => {
         events.push("settled");
+        return null;
       },
       ...overrides,
     };
@@ -1687,6 +1808,24 @@ describe("workflow-host StepInvoker adapter - reply", () => {
     expect(w.events).toEqual(["sent", "close", "settled"]);
   });
 
+  test("a thread that refuses the sent reply carries the settle's state change", async () => {
+    const stepState = stubStepState();
+    const w = wire([replySendResult("sent once")], {
+      onReplySent: async () => {
+        throw new Error("the connector thread refused the reply");
+      },
+      settle: async () => stepState,
+    });
+
+    const thrown = await rejectionOf(w.invoker(mailRequest(true)));
+
+    if (!(thrown instanceof StepOutcomeCommitError)) {
+      throw new Error("expected a StepOutcomeCommitError");
+    }
+    expect(thrown.message).toContain("the connector thread refused the reply");
+    expect(thrown.stepState).toBe(stepState);
+  });
+
   test("a settle that fails after the thread refused the sent reply surfaces the refusal", async () => {
     const w = wire([replySendResult("sent once")], {
       onReplySent: async () => {
@@ -1719,6 +1858,7 @@ describe("workflow-host StepInvoker adapter - reply", () => {
         conversation: stubStepConversation({
           settle: async () => {
             settled += 1;
+            return null;
           },
         }),
       }),
@@ -1766,6 +1906,7 @@ describe("workflow-host StepInvoker adapter - reply", () => {
           },
           settle: async () => {
             settled += 1;
+            return null;
           },
         }),
       }),
@@ -2699,6 +2840,7 @@ describe("workflow-host StepInvoker adapter - timeout and retry", () => {
             onReplySent: async () => undefined,
             settle: async () => {
               settled += 1;
+              return null;
             },
           }),
         };

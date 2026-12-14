@@ -42,7 +42,6 @@ import {
   type RepoStore,
   type SignalChannel,
   type LoadParkedApproval,
-  type ReadParkedApprovalOps,
   type StepInvoker,
   type WorkflowAuthorizeFn,
   type WorkflowDefinition,
@@ -88,7 +87,6 @@ function buildEnv(args: {
   invokeStep?: StepInvoker;
   drain?: DrainController;
   loadParkedApproval?: LoadParkedApproval;
-  readParkedApprovalOps?: ReadParkedApprovalOps;
 }): WorkflowRuntimeEnv {
   const clock = (): Date => new Date();
   const authorize: WorkflowAuthorizeFn = async () => ({
@@ -113,9 +111,6 @@ function buildEnv(args: {
     loopFns,
     ...(args.loadParkedApproval !== undefined
       ? { loadParkedApproval: args.loadParkedApproval }
-      : {}),
-    ...(args.readParkedApprovalOps !== undefined
-      ? { readParkedApprovalOps: args.readParkedApprovalOps }
       : {}),
   };
   const loopBodies = new Map(
@@ -1168,41 +1163,6 @@ const approvalParent = defineWorkflow({
   },
 });
 
-// The approval loop, one nesting level down.
-const nestedApprovalParent = withLoopBody(
-  defineWorkflow({
-    id: "nested-approval-loop-parent",
-    trigger: { type: "manual" },
-    steps: {
-      outer: loop({
-        body: approvalBody,
-        while: "cont",
-        carry: "next",
-        input: { literal: 0 },
-        maxIterations: 3,
-        onExhausted: "escalate",
-      }),
-      escalate: action({ handler: "escalate", after: ["outer"] }),
-    },
-  }),
-  "outer",
-  defineWorkflow({
-    id: "inner-approval-loop",
-    trigger: { type: "manual" },
-    steps: {
-      inner: loop({
-        body: approvalBody,
-        while: "cont",
-        carry: "next",
-        input: { literal: 0 },
-        maxIterations: 3,
-        onExhausted: "iescalate",
-      }),
-      iescalate: action({ handler: "escalate", after: ["inner"] }),
-    },
-  }),
-);
-
 // A loop body with two parallel approval steps: the container relays one, and
 // the other waits for it in memory.
 const twoApprovalBody = defineWorkflow({
@@ -1789,241 +1749,6 @@ describe("loop iteration approval crash-resume", () => {
       outcome: "converged",
       iterations: 1,
     });
-  });
-
-  test.each([
-    ["before the container relayed it", false],
-    ["after the container relayed it", true],
-  ])(
-    "relays an approval its body stored but never committed, after a crash %s",
-    async (_case, relayed) => {
-      const runId = "lost-approval-run";
-      const bodyRunId = loopBodyRunId(runId, "rework", 0);
-      const blobs = createInMemoryBlobSubstrate();
-      const escalateAction: ActionInvoker = async ({ handler }) => {
-        if (handler === "escalate") return { output: "escalated" };
-        throw new Error(`unknown handler ${handler}`);
-      };
-      const approvalSnapshot = {
-        name: "gate",
-        description: "gate",
-        inputSchema: { type: "object" },
-        arguments: {},
-      };
-      const invocations: { resume: unknown }[] = [];
-      const invokeStep: StepInvoker = async (req) => {
-        invocations.push({ resume: req.resume });
-        if (req.resume === undefined) {
-          return {
-            suspend: {
-              correlationId: "corr-1",
-              kind: "approval",
-              approvalSnapshot,
-            },
-          };
-        }
-        return { output: { reply: "done", turn: replyTurn } };
-      };
-
-      const repoStore1 = createInMemoryRepoStore();
-      const crash = new AbortController();
-      const first = runtimeRun(
-        approvalParent,
-        buildEnv({
-          parentDef: approvalParent,
-          repoStore: repoStore1,
-          blobs,
-          signalChannel: createInMemorySignalChannel(),
-          invokeAction: escalateAction,
-          invokeStep,
-        }),
-        { runId, localAbort: crash.signal },
-      );
-      await waitForContainerPark(repoStore1, runId, "approval", 1);
-      // The crash came after the body's step stored its park and before the
-      // park reached the body's log, with or without the container's relay.
-      const isPark = (e: WorkflowEvent): boolean => e.kind === "SignalAwaited";
-      const parentLog = [...(await repoStore1.read(runId))];
-      const childLog = [...(await repoStore1.read(bodyRunId))];
-      crash.abort();
-      await first.complete;
-      const repoStore2 = createInMemoryRepoStore();
-      await seedChildLog(
-        repoStore2,
-        bodyRunId,
-        childLog.slice(0, childLog.findIndex(isPark)),
-      );
-      const channel2 = createInMemorySignalChannel();
-      invocations.length = 0;
-      const run2 = runtimeRun(
-        approvalParent,
-        buildEnv({
-          parentDef: approvalParent,
-          repoStore: repoStore2,
-          blobs,
-          signalChannel: channel2,
-          invokeAction: escalateAction,
-          invokeStep,
-          readParkedApprovalOps: async (args) =>
-            args.runId === bodyRunId && args.stepId === "s"
-              ? [{ correlationId: "corr-1" }]
-              : [],
-          loadParkedApproval: async () => approvalSnapshot,
-        }),
-        {
-          runId,
-          resumeFromEvents: parentLog.slice(
-            0,
-            parentLog.findIndex(isPark) + (relayed ? 1 : 0),
-          ),
-        },
-      );
-      // A run that ends instead of relaying says why.
-      const ended = run2.complete.then((result) => {
-        throw new Error(`the run ended ${result.terminalStatus}`);
-      });
-      void ended.catch(() => undefined);
-      await Promise.race([
-        waitForEvent(
-          repoStore2,
-          runId,
-          (e) =>
-            e.kind === "SignalAwaited" &&
-            e.stepId === "rework" &&
-            e.signalName === signalName("corr-1"),
-        ),
-        ended,
-      ]);
-      await channel2.deliver(
-        signalName("corr-1"),
-        { outcome: "approved" },
-        "g-1",
-      );
-      const result = await run2.complete;
-
-      expect(result.terminalStatus).toBe("completed");
-      // The step re-parked from its stored park, and ran again only with the
-      // decision.
-      expect(invocations).toEqual([
-        {
-          resume: {
-            correlationId: "corr-1",
-            decision: { outcome: "approved" },
-          },
-        },
-      ]);
-    },
-  );
-
-  test("relays a nested approval its leaf never committed, after a crash that the inner relay outlived", async () => {
-    const runId = "nested-lost-approval-run";
-    const outerBodyRunId = loopBodyRunId(runId, "outer", 0);
-    const leafRunId = loopBodyRunId(outerBodyRunId, "inner", 0);
-    const blobs = createInMemoryBlobSubstrate();
-    const escalateAction: ActionInvoker = async ({ handler }) => {
-      if (handler === "escalate") return { output: "escalated" };
-      throw new Error(`unknown handler ${handler}`);
-    };
-    const approvalSnapshot = {
-      name: "gate",
-      description: "gate",
-      inputSchema: { type: "object" },
-      arguments: {},
-    };
-    const invocations: { resume: unknown }[] = [];
-    const invokeStep: StepInvoker = async (req) => {
-      invocations.push({ resume: req.resume });
-      if (req.resume === undefined) {
-        return {
-          suspend: {
-            correlationId: "corr-1",
-            kind: "approval",
-            approvalSnapshot,
-          },
-        };
-      }
-      return { output: { reply: "done", turn: replyTurn } };
-    };
-
-    const repoStore1 = createInMemoryRepoStore();
-    const crash = new AbortController();
-    const first = runtimeRun(
-      nestedApprovalParent,
-      buildEnv({
-        parentDef: nestedApprovalParent,
-        repoStore: repoStore1,
-        blobs,
-        signalChannel: createInMemorySignalChannel(),
-        invokeAction: escalateAction,
-        invokeStep,
-      }),
-      { runId, localAbort: crash.signal },
-    );
-    await waitForContainerPark(repoStore1, runId, "approval", 1);
-    // The inner relay committed; the leaf's park and the outer relay did not.
-    const isPark = (e: WorkflowEvent): boolean => e.kind === "SignalAwaited";
-    const parentLog = [...(await repoStore1.read(runId))];
-    const outerBodyLog = [...(await repoStore1.read(outerBodyRunId))];
-    const leafLog = [...(await repoStore1.read(leafRunId))];
-    crash.abort();
-    await first.complete;
-    const repoStore2 = createInMemoryRepoStore();
-    await seedChildLog(repoStore2, outerBodyRunId, outerBodyLog);
-    await seedChildLog(
-      repoStore2,
-      leafRunId,
-      leafLog.slice(0, leafLog.findIndex(isPark)),
-    );
-    const channel2 = createInMemorySignalChannel();
-    invocations.length = 0;
-    const run2 = runtimeRun(
-      nestedApprovalParent,
-      buildEnv({
-        parentDef: nestedApprovalParent,
-        repoStore: repoStore2,
-        blobs,
-        signalChannel: channel2,
-        invokeAction: escalateAction,
-        invokeStep,
-        readParkedApprovalOps: async (args) =>
-          args.runId === leafRunId && args.stepId === "s"
-            ? [{ correlationId: "corr-1" }]
-            : [],
-        // Only the leaf step stores its approval.
-        loadParkedApproval: async (args) =>
-          args.runId === leafRunId && args.stepId === "s"
-            ? approvalSnapshot
-            : undefined,
-      }),
-      {
-        runId,
-        resumeFromEvents: parentLog.slice(0, parentLog.findIndex(isPark)),
-      },
-    );
-    const ended = run2.complete.then((result) => {
-      throw new Error(`the run ended ${result.terminalStatus}`);
-    });
-    void ended.catch(() => undefined);
-    await Promise.race([
-      waitForEvent(
-        repoStore2,
-        runId,
-        (e) =>
-          e.kind === "SignalAwaited" &&
-          e.stepId === "outer" &&
-          e.signalName === signalName("corr-1"),
-      ),
-      ended,
-    ]);
-    await channel2.deliver(
-      signalName("corr-1"),
-      { outcome: "approved" },
-      "g-1",
-    );
-    const result = await run2.complete;
-
-    expect(result.terminalStatus).toBe("completed");
-    expect(invocations).toHaveLength(1);
   });
 });
 

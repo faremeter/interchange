@@ -34,10 +34,7 @@ import {
   sectionBodyRunId,
   step,
   type BlobSubstrate,
-  type LoadParkedApproval,
-  type PersistRecoveredPark,
   type Primitive,
-  type ReadParkedApprovalOps,
   type RepoStore,
   type SignalChannel,
   type StepInvoker,
@@ -111,9 +108,6 @@ function buildEnv(args: {
   signalChannel: SignalChannel;
   invokeStep: StepInvoker;
   bodies?: ReadonlyMap<string, WorkflowDefinition>;
-  readParkedApprovalOps?: ReadParkedApprovalOps;
-  loadParkedApproval?: LoadParkedApproval;
-  persistRecoveredPark?: PersistRecoveredPark;
 }): WorkflowRuntimeEnv {
   const clock = (): Date => new Date();
   const bodies = args.bodies ?? new Map<string, WorkflowDefinition>();
@@ -140,15 +134,6 @@ function buildEnv(args: {
       if (ref === "same") return (_output, input) => input;
       throw new Error(`unknown loop fn ${ref}`);
     },
-    ...(args.readParkedApprovalOps !== undefined
-      ? { readParkedApprovalOps: args.readParkedApprovalOps }
-      : {}),
-    ...(args.loadParkedApproval !== undefined
-      ? { loadParkedApproval: args.loadParkedApproval }
-      : {}),
-    ...(args.persistRecoveredPark !== undefined
-      ? { persistRecoveredPark: args.persistRecoveredPark }
-      : {}),
   };
   const loopBodies = new Map(
     [args.def, ...bodies.values()].flatMap((definition) =>
@@ -225,8 +210,6 @@ async function seedLog(
 ): Promise<void> {
   for (const event of events) await repoStore.append(runId, event);
 }
-
-const isPark = (e: WorkflowEvent): boolean => e.kind === "SignalAwaited";
 
 describe("a step invocation carries the step's place", () => {
   test("a top-level step and each map item", async () => {
@@ -448,114 +431,7 @@ describe("a body step keeps its place across a crash-resume", () => {
   });
 });
 
-describe("the park hooks receive the place of the step that parked", () => {
-  test.each([
-    ["a loop body", "rework"],
-    ["an onTrigger body", "section"],
-  ])(
-    "%s step whose stored park never reached its log",
-    async (_name, containerId) => {
-      const runId = `run-lost-${containerId}`;
-      const def =
-        containerId === "rework"
-          ? loopWorkflow(oneStepBody)
-          : sectionWorkflow();
-      const bodyRunId =
-        containerId === "rework"
-          ? loopBodyRunId(runId, "rework", 0)
-          : sectionBodyRunId(runId, "section", 0);
-      const bodies = new Map([["body-ref", oneStepBody]]);
-      const blobs = createInMemoryBlobSubstrate();
-      const invocations: Invocation[] = [];
-      const invokeStep = recordingInvoker(invocations, { suspendFirst: true });
-
-      const repoStore1 = createInMemoryRepoStore();
-      const crash = new AbortController();
-      const first = runtimeRun(
-        def,
-        buildEnv({
-          def,
-          repoStore: repoStore1,
-          blobs,
-          signalChannel: createInMemorySignalChannel(),
-          invokeStep,
-          bodies,
-        }),
-        {
-          runId,
-          localAbort: crash.signal,
-          triggerPayload: { text: "event-0" },
-        },
-      );
-      await waitForPark(repoStore1, runId, containerId, "approval", 1);
-      // The crash came after the body step stored its park and before the park
-      // reached the body's log or the container's.
-      const parentLog = [...(await repoStore1.read(runId))];
-      const bodyLog = [...(await repoStore1.read(bodyRunId))];
-      crash.abort();
-      await first.complete.catch(() => undefined);
-
-      const repoStore2 = createInMemoryRepoStore();
-      await seedLog(
-        repoStore2,
-        bodyRunId,
-        bodyLog.slice(0, bodyLog.findIndex(isPark)),
-      );
-      const channel2 = createInMemorySignalChannel();
-      const hookCalls: { hook: string; stepId: string; place: StepPlace }[] =
-        [];
-      const second = runtimeRun(
-        def,
-        buildEnv({
-          def,
-          repoStore: repoStore2,
-          blobs,
-          signalChannel: channel2,
-          invokeStep,
-          bodies,
-          readParkedApprovalOps: async (args) => {
-            hookCalls.push({ hook: "read", ...args });
-            return args.runId === bodyRunId && args.stepId === "s"
-              ? [{ correlationId: "corr-1" }]
-              : [];
-          },
-          loadParkedApproval: async (args) => {
-            hookCalls.push({ hook: "load", ...args });
-            return approvalSnapshot;
-          },
-          persistRecoveredPark: async (args) => {
-            hookCalls.push({ hook: "persist", ...args });
-          },
-        }),
-        {
-          runId,
-          resumeFromEvents: parentLog.slice(0, parentLog.findIndex(isPark)),
-        },
-      );
-      await waitForPark(repoStore2, runId, containerId, "approval", 1);
-      await channel2.deliver(
-        signalName("corr-1"),
-        { outcome: "approved" },
-        "g-1",
-      );
-      await waitForEvent(
-        repoStore2,
-        bodyRunId,
-        (e) => e.kind === "StepCompleted" && e.stepId === "s",
-      );
-      await second.cancel("supervisor-operator", "test done");
-      await second.complete.catch(() => undefined);
-
-      const place = { stepPath: [containerId, "s"] };
-      for (const hook of ["read", "load", "persist"]) {
-        expect(hookCalls.filter((call) => call.hook === hook)).not.toEqual([]);
-      }
-      expect(
-        hookCalls.map((call) => ({ stepId: call.stepId, place: call.place })),
-      ).toEqual(hookCalls.map(() => ({ stepId: "s", place })));
-    },
-  );
-
+describe("the park read receives the place of the step that parked", () => {
   test("the place the runtime gives a step equals the place the ChildSpawned walk derives", async () => {
     const leaf = defineWorkflow({
       id: "step-place-leaf",
@@ -593,7 +469,7 @@ describe("the park hooks receive the place of the step that parked", () => {
     const loaded: StepPlace[] = [];
     const state = resumeFromLog(runId, await repoStore.read(runId));
     const snapshot = await findParkedApprovalSnapshot({
-      readLog: (id) => repoStore.read(id),
+      repoStore,
       load: async (args) => {
         loaded.push(args.place);
         return args.stepId === "ask" ? approvalSnapshot : undefined;

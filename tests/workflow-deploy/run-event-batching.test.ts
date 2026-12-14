@@ -44,12 +44,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { generateKeyPair } from "@intx/crypto";
+import { createSSHSignature, generateKeyPair } from "@intx/crypto";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import type { KeyPair } from "@intx/types/key-pair";
 import {
   createRepoStore,
+  serializeStepStateEntry,
+  stepStateEntryBucket,
+  stepStateEntryBucketPrefix,
+  stepStateEntryPath,
   workflowRunKindHandler,
+  workflowRunStepStatePrefix,
   WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import type {
@@ -60,6 +65,7 @@ import type {
 import {
   createTerminalChildHandle,
   awaitSignal,
+  map,
   createInMemoryBlobSubstrate,
   createInMemoryScheduler,
   createInMemorySignalChannel,
@@ -69,15 +75,24 @@ import {
   step,
   type RepoStore,
   type StepInvoker,
+  type StepStateDelta,
   type WorkflowDefinition,
   type WorkflowEvent,
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
 import {
+  createDurableConversationStore,
   createWorkflowRunRepoStore,
   discoverInFlightRuns,
+  readStepState,
 } from "@intx/workflow-host";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { emptyTokenUsage } from "@intx/types/conversation";
+import { emptyCycleRecord } from "@intx/types/cycle-record";
+import { stepPlaceKey } from "@intx/types/step-place";
+import {
+  createIsogitStorage,
+  createNodeStorageRuntime,
+} from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const allowAll: AuthorizeFn = () => ({ allowed: true });
@@ -138,6 +153,8 @@ interface CountingStore extends RepoStore {
   durableWrites(): number;
   /** The events written by each durable commit, in commit order. */
   batches(): readonly (readonly WorkflowEvent[])[];
+  /** Whether each durable commit, in commit order, carried a step-state change. */
+  carriedState(): readonly boolean[];
 }
 
 /**
@@ -151,6 +168,7 @@ function countingStore(
   opts?: { crashOn?: (events: readonly WorkflowEvent[]) => boolean },
 ): CountingStore {
   const batches: (readonly WorkflowEvent[])[] = [];
+  const carried: boolean[] = [];
   return {
     read: inner.read.bind(inner),
     subscribe: inner.subscribe.bind(inner),
@@ -159,6 +177,7 @@ function countingStore(
         throw new InjectedCrash();
       }
       batches.push([event]);
+      carried.push(false);
       await inner.append(runId, event);
     },
     async appendBatch(runId, events) {
@@ -166,6 +185,7 @@ function countingStore(
         throw new InjectedCrash();
       }
       batches.push(events.slice());
+      carried.push(false);
       await inner.appendBatch(runId, events);
     },
     async appendBatchWithStepState(runId, events, delta) {
@@ -173,10 +193,12 @@ function countingStore(
         throw new InjectedCrash();
       }
       batches.push(events.slice());
+      carried.push(true);
       await inner.appendBatchWithStepState(runId, events, delta);
     },
     durableWrites: () => batches.length,
     batches: () => batches,
+    carriedState: () => carried,
   };
 }
 
@@ -623,6 +645,248 @@ describe("B2 run-event batching — correctness gate", () => {
     expect(durable.map((e) => ({ kind: e.kind, seq: e.seq }))).toEqual(
       result.events.map((e) => ({ kind: e.kind, seq: e.seq })),
     );
+  });
+});
+
+/**
+ * A change that commits entry 0, holding the turn `text`, as the first entry
+ * of the state of the step with key `key` under `runId`. `refuse` makes its
+ * compute throw.
+ */
+function firstEntryState(
+  runId: string,
+  key: string,
+  text: string,
+  refuse = false,
+): StepStateDelta {
+  const stateDir = workflowRunStepStatePrefix(runId, key);
+  return {
+    changedPathPrefixes: [
+      stepStateEntryBucketPrefix(stateDir, stepStateEntryBucket(0)),
+    ],
+    compute: async () => {
+      if (refuse) throw new Error("the step's state change failed");
+      return {
+        puts: {
+          [stepStateEntryPath(stateDir, 0)]: serializeStepStateEntry(
+            [{ role: "user", content: [{ type: "text", text }], timestamp: 0 }],
+            {
+              pendingOperations: [],
+              tokenUsage: emptyTokenUsage(),
+              connectorState: null,
+              parkedReplyTargets: {},
+              invocation: { runId, stepId: key, attempt: 1 },
+            },
+          ),
+        },
+        deletes: [],
+      };
+    },
+  };
+}
+
+describe("a step turn's state change rides the commit of the event that records the turn", () => {
+  async function deployment(id: string) {
+    const repoId: RepoId = { kind: "workflow-run", id };
+    const { substrate } = await makeSubstrate(repoId);
+    const adapter = createWorkflowRunRepoStore({
+      substrate,
+      repoId,
+      principal: principalFor(repoId),
+      ref: REF,
+    });
+    const stateOf = async (runId: string, key: string) =>
+      (
+        await readStepState({
+          substrate,
+          workflowRunRepoId: repoId,
+          workflowRunRef: REF,
+          principal: principalFor(repoId),
+          runId,
+          stepId: key,
+        })
+      )?.turns ?? null;
+    return { adapter, stateOf, substrate, repoId };
+  }
+
+  test("each map item with state commits its completion durably, with its state, one commit per item", async () => {
+    const { adapter, stateOf } = await deployment("state-map-deployment");
+    const store = countingStore(adapter);
+    const def = defineWorkflow({
+      id: "batching-map-state",
+      trigger: { type: "manual" },
+      steps: {
+        fan: map({
+          over: { literal: ["a", "b"] },
+          step: step({ agent: STUB_AGENT }),
+        }),
+      },
+    });
+    const runId = "run-map-state";
+    const env: WorkflowRuntimeEnv = {
+      ...buildEnv(store, def),
+      invokeStep: async (req) => ({
+        output: { ok: true },
+        stepState: firstEntryState(
+          runId,
+          stepPlaceKey(req.place),
+          String(req.input),
+        ),
+      }),
+    };
+
+    const result = await runtimeRun(def, env, { runId }).complete;
+    expect(result.terminalStatus).toBe("completed");
+
+    const batches = store.batches().map((b) => b.map((e) => e.kind));
+    expect(batches).toEqual([
+      ["RunStarted", "StepStarted", "StepStarted"],
+      ["StepCompleted"],
+      ["StepStarted"],
+      ["StepCompleted"],
+      ["StepCompleted", "RunCompleted"],
+    ]);
+    expect(store.carriedState()).toEqual([false, true, false, true, false]);
+    expect(await stateOf(runId, "fan[0]")).toEqual([
+      { role: "user", content: [{ type: "text", text: "a" }], timestamp: 0 },
+    ]);
+    expect(await stateOf(runId, "fan[1]")).toEqual([
+      { role: "user", content: [{ type: "text", text: "b" }], timestamp: 0 },
+    ]);
+  });
+
+  test("a crash between the park and its commit leaves the step crashed mid-invocation, with no state and no park", async () => {
+    const { adapter, stateOf } = await deployment(
+      "state-park-crash-deployment",
+    );
+    const def = singleStepWorkflow();
+    const runId = "run-park-crash";
+    const crashingStore = countingStore(adapter, {
+      crashOn: (events) => events.some((e) => e.kind === "SignalAwaited"),
+    });
+    const parks: string[] = [];
+    const env: WorkflowRuntimeEnv = {
+      ...buildEnv(crashingStore, def),
+      invokeStep: async () => ({
+        suspend: {
+          correlationId: "corr-crash",
+          kind: "approval",
+          approvalSnapshot: {
+            name: "gate",
+            description: "gate",
+            inputSchema: { type: "object" },
+            arguments: {},
+          },
+        },
+        stepState: firstEntryState(runId, "only", "parked turn"),
+      }),
+      onPark: (park) => {
+        parks.push(park.correlationId);
+      },
+    };
+
+    await expect(
+      runtimeRun(def, env, { runId }).complete,
+    ).rejects.toBeInstanceOf(InjectedCrash);
+    expect(parks).toEqual([]);
+    expect((await adapter.read(runId)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+    ]);
+    expect(await stateOf(runId, "only")).toBeNull();
+
+    const invoked: string[] = [];
+    const refireEnv: WorkflowRuntimeEnv = {
+      ...buildEnv(adapter, def),
+      invokeStep: async (req) => {
+        invoked.push(String(req.authzContext.stepId));
+        return { output: { ok: true } };
+      },
+    };
+    const result = await runtimeRun(def, refireEnv, { runId }).complete;
+    expect(result.terminalStatus).toBe("failed");
+    expect(invoked).toEqual([]);
+    const settled = await adapter.read(runId);
+    const stepFailed = settled.find((e) => e.kind === "StepFailed");
+    if (stepFailed?.kind !== "StepFailed")
+      throw new Error("expected StepFailed");
+    expect(stepFailed.error.code).toBe("crash-mid-invocation");
+    expect(await stateOf(runId, "only")).toBeNull();
+  });
+
+  test("a settle's change whose events conflict on seq adds no entry", async () => {
+    const { adapter, stateOf, substrate, repoId } = await deployment(
+      "state-seq-conflict-deployment",
+    );
+    const runId = "run-seq-conflict";
+    const started: WorkflowEvent = {
+      kind: "RunStarted",
+      seq: 1,
+      at: new Date(0).toISOString(),
+      runId,
+      definitionHash: "x",
+      trigger: { type: "manual", payload: undefined },
+    };
+    await adapter.append(runId, started);
+    const store = await createDurableConversationStore({
+      isogit: createIsogitStorage(createNodeStorageRuntime()),
+      localStoreDir: await makeTempDir("run-event-batching-local-"),
+      signer: (payload) =>
+        Promise.resolve(
+          createSSHSignature(
+            payload,
+            signingKey.privateKey,
+            signingKey.publicKey,
+          ),
+        ),
+      substrate,
+      workflowRunRepoId: repoId,
+      workflowRunRef: REF,
+      principal: principalFor(repoId),
+      runId,
+      stepId: "only",
+      lifetime: { invocation: { runId, stepId: "only", attempt: 1 } },
+      mailboxAddress: "agent@example.com",
+    });
+    await store.restoreFromSubstrate();
+    await store.storage.writeTurns([
+      { role: "user", content: [{ type: "text", text: "turn" }], timestamp: 0 },
+    ]);
+    await store.storage.commit({ message: "turn", cycle: emptyCycleRecord() });
+
+    await expect(
+      adapter.appendBatchWithStepState(runId, [started], await store.settle()),
+    ).rejects.toThrow(/seq/);
+
+    expect(await stateOf(runId, "only")).toBeNull();
+    expect((await adapter.read(runId)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+    ]);
+  });
+
+  test("a combined commit that fails lands neither its event nor its state, and no later commit carries the state", async () => {
+    const { adapter, stateOf } = await deployment("state-fault-deployment");
+    const store = countingStore(adapter);
+    const def = singleStepWorkflow();
+    const runId = "run-state-fault";
+    const env: WorkflowRuntimeEnv = {
+      ...buildEnv(store, def),
+      invokeStep: async () => ({
+        output: { ok: true },
+        stepState: firstEntryState(runId, "only", "turn", true),
+      }),
+    };
+
+    await expect(runtimeRun(def, env, { runId }).complete).rejects.toThrow(
+      /the step's state change failed/,
+    );
+
+    expect(store.carriedState().filter(Boolean)).toHaveLength(1);
+    expect((await adapter.read(runId)).map((e) => e.kind)).toEqual([
+      "RunStarted",
+      "StepStarted",
+    ]);
+    expect(await stateOf(runId, "only")).toBeNull();
   });
 });
 

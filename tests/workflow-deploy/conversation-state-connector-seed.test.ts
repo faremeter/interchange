@@ -44,15 +44,71 @@ import {
   WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import {
-  createDurableConversationStore,
+  createDurableConversationStore as createStore,
   readStepState,
   type DurableConversationStore,
+  type DurableConversationStoreOpts,
 } from "@intx/workflow-host";
+import { commitStepStateDelta } from "@intx/workflow-host/testing";
 
 import {
   createNodeStorageRuntime,
   createIsogitStorage,
 } from "@intx/storage-isogit/node";
+
+// The options each store was created with: its change commits to the
+// substrate and repo it reads, and the store of its next turn opens with
+// them.
+const storeOpts = new WeakMap<
+  DurableConversationStore,
+  DurableConversationStoreOpts
+>();
+
+async function createDurableConversationStore(
+  opts: DurableConversationStoreOpts,
+): Promise<DurableConversationStore> {
+  const store = await createStore(opts);
+  storeOpts.set(store, opts);
+  return store;
+}
+
+function optsOf(store: DurableConversationStore): DurableConversationStoreOpts {
+  const opts = storeOpts.get(store);
+  if (opts === undefined) {
+    throw new Error("the store was not created through this file's helper");
+  }
+  return opts;
+}
+
+/**
+ * Settle the store and commit its change on its own, as the runtime commits
+ * it with the event that records the turn.
+ */
+async function mirror(store: DurableConversationStore): Promise<void> {
+  const opts = optsOf(store);
+  await commitStepStateDelta(
+    {
+      substrate: opts.substrate,
+      workflowRunRepoId: opts.workflowRunRepoId,
+      workflowRunRef: opts.workflowRunRef,
+      principal: opts.principal,
+    },
+    await store.settle(),
+  );
+}
+
+/**
+ * The store of the next turn of `store`'s invocation, restored over the same
+ * local store, as the step invoker opens one for each turn: a store settles
+ * once.
+ */
+async function reopen(
+  store: DurableConversationStore,
+): Promise<DurableConversationStore> {
+  const next = await createDurableConversationStore(optsOf(store));
+  await next.restoreFromSubstrate();
+  return next;
+}
 const WORKFLOW_RUN_REF = "refs/heads/main";
 const RUN_ID = "run_connector_seed";
 const STEP_ID = "step-1";
@@ -227,7 +283,6 @@ describe("durable conversation store connector seed (design §3c)", () => {
         inReplyTo: "<a@example.com>",
       }),
     );
-    await store.mirrorToSubstrate();
 
     const reply = requireReply(store);
     // Bob is now the most recent speaker (the primary recipient); Alice moves
@@ -238,11 +293,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
   });
 
   test("a passthrough inbound is answered to its own sender and leaves the thread pinned", async () => {
-    const store = await makeStore(h, localDir);
-    await store.seedInbound(
+    const first = await makeStore(h, localDir);
+    await first.restoreFromSubstrate();
+    await first.seedInbound(
       inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
     );
-    await store.mirrorToSubstrate();
+    await mirror(first);
+    const store = await reopen(first);
     // Carol's message references nothing on the thread, so on an already-active
     // thread it routes as a passthrough. The reply to it goes to Carol, under
     // her message, and not to the thread owner.
@@ -269,7 +326,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
       { messageId: "<to-carol@example.com>", status: "delivered" },
       reply.references ?? [],
     );
-    await store.mirrorToSubstrate();
+    await mirror(store);
     const reconstructed = await readStepState({
       substrate: h.substrate,
       workflowRunRepoId: h.workflowRunRepoId,
@@ -288,11 +345,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
   });
 
   test("a non-participant that names the thread is answered alone and does not join it", async () => {
-    const store = await makeStore(h, localDir);
-    await store.seedInbound(
+    const first = await makeStore(h, localDir);
+    await first.restoreFromSubstrate();
+    await first.seedInbound(
       inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
     );
-    await store.mirrorToSubstrate();
+    await mirror(first);
+    const store = await reopen(first);
     // Mallory's headers name Alice's message, but nobody on the thread
     // addressed Mallory, so the message does not continue the thread.
     await store.beginTurn({});
@@ -311,7 +370,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
       inReplyTo: "<m@example.com>",
       references: ["<a@example.com>", "<m@example.com>"],
     });
-    await store.mirrorToSubstrate();
+    await mirror(store);
     const reconstructed = await readStepState({
       substrate: h.substrate,
       workflowRunRepoId: h.workflowRunRepoId,
@@ -330,11 +389,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
   });
 
   test("a turn that seeds no mail after a passthrough replies to nobody", async () => {
-    const store = await makeStore(h, localDir);
-    await store.seedInbound(
+    const first = await makeStore(h, localDir);
+    await first.restoreFromSubstrate();
+    await first.seedInbound(
       inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
     );
-    await store.mirrorToSubstrate();
+    await mirror(first);
+    const store = await reopen(first);
     await store.beginTurn({});
     await store.seedInbound(
       inbound({ from: "carol@example.com", messageId: "<c@example.com>" }),
@@ -350,10 +411,11 @@ describe("durable conversation store connector seed (design §3c)", () => {
   });
 
   test("seeded connector state persists to the substrate and restores into a fresh store", async () => {
-    const store = await makeStore(h, localDir);
+    const first = await makeStore(h, localDir);
+    await first.restoreFromSubstrate();
     // Two messages, each a seed followed by its run-boundary mirror -- the
     // production per-message shape (seed before the send, mirror after it).
-    await store.seedInbound(
+    await first.seedInbound(
       inbound({
         from: "alice@example.com",
         messageId: "<a@example.com>",
@@ -361,7 +423,8 @@ describe("durable conversation store connector seed (design §3c)", () => {
         cc: ["bob@example.com"],
       }),
     );
-    await store.mirrorToSubstrate();
+    await mirror(first);
+    const store = await reopen(first);
     await store.seedInbound(
       inbound({
         from: "bob@example.com",
@@ -372,7 +435,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
     // Bob's turn parks on an approval gate, so its resume answers the thread
     // after the respawn.
     await store.parkTurn("t1");
-    await store.mirrorToSubstrate();
+    await mirror(store);
 
     // The substrate carries the advanced connector thread, not a stale null.
     const reconstructed = await readStepState({
@@ -433,14 +496,17 @@ describe("durable conversation store connector seed (design §3c)", () => {
     }
 
     // Alice starts the thread; Carol's unthreaded mail is the passthrough
-    // turn, which parks on gate c1.
-    async function parkCarolOnC1(store: DurableConversationStore) {
-      await store.seedInbound(
+    // turn, which parks on gate c1. Returns the store of the next turn.
+    async function parkCarolOnC1(): Promise<DurableConversationStore> {
+      const first = await makeStore(h, localDir);
+      await first.restoreFromSubstrate();
+      await first.seedInbound(
         inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
       );
-      await store.mirrorToSubstrate();
-      await store.beginTurn({});
-      await store.seedInbound(
+      await mirror(first);
+      const parking = await reopen(first);
+      await parking.beginTurn({});
+      await parking.seedInbound(
         inbound({
           from: "carol@example.com",
           messageId: "<c@example.com>",
@@ -448,13 +514,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
           subject: "side question",
         }),
       );
-      await store.parkTurn("c1");
-      await store.mirrorToSubstrate();
+      await parking.parkTurn("c1");
+      await mirror(parking);
+      return reopen(parking);
     }
 
     test("the approval resume replies to the passthrough sender", async () => {
-      const store = await makeStore(h, localDir);
-      await parkCarolOnC1(store);
+      const store = await parkCarolOnC1();
 
       await store.beginTurn({ resume: "c1" });
 
@@ -462,11 +528,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
     });
 
     test("parking and resuming keep the reactor's gate and token usage", async () => {
-      const store = await makeStore(h, localDir);
-      await store.seedInbound(
+      const first = await makeStore(h, localDir);
+      await first.restoreFromSubstrate();
+      await first.seedInbound(
         inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
       );
-      await store.mirrorToSubstrate();
+      await mirror(first);
+      const store = await reopen(first);
       await store.beginTurn({});
       await store.seedInbound(
         inbound({ from: "carol@example.com", messageId: "<c@example.com>" }),
@@ -498,7 +566,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
       });
 
       await store.parkTurn("c1");
-      await store.mirrorToSubstrate();
+      await mirror(store);
       const parked = await readCommitted();
       expect(parked.pendingOperations).toEqual([gate]);
       expect(parked.tokenUsage).toEqual(usage);
@@ -509,8 +577,9 @@ describe("durable conversation store connector seed (design §3c)", () => {
           : undefined,
       ).toBe("carol@example.com");
 
-      await store.beginTurn({ resume: "c1" });
-      await store.mirrorToSubstrate();
+      const resuming = await reopen(store);
+      await resuming.beginTurn({ resume: "c1" });
+      await mirror(resuming);
       const resumed = await readCommitted();
       expect(resumed.pendingOperations).toEqual([gate]);
       expect(resumed.tokenUsage).toEqual(usage);
@@ -518,11 +587,10 @@ describe("durable conversation store connector seed (design §3c)", () => {
     });
 
     test("a resumed turn that parks again moves the target to the new gate durably", async () => {
-      const store = await makeStore(h, localDir);
-      await parkCarolOnC1(store);
+      const store = await parkCarolOnC1();
       await store.beginTurn({ resume: "c1" });
       await store.parkTurn("c2");
-      await store.mirrorToSubstrate();
+      await mirror(store);
 
       const fresh = await makeStore(h, path.join(h.baseDir, "respawn-local"));
       expect(await fresh.restoreFromSubstrate()).toBe(true);
@@ -537,8 +605,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
     });
 
     test("a resume of an id with no filed target replies to nobody", async () => {
-      const store = await makeStore(h, localDir);
-      await parkCarolOnC1(store);
+      const store = await parkCarolOnC1();
 
       await store.beginTurn({ resume: "unknown" });
 
@@ -547,8 +614,7 @@ describe("durable conversation store connector seed (design §3c)", () => {
     });
 
     test("a respawned store resumes the parked turn to the passthrough sender", async () => {
-      const store = await makeStore(h, localDir);
-      await parkCarolOnC1(store);
+      await parkCarolOnC1();
 
       const fresh = await makeStore(h, path.join(h.baseDir, "respawn-local"));
       expect(await fresh.restoreFromSubstrate()).toBe(true);
@@ -558,11 +624,13 @@ describe("durable conversation store connector seed (design §3c)", () => {
     });
 
     test("a respawned store resumes a parked turn with no sender address to no reply", async () => {
-      const store = await makeStore(h, localDir);
-      await store.seedInbound(
+      const first = await makeStore(h, localDir);
+      await first.restoreFromSubstrate();
+      await first.seedInbound(
         inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
       );
-      await store.mirrorToSubstrate();
+      await mirror(first);
+      const store = await reopen(first);
       await store.beginTurn({});
       const noFrom: InboundMessage = {
         ref: { uid: 9, mailbox: "INBOX" },
@@ -577,14 +645,15 @@ describe("durable conversation store connector seed (design §3c)", () => {
       };
       await store.seedInbound(noFrom);
       await store.parkTurn("c1");
-      await store.mirrorToSubstrate();
+      await mirror(store);
 
       const fresh = await makeStore(h, path.join(h.baseDir, "respawn-local"));
       expect(await fresh.restoreFromSubstrate()).toBe(true);
-      await fresh.mirrorToSubstrate();
-      await fresh.beginTurn({ resume: "c1" });
+      await mirror(fresh);
+      const resumed = await reopen(fresh);
+      await resumed.beginTurn({ resume: "c1" });
 
-      expect(fresh.composeReply()).toBeNull();
+      expect(resumed.composeReply()).toBeNull();
     });
 
     test("a restore rejects a malformed parked reply target", async () => {
@@ -619,13 +688,14 @@ describe("durable conversation store connector seed (design §3c)", () => {
   describe("a thread turn parked on an approval gate", () => {
     test("the parked thread mode survives the mirror and a respawned store's restore", async () => {
       const store = await makeStore(h, localDir);
+      await store.restoreFromSubstrate();
       await store.beginTurn({});
       await store.seedInbound(
         inbound({ from: "alice@example.com", messageId: "<a@example.com>" }),
       );
       expect(store.turnAnswersMail()).toBe(true);
       await store.parkTurn("c1");
-      await store.mirrorToSubstrate();
+      await mirror(store);
 
       const committed = await readStepState({
         substrate: h.substrate,

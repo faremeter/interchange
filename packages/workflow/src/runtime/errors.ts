@@ -1,5 +1,7 @@
 // Errors the runtime body and its host raise to each other.
 
+import type { StepStateDelta } from "./env";
+
 /**
  * Thrown when `runtimeRun` is asked to resume from a durable log it
  * cannot honour with its in-process re-arming surface. The log may be a
@@ -59,15 +61,23 @@ export class EphemeralResumeSeedError extends Error {
 
 /**
  * Thrown by a step invoker whose step did its work but whose outcome the run
- * must not record: committing the turn failed after the agent's send settled,
- * or closing the agent failed after it. The work already happened, so the
- * runtime records neither the step's output nor its park, lands it as a
- * failure with its retries exhausted, and neither retries nor routes it, the
- * same as when recording a completed step's output fails.
+ * must not record: settling the turn failed after the inference loop's send
+ * settled, the connector thread refused a reply that was sent, or closing the
+ * inference loop failed after the turn. The work already happened, so the
+ * runtime records neither the step's output nor its park, lands it as a failure
+ * with its retries exhausted, and neither retries nor routes it, the same as
+ * when recording a completed step's output fails. `stepState` is the settled
+ * turn's state change, when the turn produced one: the runtime commits it with
+ * that failure, so the step's state records the turn that ran.
  */
 export class StepOutcomeCommitError extends Error {
-  constructor(cause: unknown, failed: "commit" | "close") {
-    // A close can fail after the turn committed, so its message must not
+  readonly stepState: StepStateDelta | undefined;
+  constructor(
+    cause: unknown,
+    failed: "commit" | "close",
+    stepState?: StepStateDelta,
+  ) {
+    // A close can fail after the turn settled, so its message must not
     // claim the commit failed.
     const what =
       failed === "commit"
@@ -78,6 +88,7 @@ export class StepOutcomeCommitError extends Error {
       { cause },
     );
     this.name = "StepOutcomeCommitError";
+    this.stepState = stepState;
   }
 }
 
@@ -88,6 +99,9 @@ export class StepOutcomeCommitError extends Error {
  * without recording `StepFailed` or `RunFailed` (settled on resume under the
  * crash-mid-invocation path if they did not complete), and a step/action that
  * already returned an output commits normally if writes are still accepted.
+ * A step turn that settled commits its state change with the event that
+ * records it, its `SignalAwaited` or its `StepFailed`, before the run
+ * unwinds.
  */
 export class WorkflowHostStoppedError extends Error {
   constructor(

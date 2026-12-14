@@ -54,6 +54,7 @@ import {
   commitBuffered as commitBufferedToChain,
   commitBufferedFrom as commitBufferedFromChain,
   commitFrom as commitDurableFromChain,
+  commitFromWithStepState,
   dropChain,
   flushChain,
   isRepoWriteFailure,
@@ -66,10 +67,10 @@ import {
   runAfterDiscardingBuffer,
 } from "./commit-chain";
 import type {
-  ParkedApprovalOp,
   RunResult,
   RuntimeWorkflowRun,
   SpawnSuspendableChild,
+  StepStateDelta,
   SuspendableChildHandle,
   WorkflowPark,
   WorkflowRuntimeEnv,
@@ -89,7 +90,7 @@ import {
 } from "./errors";
 import { loopBodyRunId, scopedStepId, sectionBodyRunId } from "./step-scope";
 import { inlineBodyRef } from "../inline-body-ref";
-import { findParkedApprovalSnapshot, parkedStepPlace } from "./parked-approval";
+import { findParkedApprovalSnapshot } from "./parked-approval";
 import {
   applyEvent,
   controlParkKindOf,
@@ -645,8 +646,8 @@ async function settleThrownBody(
 // flushes it together with the terminal RunCompleted in ONE commit; an
 // agent step's or action's StepStarted and StepCompleted each close a
 // commit of their own, except a map item's completion, which waits for
-// the next one, and the completion that finishes the run, which shares
-// its commit with RunCompleted.
+// the next one unless it carries its step's state, and the completion that
+// finishes the run, which shares its commit with RunCompleted.
 function commit(
   env: WorkflowRuntimeEnv,
   runId: string,
@@ -854,17 +855,6 @@ async function executeRunBody(
   // RunStarted emit below is skipped in that case because the canonical
   // phase is already `running`.
   const crashedInFlight: { stepId: string; attempt: number }[] = [];
-  const recoverableParks: {
-    stepId: string;
-    attempt: number;
-    place: StepPlace;
-    correlationId: string;
-    timeoutAtMs?: number;
-  }[] = [];
-  // Read once, and only for a step that stored an approval park.
-  let runLog: Promise<readonly WorkflowEvent[]> | undefined;
-  const readRunLog = (): Promise<readonly WorkflowEvent[]> =>
-    (runLog ??= env.repoStore.read(runId));
   if (state.phase === "running") {
     for (const [stepId, stepState] of state.steps) {
       // Resumable carve-outs, each re-offered by `nextSchedulable` on the
@@ -894,48 +884,17 @@ async function executeRunBody(
         // re-offer, the same as the other coordination carve-outs.
         continue;
       }
-      // A crashed-mid-invocation step (agent step or action). Before settling
-      // it as a terminal failure, check whether the reactor durably recorded an
-      // approval suspension for this step-attempt that never reached the log as
-      // a flushed `SignalAwaited` -- the crash-mid-park window: `StepStarted`
-      // durable, `SignalAwaited` buffered but not flushed, so the reduced phase
-      // is `in-flight` rather than `awaiting-signal`. If so the step is
-      // recoverable: the suspension decision is durable in the reactor's
-      // pending-operation store even though the workflow log lost it, so the
-      // reconstruction loop below re-commits the missing `SignalAwaited` rather
-      // than failing the run. Otherwise (no binding, no pending approval op, or
-      // a stale one) it is a genuine crash mid-agent-turn and settles
-      // terminal, the pre-recovery behavior. Both settlings happen AFTER this
-      // loop -- committing inline would leave `state` stale and merely
-      // relocate the stall to the main loop.
+      // A crashed-mid-invocation step (inference step or action). It settles
+      // after this loop: committing inline would leave `state` stale and
+      // merely relocate the stall to the main loop. A step whose conversation
+      // state holds an approval park that never reached the log as a
+      // `SignalAwaited` settles here too; its next invocation rolls that
+      // parked turn back as state another invocation wrote.
       if (residual === "crashed-invocation") {
-        // `isCrashedInvocationStep` admits only definition step ids, so this
-        // is a definition step's place.
-        const place = { stepPath: [...lineage.stepPathPrefix, stepId] };
-        const parked = await lostApprovalPark(
-          env,
-          runId,
+        crashedInFlight.push({
           stepId,
-          stepState.currentAttempt,
-          place,
-          readRunLog,
-        );
-        if (parked !== undefined) {
-          recoverableParks.push({
-            stepId,
-            attempt: stepState.currentAttempt,
-            place,
-            correlationId: parked.correlationId,
-            ...(parked.timeoutAtMs !== undefined
-              ? { timeoutAtMs: parked.timeoutAtMs }
-              : {}),
-          });
-        } else {
-          crashedInFlight.push({
-            stepId,
-            attempt: stepState.currentAttempt,
-          });
-        }
+          attempt: stepState.currentAttempt,
+        });
         continue;
       }
       // Every other non-terminal residual still throws. The throw is
@@ -960,50 +919,6 @@ async function executeRunBody(
         );
       }
     }
-  }
-
-  // Recover each crash-mid-park approval step by committing the `SignalAwaited`
-  // the crash prevented from flushing, reconstructed from the reactor's durable
-  // pending operation. This advances the step to `awaiting-signal`, converting
-  // the crash-mid-park residual into the ordinary crash-after-park residual the
-  // resume machinery already handles: `nextSchedulable` re-offers the
-  // awaiting-signal step, `runStep`'s resume-from-park re-parks on the recovered
-  // channel reusing the original correlationId, and -- because the re-park finds
-  // the step already `awaiting-signal` -- it does not re-fire `onPark`; the
-  // correlation re-registers exactly once through the durable-state re-emit. The
-  // agent turn is never re-invoked, preserving at-most-once.
-  //
-  // `recoverableParks` come from the reactor's durable approval pending-op
-  // store, the only park an agent step makes.
-  for (const {
-    stepId,
-    attempt,
-    place,
-    correlationId,
-    timeoutAtMs,
-  } of recoverableParks) {
-    try {
-      await env.persistRecoveredPark?.({
-        runId,
-        stepId,
-        attempt,
-        place,
-        correlationId,
-      });
-    } catch (cause) {
-      // The step state goes where the run log is, so this is a failed
-      // durable write: recovery retries the park rather than the run failing.
-      markRepoWriteFailure(cause);
-      throw cause;
-    }
-    state = await commitDurable(
-      env,
-      runId,
-      lostParkAwaited(state.lastSeq + 1, env.clock().toISOString(), stepId, {
-        correlationId,
-        ...(timeoutAtMs !== undefined ? { timeoutAtMs } : {}),
-      }),
-    );
   }
 
   // Settle each crashed-mid-invocation step as a terminal `StepFailed`
@@ -1941,6 +1856,9 @@ async function runStep(
   // The state machine's handleStepStarted rejects a re-emit, so the
   // runtime mirrors the invariant here.
   let stepStartedEmitted = false;
+  // The state change of the turn that last settled, until the event that
+  // records the turn commits it.
+  const stepState: PendingStepState = { delta: undefined };
 
   // Crash-resume re-entry. A run re-driving the durable log re-offers a
   // `step` left `awaiting-signal` (its `StepStarted` + `SignalAwaited` are
@@ -2144,15 +2062,24 @@ async function runStep(
             signal: invocationAbort.signal,
             ...(resume !== undefined ? { resume } : {}),
           });
+        } catch (cause) {
+          if (cause instanceof StepOutcomeCommitError) {
+            stepState.delta = cause.stepState;
+          }
+          throw cause;
         } finally {
           invocationAbort.dispose();
         }
+        stepState.delta = result.stepState;
         if ("output" in result) {
           output = result.output;
           break;
         }
-        throwIfHostStopped(env);
-        // The reactor parked. Park the step on the reserved signal channel
+        // The reactor parked. A host stop does not end the step here: the
+        // park commits the turn's state with its `SignalAwaited` and checks
+        // the host stop only after that, so a drain keeps the approval.
+        //
+        // Park the step on the reserved signal channel
         // for this correlation. Unlike runAwaitSignal, the agent step
         // already emitted its own `StepStarted` on runStep entry, so the
         // reduced state passed to `parkOnSignal` reads the step as
@@ -2170,6 +2097,7 @@ async function runStep(
             // arm carries a mandatory snapshot.
             parkKind: result.suspend.kind,
             approvalSnapshot: result.suspend.approvalSnapshot,
+            stepState,
           },
           parkState,
           stepAbort.signal,
@@ -2201,13 +2129,17 @@ async function runStep(
           attempt,
           outputRef,
           completion,
+          stepState,
         );
       } catch (termCause) {
         throw new SuccessTerminalizationError(termCause);
       }
       return output;
     } catch (cause) {
-      rethrowIfHostStopped(env, cause);
+      // A settled turn's state change still lands, with the event that ends
+      // the step, when the host stops: the turn ran, as for a step that
+      // returned its output before the stop.
+      if (stepState.delta === undefined) rethrowIfHostStopped(env, cause);
       const message = cause instanceof Error ? cause.message : String(cause);
       const exhausted = attempt >= maxAttempts;
       // A map item is never resumed in flight: its whole map fails instead.
@@ -2220,7 +2152,9 @@ async function runStep(
       // rather than a runtime-attributed failure. CancelPropagated
       // moves the step to `cancelled` so the main loop sees it as
       // terminal and the post-loop cancellation branch settles the
-      // run.
+      // run. A settled turn's state change lands with it: a cancel that
+      // cancelled the step while its turn settled makes the step's own
+      // terminal event fail, and the change has no other event left.
       if (after.phase === "cancelling") {
         const propagated: WorkflowEvent = {
           kind: "CancelPropagated",
@@ -2228,8 +2162,14 @@ async function runStep(
           at: env.clock().toISOString(),
           stepId: step.id,
         };
-        after = await commit(env, runId, propagated);
+        after =
+          stepState.delta === undefined
+            ? await commit(env, runId, propagated)
+            : await commitWithStepState(env, runId, stepState, () => [
+                propagated,
+              ]);
         void after;
+        rethrowIfHostStopped(env, cause);
         throw cause;
       }
       if (
@@ -2253,9 +2193,45 @@ async function runStep(
           error: { message },
           retriesExhausted: true,
         };
-        after = await commitUnroutedFailure(env, runId, failed, routedOnResume);
+        // A cancel that lands after the read above wins, as it does for a
+        // retry: its sweep can cancel the step first, which refuses the
+        // StepFailed and would leave a settled turn's state change with no
+        // event to land with.
+        after = await commitFailure(
+          env,
+          runId,
+          (fresh) =>
+            fresh.phase === "cancelling"
+              ? [
+                  {
+                    kind: "CancelPropagated",
+                    seq: fresh.lastSeq + 1,
+                    at: env.clock().toISOString(),
+                    stepId: step.id,
+                  },
+                ]
+              : [...retireOpenApproval(env, fresh, step.id), failed],
+          routedOnResume,
+          stepState,
+        );
         void after;
+        rethrowIfHostStopped(env, cause);
         throw cause;
+      }
+      rethrowIfHostStopped(env, cause);
+      // Only a settled turn hands back a state change, and its failure is a
+      // `StepOutcomeCommitError` or a failed terminalization, which the
+      // branches above commit, or a failure of its park before the park's
+      // `SignalAwaited` lands. A failed write of that commit already stops
+      // every later commit of the run. Any other failure, such as a failed
+      // read of the run, ends the step for good: a retry, a route or a plain
+      // failure would drop the change of a turn that ran.
+      if (stepState.delta !== undefined) {
+        if (isRepoWriteFailure(cause)) throw cause;
+        throw new Error(
+          `runStep: step ${step.id} failed with the state change of a settled turn uncommitted: ${message}`,
+          { cause },
+        );
       }
       // A runner stopped by a drain or by an error leaving the run's loop
       // gets no next attempt, and its handler would run off a stop rather
@@ -3996,7 +3972,7 @@ async function planOnTriggerResume(
     primitive,
     state,
     log,
-    (childRunId) => bodyLogForRelays(env, childRunId, bodyStepPathPrefix),
+    (childRunId) => env.repoStore.read(childRunId),
     env.clock().getTime(),
   );
   if (plan.kind !== "relink-body") return plan;
@@ -4006,7 +3982,7 @@ async function planOnTriggerResume(
     plan.eventIndex,
     state.children,
   );
-  const childLog = await bodyLogForRelays(env, childRunId, bodyStepPathPrefix);
+  const childLog = await env.repoStore.read(childRunId);
   return {
     ...plan,
     relays: await loadPlannedRelays(
@@ -4197,7 +4173,7 @@ async function planLoopResume(
   iteration: number,
 ): Promise<ChildRelay[]> {
   const childRunId = loopBodyRunId(runId, primitive.id, iteration);
-  const childLog = await bodyLogForRelays(env, childRunId, bodyStepPathPrefix);
+  const childLog = await env.repoStore.read(childRunId);
   return loadPlannedRelays(
     env,
     `loop ${primitive.id}`,
@@ -5173,7 +5149,8 @@ async function runMap(
           : {}),
       };
       // Resume cannot continue a map still in flight, so an item's completion
-      // stays buffered: writing it durably would buy nothing.
+      // stays buffered when it carries no step state. One that does lands
+      // durably, since its state change lands only with its event.
       const output = await runStep(
         definition,
         env,
@@ -5685,6 +5662,40 @@ async function emitStepCompleted(
   void state;
 }
 
+/**
+ * The state change of a step turn that settled, held by `runStep` until the
+ * one durable commit that records the turn takes it. It never enters the
+ * pending buffer, where another writer's flush could carry the events that
+ * record it without it.
+ */
+type PendingStepState = { delta: StepStateDelta | undefined };
+
+/**
+ * Commit the events `build` returns for the chain's current state together
+ * with the pending state change, in one durable commit. A failure leaves the
+ * change pending. After a failed store write that is harmless: the failure
+ * is sticky for the run, so no later commit reaches the store, and a write
+ * that landed without saying so does not land twice. A `build` that throws,
+ * such as a transition the state machine refuses, leaves the change for the
+ * event the caller commits instead.
+ */
+async function commitWithStepState(
+  env: WorkflowRuntimeEnv,
+  runId: string,
+  pending: PendingStepState,
+  build: (fresh: RunState) => readonly WorkflowEvent[],
+): Promise<ReturnType<typeof resumeFromLog>> {
+  const delta = pending.delta;
+  if (delta === undefined) {
+    throw new Error(
+      `step-state commit for run ${runId} has no state change to commit`,
+    );
+  }
+  const state = await commitFromWithStepState(env, runId, build, delta);
+  pending.delta = undefined;
+  return state;
+}
+
 // How an agent step's or action's success terminal is written. Only a
 // durable completion can share its commit with RunCompleted.
 type InvocationCompletion =
@@ -5694,7 +5705,8 @@ type InvocationCompletion =
 // The success terminal of an agent step or action. Durable unless the caller
 // buffers it: a buffered completion lost to a crash leaves the step in-flight,
 // and resume settles work that already ran as a crash mid-invocation, routing
-// it to its onFailure handler.
+// it to its onFailure handler. A completion that carries the turn's state
+// change is durable either way, since the change lands only with its event.
 async function commitInvocationCompleted(
   definition: WorkflowDefinition,
   env: WorkflowRuntimeEnv,
@@ -5704,6 +5716,7 @@ async function commitInvocationCompleted(
   attempt: number,
   ref: string,
   completion: InvocationCompletion,
+  stepState?: PendingStepState,
 ): Promise<void> {
   const build = await buildSuccessTerminal(
     definition,
@@ -5717,6 +5730,10 @@ async function commitInvocationCompleted(
       ? completion.canCoalesceRunCompleted
       : () => false,
   );
+  if (stepState?.delta !== undefined) {
+    await commitWithStepState(env, runId, stepState, build);
+    return;
+  }
   await (completion.mode === "durable"
     ? commitDurableFrom(env, runId, build)
     : commitFrom(env, runId, build));
@@ -5724,12 +5741,14 @@ async function commitInvocationCompleted(
 
 // Commit the batch that fails a unit. One that retires an approval lands
 // durably whatever the caller asked: the run's other steps can stay parked
-// and write nothing more, and the retire is read from the durable log.
+// and write nothing more, and the retire is read from the durable log. One
+// that carries a settled turn's state change lands durably with it.
 async function commitFailure(
   env: WorkflowRuntimeEnv,
   runId: string,
   build: (fresh: RunState) => readonly WorkflowEvent[],
   durable: boolean,
+  stepState?: PendingStepState,
 ): Promise<ReturnType<typeof resumeFromLog>> {
   let retires = false;
   const tracked = (fresh: RunState): readonly WorkflowEvent[] => {
@@ -5737,6 +5756,9 @@ async function commitFailure(
     retires = events.some((event) => event.kind === "SignalAwaitAbandoned");
     return events;
   };
+  if (stepState?.delta !== undefined) {
+    return commitWithStepState(env, runId, stepState, tracked);
+  }
   if (durable) return commitDurableFrom(env, runId, tracked);
   const state = await commitFrom(env, runId, tracked);
   if (retires) await flush(env, runId);
@@ -6174,6 +6196,12 @@ async function parkOnSignalResult(
     parkKind?: ControlParkKind;
     /** An input the caller races with this park; its waker ends the wait too. */
     race?: { idle: IdleWait; waker: () => void };
+    /**
+     * The state change of the step turn that parked. The park's
+     * `SignalAwaited` commits it in one durable commit, so it is only for a
+     * fresh park with no timeout.
+     */
+    stepState?: PendingStepState;
   },
   state: ReturnType<typeof resumeFromLog>,
   abort: AbortSignal,
@@ -6189,6 +6217,9 @@ async function parkOnSignalResult(
   // correlation nobody will hear about. A timed gate is exempt -- its own
   // timer resolves it in process, needing nothing upstream.
   if (!env.hasUpstreamSignalResolver && opts.timeout === undefined) {
+    // No event records the turn that parked, so its state change goes with
+    // it. A retry continues from the state committed before that turn.
+    if (opts.stepState !== undefined) opts.stepState.delta = undefined;
     throw new Error(unanswerableParkMessage(opts.stepId, opts.signalName));
   }
   // Re-emit `SignalAwaited` only when the gate is not already awaiting it.
@@ -6215,6 +6246,15 @@ async function parkOnSignalResult(
   // mirroring the `parkToNotify` deferral below. Set only on the author branch.
   let signalParkToNotify: string | undefined;
   const repark = state.steps.get(opts.stepId)?.phase === "awaiting-signal";
+  // A turn's state change lands only with the `SignalAwaited` that records
+  // its park. A re-park writes no `SignalAwaited`, and a timed park would
+  // split it from its `TimerSet`.
+  const withStepState = opts.stepState?.delta !== undefined;
+  if (withStepState && (repark || opts.timeout !== undefined)) {
+    throw new Error(
+      `parkOnSignal: step ${opts.stepId} carries a turn's state change into a ${repark ? "re-park" : "timed park"}; only a fresh untimed park records one`,
+    );
+  }
   if (!repark) {
     const awaited: WorkflowEvent = {
       kind: "SignalAwaited",
@@ -6233,7 +6273,12 @@ async function parkOnSignalResult(
       // approval one after a crash/reconnect (see parked-correlations).
       ...(opts.parkKind !== undefined ? { parkKind: opts.parkKind } : {}),
     };
-    state = await commit(env, runId, awaited);
+    state =
+      opts.stepState?.delta === undefined
+        ? await commit(env, runId, awaited)
+        : await commitWithStepState(env, runId, opts.stepState, () => [
+            awaited,
+          ]);
     // Only a park on a reserved `signalName(correlationId)` channel (the
     // agent-step suspend arm) carries a correlation the resolver routes a
     // decision back on; a plain `awaitSignal` gate parked on an
@@ -6261,8 +6306,12 @@ async function parkOnSignalResult(
         // is where the invariant is enforced: a correlated suspend that carries
         // no snapshot -- e.g. a director `caps.suspend` -- fails loud here rather
         // than mislabelling a snapshot-less park and crashing the co-write three
-        // hops downstream. Failing before the flush is correct: nothing has been
-        // transmitted yet, so a snapshot-less park leaves no durable or hub trace.
+        // hops downstream. The check runs after the commit, so the
+        // `SignalAwaited` can reach the log: a buffered one lands with the
+        // step's failure, and one that carries a turn's state change is
+        // already durable. It runs before the notify, so the hub never hears
+        // of the park, and the step's failure moves the step off
+        // `awaiting-signal`, the phase that park recovery reads.
         if (opts.approvalSnapshot === undefined) {
           throw new Error(
             `control-plane approval park for ${correlationId} carries no ` +
@@ -6339,16 +6388,20 @@ async function parkOnSignalResult(
   // never told about a correlation the log cannot reconstruct on resume.
   // `subscribeFromSeq` above is past the flushed markers on a fresh park. On a
   // re-park it comes from the read that found the step awaiting, so the
-  // timer-watch subscription replays whatever landed since.
-  await flush(env, runId);
+  // timer-watch subscription replays whatever landed since. A park that
+  // carried a turn's state change committed it durably with its
+  // `SignalAwaited` above.
+  if (!withStepState) await flush(env, runId);
 
   // Notify the host of the fresh control-plane suspension only now that it
   // is durable in the log. Transmitting the correlationId after the flush
   // is the invariant that closes the crash-across-park boundary: a crash
   // before this point leaves no hub row (the notify never fired) and the
-  // log has no `SignalAwaited`, so resume re-parks cleanly; a crash after
-  // it leaves both the durable `SignalAwaited` and (possibly) the hub row,
-  // which the re-emit driven from durable state reconciles idempotently.
+  // log has no `SignalAwaited`, so resume finds the step in flight and
+  // settles it `crash-mid-invocation` with nothing on the hub to retract; a
+  // crash after it leaves both the durable `SignalAwaited` and (possibly)
+  // the hub row, which the re-emit driven from durable state reconciles
+  // idempotently.
   if (parkToNotify !== undefined) {
     env.onPark?.(parkToNotify);
   }
@@ -7460,9 +7513,7 @@ async function loadPlannedRelays(
       load === undefined
         ? undefined
         : await findParkedApprovalSnapshot({
-            // A relaying body's own body can hold a lost park too.
-            readLog: (id, stepPathPrefix) =>
-              bodyLogForRelays(env, id, stepPathPrefix),
+            repoStore: env.repoStore,
             load,
             runId: childRunId,
             stepPathPrefix: childStepPathPrefix,
@@ -7536,11 +7587,7 @@ async function planChildWorkflowResume(
       terminalStatus: recorded.terminalStatus,
     };
   }
-  const childLog = await bodyLogForRelays(
-    env,
-    recorded.childRunId,
-    childStepPathPrefix,
-  );
+  const childLog = await env.repoStore.read(recorded.childRunId);
   if (childLog.length === 0) {
     if (step.phase === "awaiting-signal") {
       throw new Error(
@@ -8088,117 +8135,6 @@ class ChildWorkflowFailedError extends Error {
     this.name = "ChildWorkflowFailedError";
     this.childTerminalStatus = childTerminalStatus;
   }
-}
-
-/**
- * The approval park a step that crashed mid-invocation stored with its pending
- * operation but never committed to its run's log, if any. The run re-commits
- * it on resume, and a container relaying the run plans from it. `readLog` is
- * called only when the step stored one.
- */
-async function lostApprovalPark(
-  env: Pick<WorkflowRuntimeEnv, "readParkedApprovalOps">,
-  runId: string,
-  stepId: string,
-  attempt: number,
-  place: StepPlace,
-  readLog: () => Promise<readonly WorkflowEvent[]>,
-): Promise<ParkedApprovalOp | undefined> {
-  const parkedOps =
-    env.readParkedApprovalOps !== undefined
-      ? await env.readParkedApprovalOps({ runId, stepId, attempt, place })
-      : [];
-  // A step-attempt parks on at most one control-plane suspension. More than
-  // one durable pending approval op is a corrupt store, not a state the
-  // runtime can reconcile by picking one -- fail loud.
-  if (parkedOps.length > 1) {
-    throw new Error(
-      `crashed step ${stepId} (attempt ${String(attempt)}) of run ${runId} has ${String(parkedOps.length)} durable pending approval operations; a step-attempt parks on at most one control-plane suspension`,
-    );
-  }
-  const parked = parkedOps[0];
-  if (parked === undefined) return undefined;
-  // A durable op whose channel this step already awaited in the log is stale,
-  // not a lost park: that park flushed and a delivery resumed the step, whose
-  // reactor consumed the op before the store holding it caught up (the
-  // committed copy of a step that crashed mid-turn trails its local store).
-  // Re-parking would wait on a decision already spent, so the step is a
-  // genuine crash mid-turn.
-  const name = signalName(parked.correlationId);
-  const awaited = (await readLog()).some(
-    (e) =>
-      e.kind === "SignalAwaited" &&
-      e.stepId === stepId &&
-      e.signalName === name,
-  );
-  return awaited ? undefined : parked;
-}
-
-// The `SignalAwaited` a run re-commits for a lost approval park. The
-// reactor stores `timeoutAt` as epoch ms; the event carries it as an ISO
-// string, and omits it for the indefinite-hold parks that are the norm.
-function lostParkAwaited(
-  seq: number,
-  at: string,
-  stepId: string,
-  park: { correlationId: string; timeoutAtMs?: number },
-): WorkflowEvent {
-  return {
-    kind: "SignalAwaited",
-    seq,
-    at,
-    stepId,
-    signalName: signalName(park.correlationId),
-    ...(park.timeoutAtMs !== undefined
-      ? { timeoutAt: new Date(park.timeoutAtMs).toISOString() }
-      : {}),
-  };
-}
-
-/**
- * The body log a container plans its relays from: the run's log with the
- * `SignalAwaited` the body re-commits on resume for each lost approval park.
- * The plan then relays such a park as it does any other, and finds it again
- * after a crash that came after the container relayed it but before the body
- * re-committed it. Whatever re-registers a container's parks reads its bodies
- * through this too, so it finds the same parks. `stepPathPrefix` is the body
- * run's step path prefix.
- */
-export async function bodyLogForRelays(
-  env: Pick<
-    WorkflowRuntimeEnv,
-    "repoStore" | "readParkedApprovalOps" | "clock"
-  >,
-  childRunId: string,
-  stepPathPrefix: readonly string[],
-): Promise<WorkflowEvent[]> {
-  const log = [...(await env.repoStore.read(childRunId))];
-  if (log.length === 0) return log;
-  const state = resumeFromLog(childRunId, log);
-  if (isTerminalRunPhase(state.phase)) return log;
-  const committed = [...log];
-  let seq = state.lastSeq;
-  for (const step of state.steps.values()) {
-    if (step.phase !== "in-flight") continue;
-    // A loop iteration's scoped step is in flight while its body runs, and
-    // its id decodes as a map item's would. That step never invokes an agent,
-    // so no park is stored for it, and the loop records its proxy park on the
-    // loop's own id, never on the scoped id. The read finds no park for it.
-    const parked = await lostApprovalPark(
-      env,
-      childRunId,
-      step.stepId,
-      step.currentAttempt,
-      parkedStepPlace(stepPathPrefix, step.stepId),
-      async () => committed,
-    );
-    if (parked === undefined) continue;
-    seq += 1;
-    log.push(
-      lostParkAwaited(seq, env.clock().toISOString(), step.stepId, parked),
-    );
-  }
-  return log;
 }
 
 // A unit's work succeeded but landing its terminal -- pruning the handler

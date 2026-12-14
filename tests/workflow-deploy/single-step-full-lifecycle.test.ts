@@ -346,9 +346,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       // ---- STAGE 4: DURABLE CONVERSATION SNAPSHOT (4.4) ----
 
-      // The turn's settle commits the step's conversation into the step's
-      // state directory under the deployment's top-level run, keyed by
-      // stepId rather than by the attempt. Read it from the sidecar's
+      // The runtime commits the step's conversation, with the run event
+      // that settles the turn, into the step's state directory under the
+      // deployment's top-level run, keyed by stepId rather than by the
+      // attempt. Read it from the sidecar's
       // on-disk workflow-run substrate (the supervisor's single-writer
       // substrate): deterministic, no hub pack-push timing dependency.
       const sidecarSubstrate = createAgentRepoStore({
