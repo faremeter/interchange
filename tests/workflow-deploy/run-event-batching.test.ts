@@ -44,7 +44,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createSSHSignature, generateKeyPair } from "@intx/crypto";
+import { generateKeyPair } from "@intx/crypto";
 import { createDefaultDirectorRegistry, defineAgent } from "@intx/agent";
 import type { KeyPair } from "@intx/types/key-pair";
 import {
@@ -87,12 +87,9 @@ import {
   readStepState,
 } from "@intx/workflow-host";
 import { emptyTokenUsage } from "@intx/types/conversation";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
+import { emptyCycleRecord } from "@intx/types/testing";
 import { stepPlaceKey } from "@intx/types/step-place";
-import {
-  createIsogitStorage,
-  createNodeStorageRuntime,
-} from "@intx/storage-isogit/node";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 const REF = "refs/heads/main";
 const allowAll: AuthorizeFn = () => ({ allowed: true });
@@ -828,17 +825,7 @@ describe("a step turn's state change rides the commit of the event that records 
       trigger: { type: "manual", payload: undefined },
     };
     await adapter.append(runId, started);
-    const store = await createDurableConversationStore({
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
-      localStoreDir: await makeTempDir("run-event-batching-local-"),
-      signer: (payload) =>
-        Promise.resolve(
-          createSSHSignature(
-            payload,
-            signingKey.privateKey,
-            signingKey.publicKey,
-          ),
-        ),
+    const store = createDurableConversationStore({
       substrate,
       workflowRunRepoId: repoId,
       workflowRunRef: REF,

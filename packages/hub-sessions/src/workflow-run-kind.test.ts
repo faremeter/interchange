@@ -441,7 +441,7 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
         ...runEvents,
         [`${stateDir()}wal/0/0.json`]: serializeStepStateEntry([], METADATA),
       },
-      /unexpected entry "wal"; only "entries" is allowed/,
+      /unexpected entry "wal"; only "entries" and "tool-output" are allowed/,
     );
     await expectRejected(
       { ...runEvents, [`${stepsPrefix}/${STEP}`]: "{}" },
@@ -482,6 +482,69 @@ describe("workflowRunKindHandler.validatePush — step state", () => {
     await expectRejected(
       { ...runEvents, [`${stateDir()}entries/0/first.json`]: body },
       /entry .*state\/entries\/0\/first\.json does not match <n>\.json/,
+    );
+  });
+
+  test("accepts tool output spills, and a push that carries a spill forward or deletes it", async () => {
+    const name = "ab".padEnd(64, "0");
+    const spill = { [`${stateDir()}tool-output/ab/${name}`]: "the output" };
+    const r = await validate(
+      { ...runEvents, ...entry(0), ...spill },
+      { principal: WORKFLOW_PROCESS_PRINCIPAL },
+    );
+    if (!r.ok) throw new Error(r.reason);
+
+    const prior = { ...runEvents, ...entry(0), ...spill };
+    const kept = await validate(
+      { ...runEvents, ...entry(0), ...entry(1), ...spill },
+      { principal: WORKFLOW_PROCESS_PRINCIPAL, priorFiles: prior },
+    );
+    if (!kept.ok) throw new Error(kept.reason);
+    const deleted = await validate(
+      { ...runEvents, ...entry(0), ...entry(1) },
+      { principal: WORKFLOW_PROCESS_PRINCIPAL, priorFiles: prior },
+    );
+    if (!deleted.ok) throw new Error(deleted.reason);
+  });
+
+  test("rejects a push that modifies a spill of the prior tree", async () => {
+    const spillPath = `${stateDir()}tool-output/ab/${"ab".padEnd(64, "0")}`;
+    await expectRejected(
+      { ...runEvents, ...entry(0), [spillPath]: "rewritten" },
+      /tool-output\/ab\/ab0+ diverges from the prior tree; a spill is immutable once written/,
+      { priorFiles: { ...runEvents, ...entry(0), [spillPath]: "the output" } },
+    );
+  });
+
+  test("rejects a spill with a misnamed shard or file", async () => {
+    const name = "ab".padEnd(64, "0");
+    await expectRejected(
+      {
+        ...runEvents,
+        ...entry(0),
+        [`${stateDir()}tool-output/AB/${name}`]: "x",
+      },
+      /spill shard .*tool-output\/AB is not two lowercase hex characters/,
+    );
+    await expectRejected(
+      {
+        ...runEvents,
+        ...entry(0),
+        [`${stateDir()}tool-output/cd/${name}`]: "x",
+      },
+      /tool-output\/cd\/ab0+ is not named by 64 lowercase hex characters that start with its shard/,
+    );
+    await expectRejected(
+      {
+        ...runEvents,
+        ...entry(0),
+        [`${stateDir()}tool-output/ab/ab.txt`]: "x",
+      },
+      /tool-output\/ab\/ab\.txt is not named by 64 lowercase hex characters/,
+    );
+    await expectRejected(
+      { ...runEvents, ...entry(0), [`${stateDir()}tool-output/ab`]: "x" },
+      /state\/tool-output\/ab is not a directory/,
     );
   });
 

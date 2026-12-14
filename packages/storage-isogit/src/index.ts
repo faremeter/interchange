@@ -24,11 +24,7 @@ import { repairDamagedPacks } from "./pack-repair";
 import { holdSyncRecord, syncObjectsAndRefs } from "./sync-record";
 import { writeTreeToDisk } from "./write-tree";
 import { indexPackIntoGitDir } from "./index-pack";
-import {
-  IsogitStore,
-  type DurableMirrorReads,
-  type ParkedReplyTargetBuffer,
-} from "./store";
+import { IsogitStore } from "./store";
 import type { CommitSigner } from "./signer";
 import {
   normalizeRuntime,
@@ -40,7 +36,6 @@ import {
 export type { ContextStore, CommitSigner };
 export type { StagedPack } from "./pack-receive";
 export type { IncludeShaPredicate } from "./pack-send";
-export type { DurableMirrorReads, ParkedReplyTargetBuffer };
 export type { InitRepoOpts } from "./init";
 export type {
   FileSystemStat,
@@ -93,12 +88,7 @@ export function createIsogitStorage(runtime: StorageRuntime) {
     createIsogitStore: async (
       dir: string,
       signer?: CommitSigner,
-    ): Promise<
-      ContextStore &
-        DurableMirrorReads &
-        ParkedReplyTargetBuffer &
-        TurnReplyTargetStore
-    > => {
+    ): Promise<ContextStore & TurnReplyTargetStore> => {
       const resolvedDir = normalizedRuntime.path.resolve(dir);
       await initAgentRepo(normalizedRuntime, resolvedDir);
       return new IsogitStore(normalizedRuntime, resolvedDir, signer);

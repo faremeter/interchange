@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
+import { emptyCycleRecord } from "@intx/types/testing";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

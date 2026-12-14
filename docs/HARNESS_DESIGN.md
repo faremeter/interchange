@@ -120,8 +120,8 @@ SIDECAR_DATA_DIR/
     <runId>/                     # workflow-run substrate for one run
       deployment.json            # per-run restore record (mode 0600); see below
   workflow-step-state/
-    <runId>/                     # per-step scratch and working stores, reclaimed on undeploy
-      runs/<spawnedRunId>/       # a spawned run's stores, removed when that run ends
+    <runId>/                     # per-step workspaces, reclaimed on undeploy
+      runs/<spawnedRunId>/       # a spawned run's workspaces, removed when that run ends
   agent-conversation-state/
     <runId>/                     # written only by an earlier version; removed on undeploy
   workflow-definition-sources/
@@ -138,7 +138,7 @@ SIDECAR_DATA_DIR/
 
 The per-agent key directory is keyed by the sanitized run address; the workflow subtrees are keyed by the derived run id.
 
-A spawned run is a `childWorkflow` child, an onTrigger body run or a loop iteration. Its step stores and workspaces live under `workflow-step-state/<runId>/runs/<spawnedRunId>/`. The workflow child removes that directory when the terminal event of the spawned run is durable in its log, so the directory count does not grow with each inbound mail, loop iteration or child run. A spawned run that stays parked keeps its directory. A spawned run whose log write fails before its terminal commits also keeps its directory, until undeploy. The directory holds the attempt workspaces of the spawned run, and an approval resume in the same attempt on the same host keeps its workspace. A restore of a step's state does not read the directory: a restore and a park read use the step's committed state in the workflow-run repo. The top-level run's directory stays until undeploy. When the child stops after a spawned run's terminal and before the removal completes, a restart that drives the spawned run again removes the directory. A restart does that only when the parent run had not yet recorded the spawned run's end. Otherwise the directory stays until undeploy.
+A spawned run is a `childWorkflow` child, an onTrigger body run or a loop iteration. Its step workspaces live under `workflow-step-state/<runId>/runs/<spawnedRunId>/`. A step keeps its conversation in memory while it runs and in the workflow-run repo between turns, so the directory holds no conversation. The workflow child removes that directory when the terminal event of the spawned run is durable in its log, so the directory count does not grow with each inbound mail, loop iteration or child run. A spawned run that stays parked keeps its directory. A spawned run whose log write fails before its terminal commits also keeps its directory, until undeploy. The directory holds the attempt workspaces of the spawned run, and an approval resume in the same attempt on the same host keeps its workspace. A restore of a step's state does not read the directory: a restore and a park read use the step's committed state in the workflow-run repo. The top-level run's directory stays until undeploy. When the child stops after a spawned run's terminal and before the removal completes, a restart that drives the spawned run again removes the directory. A restart does that only when the parent run had not yet recorded the spawned run's end. Otherwise the directory stays until undeploy.
 
 Nothing creates or reads `agents/` under `SIDECAR_DATA_DIR` or `HUB_DATA_DIR`. Earlier versions kept agent-state repositories there; one left behind is safe to delete.
 

@@ -340,12 +340,12 @@ async function runBaseline(opts: {
     model: "mock-model",
   };
 
-  // A real isogit ContextStore (the same store kind the unified step
-  // agent uses for its conversation) so the baseline pays the same
-  // per-turn context-commit and restore cost the in-process runtime pays.
-  // Sign each commit's sshsig exactly as `agent-repo.ts` does for the
-  // unified path; without a signer the baseline would skip the
-  // per-commit signature and undercount its own floor.
+  // A real isogit ContextStore, so the baseline pays a per-turn
+  // context commit and restore, as the unified path does against the
+  // workflow-run repository. Sign each commit's sshsig exactly as
+  // `agent-repo.ts` does for the unified path; without a signer the
+  // baseline would skip the per-commit signature and undercount its own
+  // floor.
   const signingKey = await generateKeyPair();
   const signer: CommitSigner = (payload) =>
     createSSHSignature(payload, signingKey.privateKey, signingKey.publicKey);

@@ -20,10 +20,11 @@
 //     byte-identical contents in the prospective tree.
 //   - `runs/<runId>/steps/<urlEncoded(key)>/state/` — an agent step's
 //     durable state (turns, pending operations, token usage, reply-thread
-//     state) as entry files in the step-state format. `runId` is the
-//     deployment's top-level run, whichever run the step runs in, and `key`
-//     names the step's place (`stepPlaceKey`). An entry is immutable once
-//     written, but can be deleted (see `WORKFLOW_RUN_STEPS_DIR`).
+//     state, tool output spills) as entry and spill files in the step-state
+//     format. `runId` is the deployment's top-level run, whichever run the
+//     step runs in, and `key` names the step's place (`stepPlaceKey`). An
+//     entry or a spill is immutable once written, but can be deleted (see
+//     `WORKFLOW_RUN_STEPS_DIR`).
 //   - `runs/<runId>/steps/<urlEncoded(key)>/seed.json` — a snapshot the
 //     Hub wrote for the step to start from until it has state of its own.
 //     Immutable once written (see `WORKFLOW_RUN_STEP_SEED_FILE`).
@@ -264,6 +265,9 @@ import {
 import {
   STEP_STATE_ENTRIES_DIR,
   STEP_STATE_ENTRY_FILE_RE,
+  STEP_STATE_SPILL_FILE_RE,
+  STEP_STATE_SPILL_SHARD_RE,
+  STEP_STATE_TOOL_OUTPUT_DIR,
   StepStateEntry,
   maxStepStateEntryNumber,
   stepStateEntryBucket,
@@ -1374,17 +1378,17 @@ type StepsWalkArgs = {
 
 /**
  * Validate the per-run `steps/` subtree (see `WORKFLOW_RUN_STEPS_DIR`) for
- * the steps `scope` names, or every run's steps when it is `undefined`.
- * Each `steps/<segment>` must round-trip URL-encoding and hold a `state/`
+ * the steps `scope` names, or every run's steps when it is `undefined`. Each
+ * `steps/<segment>` must round-trip URL-encoding and hold a `state/`
  * directory, a seed (`WORKFLOW_RUN_STEP_SEED_FILE`), or both. The state
- * directory holds only `entries/<bucket>/<n>.json` files whose bucket
- * matches their number. An entry in the prior tree keeps its bytes, but a
- * push can delete it. An added entry must carry the entry shape, and its
- * number must be above every entry number in the prior tree, so a number is
- * never reused. A seed is immutable: only the Hub adds one (`principal` of
- * kind `hub`, which also carries a replayed history onto a sidecar), it must
- * be a valid `StepStateSnapshot`, and one in the prior tree must survive
- * byte for byte.
+ * directory holds only `entries/<bucket>/<n>.json` files whose bucket matches
+ * their number and `tool-output/<shard>/<hex>` spills. An entry or a spill in
+ * the prior tree keeps its bytes, but a push can delete it. An added entry
+ * must carry the entry shape, and its number must be above every entry number
+ * in the prior tree, so a number is never reused. A seed is immutable: only
+ * the Hub adds one (`principal` of kind `hub`, which also carries a replayed
+ * history onto a sidecar), it must be a valid `StepStateSnapshot`, and one in
+ * the prior tree must survive byte for byte.
  */
 async function validateRunStepsSubtree(
   args: StepsWalkArgs & {
@@ -1539,15 +1543,44 @@ async function validateStepStateDir(
     };
   }
   const offender = stateChildren.find(
-    (child) => child !== STEP_STATE_ENTRIES_DIR,
+    (child) =>
+      child !== STEP_STATE_ENTRIES_DIR && child !== STEP_STATE_TOOL_OUTPUT_DIR,
   );
   if (offender !== undefined) {
     return {
       ok: false,
-      reason: `step state ${statePath} contains unexpected entry ${JSON.stringify(offender)}; only "${STEP_STATE_ENTRIES_DIR}" is allowed`,
+      reason: `step state ${statePath} contains unexpected entry ${JSON.stringify(offender)}; only "${STEP_STATE_ENTRIES_DIR}" and "${STEP_STATE_TOOL_OUTPUT_DIR}" are allowed`,
     };
   }
-  const entriesPath = `${statePath}/${STEP_STATE_ENTRIES_DIR}`;
+  if (stateChildren.includes(STEP_STATE_ENTRIES_DIR)) {
+    const entries = await validateStepStateEntries(
+      args,
+      changed,
+      `${statePath}/${STEP_STATE_ENTRIES_DIR}`,
+    );
+    if (!entries.ok) return entries;
+  }
+  if (stateChildren.includes(STEP_STATE_TOOL_OUTPUT_DIR)) {
+    return validateStepStateSpills(
+      args,
+      changed,
+      `${statePath}/${STEP_STATE_TOOL_OUTPUT_DIR}`,
+    );
+  }
+  return { ok: true };
+}
+
+/**
+ * Validate a step's entries: each bucket is a decimal number that matches
+ * its entries, an entry in the prior tree keeps its bytes, and an added
+ * entry has the entry shape and a number above every entry of the prior
+ * tree.
+ */
+async function validateStepStateEntries(
+  args: StepsWalkArgs,
+  changed: (blobPath: string) => Promise<boolean>,
+  entriesPath: string,
+): Promise<ValidatePushResult> {
   const buckets = await args.listDir(entriesPath);
   if (buckets.length === 0) {
     return { ok: false, reason: `${entriesPath} is not a directory` };
@@ -1607,6 +1640,67 @@ async function validateStepStateDir(
       }
       const parsed = await parseStepStateBlob(args, entryPath, StepStateEntry);
       if (!parsed.ok) return parsed;
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Validate a step's tool output spills: each shard is two lowercase hex
+ * characters, each spill is a file named by 64 lowercase hex characters
+ * that start with its shard, and a spill in the prior tree keeps its bytes.
+ */
+async function validateStepStateSpills(
+  args: StepsWalkArgs,
+  changed: (blobPath: string) => Promise<boolean>,
+  toolOutputPath: string,
+): Promise<ValidatePushResult> {
+  const shards = await args.listDir(toolOutputPath);
+  if (shards.length === 0) {
+    return { ok: false, reason: `${toolOutputPath} is not a directory` };
+  }
+  for (const shard of shards) {
+    const shardPath = `${toolOutputPath}/${shard}`;
+    if (!STEP_STATE_SPILL_SHARD_RE.test(shard)) {
+      return {
+        ok: false,
+        reason: `step state spill shard ${shardPath} is not two lowercase hex characters`,
+      };
+    }
+    if (
+      await isTreeSubtreeUnchanged(
+        args.prospectiveListing,
+        args.priorListing,
+        shardPath,
+      )
+    ) {
+      continue;
+    }
+    const files = await args.listDir(shardPath);
+    if (files.length === 0) {
+      return { ok: false, reason: `${shardPath} is not a directory` };
+    }
+    for (const file of files) {
+      const spillPath = `${shardPath}/${file}`;
+      if (!STEP_STATE_SPILL_FILE_RE.test(file) || !file.startsWith(shard)) {
+        return {
+          ok: false,
+          reason: `step state spill ${spillPath} is not named by 64 lowercase hex characters that start with its shard`,
+        };
+      }
+      if (!(await changed(spillPath))) continue;
+      if ((await args.listDir(spillPath)).length > 0) {
+        return {
+          ok: false,
+          reason: `step state spill ${spillPath} is a directory`,
+        };
+      }
+      if ((await blobOidAt(args.priorListing, spillPath)) !== null) {
+        return {
+          ok: false,
+          reason: `step state spill ${spillPath} diverges from the prior tree; a spill is immutable once written`,
+        };
+      }
     }
   }
   return { ok: true };

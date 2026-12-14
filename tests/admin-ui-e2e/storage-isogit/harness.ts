@@ -1,5 +1,6 @@
 import git from "isomorphic-git";
-import { CycleRecord, emptyCycleRecord } from "@intx/types/cycle-record";
+import { CycleRecord } from "@intx/types/cycle-record";
+import { emptyCycleRecord } from "@intx/types/testing";
 import type { ConversationTurn } from "@intx/types/conversation";
 import { createBrowserIsogitStorage } from "@intx/storage-isogit/browser";
 

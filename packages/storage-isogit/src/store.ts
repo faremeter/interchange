@@ -5,7 +5,6 @@ import {
   emptyTokenUsage,
 } from "@intx/types/conversation";
 import {
-  ParkedReplyTargets,
   TurnReplyTargets,
   type ContextStore,
   type ContextCommit,
@@ -57,13 +56,12 @@ const ConnectorThreadStateSchema = type({
   "subject?": "string",
 });
 
-// A file written before parked or turn reply targets existed omits the
-// field, and reads as holding none.
+// A file written before turn reply targets existed omits the field, and
+// reads as holding none.
 const MetadataSchema = type({
   pendingOperations: PersistedPendingOperation.array(),
   tokenUsage: TokenUsage,
   connectorState: type("null").or(ConnectorThreadStateSchema),
-  "parkedReplyTargets?": ParkedReplyTargets,
   "turnReplyTargets?": TurnReplyTargets,
 });
 
@@ -71,7 +69,6 @@ type MetadataData = {
   pendingOperations: PersistedPendingOperation[];
   tokenUsage: TokenUsage;
   connectorState: ConnectorThreadState | null;
-  parkedReplyTargets: ParkedReplyTargets;
   turnReplyTargets: TurnReplyTargets;
 };
 
@@ -86,7 +83,6 @@ function parseMetadata(raw: unknown): MetadataData {
     pendingOperations: result.pendingOperations,
     tokenUsage: result.tokenUsage,
     connectorState: result.connectorState,
-    parkedReplyTargets: result.parkedReplyTargets ?? {},
     turnReplyTargets: result.turnReplyTargets ?? {},
   };
 }
@@ -160,74 +156,16 @@ function parseTurns(text: string): ConversationTurn[] {
  *
  * Conversation state lives in `turns.jsonl`; the cycle record of each commit
  * lives in `cycle.json`. Pending operations, token usage, connector state,
- * and parked and turn reply targets are serialized into `metadata.json`. All
- * files are tracked by the git repository at `dir`. The caller is
- * responsible for calling `initAgentRepo(dir)` before constructing.
+ * and turn reply targets are serialized into `metadata.json`. All files are
+ * tracked by the git repository at `dir`. The caller is responsible for
+ * calling `initAgentRepo(dir)` before constructing.
  */
-/**
- * Extra reads the durable mirror needs beyond `ContextStore`, kept
- * off the shared interface because they are isogit-specific.
- */
-export interface DurableMirrorReads {
-  /**
-   * The turns most recently handed to `writeTurns`, by reference -- the
-   * reactor's live array, not a copy. Lets the durable mirror slice the new
-   * turns from memory instead of re-reading and re-parsing `turns.jsonl`
-   * every boundary. Safe because the local store is single-writer and
-   * in-process: nothing else writes `turns.jsonl`, so the last-written
-   * array equals the on-disk state at the mirror boundary.
-   */
-  peekTurns(): ConversationTurn[];
-  /**
-   * Read only `metadata.json` (pending operations, token usage, connector
-   * state, parked reply targets), skipping the O(N) turns parse `load`
-   * pays. The mirror gets its turns from `peekTurns`.
-   */
-  loadMetadata(): Promise<{
-    pendingOperations: PersistedPendingOperation[];
-    tokenUsage: TokenUsage;
-    connectorState: ConnectorThreadState | null;
-    parkedReplyTargets: ParkedReplyTargets;
-  }>;
-  /**
-   * Whether the last checkpoint failed, so the files may not hold the state
-   * it was saving. A checkpoint runs from `writeTurns` through `commit`; a
-   * write it skipped after an earlier failure counts. The next checkpoint
-   * that completes clears it.
-   */
-  hasFailedCheckpoint(): boolean;
-}
-
-/**
- * The parked reply targets of a durable agent conversation, kept off the
- * shared `ContextStore` interface because only the durable conversation
- * store parks them.
- */
-export interface ParkedReplyTargetBuffer {
-  /**
-   * Buffer the parked reply targets for the next `writeMetadata`, the same
-   * way `setConnectorState` buffers the connector state.
-   */
-  setParkedReplyTargets(targets: ParkedReplyTargets): void;
-}
-
-export class IsogitStore
-  implements
-    ContextStore,
-    DurableMirrorReads,
-    ParkedReplyTargetBuffer,
-    TurnReplyTargetStore
-{
+export class IsogitStore implements ContextStore, TurnReplyTargetStore {
   private readonly runtime: NormalizedStorageRuntime;
   private readonly dir: string;
   private readonly signer: CommitSigner | undefined;
   private pendingConnectorState: ConnectorThreadState | null = null;
-  private pendingParkedReplyTargets: ParkedReplyTargets = {};
   private pendingTurnReplyTargets: TurnReplyTargets = {};
-  private lastTurns: ConversationTurn[] = [];
-  // `retrying` is a checkpoint opened after a failed one: until it completes,
-  // the files can still hold the failed checkpoint's partial state.
-  private checkpoint: "open" | "retrying" | "complete" | "failed" = "complete";
 
   constructor(
     runtime: NormalizedStorageRuntime,
@@ -245,10 +183,6 @@ export class IsogitStore
 
   setConnectorState(state: ConnectorThreadState | null): void {
     this.pendingConnectorState = state;
-  }
-
-  setParkedReplyTargets(targets: ParkedReplyTargets): void {
-    this.pendingParkedReplyTargets = targets;
   }
 
   setTurnReplyTargets(targets: TurnReplyTargets): void {
@@ -273,22 +207,12 @@ export class IsogitStore
       turns = parseTurns(text);
     }
 
-    const metadata = await this.loadMetadata();
-    return { turns, ...metadata };
-  }
-
-  async loadMetadata(): Promise<{
-    pendingOperations: PersistedPendingOperation[];
-    tokenUsage: TokenUsage;
-    connectorState: ConnectorThreadState | null;
-    parkedReplyTargets: ParkedReplyTargets;
-  }> {
-    const data = await this.readMetadata();
+    const metadata = await this.readMetadata();
     return {
-      pendingOperations: data.pendingOperations,
-      tokenUsage: data.tokenUsage,
-      connectorState: data.connectorState,
-      parkedReplyTargets: data.parkedReplyTargets,
+      turns,
+      pendingOperations: metadata.pendingOperations,
+      tokenUsage: metadata.tokenUsage,
+      connectorState: metadata.connectorState,
     };
   }
 
@@ -299,7 +223,6 @@ export class IsogitStore
         pendingOperations: [],
         tokenUsage: emptyTokenUsage(),
         connectorState: null,
-        parkedReplyTargets: {},
         turnReplyTargets: {},
       };
     }
@@ -366,11 +289,7 @@ export class IsogitStore
       const described = await this.describeHead(oid, options.message);
       return described;
     });
-    const commit = await this.checkpointStep(committed);
-    if (this.checkpoint === "open" || this.checkpoint === "retrying") {
-      this.checkpoint = "complete";
-    }
-    return commit;
+    return committed;
   }
 
   private async describeHead(
@@ -442,46 +361,14 @@ export class IsogitStore
     turns: ConversationTurn[],
     _signal?: AbortSignal,
   ): Promise<void> {
-    this.checkpoint =
-      this.checkpoint === "failed" || this.checkpoint === "retrying"
-        ? "retrying"
-        : "open";
-    await this.checkpointStep(
-      this.writeFileAtomically(TURNS_FILE, encodeJsonlLines(turns)),
-    );
-    // Advance the in-memory marker only after the durable write succeeds.
-    // peekTurns must never surface an array that failed to persist -- a
-    // write failure leaves it pointing at the last array that did.
-    this.lastTurns = turns;
-  }
-
-  peekTurns(): ConversationTurn[] {
-    return this.lastTurns;
-  }
-
-  hasFailedCheckpoint(): boolean {
-    return this.checkpoint === "failed" || this.checkpoint === "retrying";
-  }
-
-  // A failed step leaves the checkpoint failed even when the writer stops
-  // there, so the files it skipped count too.
-  private async checkpointStep<T>(step: Promise<T>): Promise<T> {
-    try {
-      return await step;
-    } catch (cause) {
-      this.checkpoint = "failed";
-      throw cause;
-    }
+    await this.writeFileAtomically(TURNS_FILE, encodeJsonlLines(turns));
   }
 
   /**
    * Write `metadata.json` containing pending operations, token usage, and the
-   * currently-buffered connector state and parked and turn reply targets. The reactor
+   * currently-buffered connector state and turn reply targets. The reactor
    * calls this before each commit, so the file is staged atomically with
    * the conversation data of that commit.
-   *
-   * The reactor and a durable-conversation mirror can write and read this
-   * file concurrently, so it is written atomically.
    */
   async writeMetadata(
     metadata: {
@@ -494,11 +381,11 @@ export class IsogitStore
       pendingOperations: metadata.pendingOperations,
       tokenUsage: metadata.tokenUsage,
       connectorState: this.pendingConnectorState,
-      parkedReplyTargets: this.pendingParkedReplyTargets,
       turnReplyTargets: this.pendingTurnReplyTargets,
     };
-    await this.checkpointStep(
-      this.writeFileAtomically(METADATA_FILE, JSON.stringify(payload, null, 2)),
+    await this.writeFileAtomically(
+      METADATA_FILE,
+      JSON.stringify(payload, null, 2),
     );
   }
 

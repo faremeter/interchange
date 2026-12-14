@@ -55,7 +55,6 @@ import {
   createInferenceCredentialResolver,
   type CredentialProviderRegistry,
 } from "@intx/harness";
-import { createSSHSignature } from "@intx/crypto";
 import { getLogger } from "@intx/log";
 import {
   createWorkflowRunLocalRepoStore,
@@ -438,9 +437,9 @@ export interface HostWorkspaces {
 export interface SidecarSubstrateFactoryDeps {
   /**
    * Filesystem the child keeps its git state in: the bare store's
-   * repositories, per-step stores and conversation copies under
-   * `SIDECAR_DATA_DIR`. It must reach the same repositories the supervisor
-   * writes. Node hosts pass `createNodeStorageRuntime()`.
+   * repositories under `SIDECAR_DATA_DIR`. It must reach the same
+   * repositories the supervisor writes. Node hosts pass
+   * `createNodeStorageRuntime()`.
    */
   runtime: StorageRuntime;
   /**
@@ -449,7 +448,7 @@ export interface SidecarSubstrateFactoryDeps {
    * spawned-run scratch trees (including directories a tool made read-only);
    * passing `null` opts out explicitly rather than skipping them silently.
    * The hooks get the same paths under `SIDECAR_DATA_DIR` as `runtime` does,
-   * since the step stores and workspaces share one tree, so with hooks set
+   * since both remove a run's storage tree, so with hooks set
    * `runtime` must take host paths, as `createNodeStorageRuntime()` does.
    */
   hostWorkspaces: HostWorkspaces | null;
@@ -479,55 +478,21 @@ export interface SidecarSubstrateFactoryDeps {
 }
 
 /**
- * `CommitSigner` the per-step isogit stores use to sign every commit.
- * The factory's Ed25519 signing keypair (the same key the child's bare
- * `RepoStore` carries) is bound into an `sshsig`-shaped signer so the
- * per-step step-state commits are attributable to the sidecar's
- * substrate identity, matching the signing surface the production
- * `RepoStore` uses for workflow-run writes.
- */
-function createStepStorageSigner(signingKey: {
-  publicKey: Uint8Array;
-  privateKey: Uint8Array;
-}): (payload: string) => Promise<string> {
-  return (payload: string) =>
-    Promise.resolve(
-      createSSHSignature(payload, signingKey.privateKey, signingKey.publicKey),
-    );
-}
-
-/**
- * Root directory for a single step invocation's storage and
- * workspace, derived from the sidecar data dir and the run/step/attempt
- * coordinates the workflow runtime owns.
+ * Root directory for a single step invocation's local scratch, derived from
+ * the sidecar data dir and the run/step/attempt coordinates the workflow
+ * runtime owns. It holds the attempt's workspace (`stepWorkspaceDir`). The
+ * step's conversation is not here: it lives in the workflow-run repo and in
+ * memory while the step runs.
  *
- * The per-step agent storage is a distinct isogit repo, deliberately
- * rooted OUTSIDE the workflow-run repo's working tree. The workflow-run
- * repo's single writer is the supervisor, and its working tree carries
- * the run-event log under `runs/<runId>/events/...`; nesting a second
- * git repo inside that tree would collide with the event subtree and
- * with the supervisor's write contract. Rooting the per-step store under
- * a dedicated `workflow-step-state/` sibling subtree keyed by the
- * workflow-run repo id keeps every step's storage isolated per run and
- * per step while never touching the run-event tree.
- *
- * Resume-attempt invariant: a suspended step commits its pending-op +
- * turns to its committed state, stamped with the invocation, whose
- * attempt N is the step's attempt at suspend time. On crash-resume the
- * runtime (`runStep` in `packages/workflow`) recovers that attempt from the
- * reduced state's `currentAttempt` and re-invokes with it, so the restore
- * finds the state as its own, writes it into the `attempt-N` store, and the
- * reactor's `rehydrateGates` finds the pending-op the delivered decision
- * correlates against. This is why the resume path recovers
- * `currentAttempt` rather than assuming attempt 1: attempt 1 is correct
- * only for a step that never retried before suspending. A resume of a
- * retried-then-suspended step under `attempt-1` would find state another
- * invocation stamped, roll it back, drop the gate and hang on a decision
- * that correlates nothing. `createSidecarStepBuildEnv` asserts this
- * invariant loudly (a resume opening a store that lacks the resumed
- * correlationId's pending-op throws).
+ * The scratch is rooted OUTSIDE the workflow-run repo's working tree. The
+ * workflow-run repo's single writer is the supervisor, and its working tree
+ * carries the run-event log under `runs/<runId>/events/...`; a tool that
+ * writes in its workspace must not write into that tree. Rooting the scratch
+ * under a dedicated `workflow-step-state/` sibling subtree keyed by the
+ * workflow-run repo id keeps every step's scratch isolated per run and per
+ * step while never touching the run-event tree.
  */
-export function stepStorageRoot(args: {
+function stepStorageRoot(args: {
   dataDir: string;
   workflowRunRepoId: RepoId;
   runId: string;
@@ -572,8 +537,7 @@ export function stepWorkspaceDir(args: {
  * `<dataDir>/workflow-step-state/<repoId>/runs/<runId>/`. Each step's
  * per-attempt `stepStorageRoot` nests under this, so reclaiming this
  * subtree when the terminal event of a spawned run is durable drops every
- * step/attempt the run produced: its workspaces on the host and its stores
- * in the runtime. A spawned run is a `childWorkflow`
+ * step/attempt workspace the run produced. A spawned run is a `childWorkflow`
  * child, an onTrigger body or a loop iteration, at any depth. The top-level
  * run's subtree is not reclaimed on run completion. Kept distinct from
  * `stepStorageRoot` so the deletion granularity (a whole run, not a single
@@ -598,19 +562,18 @@ function runStepStorageRoot(args: {
 /**
  * Reclaim a run's local storage, its `runStepStorageRoot` subtree: the
  * workspaces on the host, where a tool can leave a directory without write
- * permission, and the stores in `runtime`, which hands the
- * removal to its storage before this resolves, or a restart brings back the
- * finished run's stores. The
- * callers are the `createSpawnedRunCleanup` teardowns. A spawned run's handle
- * runs its teardown when the run settles, and the teardown calls this only on
- * a `terminal` settlement: the run's `complete` resolved, so its terminal
- * event is durable. After a durable terminal nothing
- * opens that subtree again. A run whose `complete` rejects has no terminal
- * in its log, so nothing calls this for that run, and its subtree stays
- * until undeploy. Until then the subtree holds the run's attempt
+ * permission, and the same subtree in `runtime`, which can also hold legacy
+ * local conversation repos. `runtime` hands the removal to its storage before
+ * this resolves. The callers are the `createSpawnedRunCleanup` teardowns. A
+ * spawned run's handle runs its teardown when the run settles, and the
+ * teardown calls this only on a `terminal` settlement: the run's `complete`
+ * resolved, so its terminal event is durable. After a durable terminal
+ * nothing opens that subtree again. A run whose `complete` rejects has no
+ * terminal in its log, so nothing calls this for that run, and its subtree
+ * stays until undeploy. Until then the subtree holds the run's attempt
  * workspaces, and an approval resume in the same attempt on the same host
- * keeps its workspace. No read of a step's state uses the local store: a
- * restore and a park read use the step's committed state.
+ * keeps its workspace. No read of a step's state uses the subtree: a restore
+ * and a park read use the step's committed state.
  *
  * The top-level run's subtree belongs to the deployment and stays for
  * inspection until allocation cleanup, so a call with `topLevelRunId` does
@@ -752,12 +715,9 @@ export function createLoadParkedApproval(args: {
 }
 
 export interface SidecarStepBuildEnvDeps {
-  /**
-   * Host path the step stores and workspaces are under: the stores in
-   * `isogit`'s runtime, the workspaces on the host.
-   */
+  /** Host path the step workspaces are under. */
   dataDir: string;
-  isogit: IsogitStorage;
+  path: Pick<StoragePath, "join">;
   workflowRunRepoId: RepoId;
   /**
    * Proxy workflow-run substrate, ref, and principal a step's durable state
@@ -766,7 +726,6 @@ export interface SidecarStepBuildEnvDeps {
   substrate: RepoStore;
   workflowRunRef: string;
   principal: Principal;
-  signer: (payload: string) => Promise<string>;
   /**
    * The deployment's one top-level run. Every step's durable state
    * lives under it, at the key of the step's place, whichever run the step
@@ -880,11 +839,12 @@ async function materializeSourcePluginFactories(
  * The closure takes the per-step source table as the `stepSources`
  * argument of each build, derives the `stepId` / `runId` / `attempt`
  * from the runtime's `AuthorizeContext`, resolves the per-step
- * `InferenceSource` from that table, and stands up a per-step isogit
- * `ContextStore` plus a per-step workspace directory rooted under the
- * run. A construction failure (mkdir, isogit init) surfaces here rather than
- * being papered over with a stub, because every agent step runs a real
- * agent against real storage.
+ * `InferenceSource` from that table, and stands up a per-step in-memory
+ * `ContextStore` restored from the step's committed state plus a per-step
+ * workspace directory rooted under the run. A construction failure (a
+ * restore, a workspace preparation) surfaces here rather than being papered
+ * over with a stub, because every inference step runs a real inference loop
+ * against real storage.
  *
  * A step's build returns the connector conversation over the store it
  * opened for the invocation, which sends replies through the outbound
@@ -942,26 +902,22 @@ export function createSidecarStepBuildEnv(
       runId,
       stepId,
       attempt,
-      path: deps.isogit.normalizedRuntime.path,
+      path: deps.path,
     };
-    const storeDir = stepStorageRoot(attemptScratch);
     const placeKey = stepPlaceKey(req.place);
-    // Conversation storage. Every agent step's conversation is committed to
-    // its state directory in the workflow-run substrate (design §3c) and
-    // restored from there before the agent's reactor loads, so it survives a
-    // child respawn and a move to a replacement host. The state directory
-    // belongs to the step's place, under the deployment's top-level run,
-    // whichever run the step runs in. A step opens a store per invocation
-    // over the per-attempt local store, and stamps the state with the
+    // Conversation storage. Every inference step's conversation is committed
+    // to its state directory in the workflow-run substrate (design §3c) and
+    // restored from there into an in-memory store before the step's reactor
+    // loads, so it survives a child respawn and a move to a replacement
+    // host. The state directory belongs to the step's place, under the
+    // deployment's top-level run, whichever run the step runs in. A step
+    // opens a store per invocation and stamps the state with the
     // invocation. Its conversation's `settle` returns the change that records
     // the turn once the turn settles, and the runtime commits it with the
     // turn's run event, so the next invocation of the step's place, or a
     // resume of the same invocation, continues the conversation that turn
     // left. The workdir and tools stay local.
-    const store = await createDurableConversationStore({
-      isogit: deps.isogit,
-      localStoreDir: storeDir,
-      signer: deps.signer,
+    const store = createDurableConversationStore({
       substrate: deps.substrate,
       workflowRunRepoId: deps.workflowRunRepoId,
       workflowRunRef: deps.workflowRunRef,
@@ -976,27 +932,38 @@ export function createSidecarStepBuildEnv(
     await store.restoreFromSubstrate();
     const storage = store.storage;
 
-    // Resume keying assertion (correct-by-construction guard for
-    // the resume-attempt invariant documented on `stepStorageRoot`). An
-    // APPROVAL resume re-invocation delivers the correlated decision to the
-    // reactor, which rehydrates its gate from THIS store's pending
-    // operations, and the store restores only the step's committed state.
-    // A re-dispatchable ask-rail approval gate carries a `suspendedCall`
-    // (the call the approval re-runs); an async-tool pending marker shares
-    // `kind: "approval"` but has no `suspendedCall`, and on resume the
-    // reactor clears its gate WITHOUT re-running the approved call. So the
-    // resume must find a `suspendedCall`-bearing op for its correlationId,
-    // mirroring the reactor's own discriminator. Each of these makes that
-    // false:
+    // Resume-attempt invariant: a suspended step commits its pending-op and
+    // turns to its committed state, stamped with `lifetime.invocation`,
+    // whose attempt N is the step's attempt at suspend time. On
+    // crash-resume the runtime (`runStep` in `packages/workflow`) recovers
+    // that attempt from the reduced state's `currentAttempt` and re-invokes
+    // with it, so the restore finds the state as its own and the reactor's
+    // `rehydrateGates` finds the pending-op the delivered decision
+    // correlates against. Attempt 1 is correct only for a step that never
+    // retried before it suspended: a resume of a retried-then-suspended step
+    // under attempt 1 would find state another invocation stamped, roll it
+    // back, drop the gate and hang on a decision that correlates nothing.
+    //
+    // Resume keying assertion (correct-by-construction guard for that
+    // invariant). An APPROVAL resume re-invocation delivers the correlated
+    // decision to the reactor, which rehydrates its gate from the pending
+    // operations this store restored, and the store restores only the step's
+    // committed state. A re-dispatchable ask-rail approval gate carries a
+    // `suspendedCall` (the call the approval re-runs); an async-tool pending
+    // marker shares `kind: "approval"` but has no `suspendedCall`, and on
+    // resume the reactor clears its gate WITHOUT re-running the approved call.
+    // So the resume must find a `suspendedCall`-bearing op for its
+    // correlationId, mirroring the reactor's own discriminator. Each of these
+    // makes that false:
     // - the committed state carries another invocation's stamp, also when
     //   the runtime passed the wrong `attempt`, so the store rolled it back
     //   and dropped its pending operations;
     // - the invocation's own committed state holds a gate only for another
     //   correlationId;
     // - no committed state holds the park, because an earlier version
-    //   recorded it only in a host's local store, which no restore reads,
-    //   or committed it under the run the step ran in, a key no restore
-    //   reads;
+    //   recorded it only in its local store on a host, which this version
+    //   does not have, or committed it under the run the step ran in, a key
+    //   no restore reads;
     // - the only match is an async marker.
     // Without a gate the reactor comes up gateless and hangs forever, and
     // with only a marker the approved call is silently skipped. Make each
@@ -1012,7 +979,7 @@ export function createSidecarStepBuildEnv(
       );
       if (!hasPendingGate) {
         throw new Error(
-          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}, state of place ${JSON.stringify(placeKey)} under run ${JSON.stringify(deps.topLevelRunId)}) found no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. A resume reads only the committed state of the step's place. A resume that finds no suspendedCall-bearing pending operation there means one of these: the committed state carries the stamp of another invocation, also when this resume ran under the wrong attempt, so the store rolled the state back and dropped its pending operations; the invocation's own committed state holds a gate only for another correlationId; no committed state holds the park, because an earlier version recorded it only in a host's local store or committed it under the run the step ran in, which no restore reads; or the only match is an async pending marker, which would clear the gate without a re-run of the approved call. This is a keying violation, not a recoverable state.`,
+          `sidecar workflow-child step invoker buildEnv: resume of step ${JSON.stringify(stepId)} (run ${JSON.stringify(runId)}, attempt ${String(attempt)}, state of place ${JSON.stringify(placeKey)} under run ${JSON.stringify(deps.topLevelRunId)}) found no re-dispatchable approval gate for correlationId ${JSON.stringify(resumeCorrelationId)}. A resume reads only the committed state of the step's place. A resume that finds no suspendedCall-bearing pending operation there means one of these: the committed state carries the stamp of another invocation, also when this resume ran under the wrong attempt, so the store rolled the state back and dropped its pending operations; the invocation's own committed state holds a gate only for another correlationId; no committed state holds the park, because an earlier version recorded the park only in its local store on a host, which this version does not read, or committed it under the run the step ran in, a key no restore reads; or the only match is an async pending marker, which would clear the gate without a re-run of the approved call. This is a keying violation, not a recoverable state.`,
         );
       }
     }
@@ -2347,7 +2314,6 @@ export function createSidecarSubstrateFactory(
     // builds the plugin chain. The invoker delivers the resolved input as a
     // synthesized inbound message and captures the agent's reply as the
     // step output.
-    const conversationSigner = createStepStorageSigner(signingKey);
     // The deployment's one addressable top-level run, whose id is the local
     // part of the deployment mailbox address. Every step's durable state is
     // filed under its steps.
@@ -2369,12 +2335,11 @@ export function createSidecarSubstrateFactory(
     // supervisor through the same bundle a top-level step does.
     const stepBuildEnvBase: SidecarStepBuildEnvDeps = {
       dataDir: validated.SIDECAR_DATA_DIR,
-      isogit,
+      path: isogit.normalizedRuntime.path,
       workflowRunRepoId,
       substrate,
       workflowRunRef: validated.WORKFLOW_RUN_REF,
       principal,
-      signer: conversationSigner,
       topLevelRunId,
       mailboxAddress: env.spawn.mailboxAddress,
       outboundMailBridge: env.outboundMailBridge,

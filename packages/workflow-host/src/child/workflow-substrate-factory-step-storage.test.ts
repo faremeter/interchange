@@ -15,7 +15,7 @@
 
 import { afterAll, describe, test, expect } from "bun:test";
 import fs from "node:fs/promises";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
+import { emptyCycleRecord } from "@intx/types/testing";
 import os from "node:os";
 import path from "node:path";
 
@@ -80,11 +80,6 @@ import {
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
-import {
-  createIsogitStorage,
-  type StorageRuntime,
-} from "@intx/storage-isogit/node";
-import { createRootedStorageRuntime } from "@intx/storage-isogit/testing";
 import { unusedWorkflowClosure } from "@intx/workflow-host/testing";
 
 import {
@@ -116,8 +111,6 @@ const ZERO_USAGE = {
   cacheWrite: 0,
   thinking: 0,
 };
-const signer = (payload: string): Promise<string> =>
-  Promise.resolve(`sig:${String(payload.length)}`);
 
 /** A workflow-run substrate with the production kind handler validating every write. */
 async function createSubstrate(dataDir: string): Promise<RepoStore> {
@@ -178,19 +171,16 @@ function stubInbound(): SupervisorBackedTransportInbound {
 function buildDeps(opts: {
   dataDir: string;
   substrate: RepoStore;
-  runtime?: StorageRuntime;
   mailSigner?: MailSigner;
   outboundMailBridge?: ChildOutboundMailBridge;
-  signer?: (payload: string) => Promise<string>;
 }): SidecarStepBuildEnvDeps {
   return {
-    isogit: createIsogitStorage(opts.runtime ?? createNodeStorageRuntime()),
     dataDir: opts.dataDir,
+    path,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     substrate: opts.substrate,
     workflowRunRef: WORKFLOW_RUN_REF,
     principal: PRINCIPAL,
-    signer: opts.signer ?? signer,
     topLevelRunId: TOP_LEVEL_RUN_ID,
     mailboxAddress: `${TOP_LEVEL_RUN_ID}@example.com`,
     outboundMailBridge: opts.outboundMailBridge ?? stubOutboundMailBridge(),
@@ -236,26 +226,19 @@ async function makeTempDir(): Promise<string> {
 }
 
 describe("createSidecarStepBuildEnv per-step scratch keying", () => {
-  test("keeps the step store in the runtime and the workspace on the host", async () => {
+  test("keeps only the workspace in the attempt's directory on the host", async () => {
     const dataDir = await makeTempDir();
-    const runtimeRoot = await makeTempDir();
     const buildEnv = createSidecarStepBuildEnv(
-      buildDeps({
-        dataDir,
-        substrate: await createSubstrate(dataDir),
-        runtime: createRootedStorageRuntime(runtimeRoot),
-      }),
+      buildDeps({ dataDir, substrate: await createSubstrate(dataDir) }),
     );
 
     const { env } = await buildEnv(requestForRun("run-1"), stepSourcesFor());
 
-    const storeDir = path.dirname(env.workdir);
     expect(env.workdir.startsWith(dataDir)).toBe(true);
     expect((await fs.stat(env.workdir)).isDirectory()).toBe(true);
-    expect(
-      (await fs.stat(path.join(runtimeRoot, storeDir, ".git"))).isDirectory(),
-    ).toBe(true);
-    await expect(fs.stat(path.join(storeDir, ".git"))).rejects.toThrow();
+    expect(await fs.readdir(path.dirname(env.workdir))).toEqual([
+      path.basename(env.workdir),
+    ]);
   });
 
   test("keys a distinct per-run workdir under that run's subtree", async () => {
@@ -454,18 +437,15 @@ function approvalOp(
 
 /**
  * Commit a step's state for attempt 1 of the step in `runId` through the
- * production durable store, from a local store the env under test never
- * sees, so the env can only find it by restoring from the substrate.
+ * production durable store, so the env under test can only find it by
+ * restoring from the substrate.
  */
 async function seedStore(
   substrate: RepoStore,
   runId: string,
   pendingOperations: PendingOperation[],
 ): Promise<void> {
-  const store = await createDurableConversationStore({
-    isogit: createIsogitStorage(createNodeStorageRuntime()),
-    localStoreDir: await makeTempDir(),
-    signer,
+  const store = createDurableConversationStore({
     substrate,
     workflowRunRepoId: WORKFLOW_RUN_REPO_ID,
     workflowRunRef: WORKFLOW_RUN_REF,
@@ -638,36 +618,6 @@ describe("createSidecarStepBuildEnv approval-resume keying", () => {
     const buildEnv = createSidecarStepBuildEnv(
       buildDeps({ dataDir, substrate }),
     );
-
-    await expect(
-      buildEnv(approvalResumeRequest("run-1", "corr-1"), stepSourcesFor()),
-    ).rejects.toThrow(/keying violation/);
-  });
-
-  test("rejects a resume of a park held only in the attempt's local store", async () => {
-    const dataDir = await makeTempDir();
-    const substrate = await createSubstrate(dataDir);
-    const buildEnv = createSidecarStepBuildEnv(
-      buildDeps({ dataDir, substrate }),
-    );
-    // The invocation parks in its local store on this host, and no commit
-    // of the step's state follows, as an earlier version recorded a park.
-    const parked = await buildEnv(requestForRun("run-1"), stepSourcesFor());
-    await parked.env.storage.writeMetadata({
-      pendingOperations: [
-        approvalOp("corr-1", { suspendedCall: SUSPENDED_CALL }),
-      ],
-      tokenUsage: ZERO_USAGE,
-    });
-    await parked.env.storage.commit({
-      message: "park",
-      cycle: emptyCycleRecord(),
-    });
-    expect(
-      (await parked.env.storage.load()).pendingOperations.map(
-        (op) => op.correlationId,
-      ),
-    ).toEqual(["corr-1"]);
 
     await expect(
       buildEnv(approvalResumeRequest("run-1", "corr-1"), stepSourcesFor()),
@@ -1053,8 +1003,8 @@ describe("createSidecarStepBuildEnv step state", () => {
       [turn("body one")],
     );
 
-    // Body run 2 commits its turn to its local store, then the host dies
-    // before the settle commits it to the repo.
+    // Body run 2 commits its turn to its in-memory store, then the host
+    // dies before the runtime settles it in the repo.
     const crashed = await sameHost(
       placedRequest("run-body-2", stepPath),
       stepSourcesFor(),
@@ -1169,7 +1119,7 @@ describe("createSidecarStepBuildEnv step state", () => {
   });
 });
 
-describe("a step's reply over its attempt's durable store", () => {
+describe("a step's reply over its place's committed state", () => {
   const MAIL: Mail = {
     headers: {
       from: "alice@example.com",
@@ -1310,8 +1260,8 @@ describe("a step's reply over its attempt's durable store", () => {
       buildEnv: (req) => buildEnv(req, stepSourcesFor()),
       agentFactory: async (_def, env) =>
         stepAgent(async () => {
-          // The reactor commits each cycle to the local store before the
-          // send settles; the turn then fails.
+          // The reactor commits each cycle to the in-memory store before
+          // the send settles; the turn then fails.
           await env.storage.writeTurns([
             {
               role: "user",
@@ -1345,7 +1295,6 @@ describe("a step's reply over its attempt's durable store", () => {
    * An invoker whose agent for each invocation, in order, is the next of
    * `agents`. Each agent's send runs against the env it was built with. The
    * bridge records every reply it accepts; `submit` may refuse one first.
-   * `localSigner` signs the commits of each invocation's local store.
    * `invoke` commits each state change it hands back on its own;
    * `uncommitted` hands it back to the caller to commit.
    */
@@ -1353,14 +1302,12 @@ describe("a step's reply over its attempt's durable store", () => {
     substrate: RepoStore,
     agents: ((env: BaseEnv) => Promise<SendResult>)[],
     submit?: (message: OutboundMessage) => Promise<void>,
-    localSigner?: (payload: string) => Promise<string>,
   ) {
     const accepted: OutboundMessage[] = [];
     const buildEnv = createSidecarStepBuildEnv(
       buildDeps({
         dataDir: await makeTempDir(),
         substrate,
-        ...(localSigner !== undefined ? { signer: localSigner } : {}),
         outboundMailBridge: {
           ...stubOutboundMailBridge(),
           submit: async (_sender, message) => {
@@ -1554,47 +1501,6 @@ describe("a step's reply over its attempt's durable store", () => {
 
   describe("after the reply is sent", () => {
     const replied = [text("user", "inbound"), text("assistant", "charged")];
-
-    test("a local store that cannot commit after the send leaves the step a success, and the next invocation continues the thread", async () => {
-      const substrate = await createSubstrate(await makeTempDir());
-      // Set once the bridge accepts the reply, so only the local store's
-      // commits after the send fail. The substrate signs with its own key.
-      let localCommitsFail = false;
-      const { invoke, accepted } = await scriptedInvoker(
-        substrate,
-        [
-          replyWith("charged", replied),
-          async (env) => {
-            const loaded = await env.storage.load();
-            expect(loaded.turns).toEqual(replied);
-            expect(loaded.connectorState?.lastMessageId).toBe(
-              "<sent-1@example.com>",
-            );
-            return replyWith("noted", [text("user", "next")])(env);
-          },
-        ],
-        async () => {
-          localCommitsFail = true;
-        },
-        async (payload) => {
-          if (localCommitsFail) throw new Error("local disk is full");
-          return signer(payload);
-        },
-      );
-
-      const result = await invoke(mailTurn);
-      localCommitsFail = false;
-
-      expect("output" in result).toBe(true);
-      expect(accepted.map((m) => m.content)).toEqual(["charged"]);
-      const committed = await readCommitted(substrate);
-      expect(committed?.turns).toEqual(replied);
-      expect(committed?.connectorState?.lastMessageId).toBe(
-        "<sent-1@example.com>",
-      );
-      await invoke(requestForRun("run-2"));
-      expect(accepted.map((m) => m.content)).toEqual(["charged"]);
-    });
 
     test("the step writes nothing to the substrate itself, and hands back the change of its sent reply", async () => {
       const real = await createSubstrate(await makeTempDir());

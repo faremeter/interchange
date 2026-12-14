@@ -1917,17 +1917,17 @@ async function runStep(
     }
     resumeFromPark = { signalName: parkedSignalName, correlationId };
     // Recover the attempt the step suspended on. The suspend committed its
-    // pending-op + turns under the ContextStore keyed by this
-    // attempt (`stepStorageRoot({runId, stepId, attempt})`); the resume
-    // re-invoke must reopen that SAME `attempt-N` store so `rehydrateGates`
-    // finds the pending-op and the delivered decision correlates. A step
+    // pending-op + turns stamped with the invocation that parked, which
+    // names this attempt; the resume re-invoke must carry that SAME attempt
+    // so the restore continues the state as its own, `rehydrateGates` finds
+    // the pending-op and the delivered decision correlates. A step
     // that suspended on its first attempt reduces `currentAttempt` to 1 (the
     // hardcoded default was correct only by coincidence there); a step that
     // RETRIED before suspending reduces to >=2, and leaving `attempt` at 1
-    // would reopen the wrong `attempt-1` store, rehydrate no gate, and hang
-    // on a decision that correlates nothing. Recovering it also continues
-    // the outer retry lineage from the suspended attempt: a resumed step
-    // that later fails schedules attempt N+1, not attempt 2.
+    // would find state another invocation stamped, roll it back, rehydrate
+    // no gate, and hang on a decision that correlates nothing. Recovering
+    // it also continues the outer retry lineage from the suspended attempt:
+    // a resumed step that later fails schedules attempt N+1, not attempt 2.
     attempt = entryStepState.currentAttempt;
     // The durable log already carries this step's StepStarted, so the
     // fresh-attempt emit below must be skipped: re-emitting throws.

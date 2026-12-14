@@ -4,7 +4,7 @@
 // invocations and across a child respawn. The test fires three triggers
 // straight at children, each a new invocation of the same step. A child takes
 // one trigger, on its deployment's one top-level run, so each trigger has its
-// own child: the first two share one local store directory, and the third is a
+// own child: the first two share one local data directory, and the third is a
 // respawn on a fresh one. A deployed one-step workflow answers only its first
 // mail, so this is not a deployed mail conversation; an onTrigger section on
 // mail is. No agent stays live between turns: each turn builds the step's
@@ -37,7 +37,6 @@
 // across turns or across the two `runWorkflowChild` invocations.
 
 import { describe, test, expect } from "bun:test";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -46,7 +45,7 @@ import { type } from "arktype";
 
 import { generateKeyPair } from "@intx/crypto";
 import { base64Encode, hexEncode } from "@intx/types";
-import { waitUntil } from "@intx/types/testing";
+import { emptyCycleRecord, waitUntil } from "@intx/types/testing";
 import {
   computeLiveDefinitionHash,
   createTerminalChildHandle,
@@ -61,7 +60,6 @@ import {
   type BaseEnv,
   type SendResult,
 } from "@intx/agent";
-import { createSSHSignature } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/key-pair";
 import type { ConversationTurn } from "@intx/types/conversation";
 import type { InboundMessage, Mail } from "@intx/types/mail-transport";
@@ -103,10 +101,7 @@ import {
 import { openNodeWorkflowClosure } from "@intx/workflow-host/node";
 import { stepPlaceKey } from "@intx/types/step-place";
 
-import {
-  createNodeStorageRuntime,
-  createIsogitStorage,
-} from "@intx/storage-isogit/node";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 const DEPLOYMENT_ID = "run_durability-deployment";
 const STEP_ID = "step-1";
 const MAILBOX = "durability-deployment@example.com";
@@ -364,9 +359,9 @@ function buildStorageAwareSpyAgentFactory(): {
           timestamp: 0,
         };
         turns.push(assistant);
-        // Persist the running history so the run-boundary mirror reads
-        // the latest turns from the local store, exactly as a reactor
-        // checkpoint would leave them.
+        // Persist the running history so the settle reads the latest
+        // turns from the step's working store, as a reactor commit would
+        // leave them.
         await storage.writeTurns(turns);
         await storage.writeMetadata({
           pendingOperations: [],
@@ -492,25 +487,15 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
       text: "charlie",
     });
 
-    const conversationSigner = (payload: string): Promise<string> =>
-      Promise.resolve(
-        createSSHSignature(
-          payload,
-          signingKey.privateKey,
-          signingKey.publicKey,
-        ),
-      );
-
     // Build a child against the shared substrate. Each call models one
     // process lifetime. No store outlives a turn: each turn opens the step's
     // durable store for its invocation and restores it from the substrate.
     //
-    // `localDataDir` is the root of the child's LOCAL conversation isogit
-    // stores. The respawn case points it at a FRESH dir to model a
-    // fresh-process / fresh-container respawn where the local stores are
-    // GONE and the only surviving conversation state is in the shared
-    // workflow-run substrate. That makes the substrate restore the SOLE
-    // possible source of continuity.
+    // `localDataDir` roots only the child's workdir: a step keeps its working
+    // conversation in memory, so no conversation state lives on the host.
+    // The respawn case points it at a FRESH dir to model a fresh-process /
+    // fresh-container respawn. Each child restores the conversation from the
+    // shared workflow-run substrate, its only source of continuity.
     //
     // `topLevelRunId` is the run that the child's one trigger starts. Every
     // turn files the step's state under DEPLOYMENT_ID, so the turns of the
@@ -538,15 +523,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         ) {
           throw new Error("the runtime stamps every step invocation");
         }
-        const store = await createDurableConversationStore({
-          isogit: createIsogitStorage(createNodeStorageRuntime()),
-          localStoreDir: path.join(
-            localDataDir,
-            "step-state",
-            runId,
-            String(attempt),
-          ),
-          signer: conversationSigner,
+        const store = createDurableConversationStore({
           substrate,
           workflowRunRepoId,
           workflowRunRef: WORKFLOW_RUN_REF,
@@ -621,7 +598,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
         DEFINITION_HASH: definitionHash,
         MAILBOX_ADDRESS: MAILBOX,
         // Source-ref: both the initial spawn and the respawn evaluate the same
-        // stable closure dir; the respawn wipes only the child's local store.
+        // stable closure dir; the respawn gets only a fresh workdir.
         CLOSURE_REF: closureRef,
       });
 
@@ -682,7 +659,7 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
       await child.runPromise;
     };
 
-    // --- Children #1 and #2: two-turn conversation (local store under
+    // --- Children #1 and #2: two-turn conversation (workdir under
     // baseDir) ---
     const child1 = startChild(await generateKeyPair(), baseDir, "run-1");
     await waitUntil(() => child1.childToSupervisor.flushed().length > 0);
@@ -746,12 +723,10 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
 
     // --- Child #3: FRESH-CONTAINER respawn ---
     //
-    // The respawn points its LOCAL conversation store at a brand-new dir,
-    // modelling a recycle onto a different host (or a containerized child
-    // with an ephemeral local FS): the in-host local isogit store is GONE.
-    // The shared workflow-run substrate is the only surviving conversation
-    // state, so any post-respawn continuity can come ONLY from the
-    // substrate restore -- not from a local store masking it.
+    // The respawn points its local data at a brand-new dir, modelling a
+    // recycle onto a different host (or a containerized child with an
+    // ephemeral local FS). As for every child, the shared workflow-run
+    // substrate is the only source of the conversation.
     const freshLocalDataDir = await fs.mkdtemp(
       path.join(os.tmpdir(), "conversation-durability-respawn-"),
     );
@@ -777,22 +752,15 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
     // The respawned child built the step's agent once, for its one turn.
     expect(child3.builds()).toBe(1);
 
-    // THE durability dividend, now proven LOAD-BEARING: the post-respawn
-    // transcript in the substrate reflects the PRE-respawn conversation
-    // (alpha, bravo) plus the new message (charlie). The respawn's local
-    // store started EMPTY (fresh dir), so the rebuilt agent's only
-    // possible source for alpha+bravo is the substrate restore. If the
-    // substrate restore were broken, the rebuilt agent would have loaded
-    // zero prior turns, appended only charlie, and mirrored ["charlie"]
-    // back -- overwriting the prior snapshot -- and this would read just
-    // ["charlie"]. Reading the full transcript proves the substrate
-    // restore reconstructed the conversation with no local-store fallback.
+    // The post-respawn transcript in the substrate holds the pre-respawn
+    // conversation (alpha, bravo) plus the new message (charlie).
     const afterRespawn = await readSnapshotUserTexts(committedState);
     expect(afterRespawn).toEqual(["alpha", "bravo", "charlie"]);
 
-    // The turn's store restored the prior conversation into the fresh local
-    // store, so the step's agent loaded it there: its reply names every
-    // earlier body.
+    // THE durability dividend: the turn's store restored the prior
+    // conversation from the substrate, its only source, so the step's agent
+    // loaded it: its reply names every earlier body. A broken restore would
+    // reply with only charlie.
     expect(child3.replies()).toEqual(["reply:alpha|bravo|charlie"]);
 
     await stopChild(child3, "done");

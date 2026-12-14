@@ -1,5 +1,5 @@
 import { afterAll, describe, test, expect } from "bun:test";
-import { emptyCycleRecord } from "@intx/types/cycle-record";
+import { emptyCycleRecord } from "@intx/types/testing";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -40,10 +40,7 @@ import {
   assembleSignedContent,
   type MessageHeaders,
 } from "@intx/mime";
-import {
-  createIsogitStorage,
-  createNodeStorageRuntime,
-} from "@intx/storage-isogit/node";
+import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 import { createRepoDirectoryReads } from "@intx/hub-sessions/substrate";
 
 import { createWorkflowRunRepoStore } from "../adapters/repo-store";
@@ -4063,10 +4060,7 @@ async function setUpOneStepDeployment(opts: {
     if (sources === undefined || head === undefined) {
       throw new Error(`no sources pinned for step ${stepId}`);
     }
-    const store = await createDurableConversationStore({
-      isogit: createIsogitStorage(createNodeStorageRuntime()),
-      localStoreDir: path.join(baseDir, "step-state", runId, String(attempt)),
-      signer: (payload) => Promise.resolve(`sig:${String(payload.length)}`),
+    const store = createDurableConversationStore({
       substrate,
       workflowRunRepoId,
       workflowRunRef: "refs/heads/main",

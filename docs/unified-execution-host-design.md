@@ -290,7 +290,9 @@ transport subscription.**
   `MailToolWrapper` (`packages/harness/src/harness.ts`) already takes a
   `MessageTransport`; we supply this supervisor-backed transport.
 - A connector-state persistence binding that writes to the workflow-run
-  substrate instead of the agent's local isogit store.
+  substrate. The step's reactor commits to an in-memory store that lives
+  for one invocation, so the workflow-run substrate holds the only durable
+  copy.
 
 **Rejected alternatives:**
 
@@ -431,10 +433,12 @@ multi-step durability model:
   `runs/<topLevelRunId>/steps/<key>/`, whichever run the step runs in. The
   key is the step's path of step ids joined with `.`, plus `[i]` for a map
   item, so a top-level step's key is its step id. Each invocation of the
-  place continues the conversation the last one committed. A step
-  stamps the state with the invocation that wrote it (its run, step id and
-  attempt); another invocation rolls back a turn that invocation left parked
-  on an approval.
+  place continues the conversation the last one committed. The step's tool
+  output spills live in its state, at
+  `runs/<topLevelRunId>/steps/<key>/state/tool-output/`, and commit with it.
+  A step stamps the state with the invocation that wrote it (its run, step
+  id and attempt); another invocation rolls back a turn that invocation left
+  parked on an approval.
 - **Kill+respawn mid-conversation.** If the child dies mid-turn, the in-flight
   run's log lacks a terminal event; `discoverInFlightRuns`
   (`packages/workflow-host/src/child/run-child.ts`) finds it on respawn and
@@ -443,13 +447,15 @@ multi-step durability model:
   restores its conversation state from the substrate. This is strictly more
   durable than the in-process runtime, which had no durable run log at all.
 
-**Commit granularity is per turn (§3h).** The runtime commits a turn's
-conversation once the turn settles, in the same commit as the run event that
-settles it (its completion, park, failure or cancellation), so the
-conversation is committed **per turn**, however many times the step's place
-runs. A turn that fails before it settles commits nothing. Whether one
-commit per turn is acceptable write load on the single-writer ref is an
-empirical question flagged in §6.
+**Commit granularity is per turn (§3h).** While a turn runs, the step's
+reactor commits each cycle to an in-memory store that lives for the
+invocation; the sidecar keeps no local repository of the conversation. The
+runtime commits a turn's conversation and its new tool output spills once
+the turn settles, in the same commit as the run event that settles it (its
+completion, park, failure or cancellation), so the conversation is committed
+**per turn**, however many times the step's place runs. A turn that fails
+before it settles commits nothing. Whether one commit per turn is acceptable
+write load on the single-writer ref is an empirical question flagged in §6.
 
 ### 3d. Tool materialization and execution in the child (the other hard one)
 
@@ -1137,7 +1143,7 @@ definition is probed again.
   the connector router and its `snapshot()`/`restore()` surface from
   `packages/harness/src/harness.ts` (reused for conversation state, repointed
   to the substrate per §3a).
-- Storage: `@intx/storage-isogit` stores, rooted per step/run.
+- Storage: an in-memory context store per invocation; the step's state lives in the deployment's workflow-run repo.
 - The entire supervisor/child orchestration, IPC, substrate-write bridge,
   scheduler, recycle/drain/terminal machinery — already real, unchanged in
   shape.

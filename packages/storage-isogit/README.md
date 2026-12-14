@@ -5,9 +5,10 @@ own git repository in the host filesystem, and inference state lives on a
 working branch. Each commit carries its cycle record, with the authorization
 and outcome of each tool call, in `cycle.json`.
 
-Consumed by `@intx/agent` and `@intx/workflow-host` for a step's
-persistence, and by `@intx/hub-sessions` and `@intx/hub-agent` for the pack
-helpers that move repositories between the hub and the sidecar.
+Consumed by `@intx/agent` for an agent's persistence, by
+`@intx/workflow-host` for its storage runtime and repository paths, and by
+`@intx/hub-sessions` and `@intx/hub-agent` for the pack helpers that move
+repositories between the hub and the sidecar.
 
 ```ts
 import { createIsogitStore } from "@intx/storage-isogit/node";

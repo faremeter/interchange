@@ -61,14 +61,14 @@ export const WORKFLOW_RUN_PARTS_DIR = "parts";
 /**
  * Per-run step subtree. Each agent step of a deployment keeps its durable
  * state (conversation turns, pending operations, token usage, reply-thread
- * state) under the deployment's top-level run, at
+ * state, tool output spills) under the deployment's top-level run, at
  * `runs/<runId>/steps/<urlEncoded(key)>/state/` in the step-state format
  * (`step-state.ts`), whichever run the step runs in. The key names the
  * step's place: its path of step ids joined with `.`, plus `[i]` for a map
  * item (`stepPlaceKey`), so a top-level step's key is its step id. The Hub's
  * copy of the repo therefore carries everything a replacement host needs to
- * continue the step. Each entry of the state is immutable once written, but
- * unlike the rest of the run directory an entry can be deleted. The state is
+ * continue the step. Each file of the state is immutable once written, but
+ * unlike the rest of the run directory a file can be deleted. The state is
  * therefore exempt from the append-only walks and has its own checks
  * (`validateRunStepsSubtree`).
  */
