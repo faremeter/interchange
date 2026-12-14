@@ -79,13 +79,19 @@ export type PackSenderDeps = {
 /** A transfer the receiver answered with `repo.pack.reject`. */
 export class PackRejectedError extends Error {
   readonly reason: string;
+  /**
+   * The tip of the ref the receiver holds, null when it holds none, as the
+   * reject carried it. Absent when the reject carried none.
+   */
+  readonly refTip?: string | null;
 
-  constructor(transferId: string, reason: string) {
+  constructor(transferId: string, reason: string, refTip?: string | null) {
     super(
       `pack rejected by receiver (transferId=${transferId} reason=${reason})`,
     );
     this.name = "PackRejectedError";
     this.reason = reason;
+    if (refTip !== undefined) this.refTip = refTip;
   }
 }
 
@@ -165,7 +171,9 @@ export function createPackSender(deps: PackSenderDeps): PackSender {
     const entry = pending.get(frame.transferId);
     if (entry === undefined) return false;
     pending.delete(frame.transferId);
-    entry.reject(new PackRejectedError(frame.transferId, frame.reason));
+    entry.reject(
+      new PackRejectedError(frame.transferId, frame.reason, frame.refTip),
+    );
     return true;
   }
 

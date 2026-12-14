@@ -97,6 +97,41 @@ describe("createPackSender", () => {
     expect(rejection).toMatchObject({ reason: "corrupt" });
   });
 
+  test.each([
+    ["absent", {}, undefined],
+    ["null", { refTip: null }, null],
+    ["a tip", { refTip: "a".repeat(40) }, "a".repeat(40)],
+  ])(
+    "a reject whose refTip is %s carries it to the error",
+    async (_label, refTip, expected) => {
+      const sender = createPackSender({ sendFrame: () => undefined });
+      const promise = sender.send({
+        agentAddress: "agent@example.com",
+        generation: 1,
+        repoId: REPO_ID,
+        transferId: "tx-rej-tip",
+        pack: new Uint8Array([1, 2, 3]),
+        ref: "refs/heads/main",
+        commitSha: "deadbeef",
+        oldSha: "b".repeat(40),
+      });
+      sender.handleReject({
+        type: "repo.pack.reject",
+        agentAddress: "agent@example.com",
+        repoId: REPO_ID,
+        transferId: "tx-rej-tip",
+        reason: "incorrect_old_value",
+        ...refTip,
+      });
+      const rejection: unknown = await promise.catch((error: unknown) => error);
+      if (!(rejection instanceof PackRejectedError)) {
+        throw new Error("expected a PackRejectedError");
+      }
+      expect(rejection.reason).toBe("incorrect_old_value");
+      expect(rejection.refTip).toBe(expected);
+    },
+  );
+
   test("cancelAll rejects every pending transfer", async () => {
     const sender = createPackSender({ sendFrame: () => undefined });
     const a = sender.send({
