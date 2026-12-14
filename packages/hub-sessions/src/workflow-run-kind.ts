@@ -71,7 +71,6 @@
 //     `enqueueInbox`; `replayProcessingToInbox` is intentionally exempt
 //     (a recovered in-flight `processing/` entry is already past dedup
 //     -- see that function's note).
-//   - `.gitignore` — supplied by the asset routes' genesis init body.
 //
 // The control-plane subtree (`control/...`) is not part of this
 // commit's surface and has no v1 use case.
@@ -247,7 +246,6 @@ import {
   WORKFLOW_RUN_CONTROL_PREFIX,
   WORKFLOW_RUN_EVENTS_DIR,
   WORKFLOW_RUN_EVENTS_FILE,
-  WORKFLOW_RUN_GITIGNORE_PATH,
   WORKFLOW_RUN_GRANTS_FILE,
   WORKFLOW_RUN_INBOX_DIR,
   WORKFLOW_RUN_MAILBOX_INBOX_DIR,
@@ -372,7 +370,6 @@ const ALLOWED_TOP_LEVEL = new Set<string>([
   WORKFLOW_RUN_RUNS_PREFIX,
   WORKFLOW_RUN_ADDRESSES_PREFIX,
   WORKFLOW_RUN_MAILBOX_PREFIX,
-  WORKFLOW_RUN_GITIGNORE_PATH,
 ]);
 
 const CLAIM_CHECK_SUBDIRS = new Set<string>([
@@ -3444,7 +3441,7 @@ export const workflowRunKindHandler: KindHandler = {
       if (!ALLOWED_TOP_LEVEL.has(entry)) {
         return {
           ok: false,
-          reason: `unexpected top-level entry ${JSON.stringify(entry)}; allowed: "${WORKFLOW_RUN_RUNS_PREFIX}", "${WORKFLOW_RUN_ADDRESSES_PREFIX}", "${WORKFLOW_RUN_MAILBOX_PREFIX}", "${WORKFLOW_RUN_GITIGNORE_PATH}"`,
+          reason: `unexpected top-level entry ${JSON.stringify(entry)}; allowed: "${WORKFLOW_RUN_RUNS_PREFIX}", "${WORKFLOW_RUN_ADDRESSES_PREFIX}", "${WORKFLOW_RUN_MAILBOX_PREFIX}"`,
         };
       }
     }
@@ -3517,24 +3514,6 @@ export const workflowRunKindHandler: KindHandler = {
       }
     }
 
-    const runsPresent =
-      topLevelTreePaths.includes(WORKFLOW_RUN_RUNS_PREFIX) ||
-      priorTop.has(WORKFLOW_RUN_RUNS_PREFIX);
-    if (!runsPresent) {
-      // A workflow-run repo without any `runs/` directory in either
-      // the prior or the prospective tree is a genesis state for the
-      // events subtree — `.gitignore`-only or claim-check-only trees
-      // are accepted so the asset routes' init can land before any
-      // run has produced an event.
-      return {
-        ok: true,
-        dispatchEvidence: {
-          consumed: consumedEvidence,
-          accepted: [],
-          pruned: prunedEvidence,
-        },
-      };
-    }
     if (!subtreeChanged(WORKFLOW_RUN_RUNS_PREFIX)) {
       return {
         ok: true,

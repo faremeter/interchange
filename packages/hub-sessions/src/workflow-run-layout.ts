@@ -22,7 +22,6 @@ export const WORKFLOW_RUN_RESTORE_REFS = [
   WORKFLOW_RUN_CLAIM_CHECK_REF,
 ] as const;
 
-export const WORKFLOW_RUN_GITIGNORE_PATH = ".gitignore";
 export const WORKFLOW_RUN_RUNS_PREFIX = "runs";
 export const WORKFLOW_RUN_EVENTS_DIR = "events";
 export const WORKFLOW_RUN_BLOBS_DIR = "blobs";
