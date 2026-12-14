@@ -8,7 +8,6 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 
 import { createAgentRepoStore } from "./agent-repo";
 import { enqueueInbox } from "./workflow-run-kind";
-import { WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-layout";
 import type { Principal, RepoId } from "./repo-store";
 import {
   bufferingRuntime,
@@ -39,8 +38,8 @@ test("sends the Hub's main and events refs sequentially to the exact allocation"
       repoId,
       "refs/heads/main",
       {
-        files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-        message: "Initialize workflow run",
+        files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
+        message: "Persist run grants",
       },
     );
     await enqueueInbox(agentRepoStore.repoStore, principal, repoId, {
@@ -177,14 +176,14 @@ test("restore ships a tip a write could not flush only once its own read flushes
       repoId,
       "refs/heads/main",
       {
-        files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-        message: "Initialize workflow run",
+        files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
+        message: "Persist run grants",
       },
     );
     state.failFlushAfterRef = new Error("flush failed");
     const failed = await agentRepoStore.repoStore
       .writeTree(principal, repoId, "refs/heads/main", {
-        files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "unflushed\n" },
+        files: { "runs/run-b/grants.json": JSON.stringify({ grants: [] }) },
         message: "Unflushed write",
       })
       .then(

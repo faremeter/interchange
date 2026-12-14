@@ -69,11 +69,7 @@ import type {
   RepoStore,
   WorkflowRunWorkflowProcessPrincipal,
 } from "@intx/hub-sessions";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import { assembleMessage, assembleSignedContent } from "@intx/mime";
 import {
   createMemoryFrameStream,
@@ -449,18 +445,6 @@ describe("single-step conversation durability across respawn (Phase 4.5)", () =>
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: () => ({ allowed: true }),
     });
-
-    // Genesis the workflow-run repo the runtime commits its event log and
-    // durable conversation state to.
-    await substrate.writeTree(
-      { kind: "hub" },
-      workflowRunRepoId,
-      WORKFLOW_RUN_REF,
-      {
-        files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-        message: "genesis",
-      },
-    );
 
     // Source-ref is the only deploy lineage: the child evaluates a materialized
     // closure and re-verifies it against DEFINITION_HASH at the load boundary.

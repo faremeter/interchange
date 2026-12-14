@@ -30,11 +30,7 @@ import type {
   RepoId,
   RepoStore,
 } from "@intx/hub-sessions";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import {
   assembleMessage,
   assembleSignedContent,
@@ -3199,10 +3195,6 @@ describe("a signal for a park a resumed run holds", () => {
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: () => ({ allowed: true }),
     });
-    await substrate.writeTree({ kind: "hub" }, repoId, "refs/heads/main", {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    });
     const seeded = createWorkflowRunRepoStore({
       substrate,
       repoId,
@@ -4025,12 +4017,7 @@ async function setUpOneStepDeployment(opts: {
   });
   const principalShape = { kind: "workflow-process", anchorRunId };
   const principal: Principal = principalShape;
-  await substrate.writeTree(
-    { kind: "hub" },
-    workflowRunRepoId,
-    "refs/heads/main",
-    { files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" }, message: "genesis" },
-  );
+  await substrate.initRepo(workflowRunRepoId);
   const runRepoDir = substrate.getRepoDir(workflowRunRepoId);
   for (const [i, text] of opts.mails.entries()) {
     await seedProcessingEntryInDir(runRepoDir, {

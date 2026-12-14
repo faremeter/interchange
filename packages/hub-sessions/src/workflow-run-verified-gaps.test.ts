@@ -5,7 +5,6 @@
 
 import { describe, test, expect } from "bun:test";
 import { workflowRunKindHandler } from "./workflow-run-kind";
-import { WORKFLOW_RUN_GITIGNORE_PATH } from "./workflow-run-layout";
 import type { Principal } from "./repo-store";
 import { validatePushArgs } from "./repo-store/validate-push.test-helpers";
 
@@ -36,7 +35,6 @@ describe("workflow-run principal-vs-path scoping (regression)", () => {
       runId: "r1",
     } as Principal;
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/r2/events/0.json": JSON.stringify({ seq: 0, type: "RunStarted" }),
     };
     const r = await validateRun(prospective, {}, principal);
@@ -54,7 +52,6 @@ describe("workflow-run principal-vs-path scoping (regression)", () => {
     const ADDR = "other-runs-address";
     const ADDR_SEG = encodeURIComponent(ADDR);
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`addresses/${ADDR_SEG}/inbox/100-msg-1.json`]: JSON.stringify({
         messageId: "msg-1",
         receivedAt: 100,
@@ -74,7 +71,6 @@ describe("workflow-run principal-vs-path scoping (regression)", () => {
       runId: "r1",
     } as Principal;
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/r1/events/0.json": JSON.stringify({ seq: 0, type: "RunStarted" }),
     };
     const r = await validateRun(prospective, {}, principal);
@@ -87,7 +83,6 @@ describe("workflow-run principal-vs-path scoping (regression)", () => {
       anchorRunId: "dep-1",
     } as Principal;
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/anything/events/0.json": JSON.stringify({
         seq: 0,
         type: "RunStarted",
@@ -100,7 +95,6 @@ describe("workflow-run principal-vs-path scoping (regression)", () => {
 describe("workflow-run sequence contiguity (regression)", () => {
   test("rejects a tree with seq gaps (0.json + 2.json, no 1.json)", async () => {
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/r1/events/0.json": JSON.stringify({ seq: 0, type: "RunStarted" }),
       "runs/r1/events/2.json": JSON.stringify({
         seq: 2,
@@ -116,7 +110,6 @@ describe("workflow-run sequence contiguity (regression)", () => {
 
   test("rejects events with a gap in the middle (1,3 skipping 2)", async () => {
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/r1/events/1.json": JSON.stringify({ seq: 1, type: "RunStarted" }),
       "runs/r1/events/3.json": JSON.stringify({
         seq: 3,
@@ -132,7 +125,6 @@ describe("workflow-run sequence contiguity (regression)", () => {
 
   test("accepts a single event whose seq is not 0 (the runtime starts at seq=1)", async () => {
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/r1/events/1.json": JSON.stringify({ seq: 1, type: "RunStarted" }),
     };
     const r = await validateRun(prospective, {});
@@ -151,7 +143,6 @@ describe("workflow-run single-event drop in a multi-event run (regression)", () 
       }),
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       "runs/r1/events/0.json": JSON.stringify({ seq: 0, type: "RunStarted" }),
       "runs/r1/events/2.json": JSON.stringify({
         seq: 2,
@@ -175,9 +166,7 @@ describe("workflow-run inbox deletion is rejected (regression)", () => {
     const prior = {
       [`addresses/${ADDR_SEG}/inbox/100-msg-1.json`]: inboxBody,
     };
-    const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
-    };
+    const prospective = {};
     const r = await validateRun(prospective, prior);
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("unreachable");
@@ -196,7 +185,6 @@ describe("workflow-run inbox deletion is rejected (regression)", () => {
       [`addresses/${ADDR_SEG}/inbox/100-msg-1.json`]: body,
     };
     const prospective = {
-      [WORKFLOW_RUN_GITIGNORE_PATH]: "",
       [`addresses/${ADDR_SEG}/processing/100-msg-1.json`]: body,
     };
     const r = await validateRun(prospective, prior);

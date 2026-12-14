@@ -50,7 +50,6 @@ import {
   stepStateEntryPath,
   stepStateSpillPath,
   workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
 } from "@intx/hub-sessions";
@@ -167,15 +166,6 @@ async function makeHarness(): Promise<Harness> {
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: () => ({ allowed: true }),
   });
-  await substrate.writeTree(
-    { kind: "hub" },
-    workflowRunRepoId,
-    WORKFLOW_RUN_REF,
-    {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    },
-  );
   const signer = (payload: string): Promise<string> =>
     Promise.resolve(
       createSSHSignature(payload, signingKey.privateKey, signingKey.publicKey),

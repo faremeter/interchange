@@ -38,7 +38,6 @@ import {
   workflowRunStepSeedPath,
   workflowRunStepStatePrefix,
   writeStepStateSeeds,
-  WORKFLOW_RUN_GITIGNORE_PATH,
   type RepoId,
   type RepoStore,
   type WorkflowRunWorkflowProcessPrincipal,
@@ -121,12 +120,6 @@ async function createSubstrate(dataDir: string): Promise<RepoStore> {
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: () => ({ allowed: true }),
   });
-  await substrate.writeTree(
-    { kind: "hub" },
-    WORKFLOW_RUN_REPO_ID,
-    WORKFLOW_RUN_REF,
-    { files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" }, message: "genesis" },
-  );
   return substrate;
 }
 

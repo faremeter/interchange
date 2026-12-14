@@ -27,11 +27,7 @@ import {
   builtinCredentialProviders,
   createCredentialProviderRegistry,
 } from "@intx/harness";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
   RepoId,
@@ -282,10 +278,6 @@ async function makeSubstrate(
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: allowAll,
-  });
-  await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
   });
   return substrate;
 }

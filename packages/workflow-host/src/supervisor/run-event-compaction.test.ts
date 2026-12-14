@@ -9,7 +9,6 @@ import {
   createRepoStore,
   createWorkflowRunReader,
   workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
@@ -60,10 +59,6 @@ async function setup(
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: allowAll,
-  });
-  await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
   });
   const supervisor: WorkflowRunSupervisorPrincipal = {
     kind: "supervisor",

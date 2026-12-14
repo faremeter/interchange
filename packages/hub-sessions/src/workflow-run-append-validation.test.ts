@@ -3,10 +3,7 @@
 // every event-log verdict unchanged.
 import { describe, test, expect } from "bun:test";
 import { workflowRunKindHandler } from "./workflow-run-kind";
-import {
-  WORKFLOW_RUN_GITIGNORE_PATH,
-  WORKFLOW_RUN_RUNS_PREFIX,
-} from "./workflow-run-layout";
+import { WORKFLOW_RUN_RUNS_PREFIX } from "./workflow-run-layout";
 import { validatePushArgs } from "./repo-store/validate-push.test-helpers";
 import type { Principal } from "./repo-store";
 
@@ -24,7 +21,7 @@ function eventBody(seq: number, type: string): string {
 
 // A run holding `count` events, seq 1 through `count`.
 function runOf(count: number): Record<string, string> {
-  const files: Record<string, string> = { [WORKFLOW_RUN_GITIGNORE_PATH]: "" };
+  const files: Record<string, string> = {};
   for (let seq = 1; seq <= count; seq++) {
     files[eventPath(seq)] = eventBody(
       seq,
@@ -89,7 +86,7 @@ describe("workflow-run validation of an event append", () => {
   });
 
   test("a terminal event added before the carried events is rejected", async () => {
-    const prior: Record<string, string> = { [WORKFLOW_RUN_GITIGNORE_PATH]: "" };
+    const prior: Record<string, string> = {};
     for (let seq = 2; seq <= 4; seq++) {
       prior[eventPath(seq)] = eventBody(seq, "StepCompleted");
     }

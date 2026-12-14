@@ -12,11 +12,7 @@ import git from "isomorphic-git";
 
 import { generateKeyPair } from "@intx/crypto";
 import type { KeyPair } from "@intx/types/key-pair";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import type {
   RepoId,
   WorkflowRunWorkflowProcessPrincipal,
@@ -68,10 +64,6 @@ async function runOfLength(length: number) {
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: () => ({ allowed: true }),
-  });
-  await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
   });
   const adapter = createWorkflowRunRepoStore({
     substrate,

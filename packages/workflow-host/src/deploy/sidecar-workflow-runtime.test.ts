@@ -8,10 +8,7 @@ import {
   createNoopCredentialCipher,
   generateKeyPair,
 } from "@intx/crypto";
-import {
-  createAgentRepoStore,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createAgentRepoStore } from "@intx/hub-sessions";
 import {
   createWorkflowRunLocalRepoStore,
   type Principal,
@@ -115,8 +112,8 @@ describe("createSidecarWorkflowRuntime", () => {
     const agentAddress = "run_runtime@workflow.test";
     const repoId = workflowRunRepoIdForAddress(agentAddress);
     await hub.repoStore.writeTree(hubPrincipal, repoId, "refs/heads/main", {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "Initialize workflow run",
+      files: { "runs/run-a/grants.json": JSON.stringify({ grants: [] }) },
+      message: "Persist run grants",
     });
     const pack = await hub.repoStore.createPack(
       hubPrincipal,

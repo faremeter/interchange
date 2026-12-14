@@ -113,9 +113,7 @@ describe("workflow-run validatePush: deletion-bypass surface", () => {
     const prior = {
       [`addresses/${ADDR_SEG}/processing/100-msg-1.json`]: body,
     };
-    const prospective = {
-      ".gitignore": "",
-    };
+    const prospective = {};
     const r = await validate(prospective, prior);
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("unreachable");
@@ -138,9 +136,7 @@ describe("workflow-run validatePush: deletion-bypass surface", () => {
     const prior = {
       [`addresses/${ADDR_SEG}/consumed/msg-1.json`]: consumedBody,
     };
-    const prospective = {
-      ".gitignore": "",
-    };
+    const prospective = {};
     const r = await validate(prospective, prior);
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("unreachable");
@@ -156,9 +152,7 @@ describe("workflow-run validatePush: deletion-bypass surface", () => {
         type: "RunCompleted",
       }),
     };
-    const prospective = {
-      ".gitignore": "",
-    };
+    const prospective = {};
     const r = await validate(prospective, prior);
     expect(r.ok).toBe(false);
     if (r.ok) throw new Error("unreachable");

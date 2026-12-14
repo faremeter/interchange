@@ -11,7 +11,6 @@ import {
   createRepoStore,
   workflowRunKindHandler,
   WORKFLOW_RUN_EVENTS_FILE,
-  WORKFLOW_RUN_GITIGNORE_PATH,
 } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
@@ -130,13 +129,6 @@ describe("workflow-host RepoStore adapter — happy path", () => {
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
     });
-    // The kind handler accepts the `.gitignore`-only genesis; seed it
-    // so the first append has a coherent prior tree to extend.
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    });
-
     const adapter = createWorkflowRunRepoStore({
       substrate,
       repoId,
@@ -165,10 +157,6 @@ describe("workflow-host RepoStore adapter — happy path", () => {
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
-    });
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
     });
     const adapter = createWorkflowRunRepoStore({
       substrate,
@@ -227,10 +215,6 @@ describe("workflow-host RepoStore adapter — happy path", () => {
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
     });
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    });
     const adapter = createWorkflowRunRepoStore({
       substrate,
       repoId,
@@ -268,10 +252,6 @@ describe("workflow-host RepoStore adapter — happy path", () => {
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
     });
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    });
     const adapter = createWorkflowRunRepoStore({
       substrate,
       repoId,
@@ -304,10 +284,6 @@ describe("workflow-host RepoStore adapter — append-result error translation", 
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
-    });
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
     });
     const adapter = createWorkflowRunRepoStore({
       substrate,
@@ -417,7 +393,7 @@ describe("workflow-host RepoStore adapter — read coherence", () => {
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
     });
-    // No genesis write -- the substrate's on-disk repo does not yet
+    // No write -- the substrate's on-disk repo does not yet
     // exist. The adapter's read must surface an empty list rather than
     // throw.
     const adapter = createWorkflowRunRepoStore({
@@ -451,10 +427,6 @@ describe("workflow-host RepoStore adapter — first-seq contract against runtime
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
     });
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
-    });
     const adapter = createWorkflowRunRepoStore({
       substrate,
       repoId,
@@ -484,10 +456,6 @@ describe("workflow-host RepoStore adapter — subscribe", () => {
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
-    });
-    await substrate.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
     });
     const froms: unknown[] = [];
     type ReadHold = {
@@ -727,10 +695,6 @@ describe("workflow-host RepoStore adapter — staged run grants", () => {
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
-    });
-    await store.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
     });
     const writes: string[] = [];
     // Set to make the next write commit and then throw, as a write whose
@@ -1334,10 +1298,6 @@ describe("workflow-host RepoStore adapter — events with a step-state change", 
       signingKey,
       handlers: { "workflow-run": workflowRunKindHandler },
       authorize: allowAll,
-    });
-    await store.writeTree({ kind: "hub" }, repoId, REF, {
-      files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-      message: "genesis",
     });
     let writes = 0;
     const substrate: typeof store = {

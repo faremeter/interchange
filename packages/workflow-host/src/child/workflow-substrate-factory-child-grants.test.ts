@@ -30,11 +30,7 @@ import {
 } from "@intx/harness";
 import { evaluateGrants } from "@intx/authz";
 import type { GrantRule } from "@intx/authz";
-import {
-  createRepoStore,
-  workflowRunKindHandler,
-  WORKFLOW_RUN_GITIGNORE_PATH,
-} from "@intx/hub-sessions";
+import { createRepoStore, workflowRunKindHandler } from "@intx/hub-sessions";
 import type {
   AuthorizeFn,
   RepoId,
@@ -187,7 +183,7 @@ type SidecarRunChildDepsEvaluator = Parameters<
   typeof createSidecarRunChild
 >[0]["evaluateGrants"];
 
-// Build a real on-disk workflow-run substrate and seed its genesis tree.
+// Build a real on-disk workflow-run substrate.
 async function makeSubstrate(
   prefix: string,
 ): Promise<ReturnType<typeof createRepoStore>> {
@@ -198,10 +194,6 @@ async function makeSubstrate(
     signingKey,
     handlers: { "workflow-run": workflowRunKindHandler },
     authorize: allowAll,
-  });
-  await substrate.writeTree({ kind: "hub" }, WORKFLOW_RUN_REPO_ID, REF, {
-    files: { [WORKFLOW_RUN_GITIGNORE_PATH]: "" },
-    message: "genesis",
   });
   return substrate;
 }
