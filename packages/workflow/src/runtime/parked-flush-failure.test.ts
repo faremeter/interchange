@@ -1,10 +1,7 @@
-// A sibling child workflow can buffer its completion after the gate has
-// parked; an agent step's or an action's completion is written durably and
-// never waits there. The host flushes that buffer before a signal or a
-// timer takes a sequence number. When the flush throws, the batch is gone
-// and the parked step is still waiting, so the run has to reject with the
-// flush error. The durable prefix stays as the store left it: no sibling
-// completion and no terminal event.
+// A signal or timer flushes a sibling's buffered completion while the
+// run is parked. This store rejects the batch before publishing it.
+// The scheduler must wake and surface the write failure without adding
+// a terminal event to the surviving log.
 
 import { describe, expect, test } from "bun:test";
 

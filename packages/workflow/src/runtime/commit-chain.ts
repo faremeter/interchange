@@ -17,12 +17,19 @@ export type CommitEnv = {
   repoStore: RepoStore;
 };
 
+type EventBuffer = {
+  events: WorkflowEvent[];
+  writer: RepoStore;
+  // Readers can outlive the flush. A submitted batch stays valid for
+  // older snapshots even after the run releases its reference.
+  stage: "pending" | "submitted" | "discarded";
+};
+
 type RunCommits = {
   runId: string;
   readonly scope: RepoStore["commitScope"];
   tail?: Promise<unknown>;
-  pending: WorkflowEvent[];
-  writer?: RepoStore;
+  buffer?: EventBuffer;
   bufferWaiters: (() => void)[];
   failure?: unknown;
   onFlushFailure?: () => void;
@@ -53,7 +60,6 @@ function runCommits(env: CommitEnv, runId: string): RunCommits {
   const run: RunCommits = {
     runId,
     scope: env.repoStore.commitScope,
-    pending: [],
     bufferWaiters: [],
     durableSeq: 0,
     durableWaiters: [],
@@ -76,7 +82,7 @@ function releaseIdle(run: RunCommits): void {
   if (
     run.tail === undefined &&
     run.cached === undefined &&
-    run.pending.length === 0 &&
+    run.buffer === undefined &&
     run.bufferWaiters.length === 0 &&
     run.onFlushFailure === undefined &&
     run.failure === undefined &&
@@ -89,7 +95,9 @@ function releaseIdle(run: RunCommits): void {
 /** Discard unfinished batches so recovery starts from the durable log. */
 export function dropChain(env: CommitEnv, runId: string): void {
   const run = findRun(env, runId);
-  if (run !== undefined) forget(run);
+  if (run === undefined) return;
+  discardBuffer(run);
+  forget(run);
 }
 
 /** Resolves on the next buffered write, before the flush. */
@@ -103,12 +111,15 @@ export function whenRunNextBuffers(
   });
 }
 
-/** A shallow copy of the run's current buffer in this history. */
+/**
+ * A shallow copy of this run's buffer. Until the store acknowledges a
+ * flush, the log and the buffer can both contain the same events.
+ */
 export function bufferedEvents(
   env: CommitEnv,
   runId: string,
 ): readonly WorkflowEvent[] {
-  return findRun(env, runId)?.pending.slice() ?? [];
+  return findRun(env, runId)?.buffer?.events.slice() ?? [];
 }
 
 async function readDurableState(
@@ -152,8 +163,16 @@ async function readStateWithPending(
   env: CommitEnv,
   run: RunCommits,
 ): Promise<RunState> {
+  // A flush can replace the buffer while a read holds the old log tip.
+  const buffer = run.buffer;
   let state = await readDurableState(env, run);
-  for (const event of run.pending) state = applyEvent(state, event);
+  if (buffer === undefined || buffer.stage === "discarded") return state;
+  for (const event of buffer.events) {
+    // The store can expose our append before acknowledging it. A collision
+    // with an unsubmitted event still has to reach the reducer.
+    if (buffer.stage === "submitted" && event.seq <= state.lastSeq) continue;
+    state = applyEvent(state, event);
+  }
   return state;
 }
 
@@ -223,16 +242,29 @@ function followChain<T>(run: RunCommits, body: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function discardBuffer(run: RunCommits): void {
+  if (run.buffer === undefined) return;
+  run.buffer.stage = "discarded";
+  delete run.buffer;
+}
+
 async function flushBuffer(
   env: CommitEnv,
   run: RunCommits,
+  durable: WorkflowEvent[],
   stepState: StepStateDelta | null,
 ): Promise<void> {
-  const events = run.pending;
+  const buffer = run.buffer;
+  // Appending to buffer.events here would expose the durable suffix to
+  // readers before the store publishes it.
+  let events = durable;
+  if (buffer !== undefined) {
+    buffer.stage = "submitted";
+    events =
+      durable.length === 0 ? buffer.events : buffer.events.concat(durable);
+  }
   const last = events.at(-1);
   if (last === undefined) return;
-  run.pending = [];
-  delete run.writer;
   try {
     if (stepState === null) {
       await env.repoStore.appendBatch(run.runId, events);
@@ -244,11 +276,13 @@ async function flushBuffer(
       );
     }
   } catch (cause) {
+    discardBuffer(run);
     markRepoWriteFailure(cause);
     run.failure = cause;
     run.onFlushFailure?.();
     throw cause;
   }
+  delete run.buffer;
   run.durableSeq = last.seq;
   run.durableWaiters = run.durableWaiters.filter((waiter) => {
     if (waiter.seq > last.seq) return true;
@@ -321,8 +355,12 @@ export function commitBufferedFrom(
     const fresh = await readStateWithPending(env, run);
     const { next, events } = prepareBatch(fresh, build(fresh));
     if (events.length > 0) {
-      run.pending.push(...events);
-      run.writer = env.repoStore;
+      if (run.buffer === undefined) {
+        run.buffer = { events, writer: env.repoStore, stage: "pending" };
+      } else {
+        run.buffer.events.push(...events);
+        run.buffer.writer = env.repoStore;
+      }
       for (const wake of run.bufferWaiters.splice(0)) wake();
     }
     return next;
@@ -380,15 +418,14 @@ function commitDurablyFrom(
       );
     }
     const { next, events } = prepareBatch(fresh, drafts, finish);
-    run.pending.push(...events);
-    await flushBuffer(env, run, stepState);
+    await flushBuffer(env, run, events, stepState);
     return next;
   });
 }
 
 export async function flushChain(env: CommitEnv, runId: string): Promise<void> {
   const run = runCommits(env, runId);
-  await followChain(run, () => flushBuffer(env, run, null));
+  await followChain(run, () => flushBuffer(env, run, [], null));
 }
 
 // A thrown body settles against the durable prefix. A nested commit
@@ -400,8 +437,7 @@ export function runAfterDiscardingBuffer<T>(
 ): Promise<T> {
   const run = runCommits(env, runId);
   return followChain(run, async () => {
-    run.pending = [];
-    delete run.writer;
+    discardBuffer(run);
     return body();
   });
 }
@@ -414,7 +450,7 @@ export function withRunCommitBarrier<T>(
 ): Promise<T> {
   const run = runCommits(env, runId);
   const next = followChain(run, async () => {
-    await flushBuffer(env, run, null);
+    await flushBuffer(env, run, [], null);
     return write();
   });
   return next.finally(() => {
@@ -441,8 +477,9 @@ export async function flushAllBuffers(): Promise<void> {
   const writes: Promise<void>[] = [];
   for (const group of runs.values()) {
     for (const run of group) {
-      if (run.writer !== undefined)
-        writes.push(flushChain({ repoStore: run.writer }, run.runId));
+      if (run.buffer?.stage === "pending") {
+        writes.push(flushChain({ repoStore: run.buffer.writer }, run.runId));
+      }
     }
   }
   await Promise.all(writes);
