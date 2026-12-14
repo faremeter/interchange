@@ -159,6 +159,7 @@ describe("settleActivity", () => {
       input: { ref: "inline:null" },
     });
     return {
+      env,
       flushing: flushing.promise,
       finishFlush: () => finishFlush.resolve(undefined),
       durable: () => store.read(runId),
@@ -169,8 +170,8 @@ describe("settleActivity", () => {
     if (!isQuiet())
       throw new Error("an earlier test left work or a delivery running");
     const runId = "run_settle_work_during_flush";
+    const run = await bufferedRun(runId);
     try {
-      const run = await bufferedRun(runId);
       const settling = settleActivity();
       await run.flushing;
       // Work that has already ended when the flush returns leaves the
@@ -182,7 +183,7 @@ describe("settleActivity", () => {
       expect(decision.quiet).toBe(true);
       expect(decision.stillHolds()).toBe(false);
     } finally {
-      dropChain(runId);
+      dropChain(run.env, runId);
     }
   });
 
@@ -190,8 +191,8 @@ describe("settleActivity", () => {
     if (!isQuiet())
       throw new Error("an earlier test left work or a delivery running");
     const runId = "run_settle_delivery_during_flush";
+    const run = await bufferedRun(runId);
     try {
-      const run = await bufferedRun(runId);
       const settling = settleActivity();
       await run.flushing;
       const endDelivery = beginDelivery();
@@ -201,7 +202,7 @@ describe("settleActivity", () => {
       expect(decision.quiet).toBe(true);
       expect(decision.stillHolds()).toBe(false);
     } finally {
-      dropChain(runId);
+      dropChain(run.env, runId);
     }
   });
 
@@ -209,8 +210,8 @@ describe("settleActivity", () => {
     if (!isQuiet())
       throw new Error("an earlier test left work or a delivery running");
     const runId = "run_settle_nothing_during_flush";
+    const run = await bufferedRun(runId);
     try {
-      const run = await bufferedRun(runId);
       const settling = settleActivity();
       await run.flushing;
       run.finishFlush();
@@ -221,7 +222,7 @@ describe("settleActivity", () => {
       beginWork()();
       expect(decision.stillHolds()).toBe(false);
     } finally {
-      dropChain(runId);
+      dropChain(run.env, runId);
     }
   });
 });

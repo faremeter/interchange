@@ -702,17 +702,6 @@ describe("source-ref run child", () => {
 
   test("evaluates the closure to a live definition, re-verifies a matching hash, and runs a fresh trigger to terminal", async () => {
     const baseDir = await makeTempDir("srcref-fresh-ok-base-");
-    // The workflow runtime's commit chain and pending-event buffer are
-    // module-scoped maps keyed by runId (see `@intx/workflow`'s
-    // commit-chain), shared across every run in the process. Production
-    // hands each run a unique hub-assigned runId, so the keys never
-    // collide; a test that hardcodes a shared literal like "run-1" does
-    // collide with sibling tests that reuse the same literal and leave a
-    // buffered RunStarted behind (a run they never drove to terminal, so
-    // its chain is never dropped). Inheriting that stale buffer makes
-    // this fresh run's state read as already-started and stall with no
-    // schedulable primitives. A per-test unique runId keeps this run's
-    // chain isolated regardless of sibling ordering.
     const runId = `srcref-fresh-run-${generateChannelId()}`;
     const { packageDir, approvedHash } = await materializeFixtureClosure(
       "srcref-fresh-ok-pkg-",

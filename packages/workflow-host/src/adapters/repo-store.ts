@@ -153,6 +153,12 @@ export function createWorkflowRunRepoStore(
   opts: WorkflowRunRepoStoreOpts,
 ): RepoStore {
   return {
+    // Adapters for one history must share the substrate object. The same
+    // repo and ref can also exist on independent substrates.
+    commitScope: {
+      owner: opts.substrate,
+      key: JSON.stringify([opts.repoId.kind, opts.repoId.id, opts.ref]),
+    },
     async read(runId, afterSeq) {
       return readEventsForRun(opts, runId, afterSeq);
     },

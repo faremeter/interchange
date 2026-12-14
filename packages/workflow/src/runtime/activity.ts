@@ -5,8 +5,8 @@
 // Work is a run loop or a step in progress. A step that waits on input from
 // outside -- a signal, a timer, a nested run's next event -- is not working
 // while it waits. Delivery is the host handing a committed input to the run
-// that waits for it. Both counts are process-wide, like the commit chain,
-// since every run in a process shares one stop.
+// that waits for it. Both counts are process-wide because stopping the
+// process stops every run, even those with independent histories.
 //
 // Whatever wakes a waiter hands its own count over: it resumes the waiter
 // before it stops counting itself. A waiter that only counted again once its

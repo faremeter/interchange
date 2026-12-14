@@ -34,6 +34,7 @@ async function startParkedRun() {
   const inner = createInMemoryRepoStore();
   let failNextRead = false;
   const repoStore: RepoStore = {
+    commitScope: inner.commitScope,
     async read(runId) {
       if (failNextRead) {
         failNextRead = false;

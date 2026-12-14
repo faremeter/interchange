@@ -30,6 +30,7 @@ import {
   type WorkflowEvent,
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
+import { isTerminalRunEvent } from "@intx/workflow/state-machine";
 import { bufferedEvents, flushChain, whenRunNextBuffers } from "./commit-chain";
 import { createTerminalChildHandle } from "./suspendable-child-handle";
 
@@ -273,13 +274,12 @@ describe("onFailure step routing", () => {
         }),
       },
     });
-    // A flush queued the moment the unit's StepStarted is buffered, then a
-    // resume from what that flush made durable, is a host lost right after
-    // a sibling's durable commit lands there.
+    // Simulate a crash after a sibling flushes the synthetic events.
     const live = buildEnv(def);
     const inner = live.repoStore;
     let durable: readonly WorkflowEvent[] | undefined;
     live.env.repoStore = {
+      commitScope: inner.commitScope,
       read: (id) => inner.read(id),
       append: (id, event) => inner.append(id, event),
       appendBatch: async (id, events) => {
@@ -295,19 +295,25 @@ describe("onFailure step routing", () => {
         inner.appendBatchWithStepState(id, events, delta),
       subscribe: (id, opts) => inner.subscribe(id, opts),
     };
-    const flushOnStart = (): void => {
-      void whenRunNextBuffers("r").then(() => {
-        const started = bufferedEvents("r").some(
-          (e) => e.kind === "StepStarted" && e.stepId === "unit",
-        );
-        if (started) void flushChain(live.env, "r");
-        else flushOnStart();
-      });
-    };
-    flushOnStart();
-    await runtimeRun(def, live.env, { runId: "r", triggerPayload: null })
-      .complete;
-    if (durable === undefined) throw new Error("the unit never started");
+    const run = runtimeRun(def, live.env, { runId: "r", triggerPayload: null });
+    for (;;) {
+      const result = await Promise.race([
+        run.complete,
+        whenRunNextBuffers(live.env, run.runId),
+      ]);
+      if (result !== undefined) {
+        throw new Error("the run ended without buffering StepStarted for unit");
+      }
+      const started = bufferedEvents(live.env, run.runId).some(
+        (event) => event.kind === "StepStarted" && event.stepId === "unit",
+      );
+      if (started) break;
+    }
+    await Promise.all([flushChain(live.env, run.runId), run.complete]);
+    if (durable === undefined) {
+      throw new Error("the flush did not persist StepStarted for unit");
+    }
+    expect(durable.find(isTerminalRunEvent)).toBeUndefined();
 
     const invoked: string[] = [];
     const resume = buildEnv(def, {
@@ -1124,10 +1130,10 @@ describe("onFailure handler a branch skips", () => {
         if (req.agent.id === "rescue") {
           rescueStarted.resolve(undefined);
           while (
-            !g2Done(bufferedEvents(runId)) &&
+            !g2Done(bufferedEvents(env, runId)) &&
             !g2Done(await repoStore.read(runId))
           ) {
-            await whenRunNextBuffers(runId);
+            await whenRunNextBuffers(env, runId);
           }
         }
         return { output: `${req.agent.id}-out` };

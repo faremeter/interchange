@@ -62,6 +62,7 @@ export function createInMemoryRepoStore(): RepoStore {
   }
 
   return {
+    commitScope: { owner: logs, key: "" },
     async read(runId, afterSeq) {
       const log = logs.get(runId) ?? [];
       if (afterSeq === undefined) return log;

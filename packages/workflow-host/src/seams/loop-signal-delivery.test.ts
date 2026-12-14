@@ -36,7 +36,6 @@ import {
   loopBodyRunId,
   type ActionInvoker,
   type LoopFn,
-  type SignalChannel,
   type WorkflowEvent,
   type WorkflowRuntimeEnv,
 } from "@intx/workflow";
@@ -147,58 +146,30 @@ function loopOutcome(outputs: Record<string, unknown>): string {
   throw new Error("loop output missing outcome");
 }
 
-// `awaitNext` subscribes `from: "head"` and this host's `readState` is
-// empty, so a delivery that lands after the relay blob is durable but
-// before that subscription misses the blob and the run never resumes.
-// The gate opens from inside `awaitNext`, after the subscriber is
-// registered and after the runtime has flushed the relay wait.
-function deliverOnceSubscribed(inner: SignalChannelHandle): {
-  channel: SignalChannel;
-  subscribed: Promise<void>;
-} {
-  let resolveSubscribed: () => void = () => undefined;
-  const subscribed = new Promise<void>((resolve) => {
-    resolveSubscribed = resolve;
-  });
-  const channel: SignalChannel = {
-    deliver: (name, payload, signalId) =>
-      inner.deliver(name, payload, signalId),
-    async awaitNext(name, onWake, signal) {
-      const pending = inner.awaitNext(name, onWake, signal);
-      if (name === "go") resolveSubscribed();
-      return pending;
-    },
-  };
-  return { channel, subscribed };
-}
-
-async function runLoopDelivery(args: {
-  prefix: string;
-  parentChannel: (inner: SignalChannelHandle) => SignalChannel;
-  onStart: (parent: SignalChannelHandle, runId: string) => void;
-}): Promise<{
+async function runLoopDelivery(deliverAt: "buffered" | "subscribed"): Promise<{
   terminalStatus: string;
   outcome: string;
   escalated: number;
   parentSignals: SignalReceivedEvent[];
   iterationSignals: SignalReceivedEvent[];
 }> {
-  const dataDir = await makeTempDir(args.prefix);
+  const prefix = `loop-sig-${deliverAt}`;
+  const dataDir = await makeTempDir(prefix);
   const substrate = createRepoStore({
     runtime: createNodeStorageRuntime(),
     dataDir,
     signingKey,
-    handlers: { skill: permissiveHandler(args.prefix) },
+    handlers: { skill: permissiveHandler(prefix) },
     authorize: allowAll,
   });
-  const repoId: RepoId = { kind: "skill", id: args.prefix };
+  const repoId: RepoId = { kind: "skill", id: prefix };
   const runtimeStore = createWorkflowRunRepoStore({
     substrate,
     repoId,
     principal,
     ref: REF,
   });
-  const runId = `${args.prefix}-run`;
+  const runId = `${prefix}-run`;
   const channels: SignalChannelHandle[] = [];
   const hostChannel = (channelRunId: string): SignalChannelHandle => {
     const channel = createWorkflowHostSignalChannel({
@@ -217,6 +188,7 @@ async function runLoopDelivery(args: {
   };
 
   const parent = hostChannel(runId);
+  const subscribed = Promise.withResolvers<"subscribed">();
   const escalated: string[] = [];
   const invokeAction: ActionInvoker = async ({ handler }) => {
     if (handler === "escalate") {
@@ -235,7 +207,14 @@ async function runLoopDelivery(args: {
   const env: WorkflowRuntimeEnv = {
     repoStore: runtimeStore,
     scheduler: createInMemoryScheduler({ repoStore: runtimeStore, clock }),
-    signalChannel: args.parentChannel(parent),
+    signalChannel: {
+      deliver: (...args) => parent.deliver(...args),
+      awaitNext(name, ...args) {
+        const pending = parent.awaitNext(name, ...args);
+        if (name === "go") subscribed.resolve("subscribed");
+        return pending;
+      },
+    },
     blobs: createInMemoryBlobSubstrate(),
     directors: createDefaultDirectorRegistry(),
     authorize: async () => ({
@@ -285,9 +264,40 @@ async function runLoopDelivery(args: {
     });
   };
 
+  const abort = new AbortController();
+  const run = runtimeRun(parentDef, env, { runId, localAbort: abort.signal });
   try {
-    args.onStart(parent, runId);
-    const run = runtimeRun(parentDef, env, { runId });
+    // The parent flushes the relay before subscribing. Once it subscribes,
+    // a delivery can no longer exercise the buffered case.
+    for (;;) {
+      const next = await Promise.race([
+        run.complete,
+        subscribed.promise,
+        ...(deliverAt === "buffered" ? [whenRunNextBuffers(env, runId)] : []),
+      ]);
+      if (next === "subscribed") {
+        if (deliverAt === "buffered") {
+          throw new Error(
+            'missed the buffered relay wait for "go" before rework subscribed',
+          );
+        }
+        break;
+      }
+      if (next !== undefined) {
+        throw new Error(
+          `run ${runId} ended before the ${deliverAt} relay wait`,
+        );
+      }
+      const waiting = bufferedEvents(env, runId).some(
+        (event) =>
+          event.kind === "SignalAwaited" &&
+          event.parkKind === "signal-relay" &&
+          event.signalName === "go" &&
+          event.stepId === "rework",
+      );
+      if (waiting) break;
+    }
+    await parent.deliver("go", PAYLOAD, SIGNAL_ID);
     const result = await run.complete;
     const iterationId = loopBodyRunId(runId, "rework", 0);
     const parentLog = await runtimeStore.read(runId);
@@ -300,8 +310,10 @@ async function runLoopDelivery(args: {
       iterationSignals: receivedWithId(iterationLog, SIGNAL_ID),
     };
   } finally {
-    dropChain(runId);
-    dropChain(loopBodyRunId(runId, "rework", 0));
+    abort.abort();
+    await run.complete.catch(() => undefined);
+    dropChain(env, runId);
+    dropChain(env, loopBodyRunId(runId, "rework", 0));
     await Promise.all(channels.map((channel) => channel.stop()));
   }
 }
@@ -325,20 +337,7 @@ function expectOneDelivery(result: {
 test(
   "a signal delivered after the relay wait is subscribed is recorded once",
   async () => {
-    let subscribed: Promise<void> = Promise.resolve();
-    const result = await runLoopDelivery({
-      prefix: "loop-sig-after",
-      parentChannel: (inner) => {
-        const wrapped = deliverOnceSubscribed(inner);
-        subscribed = wrapped.subscribed;
-        return wrapped.channel;
-      },
-      onStart: (parent) => {
-        void subscribed.then(() => {
-          void parent.deliver("go", PAYLOAD, SIGNAL_ID);
-        });
-      },
-    });
+    const result = await runLoopDelivery("subscribed");
     expectOneDelivery(result);
   },
   { timeout: 20000 },
@@ -347,35 +346,7 @@ test(
 test(
   "a signal delivered while the relay wait is buffered is recorded once",
   async () => {
-    let delivered = false;
-    const result = await runLoopDelivery({
-      prefix: "loop-sig-race",
-      parentChannel: (inner) => inner,
-      onStart: (parent, runId) => {
-        const arm = (): void => {
-          void whenRunNextBuffers(runId).then(() => {
-            if (delivered) return;
-            const waiting = bufferedEvents(runId).some(
-              (event) =>
-                event.kind === "SignalAwaited" &&
-                event.parkKind === "signal-relay" &&
-                event.signalName === "go" &&
-                event.stepId === "rework",
-            );
-            if (!waiting) {
-              arm();
-              return;
-            }
-            // Do not await `deliver` here. The barrier waits on this
-            // commit link, and this wake is that link.
-            delivered = true;
-            void parent.deliver("go", PAYLOAD, SIGNAL_ID);
-          });
-        };
-        arm();
-      },
-    });
-    expect(delivered).toBe(true);
+    const result = await runLoopDelivery("buffered");
     expectOneDelivery(result);
   },
   { timeout: 20000 },

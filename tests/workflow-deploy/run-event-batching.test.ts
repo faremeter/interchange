@@ -167,6 +167,7 @@ function countingStore(
   const batches: (readonly WorkflowEvent[])[] = [];
   const carried: boolean[] = [];
   return {
+    commitScope: inner.commitScope,
     read: inner.read.bind(inner),
     subscribe: inner.subscribe.bind(inner),
     async append(runId, event) {

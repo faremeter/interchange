@@ -91,6 +91,7 @@ export function createParkReleases(
   return {
     wrap(store) {
       return {
+        commitScope: store.commitScope,
         read: (runId, afterSeq) => store.read(runId, afterSeq),
         async append(runId, event) {
           const settle = release(runId, [event]);

@@ -43,6 +43,7 @@ describe("createParkReleases", () => {
       },
     };
     const inner: RuntimeRepoStore = {
+      commitScope: { owner: log, key: "" },
       read: () => Promise.resolve([]),
       append: (_runId, event) => {
         log.push(`write ${event.kind}`);
@@ -104,6 +105,7 @@ describe("createParkReleases", () => {
   } {
     const landed = Promise.withResolvers<undefined>();
     const inner: RuntimeRepoStore = {
+      commitScope: { owner: landed, key: "" },
       read: () => Promise.resolve([]),
       append: async () => {
         await landed.promise;
@@ -216,6 +218,7 @@ describe("createParkReleases", () => {
       },
     };
     const store = (tag: string): RuntimeRepoStore => ({
+      commitScope: { owner: durable, key: "" },
       read: () => Promise.resolve([...durable]),
       append: (_runId, event) => {
         durable.push(event);

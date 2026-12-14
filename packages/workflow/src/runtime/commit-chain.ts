@@ -1,43 +1,8 @@
-// Per-runId commit serialization and segment-buffered durable writes.
-//
-// Every event commit against a `RepoStore` goes through the chain
-// here so the state machine's strictly-monotonic seq invariant
-// survives concurrent writers. The runtime body's primitives (which
-// own most commits) and the in-memory scheduler (which is the
-// single-writer of `TimerFired` in the runLocal env) share the same
-// per-runId chain so a TimerFired commit cannot collide on seq with
-// a parallel-step commit from the runtime body.
-//
-// The map is module-scoped because all callers against the same runId
-// share the same lock. The chain holds promise references, not
-// resources; entries are dropped via `dropChain` when a run settles
-// so long-lived processes do not accumulate dead promise chains.
-//
-// Segment buffering. The run body emits the per-execution run-event
-// bracket (RunStarted, StepStarted, StepCompleted, terminal) as a
-// sequence of back-to-back commits with nothing durably needed
-// between them for a synchronous segment. `commitBuffered` keeps the
-// per-event in-memory state-machine validation (the seq assignment
-// and transition check are UNCHANGED) but defers the durable write,
-// accumulating events in a per-runId pending buffer. The buffer is
-// flushed in ONE `appendBatch` at a segment boundary -- a suspension
-// (the run parks on a durable wait the outside world drives) or
-// completion (the terminal event). This is a persistence-TIMING
-// change only: the state machine sees the identical transition
-// sequence; only the durable WRITE is coalesced.
-//
-// Because the seq the chain assigns and every `reloadState` caller's
-// next-seq computation must account for buffered-but-unflushed
-// events, `reloadState` folds the durable log together with the
-// pending buffer. The buffer holds events this process validated
-// since the last flush. A sibling primitive can buffer another event
-// after a park flush, so the buffer is not empty just because one
-// step has parked. Signal delivery, the host scheduler, and a
-// control-plane cancel take `withRunCommitBarrier`, which flushes
-// that buffer before their own write. The host scheduler still tails
-// the durable `TimerSet`. `commit` (immediate)
-// flushes any pending buffer before its own event so a buffered run
-// body and an immediate writer never compute a colliding seq.
+// commitBuffered defers writes until flushChain or a durable commit.
+// Persist StepStarted before invoking an agent or action, wait markers
+// before parking, and terminal events before reporting the result.
+// withRunCommitBarrier flushes and holds the chain for external writers.
+// reloadState includes pending events. Never mutate its shared state.
 
 import {
   applyEvent,
@@ -46,145 +11,156 @@ import {
   type RunState,
   type WorkflowEvent,
 } from "../state-machine/index";
-
 import type { RepoStore, StepStateDelta } from "./env";
-
-const commitChains = new Map<string, Promise<unknown>>();
-
-/**
- * Per-runId pending durable-write buffer. Holds events whose in-memory
- * state-machine transition has been validated but whose durable write
- * has been deferred to the next segment-boundary flush. Module-scoped
- * for the same reason as `commitChains`: all callers against a runId
- * share one buffer, serialized through that runId's chain.
- */
-const pendingBuffers = new Map<string, WorkflowEvent[]>();
-// The env each run last buffered through, so a host that stops the process
-// can make every run's buffer durable first.
-const bufferEnvs = new Map<string, CommitEnv>();
 
 export type CommitEnv = {
   repoStore: RepoStore;
 };
 
-function getBuffer(runId: string): WorkflowEvent[] {
-  let buf = pendingBuffers.get(runId);
-  if (buf === undefined) {
-    buf = [];
-    pendingBuffers.set(runId, buf);
+type RunCommits = {
+  runId: string;
+  readonly scope: RepoStore["commitScope"];
+  tail?: Promise<unknown>;
+  pending: WorkflowEvent[];
+  writer?: RepoStore;
+  bufferWaiters: (() => void)[];
+  failure?: unknown;
+  onFlushFailure?: () => void;
+  durableSeq: number;
+  durableWaiters: { seq: number; resolve: () => void }[];
+  cached?: { repoStore: RepoStore; state: RunState };
+};
+
+// A local run can reuse an id in a different history. The runtime, timer,
+// signal and cancellation writers for one history must share a chain.
+const runs = new Map<string, Set<RunCommits>>();
+const MAX_DURABLE_STATES = 64;
+const recent = new Set<RunCommits>();
+
+function findRun(env: CommitEnv, runId: string): RunCommits | undefined {
+  const group = runs.get(runId);
+  if (group === undefined) return undefined;
+  const { owner, key } = env.repoStore.commitScope;
+  for (const run of group) {
+    if (run.scope.owner === owner && run.scope.key === key) return run;
   }
-  return buf;
+  return undefined;
 }
 
-const bufferWaiters = new Map<string, (() => void)[]>();
-
-function wake(waiters: Map<string, (() => void)[]>, runId: string): void {
-  const list = waiters.get(runId);
-  if (list === undefined) return;
-  waiters.delete(runId);
-  for (const resolve of list) resolve();
+function runCommits(env: CommitEnv, runId: string): RunCommits {
+  const existing = findRun(env, runId);
+  if (existing !== undefined) return existing;
+  const run: RunCommits = {
+    runId,
+    scope: env.repoStore.commitScope,
+    pending: [],
+    bufferWaiters: [],
+    durableSeq: 0,
+    durableWaiters: [],
+  };
+  const group = runs.get(runId) ?? new Set<RunCommits>();
+  group.add(run);
+  runs.set(runId, group);
+  return run;
 }
 
-/** Resolves when the next event is pushed into this run's buffer. */
-export function whenRunNextBuffers(runId: string): Promise<void> {
+function forget(run: RunCommits): void {
+  recent.delete(run);
+  const group = runs.get(run.runId);
+  group?.delete(run);
+  if (group?.size === 0) runs.delete(run.runId);
+}
+
+// Reads and external barriers can run without a runtime to call dropChain.
+function releaseIdle(run: RunCommits): void {
+  if (
+    run.tail === undefined &&
+    run.cached === undefined &&
+    run.pending.length === 0 &&
+    run.bufferWaiters.length === 0 &&
+    run.onFlushFailure === undefined &&
+    run.failure === undefined &&
+    run.durableWaiters.length === 0 &&
+    run.durableSeq === 0
+  )
+    forget(run);
+}
+
+/** Discard unfinished batches so recovery starts from the durable log. */
+export function dropChain(env: CommitEnv, runId: string): void {
+  const run = findRun(env, runId);
+  if (run !== undefined) forget(run);
+}
+
+/** Resolves on the next buffered write, before the flush. */
+export function whenRunNextBuffers(
+  env: CommitEnv,
+  runId: string,
+): Promise<void> {
+  const run = runCommits(env, runId);
   return new Promise((resolve) => {
-    const list = bufferWaiters.get(runId) ?? [];
-    list.push(resolve);
-    bufferWaiters.set(runId, list);
+    run.bufferWaiters.push(resolve);
   });
 }
 
-/**
- * Events buffered for this run and not yet flushed. A copy: the caller
- * must not be able to push into the buffer `flush` clears.
- */
-export function bufferedEvents(runId: string): readonly WorkflowEvent[] {
-  const buf = pendingBuffers.get(runId);
-  if (buf === undefined) return [];
-  return buf.slice();
+/** A shallow copy of the run's current buffer in this history. */
+export function bufferedEvents(
+  env: CommitEnv,
+  runId: string,
+): readonly WorkflowEvent[] {
+  return findRun(env, runId)?.pending.slice() ?? [];
 }
-
-// Each run's state folded from its durable log, with the store it was
-// read from. A read asks the store only for the events after the cached
-// seq and folds them on, so a run whose log grows by a few events per
-// turn does not read and fold its whole log for each commit. The durable
-// log is append-only: an event at or below the cached seq never changes.
-// `dropChain` forgets a run, and the least recently read runs beyond
-// MAX_DURABLE_STATES are dropped; a dropped run reads its whole log again.
-// A read still in flight when `dropChain` runs can keep the run again. Its
-// state is still a prefix of the append-only log, and the bound holds.
-// Every reader gets the same cached `RunState` object, so a caller must
-// not change the state it gets; `applyEvent` copies before it changes one.
-const MAX_DURABLE_STATES = 64;
-const durableStates = new Map<
-  string,
-  { repoStore: RepoStore; state: RunState }
->();
 
 async function readDurableState(
   env: CommitEnv,
-  runId: string,
+  run: RunCommits,
 ): Promise<RunState> {
-  const cached = durableStates.get(runId);
-  const base =
-    cached !== undefined && cached.repoStore === env.repoStore
-      ? cached.state
-      : null;
+  const { runId, cached } = run;
+  const base = cached?.repoStore === env.repoStore ? cached.state : undefined;
   const durable = await env.repoStore.read(runId, base?.lastSeq);
   let state = base ?? emptyState(runId);
-  // The seq is a hint the store may ignore, so skip what is folded.
   for (const event of durable) {
-    if (base === null || event.seq > base.lastSeq) {
+    // Stores may ignore afterSeq and return the entire log.
+    if (base === undefined || event.seq > base.lastSeq)
       state = applyEvent(state, event);
-    }
   }
-  // Keep only a state that holds an event, so a cached seq always names
-  // one. A concurrent read can have folded further while this one waited.
-  const latest = durableStates.get(runId);
+
+  // An overlapping read may already have folded a later tip or the run
+  // may have ended. Cache eviction must never discard active writers.
   if (
     state.lastSeq > 0 &&
-    (latest === undefined ||
-      latest.repoStore !== env.repoStore ||
-      latest.state.lastSeq <= state.lastSeq)
+    runs.get(runId)?.has(run) &&
+    (run.cached?.repoStore !== env.repoStore ||
+      run.cached.state.lastSeq <= state.lastSeq)
   ) {
-    durableStates.delete(runId);
-    durableStates.set(runId, { repoStore: env.repoStore, state });
-    for (const key of durableStates.keys()) {
-      if (durableStates.size <= MAX_DURABLE_STATES) break;
-      durableStates.delete(key);
+    run.cached = { repoStore: env.repoStore, state };
+    recent.delete(run);
+    recent.add(run);
+    if (recent.size > MAX_DURABLE_STATES) {
+      const oldest = recent.values().next().value;
+      if (oldest !== undefined) {
+        recent.delete(oldest);
+        delete oldest.cached;
+        releaseIdle(oldest);
+      }
     }
   }
   return state;
 }
 
-/**
- * Reconstruct the run's current state from the durable log folded
- * with any pending (buffered-but-unflushed) events. Used inside the
- * chain for seq assignment and by every `reloadState` caller in the
- * run body so a next-seq computation accounts for events this segment
- * has emitted but not yet flushed.
- */
 async function readStateWithPending(
   env: CommitEnv,
-  runId: string,
+  run: RunCommits,
 ): Promise<RunState> {
-  let state = await readDurableState(env, runId);
-  const buf = pendingBuffers.get(runId);
-  if (buf !== undefined) {
-    for (const event of buf) {
-      state = applyEvent(state, event);
-    }
-  }
+  let state = await readDurableState(env, run);
+  for (const event of run.pending) state = applyEvent(state, event);
   return state;
 }
 
 const repoWriteFailure = Symbol("repoWriteFailure");
 
-/**
- * The durable append threw, so this batch is not on disk. Settlement
- * must rethrow it: a substitute terminal event would replace the
- * prefix a re-fire adopts after a crash mid-flush.
- */
+// An append can fail before or after the store publishes it. Recovery
+// must read the durable log before deciding how the run ended.
 export function markRepoWriteFailure(cause: unknown): void {
   if (typeof cause === "object" && cause !== null) {
     Object.defineProperty(cause, repoWriteFailure, { value: true });
@@ -197,88 +173,88 @@ export function isRepoWriteFailure(cause: unknown): boolean {
   );
 }
 
-// A flush that threw dropped its batch: the events are neither durable
-// nor still buffered. The writer that flushed them rejects on its own
-// promise, and a barrier's finally drops the chain, so a later link
-// would otherwise see an empty buffer and succeed. Later links rethrow
-// the first cause. `dropChain` forgets it when the run settles.
-const failedFlushes = new Map<string, unknown>();
-const flushWaiters = new Map<string, (() => void)[]>();
-
-/**
- * The cause is the failed flush recorded for this run. The marker on
- * the error is not enough: a nested run stamps the same marker, and
- * that error rejects into the parent with the marker still set.
- */
-export function isRunFlushFailure(runId: string, cause: unknown): boolean {
-  const recorded = failedFlushes.get(runId);
-  return recorded !== undefined && recorded === cause;
-}
-
-/** The failed flush recorded for this run, if this process has seen one. */
-export function flushFailureCause(runId: string): unknown {
-  return failedFlushes.get(runId);
-}
-
-/**
- * Resolves when this run's buffer flush throws. Already resolved when
- * the failure was recorded before the caller started waiting. A parked
- * step never rejects, so the drive loop races this with its step
- * promises. `onFail` runs as the failure is recorded, before the flush
- * that threw rejects to its writer.
- */
-export function whenRunFlushFails(
+// A nested run's error can carry the same marker. Only a failure of this
+// run's own flush stops all its later writes.
+export function isRunFlushFailure(
+  env: CommitEnv,
   runId: string,
-  onFail: () => void,
+  cause: unknown,
+): boolean {
+  return cause !== undefined && flushFailureCause(env, runId) === cause;
+}
+
+export function flushFailureCause(env: CommitEnv, runId: string): unknown {
+  return findRun(env, runId)?.failure;
+}
+
+// A parked runner may never settle, so a failed external flush must
+// wake the run loop directly.
+export function onRunFlushFailure(
+  env: CommitEnv,
+  runId: string,
+  wake: () => void,
+): void {
+  const run = runCommits(env, runId);
+  run.onFlushFailure = wake;
+  if (run.failure !== undefined) wake();
+}
+
+/** Resolves when the store acknowledges a flush through this sequence. */
+export function whenRunDurable(
+  env: CommitEnv,
+  runId: string,
+  seq: number,
 ): Promise<void> {
-  if (failedFlushes.has(runId)) {
-    onFail();
-    return Promise.resolve();
+  const run = runCommits(env, runId);
+  if (run.durableSeq >= seq) return Promise.resolve();
+  return new Promise((resolve) => {
+    run.durableWaiters.push({ seq, resolve });
+  });
+}
+
+function followChain<T>(run: RunCommits, body: () => Promise<T>): Promise<T> {
+  const prev = run.tail ?? Promise.resolve();
+  const next = (async () => {
+    await prev.catch(() => undefined);
+    if (run.failure !== undefined) throw run.failure;
+    return body();
+  })();
+  run.tail = next;
+  return next;
+}
+
+async function flushBuffer(
+  env: CommitEnv,
+  run: RunCommits,
+  stepState: StepStateDelta | null,
+): Promise<void> {
+  const events = run.pending;
+  const last = events.at(-1);
+  if (last === undefined) return;
+  run.pending = [];
+  delete run.writer;
+  try {
+    if (stepState === null) {
+      await env.repoStore.appendBatch(run.runId, events);
+    } else {
+      await env.repoStore.appendBatchWithStepState(
+        run.runId,
+        events,
+        stepState,
+      );
+    }
+  } catch (cause) {
+    markRepoWriteFailure(cause);
+    run.failure = cause;
+    run.onFlushFailure?.();
+    throw cause;
   }
-  return new Promise((resolve) => {
-    const list = flushWaiters.get(runId) ?? [];
-    list.push(() => {
-      onFail();
-      resolve();
-    });
-    flushWaiters.set(runId, list);
-  });
-}
-
-// The highest seq this process has written durably for a run, and who waits
-// for one, behind `whenRunDurable`.
-const durableSeqs = new Map<string, number>();
-const durableWaiters = new Map<
-  string,
-  { seq: number; resolve: () => void }[]
->();
-
-/** Resolves once this run's events up to `seq` are durable. */
-export function whenRunDurable(runId: string, seq: number): Promise<void> {
-  if ((durableSeqs.get(runId) ?? -1) >= seq) return Promise.resolve();
-  return new Promise((resolve) => {
-    const list = durableWaiters.get(runId) ?? [];
-    list.push({ seq, resolve });
-    durableWaiters.set(runId, list);
-  });
-}
-
-function noteDurable(runId: string, seq: number): void {
-  durableSeqs.set(runId, Math.max(durableSeqs.get(runId) ?? -1, seq));
-  const list = durableWaiters.get(runId);
-  if (list === undefined) return;
-  const waiting = list.filter((waiter) => {
-    if (waiter.seq > seq) return true;
+  run.durableSeq = last.seq;
+  run.durableWaiters = run.durableWaiters.filter((waiter) => {
+    if (waiter.seq > last.seq) return true;
     waiter.resolve();
     return false;
   });
-  if (waiting.length === 0) durableWaiters.delete(runId);
-  else durableWaiters.set(runId, waiting);
-}
-
-function throwIfFlushFailed(runId: string): void {
-  const cause = failedFlushes.get(runId);
-  if (cause !== undefined) throw cause;
 }
 
 /**
@@ -294,53 +270,6 @@ function signalAlreadyRecorded(state: RunState, event: WorkflowEvent): boolean {
     !isTerminalRunPhase(state.phase) &&
     state.observedSignalIds.has(event.signalId)
   );
-}
-
-function followChain<T>(runId: string, body: () => Promise<T>): Promise<T> {
-  const prev = commitChains.get(runId) ?? Promise.resolve();
-  const next = (async () => {
-    await prev.catch(() => undefined);
-    throwIfFlushFailed(runId);
-    return body();
-  })();
-  commitChains.set(runId, next);
-  return next;
-}
-
-/**
- * Flush the pending buffer in ONE durable store write: `appendBatch`,
- * or `appendBatchWithStepState` when `stepState` is set, so the change
- * lands in the same commit as the buffered events. Called under the
- * per-runId chain lock so the flushed seqs are contiguous on the
- * durable tip. No-op when the buffer is empty and there is no
- * step-state change. A throw from the store records a sticky flush
- * failure for the run.
- */
-async function flushBuffer(
-  env: CommitEnv,
-  runId: string,
-  stepState: StepStateDelta | null,
-): Promise<void> {
-  const buf = pendingBuffers.get(runId);
-  const events = buf === undefined ? [] : buf.slice();
-  if (events.length === 0 && stepState === null) return;
-  if (buf !== undefined) buf.length = 0;
-  try {
-    if (stepState === null) {
-      await env.repoStore.appendBatch(runId, events);
-    } else {
-      await env.repoStore.appendBatchWithStepState(runId, events, stepState);
-    }
-  } catch (cause) {
-    markRepoWriteFailure(cause);
-    if (!failedFlushes.has(runId)) {
-      failedFlushes.set(runId, cause);
-      wake(flushWaiters, runId);
-    }
-    throw cause;
-  }
-  const last = events.at(-1);
-  if (last !== undefined) noteDurable(runId, last.seq);
 }
 
 /**
@@ -399,13 +328,14 @@ export async function commitBufferedFrom(
   runId: string,
   build: (fresh: RunState) => readonly WorkflowEvent[],
 ): Promise<RunState> {
-  return followChain(runId, async () => {
-    const fresh = await readStateWithPending(env, runId);
+  const run = runCommits(env, runId);
+  return followChain(run, async () => {
+    const fresh = await readStateWithPending(env, run);
     const { state, events } = applyBuilt(fresh, build);
     if (events.length === 0) return state;
-    getBuffer(runId).push(...events);
-    bufferEnvs.set(runId, env);
-    wake(bufferWaiters, runId);
+    run.pending.push(...events);
+    run.writer = env.repoStore;
+    for (const wake of run.bufferWaiters.splice(0)) wake();
     return state;
   });
 }
@@ -447,8 +377,9 @@ function commitDurablyFrom(
   build: (fresh: RunState) => readonly WorkflowEvent[],
   stepState: StepStateDelta | null,
 ): Promise<RunState> {
-  return followChain(runId, async () => {
-    const fresh = await readStateWithPending(env, runId);
+  const run = runCommits(env, runId);
+  return followChain(run, async () => {
+    const fresh = await readStateWithPending(env, run);
     const { state, events } = applyBuilt(fresh, build);
     // The change must land with an event of its own. The store sees only
     // the flushed batch, so it cannot tell that event from unrelated
@@ -458,8 +389,8 @@ function commitDurablyFrom(
         `step-state commit for run ${runId} built no event to record it`,
       );
     }
-    getBuffer(runId).push(...events);
-    await flushBuffer(env, runId, stepState);
+    run.pending.push(...events);
+    await flushBuffer(env, run, stepState);
     return state;
   });
 }
@@ -481,12 +412,13 @@ export async function commit(
   runId: string,
   event: WorkflowEvent,
 ): Promise<RunState> {
-  return followChain(runId, async () => {
-    const fresh = await readStateWithPending(env, runId);
+  const run = runCommits(env, runId);
+  return followChain(run, async () => {
+    const fresh = await readStateWithPending(env, run);
     if (signalAlreadyRecorded(fresh, event)) {
       // This event is not appended. Events already buffered still have
       // to land: immediate commit drains the buffer either way.
-      await flushBuffer(env, runId, null);
+      await flushBuffer(env, run, null);
       return fresh;
     }
     const adjustedEvent: WorkflowEvent = { ...event, seq: fresh.lastSeq + 1 };
@@ -495,39 +427,28 @@ export async function commit(
     // chain reads back a coherent log instead of a stray event the
     // transition function refuses to replay.
     const nextState = applyEvent(fresh, adjustedEvent);
-    getBuffer(runId).push(adjustedEvent);
-    await flushBuffer(env, runId, null);
+    run.pending.push(adjustedEvent);
+    await flushBuffer(env, run, null);
     return nextState;
   });
 }
 
-/**
- * Flush the per-runId pending buffer to durable storage in ONE
- * `appendBatch`, serialized through the chain. Called by the run body
- * at a segment boundary AFTER it has buffered the boundary event
- * (the suspension marker or terminal) so that event is the LAST in
- * the flushed batch and is durable before the run parks or settles.
- * No-op when the buffer is empty.
- */
 export async function flushChain(env: CommitEnv, runId: string): Promise<void> {
-  await followChain(runId, async () => {
-    await flushBuffer(env, runId, null);
-  });
+  const run = runCommits(env, runId);
+  await followChain(run, () => flushBuffer(env, run, null));
 }
 
-/**
- * Queue `body` behind this run's commit chain, then discard the pending
- * buffer before `body` runs. Links already on the chain finish first,
- * including a barrier `write()` that has started. `body` appends through
- * the repo store. `commit`, `commitBuffered`, `flushChain`, and
- * `withRunCommitBarrier` queue another link that waits on this one.
- */
+// A thrown body settles against the durable prefix. A nested commit
+// inside this link would wait on itself.
 export function runAfterDiscardingBuffer<T>(
+  env: CommitEnv,
   runId: string,
   body: () => Promise<T>,
 ): Promise<T> {
-  return followChain(runId, async () => {
-    pendingBuffers.delete(runId);
+  const run = runCommits(env, runId);
+  return followChain(run, async () => {
+    run.pending = [];
+    delete run.writer;
     return body();
   });
 }
@@ -538,54 +459,38 @@ export function withRunCommitBarrier<T>(
   runId: string,
   write: () => Promise<T>,
 ): Promise<T> {
-  const next = followChain(runId, async () => {
-    await flushBuffer(env, runId, null);
+  const run = runCommits(env, runId);
+  const next = followChain(run, async () => {
+    await flushBuffer(env, run, null);
     return write();
   });
   return next.finally(() => {
-    if (commitChains.get(runId) !== next) return;
-    commitChains.delete(runId);
-    if (pendingBuffers.get(runId)?.length === 0) pendingBuffers.delete(runId);
+    if (run.tail !== next) return;
+    delete run.tail;
+    releaseIdle(run);
   });
 }
 
+/** Includes buffered events. The cache can share this state across reads. */
 export async function reloadState(
   env: CommitEnv,
   runId: string,
 ): Promise<RunState> {
-  return readStateWithPending(env, runId);
+  const run = runCommits(env, runId);
+  try {
+    return await readStateWithPending(env, run);
+  } finally {
+    releaseIdle(run);
+  }
 }
 
-/**
- * Drop the per-runId commit chain entry and pending buffer. Called by
- * the runtime body when a run settles (success, failure, or thrown
- * body) so long-running processes accumulating many workflows do not
- * hold dead promise chains or buffers for runs that crashed during
- * resume seeding or a stall guard. A non-empty buffer at drop time is
- * the crash-mid-segment case: those events were never durable, so
- * discarding them leaves no `runs/<runId>/` partial state -- the
- * recovery substrate (the inbox claim-check) re-drives the message.
- */
-export function dropChain(runId: string): void {
-  commitChains.delete(runId);
-  pendingBuffers.delete(runId);
-  bufferEnvs.delete(runId);
-  failedFlushes.delete(runId);
-  flushWaiters.delete(runId);
-  bufferWaiters.delete(runId);
-  durableSeqs.delete(runId);
-  durableWaiters.delete(runId);
-  durableStates.delete(runId);
-}
-
-/** Make every run's buffered events durable. */
 export async function flushAllBuffers(): Promise<void> {
-  await Promise.all(
-    [...pendingBuffers].flatMap(([runId, buffer]) => {
-      const env = bufferEnvs.get(runId);
-      return buffer.length === 0 || env === undefined
-        ? []
-        : [flushChain(env, runId)];
-    }),
-  );
+  const writes: Promise<void>[] = [];
+  for (const group of runs.values()) {
+    for (const run of group) {
+      if (run.writer !== undefined)
+        writes.push(flushChain({ repoStore: run.writer }, run.runId));
+    }
+  }
+  await Promise.all(writes);
 }

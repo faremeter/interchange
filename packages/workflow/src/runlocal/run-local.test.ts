@@ -74,6 +74,25 @@ const soloStep = defineWorkflow({
   steps: { work: step({ agent: makeAgent("solo-agent") }) },
 });
 
+test("concurrent local runs can use the same id in independent stores", async () => {
+  const run = (output: string) =>
+    runLocal(soloStep, {
+      runId: "local-run",
+      authorize: allow,
+      hasUpstreamSignalResolver: true,
+      invokeStep: async () => ({ output }),
+    }).complete;
+  const results = await Promise.all([run("first"), run("second")]);
+  expect(results.map((result) => result.outputs.work)).toEqual([
+    "first",
+    "second",
+  ]);
+  for (const result of results) {
+    expect(result.terminalStatus).toBe("completed");
+    expect(result.events.map((event) => event.seq)).toEqual([1, 2, 3, 4]);
+  }
+});
+
 describe("runLocal childWorkflow env inheritance", () => {
   test("a spawned child runs its steps through the injected step invoker", async () => {
     const invoked: string[] = [];

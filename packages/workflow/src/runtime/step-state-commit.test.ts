@@ -69,6 +69,7 @@ function stateStore(refuse?: (events: readonly WorkflowEvent[]) => boolean) {
   const commits: StateCommit[] = [];
   let attempts = 0;
   const store: RepoStore = {
+    commitScope: inner.commitScope,
     read: (runId, afterSeq) => inner.read(runId, afterSeq),
     append: (runId, event) => inner.append(runId, event),
     appendBatch: (runId, events) => inner.appendBatch(runId, events),
@@ -403,7 +404,7 @@ describe("a step turn's state change", () => {
     };
     const runId = "run-cancel-race";
     const sweptS = (): boolean =>
-      bufferedEvents(runId).some(
+      bufferedEvents({ repoStore: store }, runId).some(
         (event) => event.kind === "CancelPropagated" && event.stepId === "s",
       );
     const run = runtimeRun(
@@ -419,7 +420,7 @@ describe("a step turn's state change", () => {
           throw new Error("aborted");
         }
         started.s.resolve(undefined);
-        while (!sweptS()) await whenRunNextBuffers(runId);
+        while (!sweptS()) await whenRunNextBuffers({ repoStore: store }, runId);
         return { output: "done", stepState: delta };
       }),
       { runId },
@@ -475,7 +476,7 @@ describe("a step turn's state change", () => {
     };
     const settle = Promise.withResolvers<undefined>();
     const sweptS = (): boolean =>
-      bufferedEvents(runId).some(
+      bufferedEvents({ repoStore: store }, runId).some(
         (event) => event.kind === "CancelPropagated" && event.stepId === "s",
       );
     const run = runtimeRun(
@@ -506,7 +507,7 @@ describe("a step turn's state change", () => {
     settle.resolve(undefined);
     await readHeld.promise;
     await run.cancel("supervisor-operator", "stop");
-    while (!sweptS()) await whenRunNextBuffers(runId);
+    while (!sweptS()) await whenRunNextBuffers({ repoStore: store }, runId);
     await flushChain({ repoStore: store }, runId);
     releaseRead.resolve(undefined);
     const result = await run.complete;

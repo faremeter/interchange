@@ -125,10 +125,8 @@ export type SchedulerOpts = {
    */
   repoStore: RepoStore;
   /**
-   * Runtime store that owns the commit chain. A timer flushes that
-   * run's pending buffer before the substrate append numbers
-   * `TimerFired`. One store serves every run in this process; the
-   * barrier selects the buffer by run id.
+   * Must share the runtime's commit scope. The barrier flushes that run's
+   * buffered events before the scheduler assigns a sequence to `TimerFired`.
    */
   runtimeStore: RuntimeRepoStore;
   /**

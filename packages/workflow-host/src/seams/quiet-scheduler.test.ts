@@ -113,6 +113,7 @@ async function childWithScheduler(
     durable.set(runId, [...(durable.get(runId) ?? []), ...kinds]);
   };
   const runtimeStore: typeof adapter = {
+    commitScope: adapter.commitScope,
     read: (runId) => adapter.read(runId),
     subscribe: (runId, opts) => adapter.subscribe(runId, opts),
     async append(runId, event) {
@@ -202,7 +203,9 @@ async function childWithScheduler(
   };
   const events = (runId: string): string[] => [
     ...(durable.get(runId) ?? []),
-    ...bufferedEvents(runId).map((event) => event.kind),
+    ...bufferedEvents({ repoStore: runtimeStore }, runId).map(
+      (event) => event.kind,
+    ),
   ];
   return { scheduler, armed, start, events };
 }

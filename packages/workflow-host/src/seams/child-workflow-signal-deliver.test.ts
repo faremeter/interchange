@@ -283,13 +283,13 @@ async function captureParked(args: {
   } finally {
     await first.run.cancel("supervisor-operator", "capture done");
     await settled;
-    dropChain(args.runId);
+    dropChain(first, args.runId);
     const parentLog = await first.repoStore.read(args.runId);
     const childId = parentLog.find(
       (event) => event.kind === "ChildSpawned" && event.stepId === "spawn",
     );
     if (childId !== undefined && childId.kind === "ChildSpawned") {
-      dropChain(childId.childRunId);
+      dropChain(first, childId.childRunId);
     }
   }
 }
@@ -415,8 +415,8 @@ async function resumeOnHost(args: {
       childLog: await runtimeStore.read(args.childId),
     };
   } finally {
-    dropChain(args.runId);
-    dropChain(args.childId);
+    dropChain(env, args.runId);
+    dropChain(env, args.childId);
     await Promise.all(channels.map((channel) => channel.stop()));
   }
 }
