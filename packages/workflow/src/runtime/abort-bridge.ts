@@ -19,3 +19,25 @@ export function bridgeAbort(
     outer.removeEventListener("abort", onAbort);
   };
 }
+
+/**
+ * Run `onAbort` once when any of `sources` aborts. An absent source is
+ * skipped, so an optional host stop can be passed as is.
+ */
+export function bridgeAborts(
+  sources: readonly (AbortSignal | undefined)[],
+  onAbort: () => void,
+): () => void {
+  let reacted = false;
+  const react = (): void => {
+    if (reacted) return;
+    reacted = true;
+    onAbort();
+  };
+  const detaches = sources.flatMap((source) =>
+    source === undefined ? [] : [bridgeAbort(source, react)],
+  );
+  return () => {
+    for (const detach of detaches) detach();
+  };
+}

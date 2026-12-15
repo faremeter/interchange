@@ -24,7 +24,7 @@ import type {
   WorkflowRuntimeEnv,
 } from "./env";
 import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
-import { bridgeAbort } from "./abort-bridge";
+import { bridgeAbort, bridgeAborts } from "./abort-bridge";
 import { beginDelivery, beginTeardown } from "./activity";
 import { WorkflowHostStoppedError } from "./errors";
 import { runtimeRun } from "./run";
@@ -445,17 +445,10 @@ export function createSuspendableChildHandle(
         if (read.kind !== "open") return read;
         const fromSeq = read.lastSeq + 1;
         const poke = new AbortController();
-        const detachPoke = bridgeAbort(abort, () => {
+        const detachPoke = bridgeAborts([abort, env.hostStop], () => {
           onWake();
           poke.abort();
         });
-        const detachHostStop =
-          env.hostStop === undefined
-            ? undefined
-            : bridgeAbort(env.hostStop, () => {
-                onWake();
-                poke.abort();
-              });
         const onSettle = (): void => {
           poke.abort();
         };
@@ -518,7 +511,6 @@ export function createSuspendableChildHandle(
         } finally {
           releaseWaiters.delete(onSettle);
           detachPoke();
-          detachHostStop?.();
           poke.abort();
           const abandoned = pending;
           pending = undefined;
