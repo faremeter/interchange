@@ -2963,14 +2963,19 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       };
       // A pack that brings no commit names a tip the store holds already,
       // from this ref or another. A commit step whose compare-and-set
-      // passes records that tip's tree as checked, so the tree is walked
-      // whole unless the ref was checked at that tip. A lost object then
-      // fails as missing_objects, and the sender's full resend restores
-      // it.
-      if (
-        s.chain.length === 0 &&
-        (s.checkWhole || s.priorTip !== s.commitSha)
-      ) {
+      // passes records that tip's tree as checked, so the tree is checked
+      // unless the ref was checked at that tip. A lost object then fails
+      // as missing_objects, and the sender's full resend restores it.
+      //
+      // A ref that moves to that tip runs the kind's validation on it, as
+      // for a new commit, against its own first parent: the change it
+      // carried when it landed. Its findings were reported then, so they
+      // are dropped. The validation is not only a check: the skill kind
+      // stages in validatePush what its onRefUpdated installs.
+      if (s.chain.length === 0 && s.priorTip !== s.commitSha) {
+        receive.advance();
+        await readingObjectsOf(s.commitSha, () => validateCommit(s.commitSha));
+      } else if (s.chain.length === 0 && s.checkWhole) {
         await readingObjectsOf(s.commitSha, async () =>
           admit(s.commitSha, (await reads.readCommit(s.commitSha)).tree, null),
         );
