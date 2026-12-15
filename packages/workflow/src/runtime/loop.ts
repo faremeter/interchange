@@ -32,19 +32,11 @@ import {
 } from "./occurrence";
 
 /**
- * Bounded rework loop. Each iteration is a separate child run of the
- * body against the shared store (via `env.spawnLoopIteration`), scoped
- * `<loopId>[<index>]` at the step level (mirroring `runMap`) with a
- * path-safe child run id `<runId>__<loopId>__<index>` (`loopBodyRunId`,
- * carrying the container run id so a nested loop's iterations stay unique).
- * The registered `while`
- * predicate decides whether to continue on each iteration's output; the
- * registered `carry` threads the next iteration's input. On convergence
- * (`while` false) the loop routes to its normal `after`-dependents; on
- * hitting `maxIterations` with `while` still true it routes to
- * `onExhausted` -- a gate-style mutually-exclusive branch, so the
- * not-taken side is pruned with skip sentinels before the loop's own
- * StepCompleted lands.
+ * Bounded rework loop. Each iteration runs the body as a child run through
+ * `env.spawnLoopIteration`, scoped `<loopId>[<index>]` with the child run id
+ * from `loopBodyRunId`. The registered `while` decides whether to continue on
+ * an iteration's output, and `carry` threads the next input. A converged loop
+ * routes to its `after` dependents and an exhausted one to `onExhausted`.
  */
 export async function runLoop(
   run: RunContext,
@@ -64,17 +56,13 @@ export async function runLoop(
   const whileFn = loopFns(primitive.while);
   const carryFn = loopFns(primitive.carry);
 
-  // Read the log once for cursor re-derivation and input reconstruction.
-  // reloadState reflects durable + this-process buffer, so every "already
-  // emitted?" check below is against everything committed so far; a
-  // re-emit of anything reflected is refused by the state machine. The state
-  // goes first: input landing between the reads would otherwise read as taken
-  // in the state and be missing from the log a plan hands it on from.
+  // The state goes first: input landing between the reads would otherwise
+  // read as taken in the state and be missing from the log a plan hands it
+  // on from.
   let state = await reloadState(env, runId);
   const log = await env.repoStore.read(runId);
 
-  // The loop container is in state.steps only on resume; a fresh run
-  // emits its StepStarted, a resumed run must not (re-emit throws).
+  // A resumed loop already has its StepStarted, and a re-emit throws.
   if (!state.steps.has(primitive.id)) {
     await emitStepStarted(run, primitive.id, {
       while: primitive.while,
@@ -83,24 +71,19 @@ export async function runLoop(
     });
   }
 
-  // Replay finished attempts to re-derive the cursor and the threaded input.
-  // A completed attempt (child completed AND scoped step completed) replays
-  // while/carry, which are pure. A tolerated failure has no scoped
-  // StepCompleted: skip it without while/carry, keep the same input, and
-  // count the attempt, so the frontier below is the attempt planLoopResume
-  // must re-link. A terminal attempt the policy will not continue throws
-  // here, before that planner runs and before any drive: planLoopResume
-  // returns no relays for a terminal child, and occurrenceRelays is cleared
-  // after the first drive, so driving the terminal attempt would spawn the
-  // later park with nothing to re-link it.
+  // Replay finished attempts to rebuild the cursor and the threaded input;
+  // `while` and `carry` are pure. A tolerated failure keeps the input and
+  // counts the attempt, so the frontier is the attempt planLoopResume must
+  // re-link. A terminal attempt the policy does not continue throws before
+  // any drive: planLoopResume plans no relays for a terminal child, so a
+  // later park would have nothing to re-link it.
   let currentInput = evaluateInput(primitive.input, selectorCtx);
   let iteration = 0;
   let terminated = false;
   let outcome: "converged" | "exhausted" = "exhausted";
-  // The output of the most recent COMPLETED attempt, boxed so a legitimately
-  // `undefined` iteration output stays distinguishable from "no attempt has
-  // completed". A tolerated failure does not set this. The settle path
-  // publishes it as `final`, or `null` when every attempt was tolerated.
+  // The last completed attempt's output, boxed so an `undefined` output stays
+  // distinct from no completed attempt. `final` is `null` when every attempt
+  // was tolerated.
   let lastIteration: { output: unknown } | undefined;
   const policy = iterationFailurePolicyOf(primitive);
   while (true) {
@@ -140,8 +123,8 @@ export async function runLoop(
       continue;
     }
     if (cursor.kind === "terminal") {
-      // Durable half only. The recovering process's abort signal is not a
-      // reason to reclassify a recorded genuine failure as teardown.
+      // The record alone decides: this process's abort is no reason to read
+      // a recorded failure as a teardown.
       throw new Error(
         `loop ${primitive.id} iteration ${String(iteration)} ended ${cursor.terminalStatus}`,
       );
@@ -149,8 +132,8 @@ export async function runLoop(
     break;
   }
 
-  // Prefer the resume iteration's own recorded input (an in-flight
-  // iteration whose StepStarted is durable) over the carry recomputation.
+  // An in-flight iteration's recorded input wins over the carry
+  // recomputation.
   if (!terminated) {
     const resumeInputRef = findStepInputRef(
       log,
@@ -161,11 +144,8 @@ export async function runLoop(
     }
   }
 
-  // A crash-recovered iteration whose body was parked or mid-relay needs an
-  // active re-link on its FIRST drive below. planLoopResume yields those relays
-  // (none when the forward drive can re-adopt the iteration from the child's
-  // own durable log). Cleared after the recovered iteration is driven so
-  // every later iteration spawns fresh.
+  // A recovered iteration whose body was parked or mid-relay is re-linked on
+  // its first drive. Later iterations spawn fresh.
   let occurrenceRelays = terminated
     ? []
     : await planLoopResume(run, primitive, state, log, iteration);
@@ -181,17 +161,7 @@ export async function runLoop(
     if (!state.steps.has(stepId)) {
       await emitStepStarted(run, stepId, currentInput);
     }
-    // Drive the iteration body through the suspendable-child seam: this commits
-    // ChildSpawned on the loop container step, spawns the body under the
-    // inherited-env executor, proxies any body park up on the container, and
-    // buffers ChildCompleted, which the `flush` after the drive makes
-    // durable. A non-suspending body drives straight to
-    // terminal; a body that parks in-process (e.g. an agent step on an approval
-    // gate, or an author `awaitSignal`) is serviced by the park proxy above
-    // without the body reaching a terminal. `occurrenceRelays` is non-empty
-    // only on the recovered iteration of a crash resume, where it re-links a
-    // body parked or mid-relay at the crash; it is cleared after this drive so
-    // every later iteration spawns fresh.
+    // The drive buffers ChildCompleted, which the flush below makes durable.
     const driven = await driveSuspendableOccurrence(run, primitive.id, {
       childRunId,
       bodyRef,
@@ -204,12 +174,10 @@ export async function runLoop(
     occurrenceRelays = [];
     await flush(env, runId);
 
-    // Trust the recorded child, not only the drive's return. A child log
-    // that is missing is re-executed, and that fresh terminal can disagree
-    // with a ChildCompleted the parent already recorded. `abortedTeardown`
-    // lives only on the record. `abort.aborted` is this process's live
-    // signal: an abort during the drive's commit/flush has no durable flag
-    // yet, and a tolerate loop must still end rather than continue.
+    // Trust the recorded child over the drive's return: a missing child log
+    // is re-executed, and its fresh terminal can disagree with a recorded
+    // ChildCompleted. `abort.aborted` covers an abort during the drive's
+    // commit that has no durable `abortedTeardown` yet.
     const recorded = (await reloadState(env, runId)).children.get(childRunId);
     const terminalStatus = recorded?.terminalStatus ?? driven.terminalStatus;
     const abortedTeardown = recorded?.abortedTeardown === true;
@@ -220,14 +188,9 @@ export async function runLoop(
         abort.aborted || abortedTeardown,
       ) !== undefined
     ) {
-      // A failed or cancelled iteration the policy will not continue is a
-      // real failure, not an exhaustion. Throw so runPrimitiveSafe lands
-      // StepFailed (or CancelPropagated when the run is cancelling) on the
-      // loop node. Throwing skips routeLoopOutcome, so neither branch is
-      // pruned; both the normal dependents and onExhausted then run before
-      // the run settles failed, per the engine's "a failed dependency is
-      // resolved" scheduling (the same as a failed gate). The
-      // mutually-exclusive routing holds only on the success path.
+      // A real failure, not an exhaustion. The throw skips routeLoopOutcome,
+      // so neither branch is pruned and both run before the run settles
+      // failed, as after a failed gate.
       throw new Error(
         `loop ${primitive.id} iteration ${String(i)} ended ${terminalStatus}`,
       );
@@ -243,10 +206,8 @@ export async function runLoop(
       continue;
     }
 
-    // The drive returns only the terminal status; the iteration's step outputs
-    // live in the child's durable log, so hydrate them here -- the scoped
-    // StepCompleted records them, and while/carry read them. Only a completed
-    // attempt gets that record. A tolerated failure has no output to carry.
+    // The iteration's outputs live in the child log. The scoped
+    // StepCompleted records them for the replay walk.
     const output = await readStepOutputs(
       env,
       await env.repoStore.read(childRunId),
@@ -273,12 +234,8 @@ export async function runLoop(
 
   if (iterations === 0) {
     // Unreachable through `loop()`, which rejects a non-positive
-    // maxIterations, so every settle follows at least one attempt --
-    // replayed or driven. A definition that reached here by another road
-    // has no attempt to report; fail loud rather than publish a record the
-    // loop never produced. Checked BEFORE the route so the throw cannot
-    // leave one branch of the loop's dependents pruned. A positive count
-    // whose every attempt was tolerated is a real exhaust: `final` is null.
+    // maxIterations. Checked before the route, so the throw cannot leave one
+    // branch of the loop's dependents pruned.
     throw new Error(
       `loop ${primitive.id} settled ${outcome} without running an iteration`,
     );
@@ -295,21 +252,10 @@ export async function runLoop(
 }
 
 /**
- * The relays a crash-recovered loop iteration needs on its next drive, derived
- * from the container's reduced `state` and durable `log` for the given
- * `iteration` and the body's own log: re-establish what the container awaits,
- * hand on a grant or signal delivered to it but not to the body, and relay
- * every park the body holds that the container never relayed.
- *
- * An empty list means "nothing to re-link", and `runLoop`'s forward drive
- * re-adopts the iteration from the child's own durable log -- a terminal body
- * short-circuits, a body that crashed mid-invocation settles failed, a body
- * that had not yet worked re-runs. This is where the planner diverges from
- * `planOnTriggerResume`: `runLoop` owns the iteration cursor (it passes
- * `iteration` in) rather than an event cursor it would have to reset, so there
- * is no `fresh` arm to reset and no `terminal-is-final` arm -- the
- * `isIterationDone` replay and the forward drive already own the terminal and
- * re-adopt cases.
+ * The relays a crash-recovered iteration needs on its next drive. An empty
+ * list means the forward drive re-adopts the iteration from the child's own
+ * log. Unlike `planOnTriggerResume` there is no fresh or terminal arm:
+ * `runLoop` owns the iteration cursor, and its replay walk handles those.
  */
 async function planLoopResume(
   run: RunContext,
@@ -401,9 +347,8 @@ export function loopOccurrenceReattach(args: {
 }
 
 /**
- * The loop's iteration-failure policy, defaulting an absent field to `"end"`.
- * One read for the replay walk and the post-drive check so they cannot drift.
- * Absent stays off the primitive; this is the only place that fills it in.
+ * The loop's iteration-failure policy, `"end"` when absent. One read for the
+ * replay walk and the post-drive check, so they cannot drift.
  */
 function iterationFailurePolicyOf(primitive: LoopPrimitive): BodyFailurePolicy {
   return primitive.onIterationFailure ?? "end";
@@ -506,13 +451,9 @@ async function resolveIterationOutput(
 }
 
 /**
- * Prune the not-taken branch of a completed loop with skip sentinels,
- * BEFORE the loop's own StepCompleted lands, so the scheduler only ever
- * hands back the live side. Converged -> the normal `after`-dependents
- * run and `onExhausted` is pruned; exhausted -> `onExhausted` runs and
- * the normal dependents are pruned. `onExhausted` names the loop in its
- * own `after` (enforced at definition time), so it is excluded from the
- * normal-dependent set here.
+ * Prune the branch a loop's outcome did not take before the loop's
+ * StepCompleted lands, so the scheduler only hands back the live side. A
+ * converged loop prunes `onExhausted`, an exhausted one its other dependents.
  */
 async function routeLoopOutcome(
   run: RunContext,

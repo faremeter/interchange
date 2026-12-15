@@ -37,29 +37,12 @@ import {
 } from "./occurrence";
 
 /**
- * Run a long-lived onTrigger section. The section services each occurrence
- * of its trigger as an EVENT: it spawns the body as a child run resolved by
- * the deployed `bodyRef`, awaits the body's terminal, then re-arms on a
- * snapshot-less input park to await the next occurrence. The container never
- * self-completes -- the run stays alive between events and settles only when
- * a body run ends non-`completed` (terminal-is-final) or the run is
- * cancelled/aborted.
- *
- * Each event's body is a full sub-run under
- * `runs/<parentRunId>__<sectionId>__<index>/` (`sectionBodyRunId`). A body
- * already recorded as `runs/<sectionId>__<index>/` stays on that id. Per-event
- * detail lives in its own log; the parent log carries only the
- * container `StepStarted`, a `ChildSpawned`/`ChildCompleted` pair per event,
- * and the input-park `SignalAwaited`/`SignalReceived` re-arm -- all existing
- * event kinds, so the state machine is untouched.
- *
- * A body that suspends mid-run on an approval park is serviced by proxying the
- * park up on the shared correlation via this run's own park machinery. On
- * crash-recovery the driver reconstructs its position from the container's
- * reduced state and durable log -- which event is current, whether its body is
- * parked mid-approval (and whether the grant already landed), or whether the
- * section is idle between events -- and re-links the parked body rather than
- * re-running from event 0.
+ * Run a long-lived onTrigger section. Each occurrence of its trigger spawns
+ * the body as a child run of the deployed `bodyRef`, and once the body ends
+ * the section re-arms on an input park for the next one. The section never
+ * completes: it settles when a body ends it (see `endingBodyStatus`) or the
+ * run is cancelled or aborted. A recovered section resumes from its reduced
+ * state and log instead of re-running from event 0.
  */
 export async function runOnTrigger(
   run: RunContext,
@@ -86,9 +69,7 @@ export async function runOnTrigger(
   const initial = await reloadState(env, runId);
   let eventIndex: number;
   let currentInput: unknown;
-  // Set only on a crash-recovered event whose body was mid-flight: the relays
-  // that re-link it on its first drive, cleared so every later event is a
-  // fresh spawn.
+  // The relays that re-link a recovered event's body on its first drive.
   let resumeRelays: ChildRelay[] = [];
 
   if (!initial.steps.has(primitive.id)) {
@@ -101,9 +82,7 @@ export async function runOnTrigger(
     eventIndex = 0;
     currentInput = evaluate({ from: "trigger.payload" }, selectorCtx);
   } else {
-    // A durable container `StepStarted` means this section is being re-driven
-    // after a crash. Reconstruct the drive position from the reduced state and
-    // the log rather than re-running from event 0.
+    // A durable StepStarted means a crash: resume from the state and the log.
     const log = await env.repoStore.read(runId);
     const plan = await planOnTriggerResume(run, primitive, initial, log);
     switch (plan.kind) {
@@ -112,8 +91,7 @@ export async function runOnTrigger(
         currentInput = evaluate({ from: "trigger.payload" }, selectorCtx);
         break;
       case "terminal-is-final":
-        // The body already ended non-`completed` before the crash; end the
-        // section the same way the steady-state loop does.
+        // A body ended the section before the crash.
         throw new Error(
           `onTrigger ${primitive.id} body run ${recordedSectionBodyRunId(runId, primitive.id, plan.eventIndex, initial.children)} ended ${plan.terminalStatus}`,
         );
@@ -131,18 +109,14 @@ export async function runOnTrigger(
         resumeRelays = plan.relays;
         break;
       case "advance-with-input":
-        // The next event's trigger already arrived durably on the input channel
-        // -- its SignalReceived consumed the re-arm, moving the container off
-        // `awaiting-signal` -- but the body spawn had not yet committed. Advance
-        // to that event with the delivered input WITHOUT re-parking, so the
-        // trigger is not dropped.
+        // The next event's input landed before its body spawn committed.
+        // Advance without re-parking, so the input is not dropped.
         currentInput = plan.input;
         eventIndex = plan.eventIndex + 1;
         break;
       case "reawait-input": {
-        // The current event's body completed; the section is idle on its input
-        // re-arm. Re-adopt the durable input park or mint a fresh one, await
-        // the next event's input, then advance to the next event.
+        // The section was idle on its input park: re-adopt it or mint a fresh
+        // one.
         const inputSignalName =
           plan.existingSignalName ?? signalName(env.newId("corr"));
         const rearm = await reloadState(env, runId);
@@ -185,18 +159,8 @@ export async function runOnTrigger(
     );
     resumeRelays = [];
 
-    // Terminal-is-final unless the section tolerates a body failure. Two cases
-    // always end the section, `tolerate` or not: a `cancelled` body, and ANY
-    // body terminal reached while the container itself is aborting (`abort` --
-    // a drain or operator cancel tearing the section down). An in-process body's
-    // parent-abort teardown surfaces as a `failed` terminal, not `cancelled`
-    // (it cannot durably self-cancel), so the abort check is what makes a
-    // torn-down `tolerate` section end rather than re-arm into a park whose
-    // already-aborted signal never resolves. A `failed` body absent that abort
-    // ends the section only under the default `end` policy; under `tolerate` it
-    // falls through to the re-arm below, and the ChildCompleted{failed}
-    // buffered above, which lands with the re-arm, still records the
-    // occurrence.
+    // A tolerated `failed` body falls through to the re-arm, which lands its
+    // buffered ChildCompleted.
     if (
       endingBodyStatus(
         terminalStatus,
@@ -204,20 +168,17 @@ export async function runOnTrigger(
         abort.aborted,
       ) !== undefined
     ) {
-      // Throwing lands the parent terminal via `runPrimitiveSafe`; the run does
-      // not relaunch. The ChildCompleted of a `failed` or `cancelled` body
-      // lands in the same commit as the section's settlement: its StepFailed,
-      // or on a cancel its CancelPropagated. The drive already flushed an
-      // abort teardown's ChildCompleted.
+      // The body's ChildCompleted lands with the section's StepFailed, or its
+      // CancelPropagated on a cancel. The drive already flushed an abort
+      // teardown's ChildCompleted.
       throw new Error(
         `onTrigger ${primitive.id} body run ${childRunId} ended ` +
           `${terminalStatus}`,
       );
     }
 
-    // Re-arm: park on a fresh input channel for the next event. The park is
-    // snapshot-less (`kind: "input"`); the run's owner delivers the next
-    // event's payload on this channel and `parkOnSignal` returns it.
+    // Re-arm on a fresh input park. The run's owner delivers the next event's
+    // payload on it.
     const correlationId = env.newId("corr");
     const rearm = await reloadState(env, runId);
     currentInput = await parkOnSignal(
@@ -235,11 +196,8 @@ export async function runOnTrigger(
 }
 
 /**
- * Discriminated resume plan for a crash-recovered onTrigger container, derived
- * from the container's reduced `state` plus its durable `log`, and the body's
- * own log while it is mid-flight. The `children` map locates the current event
- * index and the container step's phase locates its lifecycle point; a body
- * mid-flight gets the relays `planChildRelays` plans for it.
+ * Where a crash-recovered onTrigger section resumes, read from its reduced
+ * state, its log and, while a body is mid-flight, the body's log.
  */
 type OnTriggerResumePlan<R = PlannedChildRelay> =
   | { kind: "fresh" }
@@ -261,9 +219,8 @@ type OnTriggerResumePlan<R = PlannedChildRelay> =
     };
 
 /**
- * The section's body-failure policy, defaulting an absent field to `"end"`
- * (terminal-is-final). Single source for the default so the steady-state drive
- * loop and the resume planner cannot drift.
+ * An onTrigger section's body-failure policy, `"end"` when absent. One source
+ * for the default, so the drive and the resume planner cannot drift.
  */
 function bodyFailurePolicyOf(primitive: {
   readonly onBodyFailure?: BodyFailurePolicy;
@@ -419,23 +376,12 @@ async function finishOnTriggerResume(
       `onTrigger ${primitive.id} resume: event ${String(eventIndex)} has no child state`,
     );
   }
-  // ORDERING IS LOAD-BEARING: the body-TERMINAL checks (terminal-is-final for
-  // failed/cancelled, reawait-input for completed) MUST precede the
-  // container-in-flight throw below. This is what lets the signal-relay abandon
-  // path own no distinct resume arm: after a body's timed gate abandons, the
-  // container drops to the ordinary in-flight driving state and every sub-state
-  // is already owned -- a body that then completed is caught HERE (reawait-
-  // input), not by the in-flight throw. Inverting the order would wrongly fail a
-  // post-abandon-completed body.
-  // Terminal-is-final unless the section tolerates a GENUINE body failure. A
-  // cancelled body always ends; so does an abort-teardown `failed` body
-  // (`abortedTeardown`, the durable record of the live `abort.aborted` guard in
-  // the drive loop) -- the container was being torn down, so a torn-down
-  // `tolerate` section stays ended here rather than resurrecting to await the
-  // next event. A failed body absent that abort ends only under the default
-  // `end` policy; a tolerated genuine failure falls through to the completed
-  // block below, which re-adopts the SAME input park a completed body does --
-  // never a bare new arm (which would wedge the section).
+  // The body-terminal checks come before the mid-flight path below, which
+  // re-links the body as still running and throws for a section idle on its
+  // input. A body that completed after its timed gate abandoned the relay
+  // leaves the container in flight, and must still re-await input here.
+  // `abortedTeardown` is the durable record of the drive's abort, so a
+  // torn-down `tolerate` section stays ended.
   const endedWith = endingBodyStatus(
     child.terminalStatus,
     bodyFailurePolicyOf(primitive),
@@ -450,9 +396,8 @@ async function finishOnTriggerResume(
     (child.terminalStatus === "failed" &&
       bodyFailurePolicyOf(primitive) === "tolerate")
   ) {
-    // The event's body finished (completed, or failed under a `tolerate`
-    // policy); the section is idle on its input re-arm. Re-adopt the durable
-    // input park if it was committed, else re-arm fresh.
+    // The body finished, and the section is idle on its input re-arm. A
+    // tolerated failure re-adopts the same park a completed body does.
     const inputPark = inputParkOf(container);
     if (inputPark !== undefined) {
       return {
@@ -461,12 +406,9 @@ async function finishOnTriggerResume(
         existingSignalName: inputPark.name,
       };
     }
-    // The re-arm's next trigger may have been DELIVERED before the crash
-    // spawned its body: the input `SignalReceived` moved the container to
-    // in-flight (awaitingSignal stripped), so it is not caught above. Advance
-    // to that event with the delivered payload rather than re-parking and
-    // dropping it -- the input sibling of the delivered-approval/relay windows
-    // on the body-in-flight side.
+    // The next event's input may have landed before the crash spawned its
+    // body: its SignalReceived took the container off the park, so the check
+    // above misses it. Advance with that input instead of dropping it.
     const delivered = recoverDeliveredInput(primitive.id, log);
     if (delivered !== undefined) {
       return {
@@ -480,14 +422,9 @@ async function finishOnTriggerResume(
   // The body was mid-flight at crash.
   const label = `onTrigger ${primitive.id}`;
   assertBodyInFlight(label, container, childRunId);
-  // Re-link the body: re-establish the relay the section awaits, hand on input
-  // delivered to it but not to the body, and relay every park the body holds
-  // that the section never relayed. A body that holds none re-adopts from its
-  // own log, and its own resume classifier decides its terminal: a `sleep`
-  // resumes via `isResumableSleepStep`, a mid-flight `childWorkflow`
-  // reattaches, a mid-flight `map` records `RunFailed`, and a crashed agent step
-  // settles a terminal `StepFailed`. A `tolerate` section absorbs either of the
-  // last two before it re-arms.
+  // A body that holds no park re-adopts from its own log, whose resume
+  // settles it: a sleep or childWorkflow continues, and a mid-flight map or
+  // crashed agent step fails, which a `tolerate` section absorbs.
   const childLog = await loadChild(childRunId);
   const relays = planBodyRelays(
     label,
@@ -536,9 +473,8 @@ export async function onTriggerOccurrenceReattach(args: {
       args.loadChild,
       args.nowMs,
     );
-    // A recorded body keeps the id the log stored. `sectionBodyRunId`
-    // mints the parent-prefixed form, which is an empty log when the
-    // child was committed as `<sectionId>__<index>`.
+    // A recorded body keeps its stored id, which may be the legacy
+    // `<sectionId>__<index>` form `sectionBodyRunId` does not mint.
     const recordedChild = (eventIndex: number): string =>
       recordedSectionBodyRunId(
         args.state.runId,
@@ -609,18 +545,11 @@ function onTriggerEventInput(
 }
 
 /**
- * Recover an input re-arm whose next trigger was delivered but whose body spawn
- * had not yet committed at the crash. After a body completes, the container
- * re-arms an `input` park for event N+1; when that park's `SignalReceived`
- * landed (moving the container to `in-flight` and stripping its
- * `awaitingSignal`) but `ChildSpawned` N+1 was not written, the delivered
- * trigger survives only in the log. Return its payload so the resume advances
- * to N+1 instead of re-parking and dropping it.
- *
- * The seq DISCRIMINATOR is load-bearing: the input re-arm await must be NEWER
- * than the highest `ChildSpawned` for this container. An input await OLDER than
- * that belongs to an already-spawned event, and advancing on its
- * already-consumed trigger would double-spawn the next event.
+ * The input delivered to the section's last input park when the crash came
+ * before the next body's `ChildSpawned`, so it survives only in the log. The
+ * park must be newer than the section's last `ChildSpawned`: an older one
+ * belongs to a spawned event, and advancing on its input would spawn the next
+ * event twice.
  */
 function recoverDeliveredInput(
   stepId: string,
