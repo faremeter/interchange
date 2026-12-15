@@ -31,6 +31,7 @@ import {
 } from "../definition/index";
 import {
   evaluate,
+  evaluateInput,
   resolveStepInference,
   type SelectorContext,
 } from "./selectors";
@@ -1396,23 +1397,9 @@ async function runStep(
   }
 
   while (true) {
-    // Materialize the input first so the StepStarted event carries
-    // the substrate-resolvable ref the audit reader expects.
-    // Selector throws propagate to runPrimitiveSafe; the safe-runner
-    // detects the missing step state and emits a synthetic
-    // StepStarted+StepFailed so the scheduler sees the step as
-    // terminal instead of busy-looping.
-    const rawInput =
-      step.input !== undefined ? evaluate(step.input, selectorCtx) : null;
-    // Canonicalize `undefined` to `null` once here so the audit blob
-    // and the invoker see the same value. The substrate rejects
-    // non-serializable values; an input that resolved to `undefined`
-    // (e.g. the default-input convention's `trigger.payload` against
-    // a caller that did not supply one) is stored as `null` so the
-    // audit ref stays round-trippable, and the invoker observes the
-    // same `null` so an audit reader cannot diverge from the agent's
-    // actual input.
-    const input = rawInput === undefined ? null : rawInput;
+    // A selector that throws here leaves no StepStarted, and
+    // runPrimitiveSafe settles the step with a synthetic pair.
+    const input = evaluateInput(step.input, selectorCtx);
     const inference =
       step.inference !== undefined
         ? resolveStepInference(step.inference, selectorCtx)
@@ -1795,11 +1782,7 @@ async function runAction(
       `action ${primitive.id} requires an invokeAction on the env; this host does not support action primitives`,
     );
   }
-  const rawInput =
-    primitive.input !== undefined
-      ? evaluate(primitive.input, selectorCtx)
-      : null;
-  const input = rawInput === undefined ? null : rawInput;
+  const input = evaluateInput(primitive.input, selectorCtx);
   await commitDurable(
     env,
     runId,
@@ -1926,12 +1909,7 @@ async function runLoop(
   // returns no relays for a terminal child, and occurrenceRelays is cleared
   // after the first drive, so driving the terminal attempt would spawn the
   // later park with nothing to re-link it.
-  const iterationZeroInput =
-    primitive.input !== undefined
-      ? evaluate(primitive.input, selectorCtx)
-      : null;
-  let currentInput: unknown =
-    iterationZeroInput === undefined ? null : iterationZeroInput;
+  let currentInput = evaluateInput(primitive.input, selectorCtx);
   let iteration = 0;
   let terminated = false;
   let outcome: "converged" | "exhausted" = "exhausted";

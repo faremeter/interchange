@@ -31,6 +31,19 @@ export class SelectorError extends Error {
   }
 }
 
+/**
+ * Evaluate the input a step, action or loop runs with. An absent or
+ * `undefined` input becomes `null`: the blob store cannot record `undefined`,
+ * and the primitive must see the value the audit blob records.
+ */
+export function evaluateInput(
+  selector: Selector | undefined,
+  ctx: SelectorContext,
+): unknown {
+  if (selector === undefined) return null;
+  return evaluate(selector, ctx) ?? null;
+}
+
 export function evaluate(selector: Selector, ctx: SelectorContext): unknown {
   if (isLiteralSelector(selector)) {
     return selector.literal;
