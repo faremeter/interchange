@@ -30,13 +30,12 @@ export type StepKindLookup = {
 };
 
 /**
- * How `executeRunBody` treats one reduced step. `continue` is a residual
- * the runtime re-offers. `crashed-invocation` is an in-flight agent step
- * or action, which the runtime settles as `StepFailed` rather than
- * re-invoking. `unsupported` is what throws `RuntimeResumeUnsupportedError`.
- * A terminal phase is `continue` because it is not a residual. This is the
- * resume guard's if-chain; `executeRunBody` is the other caller and must
- * not grow a second copy.
+ * How resume treats one reduced step. `continue` is a residual the runtime
+ * re-offers. `crashed-invocation` is an in-flight agent step or action, which
+ * the runtime settles as `StepFailed` rather than re-invoking. `unsupported`
+ * is what throws `RuntimeResumeUnsupportedError`. A terminal phase is
+ * `continue` because it is not a residual. This is the resume guard's
+ * if-chain; no caller may grow a second copy.
  */
 export type ResumeResidual = "continue" | "crashed-invocation" | "unsupported";
 

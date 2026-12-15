@@ -501,15 +501,52 @@ async function executeRunBody(
   options: RuntimeRunOptions,
   onStarted: (committed: boolean) => void,
 ): Promise<RunResult> {
-  const { definition, env, runId } = run;
-  const initialEvents = options.resumeFromEvents ?? [];
+  const { env, runId } = run;
+  await seedLog(run, options.resumeFromEvents ?? []);
+  // A later commit in the store takes precedence over the end of the seed.
+  let state = await reloadState(env, runId);
+  if (isTerminalRunPhase(state.phase)) {
+    return buildResultFromLog(env, state, "strict");
+  }
+  state = await settleCrashedInvocations(run, state);
+  state = await issueRunStarted(run, state, options, onStarted);
 
-  // Seeds already have sequence numbers. The caller owns the log during
-  // seeding, so we can append missing events verbatim outside the chain.
+  const canonicalLog = await env.repoStore.read(runId);
+  const started = canonicalLog.find((event) => event.kind === "RunStarted");
+  const triggerPayload =
+    started === undefined ? options.triggerPayload : started.trigger.payload;
+  const stepOutputs = await readStepOutputs(env, canonicalLog, "strict");
+  state = await restoreRoutedOutputs(
+    run,
+    state,
+    stepOutputs,
+    cancelController.signal,
+  );
+  state = await driveSteps(
+    run,
+    state,
+    cancelController.signal,
+    triggerPayload,
+    stepOutputs,
+  );
+  state = await settleRunEnd(run, state);
+  return runResult(state, await env.repoStore.read(runId), stepOutputs);
+}
+
+/**
+ * Append the resume seed's events the store does not hold yet. Seeds carry
+ * their sequence numbers, and the caller owns the log while seeding, so they
+ * are appended verbatim outside the commit chain.
+ */
+async function seedLog(
+  run: RunContext,
+  seed: readonly WorkflowEvent[],
+): Promise<void> {
+  const { env, runId } = run;
   const existing = await env.repoStore.read(runId);
   throwIfHostStopped(env);
   const existingBySeq = new Map(existing.map((e) => [e.seq, e]));
-  for (const event of initialEvents) {
+  for (const event of seed) {
     const already = existingBySeq.get(event.seq);
     if (already !== undefined) {
       // Matching kinds alone could hide a conflicting payload.
@@ -532,67 +569,67 @@ async function executeRunBody(
 
   // Diagnose missing seed storage before either result reconstruction
   // or a downstream selector tries to resolve the first blob.
-  const seedBlobRefs = initialEvents.filter(
+  const seedBlobRefs = seed.filter(
     (e): e is typeof e & { kind: "StepCompleted" } =>
       e.kind === "StepCompleted" && e.output.ref.startsWith("blob:"),
   );
   if (seedBlobRefs.length > 0 && env.blobs.ephemeral) {
     throw new EphemeralResumeSeedError(seedBlobRefs.length);
   }
+}
 
-  // A later commit in the store takes precedence over the end of the seed.
-  let state = await reloadState(env, runId);
-
-  if (isTerminalRunPhase(state.phase)) {
-    return buildResultFromLog(env, state, "strict");
-  }
-
-  // Resolve interrupted invocations before scheduling. The cancellation
-  // path handles unfinished steps itself when the run is cancelling.
+/**
+ * Fail each agent step or action a crash left in flight, since retrying it
+ * could repeat its effects. As with exhausted retries, the failure routes to
+ * the onFailure handler if it still can. A step left in a phase resume cannot
+ * continue throws `RuntimeResumeUnsupportedError`.
+ */
+async function settleCrashedInvocations(
+  run: RunContext,
+  initial: RunState,
+): Promise<RunState> {
+  const { definition, env, runId } = run;
+  // The cancel path settles unfinished steps itself.
+  if (initial.phase !== "running") return initial;
   const crashedInFlight: { stepId: string; attempt: number }[] = [];
   // Classify all steps before settling any. Each commit replaces state,
   // so committing here would leave the loop iterating the old step map.
-  if (state.phase === "running") {
-    for (const [stepId, stepState] of state.steps) {
-      const residual = resumeResidualOf(definition, stepId, stepState.phase);
-      if (residual === "continue") {
-        continue;
-      }
-      if (residual === "crashed-invocation") {
-        crashedInFlight.push({
-          stepId,
-          attempt: stepState.currentAttempt,
-        });
-        continue;
-      }
-      // Every other non-terminal residual still throws. The throw is
-      // recorded as `RunFailed`.
-      if (residual === "unsupported") {
-        // `resumeResidualOf` returns this only for a non-terminal phase.
-        // The constructor's phase is that same set, so a terminal phase
-        // here is a broken guard.
-        if (
-          stepState.phase !== "in-flight" &&
-          stepState.phase !== "awaiting-signal" &&
-          stepState.phase !== "awaiting-timer"
-        ) {
-          throw new Error(
-            `resume residual for step ${stepId} is unsupported in phase ${stepState.phase}`,
-          );
-        }
-        throw new RuntimeResumeUnsupportedError(
-          stepId,
-          stepState.phase,
-          `durable log leaves step ${stepId} in phase ${stepState.phase} with no schedulable primitive on the DAG`,
+  for (const [stepId, stepState] of initial.steps) {
+    const residual = resumeResidualOf(definition, stepId, stepState.phase);
+    if (residual === "continue") {
+      continue;
+    }
+    if (residual === "crashed-invocation") {
+      crashedInFlight.push({
+        stepId,
+        attempt: stepState.currentAttempt,
+      });
+      continue;
+    }
+    // Every other non-terminal residual still throws. The throw is
+    // recorded as `RunFailed`.
+    if (residual === "unsupported") {
+      // `resumeResidualOf` returns this only for a non-terminal phase.
+      // The constructor's phase is that same set, so a terminal phase
+      // here is a broken guard.
+      if (
+        stepState.phase !== "in-flight" &&
+        stepState.phase !== "awaiting-signal" &&
+        stepState.phase !== "awaiting-timer"
+      ) {
+        throw new Error(
+          `resume residual for step ${stepId} is unsupported in phase ${stepState.phase}`,
         );
       }
+      throw new RuntimeResumeUnsupportedError(
+        stepId,
+        stepState.phase,
+        `durable log leaves step ${stepId} in phase ${stepState.phase} with no schedulable primitive on the DAG`,
+      );
     }
   }
 
-  // Retrying a crashed agent or action could repeat its effects.
-  // As with exhausted retries, route the failure to the onFailure handler
-  // if it is still available. The host can reattach a childWorkflow using
-  // the recorded child run id.
+  let state = initial;
   for (const { stepId, attempt } of crashedInFlight) {
     const primitive = definition.steps[stepId];
     const onFailure =
@@ -617,11 +654,22 @@ async function executeRunBody(
       },
     ]);
   }
+  return state;
+}
 
-  // A log that already holds RunStarted is durable; one issued here becomes
-  // durable with the next flush.
-  let issuedStartSeq: number | undefined;
-  // Issue RunStarted only if the state machine has not seen it.
+/**
+ * Issue RunStarted unless the log already holds it, and report through
+ * `onStarted` whether the run's start is durable. A RunStarted issued here
+ * becomes durable with the next flush.
+ */
+async function issueRunStarted(
+  run: RunContext,
+  initial: RunState,
+  options: RuntimeRunOptions,
+  onStarted: (committed: boolean) => void,
+): Promise<RunState> {
+  const { definition, env, runId } = run;
+  let state = initial;
   if (state.phase === "pending") {
     const event: EventDraft = {
       kind: "RunStarted",
@@ -632,71 +680,69 @@ async function executeRunBody(
       ...consumedMailFields(options.consumedMail),
     };
     try {
-      state = await commitBuffered(env, runId, event);
-      issuedStartSeq = state.lastSeq;
+      const issued = await commitBuffered(env, runId, event);
+      void whenRunDurable(env, runId, issued.lastSeq).then(() => {
+        onStarted(true);
+      });
+      return issued;
     } catch (cause) {
-      // This block is reached only when canonical state was `pending`
-      // (an empty or RunStarted-less log), so seedless recovery
-      // -- whose canonical log already carries `RunStarted` -- never
-      // lands here: reload-at-entry sees its `running`/terminal phase and
-      // skips this emit entirely. The one race that still lands a
-      // `code: "phase"` rejection is a `cancel("self", ...)` that beats
-      // this very first `RunStarted` commit: `CancelRequested` is legal
-      // from `pending` (the state machine admits early-lifecycle
-      // cancellation), so the chain reloads, sees phase=cancelling, and
-      // rejects `RunStarted`. Reload and continue -- proceeding routes
-      // through the cancellation cleanup branch and emits `RunCancelled`.
-      // Any other rejection is a real error and must surface.
-      if (cause instanceof TransitionError && cause.code === "phase") {
-        state = await reloadState(env, runId);
-      } else {
+      // Only a cancel that beats this first RunStarted rejects it with
+      // `code: "phase"`, since CancelRequested is legal from `pending`. The
+      // reloaded run is cancelling, and the scheduler settles it.
+      if (!(cause instanceof TransitionError && cause.code === "phase")) {
         throw cause;
       }
+      state = await reloadState(env, runId);
     }
   }
-  if (issuedStartSeq !== undefined) {
-    void whenRunDurable(env, runId, issuedStartSeq).then(() => {
-      onStarted(true);
-    });
-  } else {
-    // A log that held RunStarted already, unless a cancellation beat this
-    // one and the run settles cancelled without it.
-    onStarted(state.definitionHash !== undefined);
-  }
+  // A log that held RunStarted already, unless a cancellation beat this
+  // one and the run settles cancelled without it.
+  onStarted(state.definitionHash !== undefined);
+  return state;
+}
 
-  const canonicalLog = await env.repoStore.read(runId);
-  const started = canonicalLog.find((event) => event.kind === "RunStarted");
-  const triggerPayload =
-    started === undefined ? options.triggerPayload : started.trigger.payload;
-  const stepOutputs = await readStepOutputs(env, canonicalLog, "strict");
-
-  // Restore handler inputs from routed failures and finish interrupted pruning.
-  // Only running workflows can write skips. A completed unit may itself
-  // have been skipped while its handler stayed live.
-  if (state.phase === "running") {
-    for (const [stepId, primitive] of Object.entries(definition.steps)) {
-      const onFailure = onFailureOf(primitive);
-      if (onFailure === undefined) continue;
-      if (state.steps.get(stepId)?.phase === "routed") {
-        await pruneAroundRoute(
-          run,
-          stepId,
-          onFailure,
-          "routed",
-          cancelController.signal,
-        );
-        const lastError = state.steps.get(stepId)?.lastError;
-        if (lastError === undefined) {
-          throw new Error(
-            `routed unit ${stepId} has no lastError to reconstruct its onFailure sentinel`,
-          );
-        }
-        stepOutputs[stepId] = routedOutput(stepId, lastError.message);
-      }
+/**
+ * Restore the handler inputs of units that routed their failure, and finish
+ * pruning a crash interrupted. Only a running workflow can write skips. A
+ * completed unit may itself have been skipped while its handler stayed live.
+ */
+async function restoreRoutedOutputs(
+  run: RunContext,
+  state: RunState,
+  stepOutputs: Record<string, unknown>,
+  cancel: AbortSignal,
+): Promise<RunState> {
+  const { definition, env, runId } = run;
+  if (state.phase !== "running") return state;
+  for (const [stepId, primitive] of Object.entries(definition.steps)) {
+    const onFailure = onFailureOf(primitive);
+    const step = state.steps.get(stepId);
+    if (onFailure === undefined || step?.phase !== "routed") continue;
+    await pruneAroundRoute(run, stepId, onFailure, "routed", cancel);
+    if (step.lastError === undefined) {
+      throw new Error(
+        `routed unit ${stepId} has no lastError to reconstruct its onFailure sentinel`,
+      );
     }
-    state = await reloadState(env, runId);
+    stepOutputs[stepId] = routedOutput(stepId, step.lastError.message);
   }
+  return reloadState(env, runId);
+}
 
+/**
+ * Run the definition's steps until every step settles or the run ends, and
+ * return the last state read. A cancelling run is settled here once every
+ * runner joins, unless every step settled first.
+ */
+async function driveSteps(
+  run: RunContext,
+  initial: RunState,
+  cancel: AbortSignal,
+  triggerPayload: unknown,
+  stepOutputs: Record<string, unknown>,
+): Promise<RunState> {
+  const { definition, env, runId } = run;
+  let state = initial;
   type StepRunner = {
     controller: AbortController;
     done: Promise<void>;
@@ -724,7 +770,7 @@ async function executeRunBody(
     };
     const { controller, detach } = createStepAbort(
       primitive.id,
-      cancelController.signal,
+      cancel,
       env.drain,
     );
     const endStepWork = beginWork();
@@ -783,7 +829,7 @@ async function executeRunBody(
       // active invocations observe env.hostStop directly and parked steps
       // detach cleanly while the catch waits for all in-flight promises.
       throwIfHostStopped(env);
-      if (cancelController.signal.aborted && state.phase !== "cancelling") {
+      if (cancel.aborted && state.phase !== "cancelling") {
         state = await reloadState(env, runId);
       }
 
@@ -793,7 +839,7 @@ async function executeRunBody(
             run,
             state,
             runners,
-            cancelController.signal,
+            cancel,
           );
         } catch (cause) {
           // A cancel that lands while a branch is being skipped makes the next
@@ -883,45 +929,38 @@ async function executeRunBody(
     await joinRunners();
     throwIfStopped();
   }
+  return state;
+}
 
-  // If we exited the loop without a terminal phase, settle it. The
-  // `cancelling` branch also lands here when the cancel-vs-completion
-  // race makes `isRunDone` return true via the all-steps-terminal
-  // path before the cancellation block ran. The log invariant
-  // requires every run reach a terminal event; the runtime body owns
-  // emitting one.
-  if (state.phase === "cancelling") {
-    state = await settleCancelling(run);
-  } else if (state.phase === "running") {
-    const terminal: EventDraft = hasFailedStep(state)
-      ? {
-          kind: "RunFailed",
-          at: env.clock().toISOString(),
-          error: { message: "one or more steps failed" },
-        }
-      : {
-          kind: "RunCompleted",
-          at: env.clock().toISOString(),
-        };
-    try {
-      state = await commitDurable(env, runId, terminal);
-    } catch (cause) {
-      // Cancellation can win the lock after the loop's last read.
-      // Only that phase change can turn this rejection into a cancellation.
-      if (cause instanceof TransitionError && cause.code === "phase") {
-        state = await reloadState(env, runId);
-        if (state.phase === "cancelling") {
-          state = await settleCancelling(run);
-        } else if (!isTerminalRunPhase(state.phase)) {
-          throw cause;
-        }
-      } else {
-        throw cause;
-      }
+/**
+ * Commit the run's terminal event if the scheduler left it unsettled. A
+ * `cancelling` run lands here too when the cancel-vs-completion race makes
+ * `isRunDone` true before the scheduler's cancellation block ran.
+ */
+async function settleRunEnd(
+  run: RunContext,
+  state: RunState,
+): Promise<RunState> {
+  const { env, runId } = run;
+  if (state.phase === "cancelling") return settleCancelling(run);
+  if (state.phase !== "running") return state;
+  const at = env.clock().toISOString();
+  const terminal: EventDraft = hasFailedStep(state)
+    ? { kind: "RunFailed", at, error: { message: "one or more steps failed" } }
+    : { kind: "RunCompleted", at };
+  try {
+    return await commitDurable(env, runId, terminal);
+  } catch (cause) {
+    // A cancel can win the chain after the scheduler's last read. Only that
+    // phase change turns this rejection into a cancellation.
+    if (!(cause instanceof TransitionError && cause.code === "phase")) {
+      throw cause;
     }
+    const again = await reloadState(env, runId);
+    if (again.phase === "cancelling") return settleCancelling(run);
+    if (!isTerminalRunPhase(again.phase)) throw cause;
+    return again;
   }
-
-  return runResult(state, await env.repoStore.read(runId), stepOutputs);
 }
 
 function routedOutput(stepId: string, message: string) {

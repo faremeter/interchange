@@ -470,7 +470,7 @@ dependents and the obligations in full.
 
 Where it lives today: the `ActionPrimitive` doc comment,
 `packages/workflow/src/definition/primitives.ts` (enforced by `runAction` and
-`executeRunBody`, `packages/workflow/src/runtime/run.ts`; exercised by
+`settleCrashedInvocations`, `packages/workflow/src/runtime/run.ts`; exercised by
 `packages/workflow/src/runtime/resume-mid-action-step.test.ts` and
 `packages/workflow/src/runtime/loop-action-crash-resume.test.ts`, and on a
 deployed sidecar by

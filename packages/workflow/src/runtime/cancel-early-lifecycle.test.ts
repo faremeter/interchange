@@ -16,11 +16,12 @@
 //      the early `CancelRequested` reaches `cancelling` cleanly and
 //      the subsequent body-side `RunStarted` is rejected with
 //      `code=phase` rather than appended out of order.
-//   3. `executeRunBody` in `runtime/run.ts` tolerates the
+//   3. `issueRunStarted` in `runtime/run.ts` tolerates the
 //      `TransitionError(code="phase")` thrown when its `RunStarted`
 //      commit races a cancel that already transitioned the run to
-//      `cancelling`; it reloads and falls into the cancellation
-//      cleanup branch instead of crashing the run-body promise.
+//      `cancelling`; it reloads and returns the cancelling state, and
+//      `driveSteps` settles the run as cancelled instead of crashing the
+//      run-body promise.
 //
 // The test forces the production-shaped race by gating the body's
 // first `repoStore.read` so the cancel's `CancelRequested` commit
@@ -156,8 +157,8 @@ describe("C5 regression: cancel before first StepStarted", () => {
     await Promise.resolve();
     // Now release the body. Its RunStarted commit will reach the
     // chain after CancelRequested has already landed; the chain
-    // rejects it with `code=phase` and executeRunBody's catch absorbs
-    // the rejection and reloads into the cancellation cleanup branch.
+    // rejects it with `code=phase`, issueRunStarted's catch reloads the
+    // cancelling state, and driveSteps settles the run as cancelled.
     releaseBodyFirstRead();
 
     let result;
