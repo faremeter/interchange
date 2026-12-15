@@ -9,44 +9,17 @@ import {
 } from "../state-machine/index";
 
 /**
- * Bind the signal a container `signal-relay` await consumed, by REPLAYING the
- * reducer's FIFO signal pairing over the container's durable log. The reducer
- * owns the queue -- `handleSignalReceived` queues a signal with no awaiter and
- * `handleSignalAwaited` consumes the queue head -- so recovering WHICH signal
- * paired with the await at `awaitSeq` means replaying that exact pairing, not
- * re-heuristicking it. A newest-observed heuristic will not do here: it returns the
- * NEWEST observed `SignalReceived` for the name, whereas the reducer consumes
- * the OLDEST queued one, so under multiple queued signals for a name it binds
- * the wrong payload.
+ * The signal a container's `signal-relay` await at `awaitSeq` consumed, found
+ * by replaying the reducer's FIFO pairing: `handleSignalReceived` queues a
+ * signal no one awaits and `handleSignalAwaited` takes the oldest queued one.
+ * The replay also skips a `signalId` already observed, and drops the
+ * container's waiter on `SignalAwaitAbandoned`, as the reducer does.
  *
- * Two reducer behaviors the pairing depends on, both replayed here:
- *   - dedup by `signalId`: the reducer skips an id already in
- *     `observedSignalIds`. Replay does the same. A second blob is not
- *     required; a log that already has one still skips that id.
- *   - retire an abandoned awaiter: `SignalAwaitAbandoned` drops the awaiter, so
- *     a later signal queues rather than pairing with the retired await; the
- *     replay pops the container's active waiter on abandon to match. The
- *     container awaits a given name single-file, so at most one unpaired waiter
- *     exists at any point.
- *
- * PRECONDITION: `log` is the COMPLETE parent-run log from seq 1. The replay
- * reconstructs the reducer's queue/waiters from `emptyState`, so a windowed
- * suffix would start mid-stream and mis-pair; a non-full log fails loud below.
- *
- * ASSUMPTION for a name-addressed await: a UNIQUE container awaiter per name
- * in the parent run. The name replay filters `SignalAwaited` /
- * `SignalAwaitAbandoned` to `containerStepId` and ignores events that carry
- * `correlationId`, which matches the reducer only while this container is the
- * sole name-addressed step awaiting the name. A correlated park is not on
- * that queue. An await that itself carries `correlationId` binds by that id
- * instead, and a name mismatch against the park holding the id dedups without
- * queueing, matching `handleSignalReceived`.
+ * `log` must be the full run log from seq 1, or the replay would start
+ * mid-queue and mis-pair. A name-addressed await assumes the container is the
+ * only name-addressed awaiter of the name. An await that carries a
+ * `correlationId` binds by that id instead.
  */
-// Exported for direct unit tests: the reducer-FIFO-replay binding is the
-// correctness crux of the signal-relay pass, and its correction cases (dedup,
-// FIFO-oldest, abandon-retire) are only reachable on the pre-consume/race-landed
-// log-read paths, so they are proven against constructed logs rather than only
-// through the runtime driver.
 export function boundSignalForContainerAwait(
   log: readonly WorkflowEvent[],
   name: string,
@@ -128,9 +101,9 @@ export function correlationIdAt(
 
 /**
  * Bind a container await that carries `correlationId`. Dedup is still
- * run-wide. A delivery for this id pairs only when `signalName` matches;
- * a delivery for this id against a park held under a different name is
- * deduped and not queued. Events for other ids do not enter this queue.
+ * run-wide. A delivery for the id pairs only with a park of the same name; one
+ * that meets a park under another name is deduped and not queued, matching
+ * `handleSignalReceived`.
  */
 function bindCorrelatedContainerAwait(
   log: readonly WorkflowEvent[],
@@ -210,30 +183,13 @@ type GateOutcome =
   | { timedOut: true };
 
 /**
- * Reconstruct how a single admitted `awaitSignal` gate left `awaiting-signal`,
- * by replaying the reducer's signal FIFO over the full run log and folding the
- * gate's own `TimerFired` as a competing mover. Returns whether a delivered
- * signal moved the gate (with the bound payload and its `signalId`) or the
- * gate's timer fired first, or `undefined` when the log shows nothing moved it
- * (a corrupt in-flight residual the caller surfaces loudly).
+ * How an `awaitSignal` gate left `awaiting-signal`: the delivered signal that
+ * moved it, or its own timer, whichever came first. `undefined` when the log
+ * shows nothing moved it.
  *
- * The caller guarantees, via {@link hasForeignSameNameAwaiter}, that
- * `selfStepId` is the SOLE awaiter of `signalName`, so the reducer's global
- * "first awaiting step for this name" scan can only ever resolve to this gate;
- * a per-gate replay therefore reproduces the reduction faithfully. It mirrors
- * the two reducer rules that decide the binding: a delivery arriving with no
- * awaiter present queues, and the gate's `SignalAwaited` drains the queue HEAD
- * (oldest-first), while a redelivered `signalId` is a dedup no-op. When
- * `selfTimerId` is given, a `TimerFired` for it moves the gate off
- * `awaiting-signal` exactly as `handleTimerFired` does, so whichever of the
- * delivered signal or the fired timer moves the gate first wins the race.
- *
- * Deliberately NOT merged with {@link boundSignalForContainerAwait}: that
- * binder is byte-frozen (the container-relay correctness crux), pairs a
- * container awaiting single-file by `SignalAwaited` seq, honors
- * `SignalAwaitAbandoned`, and returns a bound `signalId`; this one folds a
- * timer mover and returns a timeout-vs-payload discriminant for a plain gate.
- * Unifying them would require editing the frozen binder.
+ * Replays the reducer's name FIFO for this gate alone, which is faithful only
+ * because the caller checked {@link hasForeignSameNameAwaiter}. A `TimerFired`
+ * for `selfTimerId` moves the gate as `handleTimerFired` does.
  */
 export function reconstructGateOutcome(
   log: readonly WorkflowEvent[],
@@ -289,12 +245,7 @@ export function reconstructGateOutcome(
   return undefined;
 }
 
-/**
- * The timer id a timed `awaitSignal` gate armed, read from its durable
- * `TimerSet`. `reconstructGateOutcome` folds a `TimerFired` for this id as the
- * mover that competes with a delivered signal; a no-timeout gate has no
- * `TimerSet`, so this returns `undefined`.
- */
+/** The timer id a timed gate armed, read from its `TimerSet`. */
 export function gateTimerId(
   log: readonly WorkflowEvent[],
   stepId: string,
@@ -308,18 +259,10 @@ export function gateTimerId(
 }
 
 /**
- * Whether any name-addressed `awaitSignal` gate OTHER than `selfStepId`
- * awaited `signalName` anywhere in the run. A `SignalAwaited` that carries
- * `correlationId` is not on the name queue, so it is not a foreign awaiter.
- * `reconstructGateOutcome` replays the reducer name FIFO scoped to a SINGLE
- * name-addressed awaiter of the name, so a second same-name awaiter -- even
- * one that already COMPLETED -- breaks that assumption: the log can no longer
- * say which gate consumed which delivery. The in-flight short-circuit refuses
- * a signal in that topology rather than risk binding a payload to the wrong
- * gate; only a run where `selfStepId` is the sole name-addressed awaiter of the
- * name is provably unambiguous. A completed same-name sibling is the case a
- * phase-scoped in-flight count would miss, so the predicate keys on the
- * durable `SignalAwaited` marker, which outlives the sibling's completion.
+ * Whether a step other than `selfStepId` ever awaited `signalName` by name.
+ * Any such awaiter, even a completed one, leaves the log unable to say which
+ * gate consumed which delivery, so the check reads `SignalAwaited` events
+ * rather than current step phases.
  */
 export function hasForeignSameNameAwaiter(
   log: readonly WorkflowEvent[],
@@ -361,14 +304,8 @@ export function timerMovedGate(
 }
 
 /**
- * Recover the signal name a step is parked on from the reduced state. A
- * step in `awaiting-signal` carries its channel in `awaitingSignal.name`,
- * reduced from the step's durable `SignalAwaited`. On a crash-resume the
- * agent `step`-suspend arm re-enters `runStep` with only the definition's
- * `StepPrimitive`, which does NOT carry the runtime-minted
- * `signalName(correlationId)` channel (that name lives only on the log);
- * this recovers it so the resume can re-park on the same channel. Mirrors
- * `findUnfiredTimerForStep`: a per-step lookup from reduced state.
+ * The signal name a step is parked on. A resumed agent step needs it to
+ * re-park: the name is minted at runtime and lives only in the log.
  */
 export function findAwaitedSignalNameForStep(
   state: RunState,
