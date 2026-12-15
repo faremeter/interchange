@@ -809,6 +809,41 @@ describe("handleReceivePack unreadable packs", () => {
   });
 });
 
+// git unpacks the pack whenever a command is not a delete, so even a
+// command that changes nothing fails on a pack it cannot read.
+describe("handleReceivePack no-op commands", () => {
+  test("a no-op command on a checked ref with a pack whose data does not inflate is an unpacker error", async () => {
+    const { store, commitSha, pack } = await createStoreWithMain();
+    const push = async (oldSha: string, body: Uint8Array) =>
+      readBody(
+        await handleReceivePack(
+          store,
+          PRINCIPAL,
+          REPO_ID,
+          buildRequest(
+            buildBody(
+              [{ oldSha, newSha: commitSha, ref: "refs/heads/dev" }],
+              body,
+              "report-status",
+            ),
+          ),
+        ),
+      );
+    expect(await push(ZERO_OID, pack)).toBe(
+      pktText("unpack ok\n") + pktText("ok refs/heads/dev\n") + "0000",
+    );
+
+    expect(await push(commitSha, packWithBadData(1))).toBe(
+      pktText("unpack unpack-objects abnormal exit\n") +
+        pktText("ng refs/heads/dev unpacker error\n") +
+        "0000",
+    );
+    expect(await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/dev")).toBe(
+      commitSha,
+    );
+  });
+});
+
 // A pack header naming `count` objects, followed by a blob whose data is
 // not zlib.
 function packWithBadData(count: number): Uint8Array {

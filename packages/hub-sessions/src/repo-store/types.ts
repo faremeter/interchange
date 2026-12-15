@@ -977,22 +977,23 @@ export class RepoRemovedDuringReceiveError extends Error {
 }
 
 /**
- * A prepared receive that read no pack, because the ref was checked at
- * the pack tip when it was staged, found the ref at its old tip, not at
- * the pack tip, when it committed. It validated nothing, so it cannot
- * move the ref. Neither the pack nor the sender is at fault: a sender
- * that sends again is staged against the ref's live tip.
+ * A prepared receive of the tip its ref was checked at, which relied on
+ * that check and walked no tree, found the ref at its old tip, not at the
+ * pack tip, when it committed. The store trusts a check only while the ref
+ * is at the tip checked, so the receive cannot move the ref. Neither the
+ * pack nor the sender is at fault: a sender that sends again is staged
+ * against the ref's live tip.
  */
-export class UnreadPackTipMovedError extends Error {
+export class CheckedTipMovedError extends Error {
   readonly ref: string;
   readonly commitSha: string;
   readonly liveTip: string | null;
 
   constructor(ref: string, commitSha: string, liveTip: string | null) {
     super(
-      `unread_pack_tip_moved: ${ref} moved from ${commitSha} to ${liveTip ?? "nothing"} after a receive that read no pack was staged`,
+      `checked_tip_moved: ${ref} moved from ${commitSha} to ${liveTip ?? "nothing"} after a receive that relied on its check at ${commitSha} was staged`,
     );
-    this.name = "UnreadPackTipMovedError";
+    this.name = "CheckedTipMovedError";
     this.ref = ref;
     this.commitSha = commitSha;
     this.liveTip = liveTip;

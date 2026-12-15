@@ -7,6 +7,7 @@ import { generateKeyPair } from "@intx/crypto";
 import {
   collectReachableObjects,
   createNodeStorageRuntime,
+  UnreadablePackError,
 } from "@intx/storage-isogit/node";
 import type { KeyPair } from "@intx/types/key-pair";
 import { waitUntil } from "@intx/types/testing";
@@ -19,11 +20,11 @@ import {
 } from "../workflow-run-layout";
 import {
   BadRefError,
+  CheckedTipMovedError,
   IncorrectOldValueError,
   InvalidNewValueError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
-  UnreadPackTipMovedError,
 } from "./types";
 import type {
   ApprovalWaitChange,
@@ -5934,16 +5935,15 @@ describe("RepoStore", () => {
       expect(await stagedPacks(targetDir)).toEqual([]);
     });
 
-    // A one-call receive that expects a checked ref at the pack tip needs
-    // nothing of the pack, so its bytes are never read: the answer for one
-    // that is not a pack is the same.
-    test("a one-call receive that expects a checked ref at its pack tip answers without reading the pack", async () => {
+    // As in git, every receive reads its pack, even one that changes
+    // nothing: a pack that cannot be read fails the receive.
+    test("a one-call receive that expects a checked ref at its pack tip reads the pack", async () => {
       const { targetStore, targetDir, targetHandler, firstSha } = await setUp();
       const updatesBefore = targetHandler.onRefUpdatedCalls.length;
       const notAPack = new TextEncoder().encode("not a pack at all");
 
-      expect(
-        await targetStore.receivePack(
+      await expect(
+        targetStore.receivePack(
           principal,
           wfRepoId,
           REF,
@@ -5951,7 +5951,7 @@ describe("RepoStore", () => {
           firstSha,
           firstSha,
         ),
-      ).toEqual([]);
+      ).rejects.toBeInstanceOf(UnreadablePackError);
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
         firstSha,
       );
@@ -5959,24 +5959,43 @@ describe("RepoStore", () => {
       expect(await stagedPacks(targetDir)).toEqual([]);
     });
 
-    // The ref's check covers its tip's tree, so a resend of that tip reads
-    // neither the pack nor the tree: one that is not a pack, onto a tree
-    // that lost a blob, is still refused with the ref's tip.
-    test("a resend at a checked ref's tip is refused with the ref's tip without reading the pack or walking the tree", async () => {
-      const { targetStore, targetDir, targetHandler, firstSha, oidAt } =
+    test("a prepared receive onto a checked ref's tip reads the pack", async () => {
+      const { targetStore, targetDir, firstSha } = await setUp();
+      const notAPack = new TextEncoder().encode("not a pack at all");
+
+      await expect(
+        targetStore.prepareReceivePack(
+          principal,
+          wfRepoId,
+          REF,
+          notAPack,
+          firstSha,
+          null,
+        ),
+      ).rejects.toBeInstanceOf(UnreadablePackError);
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        firstSha,
+      );
+      expect(await stagedPacks(targetDir)).toEqual([]);
+    });
+
+    // The ref's check covers its tip's tree, so a resend of that tip does
+    // not walk the tree: one onto a tree that lost a blob is still refused
+    // with the ref's tip.
+    test("a resend at a checked ref's tip is refused with the ref's tip without walking the tree", async () => {
+      const { targetStore, targetDir, targetHandler, firstSha, oidAt, packOf } =
         await setUp();
       await fs.promises.rm(
         looseObjectPath(targetDir, await oidAt("runs/r1/blobs/b0")),
       );
       const updatesBefore = targetHandler.onRefUpdatedCalls.length;
-      const notAPack = new TextEncoder().encode("not a pack at all");
 
       // The first send was a create, so its resend names no old tip.
       const prepared = await targetStore.prepareReceivePack(
         principal,
         wfRepoId,
         REF,
-        notAPack,
+        await packOf([]),
         firstSha,
         null,
       );
@@ -5994,16 +6013,19 @@ describe("RepoStore", () => {
       expect(await stagedPacks(targetDir)).toEqual([]);
     });
 
-    test("a push whose old tip is a checked ref's tip and its own passes without reading the pack", async () => {
-      const { targetStore, targetDir, targetHandler, firstSha } = await setUp();
+    test("a push whose old tip is a checked ref's tip and its own passes without walking the tree", async () => {
+      const { targetStore, targetDir, targetHandler, firstSha, oidAt, packOf } =
+        await setUp();
+      await fs.promises.rm(
+        looseObjectPath(targetDir, await oidAt("runs/r1/blobs/b0")),
+      );
       const updatesBefore = targetHandler.onRefUpdatedCalls.length;
-      const notAPack = new TextEncoder().encode("not a pack at all");
 
       const prepared = await targetStore.prepareReceivePack(
         principal,
         wfRepoId,
         REF,
-        notAPack,
+        await packOf([]),
         firstSha,
         firstSha,
       );
@@ -6020,11 +6042,12 @@ describe("RepoStore", () => {
       expect(await stagedPacks(targetDir)).toEqual([]);
     });
 
-    // A receive that read no pack has validated nothing, so it can answer
-    // only a no-op or a refusal. A ref put back on the sender's old tip
+    // A receive onto a checked ref's tip does not walk that tip's tree: it
+    // relies on the ref's check. The store trusts a check only while the
+    // ref is at the tip checked, so a ref put back on the sender's old tip
     // before the commit passes the compare-and-set, and must still not move
-    // to a tip this receive never checked.
-    test("a receive that read no pack does not move a ref put back on its old tip", async () => {
+    // to a tip whose tree this receive never walked.
+    test("a receive that relied on its ref's check does not move a ref put back on its old tip", async () => {
       const {
         targetStore,
         targetDir,
@@ -6037,13 +6060,12 @@ describe("RepoStore", () => {
       await (
         await prepareOn(targetStore, await packOf(newObjects), secondSha)
       ).commit();
-      const notAPack = new TextEncoder().encode("not a pack at all");
 
       const prepared = await targetStore.prepareReceivePack(
         principal,
         wfRepoId,
         REF,
-        notAPack,
+        await packOf([]),
         secondSha,
         firstSha,
       );
@@ -6057,7 +6079,7 @@ describe("RepoStore", () => {
       const updatesBefore = targetHandler.onRefUpdatedCalls.length;
 
       await expect(prepared.commit()).rejects.toBeInstanceOf(
-        UnreadPackTipMovedError,
+        CheckedTipMovedError,
       );
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
         firstSha,

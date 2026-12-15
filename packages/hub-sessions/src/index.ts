@@ -343,6 +343,7 @@ export type {
 export {
   BadRefError,
   InvalidNewValueError,
+  CheckedTipMovedError,
   createRepoDirectoryReads,
   createRepoStore,
   IncorrectOldValueError,
@@ -350,6 +351,5 @@ export {
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
   subscribeKind,
-  UnreadPackTipMovedError,
   UserPrincipal,
 } from "./repo-store";

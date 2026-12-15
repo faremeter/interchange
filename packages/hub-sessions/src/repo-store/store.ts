@@ -46,6 +46,7 @@ import type {
 } from "./types";
 import {
   BadRefError,
+  CheckedTipMovedError,
   IncorrectOldValueError,
   InvalidNewValueError,
   isPlainPathSegment,
@@ -53,7 +54,6 @@ import {
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
   SAFE_REPO_ID,
-  UnreadPackTipMovedError,
   WriteNotDurableError,
 } from "./types";
 import {
@@ -236,8 +236,8 @@ export type LocalRepoStore = RepoStore & {
    * `commit()` then refuses the push, so a pack restores an object the
    * store lost. An object the store holds is kept in place without being
    * read, so one a crash left torn stays torn. A pack whose tip is the tip
-   * of a checked ref is not read: the store vouches for every object that
-   * tip reaches.
+   * of a checked ref is read, but its tree is not walked: the store
+   * vouches for every object that tip reaches.
    *
    * On a branch (`refs/heads/`), prepare then refuses a pack that does not
    * descend from `expectedOldSha` with `NonFastForwardError`, as git does
@@ -2290,13 +2290,11 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     readonly commitSha: string;
     readonly dir: string;
     readonly handler: KindHandler;
-    // `NOTHING_STAGED` when `tipVouched`.
     readonly staged: StagedPack;
-    // Whether the ref was checked at `commitSha` when the receive was
-    // staged, so the receive read no pack and walked nothing. Such a
-    // receive validated nothing, so it can only leave the ref where it is
-    // or be refused.
-    readonly tipVouched: boolean;
+    // Whether the ref was checked at `commitSha` when the pack was staged.
+    // The validation then relies on that check and walks no tree, and the
+    // store trusts a check only while the ref is at the tip checked.
+    readonly reliesOnCheckedTip: boolean;
     // Whether `commitSha` names a commit object. An annotated tag is not
     // peeled, as git does not peel a ref update's new value. A receive of
     // another object type walks and validates nothing, since the ref does
@@ -2471,15 +2469,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return existingCommitsCache.get(indexCacheKey(s.repoId)) === s.incarnation;
   }
 
-  // What a receive stages in place of a pack it needs nothing of: no
-  // objects, with reads that see only the repository.
-  const NOTHING_STAGED: StagedPack = {
-    oids: [],
-    fs,
-    publish: () => Promise.resolve(),
-    discard: () => Promise.resolve(),
-  };
-
   async function discardStaged(s: StagedReceive): Promise<void> {
     s.releaseSyncRecord();
     await s.staged.discard().catch((cause: unknown) => {
@@ -2571,11 +2560,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // The locked first step of every receive: resolve the tip, stage the
   // pack, and find its new commits. The caller holds the repo lock.
   // `prebuilt` is the caller's scan from before it took the lock, used
-  // when the repo still has no set and was not removed since. Answers
-  // null, and stages nothing, only in the expected mode, when a checked
-  // ref is already at the `commitSha` the caller expected. Any other
-  // receive onto a checked ref at `commitSha`, prepared or expected, whose
-  // old tip is null or an object the store holds stages no pack either.
+  // when the repo still has no set and was not removed since. As git's
+  // receive-pack unpacks the pack of any command that is not a delete,
+  // every receive stages its pack, one that changes nothing included, so
+  // a pack that cannot be read fails it.
   async function stageReceive(
     principal: Principal,
     repoId: RepoId,
@@ -2584,171 +2572,95 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     commitSha: string,
     mode: ReceiveMode,
     prebuilt: PrebuiltExistingCommits | null,
-  ): Promise<StagedReceive | null> {
+  ): Promise<StagedReceive> {
     const dir = repoDir(repoId);
     await storageInitRepo(dir, storageOptsFor(repoId, undefined));
     const handler = handlerFor(repoId);
     // Held from before the sync below until the staged receive is
     // discarded, so no other repository's sync evicts what it recorded.
     const releaseSyncRecord = holdSyncRecord(dir);
-    const received = await withReceiveCache(
-      dir,
-      async (cache): Promise<StagedReceive | null> => {
-        chargePrebuiltScan(dir, prebuilt);
-        await removeLeftoversOnce(repoId, dir);
-        // A receive syncs a pack's rename before it renames the index, so an
-        // index without its pack comes from damage outside the store, or
-        // from a store that did not sync that rename first. Its objects are
-        // gone, and an index naming them fails every read of them, the
-        // history scan below included, as an internal error instead of a
-        // missing object.
-        for (const removed of await removeOrphanPackIndexes(dir)) {
-          logger.error`Removed ${removed} from ${repoId.kind}/${repoId.id}: its pack is gone, and with it every object the index named`;
-        }
-        const existingKey = indexCacheKey(repoId);
-        let existingCommits = existingCommitsCache.get(existingKey);
-        if (existingCommits === undefined) {
-          // Receives that shared one scan each seed with a copy, so a
-          // scan below that fails partway leaves the shared set whole for
-          // the next receive.
-          const seed =
-            prebuilt !== null &&
-            existingCommitsEpochs.get(existingKey) === prebuilt.epoch
-              ? new Set(prebuilt.commits)
-              : new Set<string>();
-          existingCommits = await snapshotExistingCommits(dir, cache, seed);
-          existingCommitsCache.set(existingKey, existingCommits);
-          existingCommitsScans.delete(existingKey);
-        }
-        // Here, not in the commit step, which can run while its caller holds
-        // a database lock: the first sync of a repository in a process
-        // covers every object directory and ref. It runs before the receive
-        // answers, so no answer comes from a ref that a failed write here,
-        // or a process that stopped, left unsynced.
-        await syncObjectsAndRefs(dir);
-        // The tip is read under the lock, not taken from the caller, which
-        // read it outside the lock. A receive checks what it adds and makes
-        // it durable before it moves the ref, so on a checked ref a held tip
-        // needs nothing of the pack.
-        const priorTip = await resolveRefSha(dir, ref);
-        // A caller that expects the ref at the pack tip already, such as a
-        // restore retried after a ref that landed but was not synced, holds
-        // it. A prepared receive holds nothing: as in git, a sender whose
-        // old tip is stale is refused, whatever the ref holds.
-        const held =
-          mode.kind === "expected" &&
-          mode.expectedOldSha === commitSha &&
-          priorTip === commitSha;
-        const vouch = await readRefVouch(repoId, dir, ref);
-        const refChecked =
-          priorTip !== null &&
-          vouch?.level === "checked" &&
-          vouch.tip === priorTip;
-        const checkWhole = !refChecked;
-        // The store vouches for every object a checked tip reaches, so a
-        // pack whose tip it is brings nothing the receive needs. Such a
-        // receive reads no pack, so it can only be a no-op or a refusal. An
-        // old tip the store does not hold takes the full stage, so the pack,
-        // not the store's record, decides the answer.
-        const tipVouched =
-          refChecked &&
-          priorTip === commitSha &&
-          (mode.expectedOldSha === null ||
-            (await createObjectPresence(dir)(mode.expectedOldSha)));
-        if (held && tipVouched) return null;
-        // Also here, not in the commit step, for the same reason as the
-        // sync above.
-        if (checkWhole) await syncUnlessVouched(repoId, dir, ref, priorTip);
+    return withReceiveCache(dir, async (cache): Promise<StagedReceive> => {
+      chargePrebuiltScan(dir, prebuilt);
+      await removeLeftoversOnce(repoId, dir);
+      // A receive syncs a pack's rename before it renames the index, so an
+      // index without its pack comes from damage outside the store, or
+      // from a store that did not sync that rename first. Its objects are
+      // gone, and an index naming them fails every read of them, the
+      // history scan below included, as an internal error instead of a
+      // missing object.
+      for (const removed of await removeOrphanPackIndexes(dir)) {
+        logger.error`Removed ${removed} from ${repoId.kind}/${repoId.id}: its pack is gone, and with it every object the index named`;
+      }
+      const existingKey = indexCacheKey(repoId);
+      let existingCommits = existingCommitsCache.get(existingKey);
+      if (existingCommits === undefined) {
+        // Receives that shared one scan each seed with a copy, so a
+        // scan below that fails partway leaves the shared set whole for
+        // the next receive.
+        const seed =
+          prebuilt !== null &&
+          existingCommitsEpochs.get(existingKey) === prebuilt.epoch
+            ? new Set(prebuilt.commits)
+            : new Set<string>();
+        existingCommits = await snapshotExistingCommits(dir, cache, seed);
+        existingCommitsCache.set(existingKey, existingCommits);
+        existingCommitsScans.delete(existingKey);
+      }
+      // Here, not in the commit step, which can run while its caller holds
+      // a database lock: the first sync of a repository in a process
+      // covers every object directory and ref. It runs before the receive
+      // answers, so no answer comes from a ref that a failed write here,
+      // or a process that stopped, left unsynced.
+      await syncObjectsAndRefs(dir);
+      // The tip is read under the lock, not taken from the caller, which
+      // read it outside the lock.
+      const priorTip = await resolveRefSha(dir, ref);
+      // A caller that expects the ref at the pack tip already, such as a
+      // restore retried after a ref that landed but was not synced, holds
+      // it. A prepared receive holds nothing: as in git, a sender whose
+      // old tip is stale is refused, whatever the ref holds.
+      const held =
+        mode.kind === "expected" &&
+        mode.expectedOldSha === commitSha &&
+        priorTip === commitSha;
+      const vouch = await readRefVouch(repoId, dir, ref);
+      const refChecked =
+        priorTip !== null &&
+        vouch?.level === "checked" &&
+        vouch.tip === priorTip;
+      const checkWhole = !refChecked;
+      // The store vouches for every object a checked tip's tree reaches,
+      // so a receive of that tip needs no walk of its tree.
+      const reliesOnCheckedTip = refChecked && priorTip === commitSha;
+      // Also here, not in the commit step, for the same reason as the
+      // sync above.
+      if (checkWhole) await syncUnlessVouched(repoId, dir, ref, priorTip);
 
-        const staged = tipVouched
-          ? NOTHING_STAGED
-          : await stagePack(dir, pack, crypto.randomUUID().replace(/-/g, ""));
-        try {
-          // Git's connectivity check, before any check of the ref: a
-          // pushed tip must be in the pack or in the store, whatever its
-          // type. One the store holds, even with no ref naming it, needs
-          // nothing of the pack.
-          if (
-            !tipVouched &&
-            !staged.oids.includes(commitSha) &&
-            !(await createObjectPresence(dir)(commitSha))
-          ) {
-            throw new Error(
-              `missing_objects: commit ${commitSha} is neither in the receiver's store nor in the pack`,
-            );
-          }
-          // A checked ref's tip is a commit. Any other tip is read without
-          // peeling, and one that is no commit is refused by the update
-          // checks once the pack lands, so nothing of it is walked.
-          const tipIsCommit =
-            tipVouched ||
-            (await objectTypeIn(staged.fs, dir, cache, commitSha)) === "commit";
-          if (!tipIsCommit) {
-            return {
-              principal,
-              repoId,
-              ref,
-              commitSha,
-              dir,
-              handler,
-              staged,
-              tipVouched,
-              tipIsCommit,
-              incarnation: existingCommits,
-              priorTip,
-              chain: [],
-              base: null,
-              baseHoldsHistory: false,
-              held,
-              checkWhole,
-              releaseSyncRecord,
-            };
-          }
-          // A pack may carry more than one new commit (e.g. supervisor
-          // bootstrap that batches enqueue + dequeue before the hub has
-          // the workflow-run repo bootstrapped). The kind handler's
-          // prior-tree closures must point at THAT commit's parent -- not
-          // the ref's tip before the pack arrived -- so an intra-pack
-          // transition (inbox in commit N, processing in commit N+1) is
-          // validated against the right pre-image. We walk the parent
-          // chain from tip back to the first commit already present in
-          // the pre-pack history, then call validatePush once per new
-          // commit in topological (oldest-first) order. A single-commit
-          // pack collapses to the same behaviour as the tip-only path.
-          //
-          // The walk reads `existingCommits`, which a commit changes in
-          // place, so it runs under the lock.
-          const { chain, base } = await collectNewCommits(
-            dir,
-            staged.fs,
-            cache,
-            commitSha,
-            priorTip,
-            existingCommits,
+      const staged = await stagePack(
+        dir,
+        pack,
+        crypto.randomUUID().replace(/-/g, ""),
+      );
+      try {
+        // Git's connectivity check, before any check of the ref: a
+        // pushed tip must be in the pack or in the store, whatever its
+        // type. One the store holds, even with no ref naming it, needs
+        // nothing of the pack.
+        if (
+          !staged.oids.includes(commitSha) &&
+          !(await createObjectPresence(dir)(commitSha))
+        ) {
+          throw new Error(
+            `missing_objects: commit ${commitSha} is neither in the receiver's store nor in the pack`,
           );
-          // A receive that moves the ref onto history other than its tip,
-          // such as another ref's commits or a new root on a ref that has a
-          // tip, has that history walked whole, which proves its objects
-          // present but not durable, so the git dir is synced whole too. A
-          // workflow-run sender leaves out only what its ref's own history
-          // holds, but another, such as a git client, leaves out what any
-          // ref holds, so its pack can rely on another ref's objects too.
-          // A new commit the store held before the pack can rely on
-          // objects the disk does not hold yet, which the publish of this
-          // pack does not sync. A refused push synced the objects it
-          // published, but an older Hub that synced nothing can have left
-          // such a commit.
-          const inPack = new Set(staged.oids);
-          if (
-            !held &&
-            (base !== priorTip ||
-              repoId.kind !== "workflow-run" ||
-              chain.some((oid) => !inPack.has(oid)))
-          ) {
-            await syncWholeOnce(dir);
-          }
-          // Only a prepared receive reports partial findings.
-          const baseHoldsHistory = mode.kind === "prepared" && base !== null;
+        }
+        // A checked ref's tip is a commit. Any other tip is read without
+        // peeling, and one that is no commit is refused by the update
+        // checks once the pack lands, so nothing of it is walked.
+        const tipIsCommit =
+          reliesOnCheckedTip ||
+          (await objectTypeIn(staged.fs, dir, cache, commitSha)) === "commit";
+        if (!tipIsCommit) {
           return {
             principal,
             repoId,
@@ -2757,28 +2669,89 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
             dir,
             handler,
             staged,
-            tipVouched,
+            reliesOnCheckedTip,
             tipIsCommit,
             incarnation: existingCommits,
             priorTip,
-            chain,
-            base,
-            baseHoldsHistory,
+            chain: [],
+            base: null,
+            baseHoldsHistory: false,
             held,
             checkWhole,
             releaseSyncRecord,
           };
-        } catch (err) {
-          await staged.discard().catch(() => undefined);
-          throw err;
         }
-      },
-    ).catch((err: unknown) => {
+        // A pack may carry more than one new commit (e.g. supervisor
+        // bootstrap that batches enqueue + dequeue before the hub has
+        // the workflow-run repo bootstrapped). The kind handler's
+        // prior-tree closures must point at THAT commit's parent -- not
+        // the ref's tip before the pack arrived -- so an intra-pack
+        // transition (inbox in commit N, processing in commit N+1) is
+        // validated against the right pre-image. We walk the parent
+        // chain from tip back to the first commit already present in
+        // the pre-pack history, then call validatePush once per new
+        // commit in topological (oldest-first) order. A single-commit
+        // pack collapses to the same behaviour as the tip-only path.
+        //
+        // The walk reads `existingCommits`, which a commit changes in
+        // place, so it runs under the lock.
+        const { chain, base } = await collectNewCommits(
+          dir,
+          staged.fs,
+          cache,
+          commitSha,
+          priorTip,
+          existingCommits,
+        );
+        // A receive that moves the ref onto history other than its tip,
+        // such as another ref's commits or a new root on a ref that has a
+        // tip, has that history walked whole, which proves its objects
+        // present but not durable, so the git dir is synced whole too. A
+        // workflow-run sender leaves out only what its ref's own history
+        // holds, but another, such as a git client, leaves out what any
+        // ref holds, so its pack can rely on another ref's objects too.
+        // A new commit the store held before the pack can rely on objects
+        // the disk does not hold yet, which the publish of this pack does
+        // not sync. A refused push synced the objects it published, but an
+        // older Hub that synced nothing can have left such a commit.
+        const inPack = new Set(staged.oids);
+        if (
+          !held &&
+          (base !== priorTip ||
+            repoId.kind !== "workflow-run" ||
+            chain.some((oid) => !inPack.has(oid)))
+        ) {
+          await syncWholeOnce(dir);
+        }
+        // Only a prepared receive reports partial findings.
+        const baseHoldsHistory = mode.kind === "prepared" && base !== null;
+        return {
+          principal,
+          repoId,
+          ref,
+          commitSha,
+          dir,
+          handler,
+          staged,
+          reliesOnCheckedTip,
+          tipIsCommit,
+          incarnation: existingCommits,
+          priorTip,
+          chain,
+          base,
+          baseHoldsHistory,
+          held,
+          checkWhole,
+          releaseSyncRecord,
+        };
+      } catch (err) {
+        await staged.discard().catch(() => undefined);
+        throw err;
+      }
+    }).catch((err: unknown) => {
       releaseSyncRecord();
       throw err;
     });
-    if (received === null) releaseSyncRecord();
-    return received;
   }
 
   // Whether the store holds a blob, told without reading it, once per oid.
@@ -2982,7 +2955,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       if (s.chain.length === 0 && s.priorTip !== s.commitSha) {
         receive.advance();
         await readingObjectsOf(s.commitSha, () => validateCommit(s.commitSha));
-      } else if (s.chain.length === 0 && s.checkWhole) {
+      } else if (s.chain.length === 0 && !s.reliesOnCheckedTip) {
         await readingObjectsOf(s.commitSha, async () =>
           admit(s.commitSha, (await reads.readCommit(s.commitSha)).tree, null),
         );
@@ -3115,11 +3088,13 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         approvalWaitChanges: [],
       };
     }
-    // A receive that read no pack checked nothing that moves the ref. The
-    // ref left `commitSha` for the sender's old tip after the stage, so a
-    // send staged against the live tip reads the pack.
-    if (s.tipVouched) {
-      throw new UnreadPackTipMovedError(ref, commitSha, liveTip);
+    // The validation relied on the ref's check at `commitSha` and walked
+    // no tree. The ref has left that tip since, and the store trusts a
+    // check only while the ref is at the tip checked, so it does not
+    // move the ref on it. A send staged against the live tip walks the
+    // tree.
+    if (s.reliesOnCheckedTip) {
+      throw new CheckedTipMovedError(ref, commitSha, liveTip);
     }
     // An old tip inside this pack's chain already applied the commits up
     // to it, so only the later commits' findings are new.
@@ -3133,9 +3108,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // acks a ref a crash could roll back.
     const notDurable = await moveRef(dir, ref, commitSha);
     // The validation checked the new tip's tree, whole or against a parent
-    // it found checked, or the ref was checked at that tip when the pack
-    // was staged and no write removes an object. So the record follows the
-    // ref whatever the live tip was.
+    // it found checked, so the record follows the ref whatever the live tip
+    // was.
     await recordRefVouch(repoId, dir, ref, {
       level: "checked",
       tip: commitSha,
@@ -3215,7 +3189,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         mode,
         prebuilt,
       );
-      if (s === null) return [];
       try {
         const validated = await validateStaged(s);
         await publishStaged(s, validated);
@@ -3255,11 +3228,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const s = await withRepoLock(repoId, () =>
       stageReceive(principal, repoId, ref, pack, commitSha, mode, prebuilt),
     );
-    if (s === null) {
-      throw new Error(
-        `prepareReceivePack: the stage of ${commitSha} for ${repoId.kind}/${repoId.id} answered a held tip, which only the expected mode has`,
-      );
-    }
 
     let validated: ValidatedPack;
     let dispatchEvidence: WorkflowDispatchEvidence = NO_DISPATCH_EVIDENCE;
