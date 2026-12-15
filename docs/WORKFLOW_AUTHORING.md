@@ -179,7 +179,7 @@ an existing loop's hash does not change.
 
 Where it lives today: the `LoopPrimitive` doc comment,
 `packages/workflow/src/definition/primitives.ts` (implemented by `runLoop`,
-`packages/workflow/src/runtime/run.ts`)
+`packages/workflow/src/runtime/loop.ts`)
 
 **7.** A loop iteration's output, as `while`/`carry` see it, is the body run's
 per-step output RECORD keyed by step id, not the last step's value. A
@@ -189,7 +189,7 @@ through the body step id.
 
 Where it lives today: the `final` bullet of the `LoopPrimitive` doc comment
 in `packages/workflow/src/definition/primitives.ts`. In
-`packages/workflow/src/runtime/run.ts`, `runLoop` builds each new iteration's
+`packages/workflow/src/runtime/loop.ts`, `runLoop` builds each new iteration's
 output from the child log with `readStepOutputs`. On resume it uses
 `resolveIterationOutput` to recover completed iterations from the parent log.
 
@@ -202,14 +202,14 @@ rename fails on the missing key.
 
 Where it lives today: the `LoopPrimitive` doc comment,
 `packages/workflow/src/definition/primitives.ts` (implemented by `runLoop`,
-`packages/workflow/src/runtime/run.ts`)
+`packages/workflow/src/runtime/loop.ts`)
 
 **9.** `onExhausted` must name a step that lists the loop in its own `after`.
 The "converged" arm is every OTHER after-dependent of the loop. The runtime
 prunes the not-taken arm's whole downstream closure, so exactly one arm runs.
 
 Where it lives today: `routeLoopOutcome`,
-`packages/workflow/src/runtime/run.ts`
+`packages/workflow/src/runtime/loop.ts`
 
 **10.** A loop iteration's `AuthorizeContext.runId` is
 `<parentRunId>__<loopId>__<index>`, distinct per iteration. That is what lets
@@ -268,7 +268,7 @@ it in its conversation or in its output.
 
 Where it lives today: `loopBodyRunId`,
 `packages/workflow/src/runtime/step-scope.ts` (`runLoop` in
-`packages/workflow/src/runtime/run.ts` is the caller); `stepPlaceKey`,
+`packages/workflow/src/runtime/loop.ts` is the caller); `stepPlaceKey`,
 `packages/types/src/step-place.ts`; `createDurableConversationStore`,
 `packages/workflow-host/src/conversation-state.ts`
 
@@ -579,7 +579,7 @@ not on the body id.
 Where it lives today: `sectionBodyRunId`,
 `packages/workflow/src/runtime/step-scope.ts`; the recorded-id lookup in
 `runOnTrigger` and `planOnTriggerResume`,
-`packages/workflow/src/runtime/run.ts`; `workflow_run.id`,
+`packages/workflow/src/runtime/on-trigger.ts`; `workflow_run.id`,
 `packages/db/src/schema/workflow-run.ts`
 
 **27.** A `childWorkflow` child carries no address of its own. The spawning
