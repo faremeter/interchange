@@ -22,7 +22,10 @@ import {
 // Imported directly from the runtime module: like `boundSignalForContainerAwait`
 // the binding is not part of the package's public surface, so it is exercised
 // via its source path rather than promoted to the barrel for a test.
-import { hasForeignSameNameAwaiter, reconstructGateOutcome } from "./run";
+import {
+  hasForeignSameNameAwaiter,
+  reconstructGateOutcome,
+} from "./signal-binding";
 
 const at = "2026-01-01T00:00:00.000Z";
 const GATE = "gate";

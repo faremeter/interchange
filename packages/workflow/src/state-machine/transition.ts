@@ -441,12 +441,13 @@ function awaitingSignalFrom(
  * `observedSignalIds` dedup, and the queue-on-no-awaiter rule live here and
  * nowhere else authoritative. A correlated delivery matches id and author
  * name and queues on `unconsumedByCorrelation`; a name delivery skips parks
- * that carry an id. Two out-of-band read-side replayers in `runtime/run.ts`
- * reproduce these semantics off the durable log -- `reconstructGateOutcome`
- * (per-gate name replay) and `boundSignalForContainerAwait` (container-relay
- * binder) -- so any change to pairing, dedup, or queue behavior here must be
- * mirrored in both. The reducer-fidelity oracles cross-check the replays
- * against this reducer and fail on drift.
+ * that carry an id. Two out-of-band read-side replayers in
+ * `runtime/signal-binding.ts` reproduce these semantics off the durable log
+ * -- `reconstructGateOutcome` (per-gate name replay) and
+ * `boundSignalForContainerAwait` (container-relay binder) -- so any change
+ * to pairing, dedup, or queue behavior here must be mirrored in both. The
+ * reducer-fidelity oracles cross-check the replays against this reducer and
+ * fail on drift.
  */
 function handleSignalReceived(state: RunState, e: SignalReceived): RunState {
   // At-least-once delivery: duplicate signalIds are no-ops.
