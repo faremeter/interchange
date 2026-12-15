@@ -169,8 +169,9 @@ function createStubStore(stub: ReceivePackStub): {
   return { store, calls };
 }
 
+// A pack header naming no object, which these stub stores never read.
 const PACK_BYTES = new Uint8Array([
-  0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02,
+  0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
 ]);
 
 describe("handleReceivePack response framing", () => {
@@ -662,3 +663,80 @@ describe("handleReceivePack deletes", () => {
     expect(calls).toEqual([]);
   });
 });
+
+// git's receive-pack reports a pack it cannot read as `unpack <error>`,
+// and every command, a delete included, as `unpacker error`.
+describe("handleReceivePack unreadable packs", () => {
+  test.each([
+    {
+      name: "a body that is not a pack",
+      pack: new TextEncoder().encode("not a pack at all"),
+      status: "protocol error (pack signature mismatch detected)",
+    },
+    {
+      name: "a body shorter than a pack header",
+      pack: new TextEncoder().encode("PACK"),
+      status: "eof before pack header was fully read",
+    },
+    {
+      name: "a pack of an unsupported version",
+      pack: new Uint8Array([
+        0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x01,
+      ]),
+      status: "protocol error (pack version unsupported)",
+    },
+    {
+      name: "a pack of fewer than 100 objects whose data does not inflate",
+      pack: packWithBadData(1),
+      status: "unpack-objects abnormal exit",
+    },
+    {
+      name: "a pack of 100 objects whose data does not inflate",
+      pack: packWithBadData(100),
+      status: "index-pack abnormal exit",
+    },
+  ])("$name is answered as unpack $status", async ({ pack, status }) => {
+    const { store, commitSha } = await createStoreWithMain();
+    const body = buildBody(
+      [
+        { oldSha: commitSha, newSha: "b".repeat(40), ref: "refs/heads/main" },
+        { oldSha: commitSha, newSha: ZERO_OID, ref: "refs/heads/main" },
+      ],
+      pack,
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText(`unpack ${status}\n`) +
+        pktText("ng refs/heads/main unpacker error\n") +
+        pktText("ng refs/heads/main unpacker error\n") +
+        "0000",
+    );
+    expect(await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/main")).toBe(
+      commitSha,
+    );
+  });
+});
+
+// A pack header naming `count` objects, followed by a blob whose data is
+// not zlib.
+function packWithBadData(count: number): Uint8Array {
+  const header = [0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02];
+  const entries = [
+    count >>> 24,
+    (count >>> 16) & 0xff,
+    (count >>> 8) & 0xff,
+    count & 0xff,
+  ];
+  return new Uint8Array([
+    ...header,
+    ...entries,
+    0x35,
+    ...new Array<number>(30).fill(0),
+  ]);
+}

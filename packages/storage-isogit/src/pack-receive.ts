@@ -1,4 +1,4 @@
-import git, { type FsClient } from "isomorphic-git";
+import git, { Errors, type FsClient } from "isomorphic-git";
 import {
   pathExists,
   promiseFsMethods,
@@ -57,6 +57,57 @@ async function looseObjectBytes(
 }
 
 /**
+ * A received pack that cannot be read. `status` is what git's
+ * receive-pack reports as `unpack <status>` for the same bytes.
+ */
+export class UnreadablePackError extends Error {
+  readonly status: string;
+
+  constructor(status: string, options?: ErrorOptions) {
+    super(`unreadable_pack: ${status}`, options);
+    this.name = "UnreadablePackError";
+    this.status = status;
+  }
+}
+
+const PACK_SIGNATURE = 0x5041434b;
+const PACK_HEADER_BYTES = 12;
+
+/**
+ * What git's receive-pack reports for a pack whose header it cannot read,
+ * or null for a header it reads: the signature `PACK`, then version 2 or
+ * 3, then the object count, each a 4-byte big-endian word.
+ */
+export function packHeaderStatus(pack: Uint8Array): string | null {
+  if (pack.byteLength < PACK_HEADER_BYTES) {
+    return "eof before pack header was fully read";
+  }
+  const header = new DataView(pack.buffer, pack.byteOffset, PACK_HEADER_BYTES);
+  if (header.getUint32(0) !== PACK_SIGNATURE) {
+    return "protocol error (pack signature mismatch detected)";
+  }
+  const version = header.getUint32(4);
+  if (version !== 2 && version !== 3) {
+    return "protocol error (pack version unsupported)";
+  }
+  return null;
+}
+
+// What git's receive-pack reports for a pack whose header it reads but
+// whose objects it cannot: it unpacks a pack of fewer than `UNPACK_LIMIT`
+// objects with unpack-objects, and indexes a larger one with index-pack.
+function unreadableObjectsStatus(pack: Uint8Array): string {
+  const count = new DataView(
+    pack.buffer,
+    pack.byteOffset,
+    PACK_HEADER_BYTES,
+  ).getUint32(8);
+  return count < UNPACK_LIMIT
+    ? "unpack-objects abnormal exit"
+    : "index-pack abnormal exit";
+}
+
+/**
  * A received pack written and indexed outside `objects/pack/`, which
  * readers that use the repo's own filesystem do not find. `fs` is an
  * isomorphic-git client that also finds the staged objects, so a caller
@@ -89,7 +140,8 @@ export type StagedPack = {
  * Stage a packfile for one receive and return its handle.
  *
  * The pack is written and indexed in `objects/pack-staging/<transferId>/`,
- * which no reader scans. Each receive of a repository needs a `transferId`
+ * which no reader scans. A pack that cannot be read rejects with an
+ * `UnreadablePackError`. Each receive of a repository needs a `transferId`
  * no earlier receive used, since a large pack is published under it.
  *
  * `publish` writes each object loose by default, so a read costs the same
@@ -129,6 +181,9 @@ export async function stagePack(
       `transferId contains unsafe characters: ${JSON.stringify(transferId)}`,
     );
   }
+
+  const headerStatus = packHeaderStatus(pack);
+  if (headerStatus !== null) throw new UnreadablePackError(headerStatus);
 
   const objectsDir = runtime.path.join(dir, ".git", "objects");
   const packDir = runtime.path.join(objectsDir, "pack");
@@ -181,6 +236,13 @@ export async function stagePack(
     await runtime.fs
       .remove(stagingDir, { recursive: true, force: true })
       .catch(() => undefined);
+    // isomorphic-git raises an InternalError for bytes it cannot parse or
+    // inflate. A filesystem failure keeps its own error.
+    if (err instanceof Errors.InternalError) {
+      throw new UnreadablePackError(unreadableObjectsStatus(pack), {
+        cause: err,
+      });
+    }
     throw err;
   }
 
