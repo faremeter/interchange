@@ -101,6 +101,7 @@ import {
   type RunStarted,
   type RunState,
   type StepFailed,
+  type StepState,
   type TerminalRunPhase,
   type WorkflowEvent,
 } from "../state-machine/index";
@@ -3462,16 +3463,12 @@ async function finishOnTriggerResume(
     // The event's body finished (completed, or failed under a `tolerate`
     // policy); the section is idle on its input re-arm. Re-adopt the durable
     // input park if it was committed, else re-arm fresh.
-    if (
-      container !== undefined &&
-      container.phase === "awaiting-signal" &&
-      container.awaitingSignal !== undefined &&
-      controlParkKindOf(container.awaitingSignal) === "input"
-    ) {
+    const inputPark = inputParkOf(container);
+    if (inputPark !== undefined) {
       return {
         kind: "reawait-input",
         eventIndex,
-        existingSignalName: container.awaitingSignal.name,
+        existingSignalName: inputPark.name,
       };
     }
     // The re-arm's next trigger may have been DELIVERED before the crash
@@ -3491,20 +3488,8 @@ async function finishOnTriggerResume(
     return { kind: "reawait-input", eventIndex };
   }
   // The body was mid-flight at crash.
-  if (container === undefined) {
-    throw new Error(
-      `onTrigger ${primitive.id} resume: body child ${childRunId} is in flight but the container step has no reduced state`,
-    );
-  }
-  if (
-    container.phase === "awaiting-signal" &&
-    container.awaitingSignal !== undefined &&
-    controlParkKindOf(container.awaitingSignal) === "input"
-  ) {
-    throw new Error(
-      `onTrigger ${primitive.id} resume: container is parked on an input channel while body child ${childRunId} is still in flight`,
-    );
-  }
+  const label = `onTrigger ${primitive.id}`;
+  assertBodyInFlight(label, container, childRunId);
   // Re-link the body: re-establish the relay the section awaits, hand on input
   // delivered to it but not to the body, and relay every park the body holds
   // that the section never relayed. A body that holds none re-adopts from its
@@ -3513,33 +3498,29 @@ async function finishOnTriggerResume(
   // reattaches, a mid-flight `map` records `RunFailed`, and a crashed agent step
   // settles a terminal `StepFailed`. A `tolerate` section absorbs either of the
   // last two before it re-arms.
-  const childLog = [...(await loadChild(childRunId))];
-  const sinceSeq = childSpawnSeq(log, childRunId);
-  if (childLog.length === 0) {
-    return {
-      kind: "relink-body",
-      eventIndex,
-      relays: containerRelays(primitive.id, log, state, sinceSeq),
-      startsOverWith: onTriggerEventInput(
-        primitive.id,
-        log,
-        eventIndex,
-        sinceSeq,
-      ),
-    };
-  }
-  const relays = planChildRelays(
-    `onTrigger ${primitive.id}`,
+  const childLog = await loadChild(childRunId);
+  const relays = planBodyRelays(
+    label,
     primitive.id,
     childRunId,
     log,
     state,
     childLog,
-    resumeFromLog(childRunId, childLog),
     nowMs,
-    sinceSeq,
-    "retire",
   );
+  if (childLog.length === 0) {
+    return {
+      kind: "relink-body",
+      eventIndex,
+      relays,
+      startsOverWith: onTriggerEventInput(
+        primitive.id,
+        log,
+        eventIndex,
+        childSpawnSeq(log, childRunId),
+      ),
+    };
+  }
   return { kind: "relink-body", eventIndex, relays };
 }
 
@@ -3602,41 +3583,78 @@ function finishLoopResume(
   if (child === undefined || child.terminalStatus !== undefined) {
     return [];
   }
-  const container = state.steps.get(primitive.id);
-  if (container === undefined) {
+  const label = `loop ${primitive.id}`;
+  assertBodyInFlight(label, state.steps.get(primitive.id), childRunId);
+  return planBodyRelays(
+    label,
+    primitive.id,
+    childRunId,
+    log,
+    state,
+    childLog,
+    nowMs,
+  );
+}
+
+// The input park a container step waits on, if it waits on one.
+function inputParkOf(
+  step: StepState | undefined,
+): { name: string } | undefined {
+  if (step?.phase !== "awaiting-signal") return undefined;
+  const awaiting = step.awaitingSignal;
+  if (awaiting === undefined || controlParkKindOf(awaiting) !== "input") {
+    return undefined;
+  }
+  return awaiting;
+}
+
+// A container re-links a body still in flight only from its own step, and
+// only a top-level section parks on an input channel between bodies.
+function assertBodyInFlight(
+  container: string,
+  step: StepState | undefined,
+  childRunId: string,
+): void {
+  if (step === undefined) {
     throw new Error(
-      `loop ${primitive.id} resume: body child ${childRunId} is in flight but the container step has no reduced state`,
+      `${container} resume: body child ${childRunId} is in flight but the container step has no reduced state`,
     );
   }
-  if (
-    container.phase === "awaiting-signal" &&
-    container.awaitingSignal !== undefined &&
-    controlParkKindOf(container.awaitingSignal) === "input"
-  ) {
+  if (inputParkOf(step) !== undefined) {
     throw new Error(
-      `loop ${primitive.id} resume: container is parked on an input channel while body child ${childRunId} is still in flight`,
+      `${container} resume: container is parked on an input channel while body child ${childRunId} is still in flight`,
     );
   }
-  // On an inconsistent store the body's log is gone: the forward drive re-runs
-  // the body, and the container re-links what it held itself.
+}
+
+/**
+ * The relays a container plans for a body still in flight. On an
+ * inconsistent store the body's log is gone: the forward drive re-runs the
+ * body, and the container re-links only what it held itself.
+ */
+function planBodyRelays(
+  container: string,
+  stepId: string,
+  childRunId: string,
+  log: readonly WorkflowEvent[],
+  state: RunState,
+  childLog: readonly WorkflowEvent[],
+  nowMs: number,
+): PlannedChildRelay[] {
+  const sinceSeq = childSpawnSeq(log, childRunId);
   if (childLog.length === 0) {
-    return containerRelays(
-      primitive.id,
-      log,
-      state,
-      childSpawnSeq(log, childRunId),
-    );
+    return containerRelays(stepId, log, state, sinceSeq);
   }
   return planChildRelays(
-    `loop ${primitive.id}`,
-    primitive.id,
+    container,
+    stepId,
     childRunId,
     log,
     state,
     childLog,
     resumeFromLog(childRunId, childLog),
     nowMs,
-    childSpawnSeq(log, childRunId),
+    sinceSeq,
     "retire",
   );
 }
