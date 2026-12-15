@@ -223,25 +223,26 @@ export type LocalRepoStore = RepoStore & {
    * Under the repo lock, stage the pack where no reader finds it and find
    * its new commits; then validate each commit with no lock held, and,
    * under the repo lock again, publish a pack that passes, mostly as loose
-   * objects, synced, before prepare returns. A new commit that adds or
-   * changes an entry whose object neither the pack nor the store holds
-   * fails as `missing_objects`. On a ref whose tip the store has not
-   * checked (see `RefVouch`), each new commit's tree is walked whole.
+   * objects, synced, before prepare checks the ref update and returns. A
+   * new commit that adds or changes an entry whose object neither the pack
+   * nor the store holds fails as `missing_objects`. On a ref whose tip the
+   * store has not checked (see `RefVouch`), each new commit's tree is
+   * walked whole.
    *
-   * Prepare writes the pack's objects even when `commit()` then refuses
-   * the old tip, so a pack restores an object the store lost. An object
-   * the store holds is kept in place without being read, so one a crash
-   * left torn stays torn. A pack whose tip is the tip of a checked ref is
-   * not read: the store vouches for every object that tip reaches.
+   * Prepare writes the pack's objects even when its update check or
+   * `commit()` then refuses the push, so a pack restores an object the
+   * store lost. An object the store holds is kept in place without being
+   * read, so one a crash left torn stays torn. A pack whose tip is the tip
+   * of a checked ref is not read: the store vouches for every object that
+   * tip reaches.
    *
-   * Prepare refuses a pack that does not descend from `expectedOldSha`
-   * with `NonFastForwardError`. It refuses with `IncorrectOldValueError`
-   * an `expectedOldSha` that is not the ref's tip, that no ref of the
-   * repository has reached, and that the pack does not carry, since the
-   * ref cannot be at a commit no ref reached. A refused prepare can leave
-   * such a commit in the store with no ref naming it, so holding the
-   * object is not enough. An `expectedOldSha` in the pack's own chain is
-   * not refused here; `commit()` compares it with the live tip.
+   * On a branch (`refs/heads/`), prepare then refuses a pack that does not
+   * descend from `expectedOldSha` with `NonFastForwardError`, as git does
+   * under receive.denyNonFastForwards. It reads `expectedOldSha` from the
+   * object store, so a commit no ref reached counts, and refuses with
+   * `IncorrectOldValueError` and the ref's tip an `expectedOldSha` the
+   * store does not hold as a commit. An `expectedOldSha` in the pack's own
+   * chain is not refused here; `commit()` compares it with the live tip.
    *
    * The returned `commit()` takes the repo lock and moves `ref` to
    * `commitSha`, durably, only while the live tip is `expectedOldSha`. It
@@ -351,12 +352,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // (and their pack bytes) without limit: a dir's cache is rebuilt once
   // it has served GIT_CACHE_MAX_OPS calls, and the store holds at most
   // GIT_CACHE_MAX_REPOS dir caches, evicting the least-recently-used. A
-  // pack receive takes its dir's cache once for its stage and once for
-  // its validation and uses it for all of the reads in each, so a long
-  // validation loads and verifies each pack once. A prepared receive
-  // takes it once more to publish its pack after the validation, and
-  // once more at its commit, whose publish finds nothing left to write.
-  // Each step charges its calls to the entry when it ends
+  // pack receive takes its dir's cache at most once for each of its
+  // stage, validation, publish and update check, and uses it for all of
+  // the reads in each, so a long validation loads and verifies each pack
+  // once. Its commit only moves the ref. Each step charges its calls to the entry when it ends
   // (`chargeGitCache`), so the budget still bounds the cache between
   // receives. When a validation takes the entry over the budget, the
   // next call that takes the dir's cache rebuilds it.
@@ -1580,27 +1579,18 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // fast-forward check asks before it moves a ref from `oldSha`. A push
   // that does not would drop whatever `oldSha` holds past the point the
   // push branched from. `chain` and `base` are the walk of
-  // `collectNewCommits`, and `reads` reads the staged pack. Answers null
-  // when the pack reaches no commit the store holds and does not start at
-  // a root: its oldest commit's parent is missing, which the validation
-  // refuses as `missing_objects`.
+  // `collectNewCommits`. A walk with no `base` ended at a root: the
+  // validation refuses a workflow-run commit whose parent is missing.
   async function descendsFrom(
     dir: string,
-    reads: ObjectReads,
     cache: () => object,
     commitSha: string,
     oldSha: string,
     chain: readonly string[],
     base: string | null,
-  ): Promise<boolean | null> {
+  ): Promise<boolean> {
     if (commitSha === oldSha || chain.includes(oldSha)) return true;
-    if (base === null) {
-      const oldest = chain[0];
-      if (oldest === undefined) return null;
-      return (await reads.readCommit(oldest)).parent.length === 0
-        ? false
-        : null;
-    }
+    if (base === null) return false;
     return refHoldsCommit(dir, cache, base, oldSha);
   }
 
@@ -2278,11 +2268,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   }
 
   // How a receive decides whether the ref may move. Both modes move the
-  // ref only from `expectedOldSha`. A one-call receive holds the repo lock
-  // from stage to ref write, so its compare-and-set at stage still holds at
-  // the ref write. A prepared receive validates with no lock held, so the
-  // ref can move before its commit, and the commit runs the
-  // compare-and-set against the live tip.
+  // ref only from `expectedOldSha`, by a compare-and-set against the live
+  // tip in the commit step. A one-call receive holds the repo lock from
+  // stage to ref write. A prepared receive validates with no lock held, so
+  // the ref can move before its commit.
   type ReceiveMode =
     | { readonly kind: "expected"; readonly expectedOldSha: string | null }
     | { readonly kind: "prepared"; readonly expectedOldSha: string | null };
@@ -2669,13 +2658,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
               `sha_mismatch: expected commit ${commitSha} not found in pack`,
             );
           }
-          if (mode.kind === "expected" && priorTip !== mode.expectedOldSha) {
-            throw new IncorrectOldValueError(
-              ref,
-              mode.expectedOldSha,
-              priorTip,
-            );
-          }
           // A pack may carry more than one new commit (e.g. supervisor
           // bootstrap that batches enqueue + dequeue before the hub has
           // the workflow-run repo bootstrapped). The kind handler's
@@ -2710,40 +2692,6 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           }
           // Only a prepared receive reports partial findings.
           const baseHoldsHistory = mode.kind === "prepared" && base !== null;
-          // A held tip leaves the ref in place, and a create has no old tip
-          // to drop history from, so neither is checked. In the expected
-          // mode the check above already found the ref at the old tip.
-          const oldSha = mode.expectedOldSha;
-          if (repoId.kind === "workflow-run" && !held && oldSha !== null) {
-            // No ref of this repository has reached the sender's old tip,
-            // and the pack does not carry it, so the ref cannot be at it.
-            // A refused prepare can leave that commit as an object no ref
-            // names, so the object alone does not count. An old tip in
-            // the pack's chain is left to the commit step. The sender
-            // learns the tip from the refusal, as from a fresh
-            // advertisement.
-            if (
-              mode.kind === "prepared" &&
-              oldSha !== priorTip &&
-              !existingCommits.has(oldSha) &&
-              !chain.includes(oldSha)
-            ) {
-              throw new IncorrectOldValueError(ref, oldSha, priorTip);
-            }
-            // Null passes: the validation refuses the missing parent.
-            const descends = await descendsFrom(
-              dir,
-              readsWith(dir, staged.fs, cache),
-              cache,
-              commitSha,
-              oldSha,
-              chain,
-              base,
-            );
-            if (descends === false) {
-              throw new NonFastForwardError(ref, commitSha, oldSha);
-            }
-          }
           return {
             principal,
             repoId,
@@ -3006,20 +2954,67 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return (oid) => wholeSyncedDirs.has(s.dir) || !validated.checked.has(oid);
   }
 
-  // Leave a ref that is at the pack tip already where it is, and record
-  // its tip as checked. Unless the ref was checked at that tip when the
-  // pack was staged, the validation checked the tip's tree, and the
-  // pack's objects land to restore any the store is missing. One the
-  // store holds loose, or packed when this pack is large, is kept unread,
-  // so a torn one stays torn. The caller holds the repo lock.
-  async function keepHeldTip(
+  // Write the staged pack's objects into the repository, synced, once the
+  // validation passed and before any check of the ref update, as git's
+  // receive-pack migrates its quarantine before it runs them. A refused
+  // update therefore keeps the objects, with no ref naming them, which
+  // restores any the store is missing. One the store holds loose, or
+  // packed when this pack is large, is kept unread, so a torn one stays
+  // torn. A second publish does nothing. The caller holds the repo lock.
+  async function publishStaged(
     s: StagedReceive,
     validated: ValidatedPack,
   ): Promise<void> {
-    const { repoId, ref, commitSha, dir } = s;
-    await withReceiveCache(dir, (cache) =>
+    await withReceiveCache(s.dir, (cache) =>
       s.staged.publish(heldOnDisk(s, validated), cache()),
     );
+  }
+
+  // The checks git's receive-pack runs on each ref update before its ref
+  // transaction, with the pack's objects published. A workflow-run
+  // repository refuses a non-fast-forward, as git does under
+  // receive.denyNonFastForwards, which checks only branches. Git reads the
+  // old tip from its object store, so an old tip no ref reached, such as
+  // a commit a refused push left, is checked like any other. An old tip
+  // the store does not hold as a commit is refused with the ref's tip when
+  // the pack was staged. A held tip leaves the ref in place, and a create
+  // has no old tip to drop history from, so neither is checked. It takes
+  // no lock: it reads only published objects, which only `removeRepo`
+  // removes. A one-call receive holds the repo lock, and a prepared
+  // receive's catch answers a read that a removal failed with
+  // `RepoRemovedDuringReceiveError`.
+  async function checkUpdate(
+    s: StagedReceive,
+    oldSha: string | null,
+  ): Promise<void> {
+    const { repoId, ref, commitSha, dir } = s;
+    if (
+      repoId.kind !== "workflow-run" ||
+      !ref.startsWith("refs/heads/") ||
+      oldSha === null ||
+      s.held
+    ) {
+      return;
+    }
+    await withReceiveCache(dir, async (cache) => {
+      if (!(await holdsCommit(dir, oldSha))) {
+        throw new IncorrectOldValueError(ref, oldSha, s.priorTip);
+      }
+      if (
+        !(await descendsFrom(dir, cache, commitSha, oldSha, s.chain, s.base))
+      ) {
+        throw new NonFastForwardError(ref, commitSha, oldSha);
+      }
+    });
+  }
+
+  // Leave a ref that is at the pack tip already where it is, and record
+  // its tip as checked. Unless the ref was checked at that tip when the
+  // pack was staged, the validation checked the tip's tree, and the
+  // pack's objects landed to restore any the store is missing. The caller
+  // holds the repo lock.
+  async function keepHeldTip(s: StagedReceive): Promise<void> {
+    const { repoId, ref, commitSha, dir } = s;
     // Does nothing unless a write here failed since the stage.
     await syncObjectsAndRefs(dir);
     await recordRefVouch(repoId, dir, ref, {
@@ -3028,11 +3023,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     });
   }
 
-  // The locked last step of every receive but a held one: write the
-  // staged pack's objects into the repo and move the ref. A prepared
-  // receive published its pack ahead, so its publish here does nothing.
-  // The caller holds the repo lock. `validated` is the result of
-  // `validateStaged`.
+  // The locked last step of every receive: git's ref transaction. The
+  // caller published the staged pack's objects, ran `checkUpdate`, and
+  // holds the repo lock. `validated` is the result of `validateStaged`.
   async function commitStaged(
     s: StagedReceive,
     validated: ValidatedPack,
@@ -3041,46 +3034,40 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const { repoId, ref, commitSha, dir, handler } = s;
     if (!repoStillHolds(s)) throw new RepoRemovedDuringReceiveError(repoId);
     const liveTip = await resolveRefSha(dir, ref);
-    let firstNew = 0;
-    if (mode.kind === "prepared") {
-      // The compare-and-set of git's ref transaction: the ref moves only
-      // while it is still at the sender's old tip. Another receive can move
-      // the ref while this one validates, even to a tip that holds this
-      // pack's tip, and the sender learns that tip from the refusal.
-      if (liveTip !== mode.expectedOldSha) {
-        throw new IncorrectOldValueError(ref, mode.expectedOldSha, liveTip);
-      }
-      // As in git, an update whose old and new ids match passes and
-      // changes nothing: the ref stays, and no hook runs.
-      if (liveTip === commitSha) {
-        await keepHeldTip(s, validated);
-        return {
-          kind: "applied",
-          findingsPartial: false,
-          newlyTerminalRuns: [],
-          approvalWaitChanges: [],
-        };
-      }
-      // A receive that read no pack checked nothing that moves the ref.
-      // The ref left `commitSha` for the sender's old tip after the stage,
-      // so a send staged against the live tip reads the pack.
-      if (s.tipVouched) {
-        throw new UnreadPackTipMovedError(ref, commitSha, liveTip);
-      }
-      // An old tip inside this pack's chain already applied the commits up
-      // to it, so only the later commits' findings are new.
-      firstNew =
-        mode.expectedOldSha === null
-          ? 0
-          : s.chain.indexOf(mode.expectedOldSha) + 1;
+    // The compare-and-set of git's ref transaction: the ref moves only
+    // while it is still at the sender's old tip. Another receive can move
+    // the ref while a prepared receive validates, even to a tip that holds
+    // this pack's tip, and the sender learns that tip from the refusal.
+    if (liveTip !== mode.expectedOldSha) {
+      throw new IncorrectOldValueError(ref, mode.expectedOldSha, liveTip);
     }
+    // As in git, an update whose old and new ids match passes and changes
+    // nothing: the ref stays, and no hook runs.
+    if (liveTip === commitSha) {
+      await keepHeldTip(s);
+      return {
+        kind: "applied",
+        findingsPartial: false,
+        newlyTerminalRuns: [],
+        approvalWaitChanges: [],
+      };
+    }
+    // A receive that read no pack checked nothing that moves the ref. The
+    // ref left `commitSha` for the sender's old tip after the stage, so a
+    // send staged against the live tip reads the pack.
+    if (s.tipVouched) {
+      throw new UnreadPackTipMovedError(ref, commitSha, liveTip);
+    }
+    // An old tip inside this pack's chain already applied the commits up
+    // to it, so only the later commits' findings are new.
+    const firstNew =
+      mode.expectedOldSha === null
+        ? 0
+        : s.chain.indexOf(mode.expectedOldSha) + 1;
 
-    // The publish syncs the objects before the ref names them, and a ref
+    // The publish synced the objects before the ref names them, and a ref
     // that cannot be synced is thrown after the hooks, so the caller never
     // acks a ref a crash could roll back.
-    await withReceiveCache(dir, (cache) =>
-      s.staged.publish(heldOnDisk(s, validated), cache()),
-    );
     const notDurable = await moveRef(dir, ref, commitSha);
     // The validation checked the new tip's tree, whole or against a parent
     // it found checked, or the ref was checked at that tip when the pack
@@ -3127,12 +3114,13 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const mode = { kind: "expected", expectedOldSha } as const;
     const prebuilt = await prebuildExistingCommits(repoId);
 
-    // One lock span covers the stage, the CAS check against
-    // `expectedOldSha`, the validation, the publish, the ref write, and
-    // the onRefUpdated hook. The skill kind stages its index in
-    // validatePush and promotes it in onRefUpdated, so no other write may
-    // run between them. `oldSha` for onRefUpdated is the tip the CAS
-    // check observed, read once under the lock.
+    // One lock span covers git's order: the stage, the validation, the
+    // publish, the update checks, the compare-and-set against
+    // `expectedOldSha`, the ref write, and the onRefUpdated hook. The
+    // skill kind stages its index in validatePush and promotes it in
+    // onRefUpdated, so no other write may run between them. `oldSha` for
+    // onRefUpdated is the tip the compare-and-set observed, read once
+    // under the lock.
     return withRepoLock(repoId, async () => {
       const s = await stageReceive(
         principal,
@@ -3146,11 +3134,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       if (s === null) return [];
       try {
         const validated = await validateStaged(s);
-        // A tip the ref already held adds no runs.
-        if (s.held) {
-          await keepHeldTip(s, validated);
-          return [];
-        }
+        await publishStaged(s, validated);
+        await checkUpdate(s, expectedOldSha);
         return (await commitStaged(s, validated, mode)).newlyTerminalRuns;
       } finally {
         await discardStaged(s);
@@ -3210,10 +3195,9 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         if (!repoStillHolds(s)) {
           throw new RepoRemovedDuringReceiveError(repoId);
         }
-        await withReceiveCache(s.dir, (cache) =>
-          s.staged.publish(heldOnDisk(s, validated), cache()),
-        );
+        await publishStaged(s, validated);
       });
+      await checkUpdate(s, expectedOldSha);
     } catch (err) {
       // A repo removed during validation can fail its reads. That is not
       // a fault of the pack, so it gets its own error. `removeRepo`
@@ -3553,13 +3537,19 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   }
 
   // Whether the repo holds the commit object, so a pruned commit reads as a
-  // clean `null` rather than a lazy throw on the first tree walk.
+  // clean `null` rather than a lazy throw on the first tree walk. An id of
+  // another object type names no commit.
   function holdsCommit(dir: string, commitSha: string): Promise<boolean> {
     return git
       .readCommit({ fs, dir, cache: cacheFor(dir), oid: commitSha })
       .then(() => true)
       .catch((err: unknown) => {
-        if (hasCode(err) && err.code === "NotFoundError") return false;
+        if (
+          hasCode(err) &&
+          (err.code === "NotFoundError" || err.code === "ObjectTypeError")
+        ) {
+          return false;
+        }
         throw err;
       });
   }

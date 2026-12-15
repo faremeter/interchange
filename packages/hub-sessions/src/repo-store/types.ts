@@ -555,6 +555,15 @@ export interface RepoStore {
    * caller required no ref but the ref exists, the caller expected a SHA
    * but the ref does not exist, and the ref points at a different SHA.
    *
+   * The receive runs in git's receive-pack order: it validates the pack,
+   * writes its objects into the repo, checks the update, and then runs
+   * the compare-and-set. On a workflow-run branch (`refs/heads/`) the
+   * update check refuses a commit that does not descend from
+   * `expectedOldSha` with `NonFastForwardError`, before the
+   * compare-and-set, so a stale push that is also not a descendant gets
+   * that error. A refused update or compare-and-set keeps the pack's
+   * objects, with no ref naming them.
+   *
    * Callers that do not have the old SHA in hand should resolve it
    * via `resolveRef` first; the substrate exposes no force-write
    * mode because silently overwriting a losing concurrent update is
@@ -568,8 +577,8 @@ export interface RepoStore {
    * from the committed path shape. Empty for kinds and packs that
    * produce none.
    *
-   * The pack is validated before it enters the repo's pack directory, so
-   * a pack that fails validation is never visible to any reader.
+   * The pack is validated before it enters the repo, so a pack that
+   * fails validation is never visible to any reader.
    */
   receivePack(
     principal: Principal,
@@ -862,10 +871,11 @@ export class IncorrectOldValueError extends Error {
 }
 
 /**
- * A workflow-run receive found that the pushed commit does not descend,
- * on first parents, from the old tip its sender named, so the ref does
- * not move. `oldSha` is that old tip, which can be a commit of another
- * ref. A push that names no old tip is a create and skips this check.
+ * A workflow-run receive found that the commit pushed to a branch
+ * (`refs/heads/`) does not descend, on first parents, from the old tip its
+ * sender named, so the ref does not move. `oldSha` is that old tip, which
+ * can be any commit the store holds. A push that names no old tip is a
+ * create and skips this check.
  */
 export class NonFastForwardError extends Error {
   readonly ref: string;

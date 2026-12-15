@@ -1190,6 +1190,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
         reason: "non_fast_forward",
       });
       expect(await refTip(agentRepoStore)).toBe(tip);
+      // As in git, the refused update keeps the pushed objects.
+      const kept = await git.readCommit({
+        fs,
+        dir: repoDirOf(agentRepoStore),
+        oid: commitAt(other, 0),
+      });
+      expect(kept.oid).toBe(commitAt(other, 0));
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([]);
     });
