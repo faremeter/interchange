@@ -6985,6 +6985,31 @@ async function awaitChildRearm(
   }
 }
 
+/**
+ * How a planned relay ends when the child no longer waits on `name`: with the
+ * child's terminal, or held when the child left the park and goes on. With
+ * `rearm`, an open park first goes through `awaitChildRearm`.
+ */
+async function childParkClosed(
+  env: Pick<WorkflowRuntimeEnv, "hostStop">,
+  handle: SuspendableChildHandle,
+  name: string,
+  abort: AbortSignal,
+  opts: { rearm: boolean },
+): Promise<ChildDriveResult | undefined> {
+  let read: ChildParkSnapshot | { kind: "rearmed" } =
+    await handle.readParkRelease(name);
+  const whenAwaiter = handle.whenSignalAwaiter;
+  if (read.kind === "open" && opts.rearm && whenAwaiter !== undefined) {
+    read = await awaitChildRearm(env, handle, name, whenAwaiter, abort);
+  }
+  if (read.kind === "terminal") {
+    return { kind: "terminal", terminalStatus: read.terminalStatus };
+  }
+  if (read.kind === "released") return { kind: "held" };
+  return undefined;
+}
+
 async function drivePlannedChildRelay(
   run: RunContext,
   stepId: string,
@@ -7018,25 +7043,10 @@ async function drivePlannedChildRelay(
       );
     }
     case "signal-deliver": {
-      const snapshot = await handle.readParkRelease(relay.name);
-      if (snapshot.kind === "terminal") {
-        return { kind: "terminal", terminalStatus: snapshot.terminalStatus };
-      }
-      if (snapshot.kind === "released") return { kind: "held" };
-      const whenAwaiter = handle.whenSignalAwaiter;
-      if (whenAwaiter !== undefined) {
-        const rearm = await awaitChildRearm(
-          env,
-          handle,
-          relay.name,
-          whenAwaiter,
-          abort,
-        );
-        if (rearm.kind === "terminal") {
-          return { kind: "terminal", terminalStatus: rearm.terminalStatus };
-        }
-        if (rearm.kind === "released") return { kind: "held" };
-      }
+      const closed = await childParkClosed(env, handle, relay.name, abort, {
+        rearm: true,
+      });
+      if (closed !== undefined) return closed;
       await handle.deliverSignal(relay.name, relay.payload, relay.signalId);
       return { kind: "held" };
     }
@@ -7044,11 +7054,10 @@ async function drivePlannedChildRelay(
       if (relay.timeout === undefined && !env.hasUpstreamSignalResolver) {
         throw new Error(unanswerableParkMessage(stepId, relay.name));
       }
-      const snapshot = await handle.readParkRelease(relay.name);
-      if (snapshot.kind === "terminal") {
-        return { kind: "terminal", terminalStatus: snapshot.terminalStatus };
-      }
-      if (snapshot.kind === "released") return { kind: "held" };
+      const closed = await childParkClosed(env, handle, relay.name, abort, {
+        rearm: false,
+      });
+      if (closed !== undefined) return closed;
       return driveContainerSignalRelay(
         run,
         stepId,
@@ -7074,35 +7083,19 @@ async function drivePlannedChildRelay(
       );
     case "control-deliver": {
       const name = signalName(relay.correlationId);
-      const snapshot = await handle.readParkRelease(name);
-      if (snapshot.kind === "terminal") {
-        return { kind: "terminal", terminalStatus: snapshot.terminalStatus };
-      }
-      if (snapshot.kind === "released") return { kind: "held" };
-      const whenAwaiter = handle.whenSignalAwaiter;
-      if (whenAwaiter !== undefined) {
-        const rearm = await awaitChildRearm(
-          env,
-          handle,
-          name,
-          whenAwaiter,
-          abort,
-        );
-        if (rearm.kind === "terminal") {
-          return { kind: "terminal", terminalStatus: rearm.terminalStatus };
-        }
-        if (rearm.kind === "released") return { kind: "held" };
-      }
+      const closed = await childParkClosed(env, handle, name, abort, {
+        rearm: true,
+      });
+      if (closed !== undefined) return closed;
       await handle.resume(relay.correlationId, relay.decision);
       return { kind: "held" };
     }
     case "approval-fresh": {
       const name = signalName(relay.correlationId);
-      const snapshot = await handle.readParkRelease(name);
-      if (snapshot.kind === "terminal") {
-        return { kind: "terminal", terminalStatus: snapshot.terminalStatus };
-      }
-      if (snapshot.kind === "released") return { kind: "held" };
+      const closed = await childParkClosed(env, handle, name, abort, {
+        rearm: false,
+      });
+      if (closed !== undefined) return closed;
       return awaitChildPark(
         run,
         stepId,
