@@ -2423,35 +2423,23 @@ async function driveSuspendableOccurrence(
     }
   }
 
-  const after = await reloadState(env, runId);
-  if (after.children.get(childRunId)?.terminalStatus === undefined) {
-    // Whether a `failed` terminal is a parent-cascade abort teardown (an
-    // in-process body cannot self-cancel, so it settles `failed` locally when
-    // the container aborts) rather than a genuine body failure.
-    // `planOnTriggerResume` keys the section's end-vs-re-arm decision on the
-    // durable record of this, the resume analog of the live `abort.aborted`
-    // guard below.
-    const abortedTeardown = terminalStatus === "failed" && abort.aborted;
-    const completed: EventDraft = {
-      kind: "ChildCompleted",
-      at: env.clock().toISOString(),
-      childRunId,
-      terminalStatus,
-      ...(abortedTeardown ? { abortedTeardown: true } : {}),
-    };
-    await commitBuffered(env, runId, completed);
-    // The ChildCompleted stays buffered for the caller's next durable write;
-    // an onTrigger section's re-arm park carries it in the same commit. Lost
-    // to a crash, it is recovered: resume adopts the body again from its
-    // terminal log, without running it a second time, and records the same
-    // terminal. An abort teardown is the exception and is flushed at once.
-    // Its record cannot be recovered that way: the resume's abort is not
-    // aborted, so the new record would lack `abortedTeardown`, and a
-    // `tolerate` section would re-arm rather than end. A drain can hold
-    // back the section's settlement for its full timeout.
-    if (abortedTeardown) {
-      await flush(env, runId);
-    }
+  // The ChildCompleted stays buffered for the caller's next durable write;
+  // an onTrigger section's re-arm park carries it in the same commit. Lost
+  // to a crash, it is recovered: resume adopts the body again from its
+  // terminal log, without running it a second time, and records the same
+  // terminal. An abort teardown is the exception and is flushed at once.
+  // Its record cannot be recovered that way: the resume's abort is not
+  // aborted, so the new record would lack `abortedTeardown`, and a
+  // `tolerate` section would re-arm rather than end. A drain can hold
+  // back the section's settlement for its full timeout.
+  const recorded = await emitChildCompleted(
+    run,
+    childRunId,
+    terminalStatus,
+    abort,
+  );
+  if (recorded?.abortedTeardown === true) {
+    await flush(env, runId);
   }
 
   return { terminalStatus };
@@ -6158,9 +6146,8 @@ async function closeFailedChild(
   childAbort: AbortController,
   handle: SuspendableChildHandle | undefined,
 ): Promise<void> {
-  const { env, runId: parentRunId } = run;
   if (!childAbort.signal.aborted) childAbort.abort();
-  let drained: "completed" | "failed" | "cancelled" | undefined;
+  let drained: TerminalRunPhase | undefined;
   if (handle !== undefined) {
     try {
       for (;;) {
@@ -6174,17 +6161,39 @@ async function closeFailedChild(
       // The child did not settle. The parent record still has to close.
     }
   }
-  const afterThrow = await reloadState(env, parentRunId);
-  if (afterThrow.children.get(childRunId)?.terminalStatus !== undefined) {
-    return;
+  await emitChildCompleted(run, childRunId, drained ?? "failed", undefined);
+}
+
+/**
+ * Buffer `ChildCompleted` for a child the parent log has not closed yet, and
+ * return what it recorded, or `undefined` when the log already closed the
+ * child. With `teardown`, a `failed` child of a container that is aborting
+ * is recorded as an abort teardown: an in-process body cannot cancel
+ * itself, so it settles `failed` when the container aborts, and a resume
+ * reads this record to end the container rather than re-arm it.
+ */
+async function emitChildCompleted(
+  run: RunContext,
+  childRunId: string,
+  terminalStatus: TerminalRunPhase,
+  teardown: AbortSignal | undefined,
+): Promise<{ abortedTeardown: boolean } | undefined> {
+  const { env, runId } = run;
+  const state = await reloadState(env, runId);
+  if (state.children.get(childRunId)?.terminalStatus !== undefined) {
+    return undefined;
   }
-  const childFailed: EventDraft = {
+  const abortedTeardown =
+    terminalStatus === "failed" && teardown?.aborted === true;
+  const completed: EventDraft = {
     kind: "ChildCompleted",
     at: env.clock().toISOString(),
     childRunId,
-    terminalStatus: drained ?? "failed",
+    terminalStatus,
+    ...(abortedTeardown ? { abortedTeardown: true } : {}),
   };
-  await commitBuffered(env, parentRunId, childFailed);
+  await commitBuffered(env, runId, completed);
+  return { abortedTeardown };
 }
 
 /**
@@ -7336,16 +7345,7 @@ async function runChildWorkflow(
       `childWorkflow ${primitive.id} drive ended without a terminal`,
     );
   }
-  const settled = await reloadState(env, parentRunId);
-  if (settled.children.get(childRunId)?.terminalStatus === undefined) {
-    const childCompleted: EventDraft = {
-      kind: "ChildCompleted",
-      at: env.clock().toISOString(),
-      childRunId,
-      terminalStatus: child.terminalStatus,
-    };
-    await commitBuffered(env, parentRunId, childCompleted);
-  }
+  await emitChildCompleted(run, childRunId, child.terminalStatus, undefined);
   if (child.terminalStatus !== "completed") {
     // A child run that ended `failed` or `cancelled` propagates to
     // the parent step as a failure. The runtime is the layer with
