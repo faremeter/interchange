@@ -277,7 +277,7 @@ runtime node that emits `{ escalatedTo, payload }`. That makes it the cheapest
 possible `onExhausted` arm.
 
 Where it lives today: `runEscalation`,
-`packages/workflow/src/runtime/run.ts`
+`packages/workflow/src/runtime/primitive.ts`
 
 ---
 
@@ -469,8 +469,10 @@ comment states the rule, the premise, the exceptions, the effect on `after`
 dependents and the obligations in full.
 
 Where it lives today: the `ActionPrimitive` doc comment,
-`packages/workflow/src/definition/primitives.ts` (enforced by `runAction` and
-`settleCrashedInvocations`, `packages/workflow/src/runtime/run.ts`; exercised by
+`packages/workflow/src/definition/primitives.ts` (enforced by `runAction`,
+`packages/workflow/src/runtime/invocation.ts`, and
+`settleCrashedInvocations`, `packages/workflow/src/runtime/recovery.ts`;
+exercised by
 `packages/workflow/src/runtime/resume-mid-action-step.test.ts` and
 `packages/workflow/src/runtime/loop-action-crash-resume.test.ts`, and on a
 deployed sidecar by
@@ -796,8 +798,9 @@ the standby a `standbyAfter` lifecycle policy asks for.
 
 Where it lives today: the standby paragraph of
 `docs/workflow-lifecycle-policy.md`; `beginWork`,
-`packages/workflow/src/runtime/activity.ts`, called by `runStep` and
-`runMap`, `packages/workflow/src/runtime/run.ts`, and the doc comment of
+`packages/workflow/src/runtime/activity.ts`, called by `runStep`,
+`packages/workflow/src/runtime/invocation.ts`, and `runMap`,
+`packages/workflow/src/runtime/primitive.ts`, and the doc comment of
 `waitForTimer`, `packages/workflow/src/runtime/timer.ts`.
 
 **35.** A step's final model text goes out as mail only when the step sets
@@ -867,7 +870,7 @@ above and redeploy it. Export its conversation as `reply` and import it as
 
 Where it lives today: `StepPrimitive.replyByMail`,
 `packages/workflow/src/definition/primitives.ts`; the default, `runStep`,
-`packages/workflow/src/runtime/run.ts`; the send, `runConversationTurn`,
+`packages/workflow/src/runtime/invocation.ts`; the send, `runConversationTurn`,
 `packages/workflow-host/src/adapters/step-invoker.ts`; the refusal of
 `triggers`, `rejectStepTriggers` in
 `packages/workflow/src/definition/primitives.ts`, which `step()` and the
