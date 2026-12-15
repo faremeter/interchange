@@ -11,7 +11,7 @@ import {
 } from "@intx/storage-isogit/node";
 import { createAgentRepoStore } from "./agent-repo";
 import { applyWorkflowRunPack } from "./agent-repo.test-helpers";
-import { NonFastForwardError } from "./repo-store";
+import { IncorrectOldValueError, NonFastForwardError } from "./repo-store";
 import type { WorkflowRunSupervisorPrincipal } from "./workflow-run-kind";
 import type { KeyPair } from "@intx/types/key-pair";
 
@@ -81,7 +81,6 @@ describe("AgentRepoStore", () => {
       wfrCommit,
       null,
     );
-    if (prepared.kind !== "prepared") throw new Error("expected prepared");
     expect(await prepared.commit()).toEqual({
       kind: "applied",
       findingsPartial: false,
@@ -171,7 +170,7 @@ describe("AgentRepoStore", () => {
 
     const wfrRef = "refs/heads/events";
 
-    test("an older pack that lands after a newer one does not move the ref back", async () => {
+    test("an older pack that lands after a newer one is refused with the ref's tip", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-stale-");
       const store = createAgentRepoStore({
         runtime: createNodeStorageRuntime(),
@@ -190,22 +189,29 @@ describe("AgentRepoStore", () => {
       await applyWorkflowRunPack(store, repoId, newerPack, wfrRef, last);
       const objectsBefore = await objectFiles(repoDir);
 
-      const runs = await applyWorkflowRunPack(
-        store,
+      // The older pack names the old tip it was sent with: none.
+      const prepared = await store.prepareWorkflowRunPack(
         repoId,
         olderPack,
         wfrRef,
         first,
+        null,
       );
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: wfrRef,
+        expected: null,
+        observed: last,
+      });
 
-      expect(runs).toEqual([]);
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
         last,
       );
       expect(await objectFiles(repoDir)).toEqual(objectsBefore);
     });
 
-    test("a re-push of the current tip writes no object", async () => {
+    test("a re-push of the current tip is refused with the ref's tip and writes no object", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-same-");
       const store = createAgentRepoStore({
         runtime: createNodeStorageRuntime(),
@@ -215,16 +221,36 @@ describe("AgentRepoStore", () => {
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-same" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
       const line = await sourceLine(2);
-      const tip = line.commits[1];
-      if (tip === undefined) throw new Error("line");
+      const [first, tip] = line.commits;
+      if (first === undefined || tip === undefined) throw new Error("line");
 
+      await applyWorkflowRunPack(
+        store,
+        repoId,
+        await line.packAt(first),
+        wfrRef,
+        first,
+      );
       const pack = await line.packAt(tip);
       await applyWorkflowRunPack(store, repoId, pack, wfrRef, tip);
       const objectsBefore = await objectFiles(repoDir);
 
-      const runs = await applyWorkflowRunPack(store, repoId, pack, wfrRef, tip);
+      // A resend after a lost ack names the old tip the first send named.
+      const prepared = await store.prepareWorkflowRunPack(
+        repoId,
+        pack,
+        wfrRef,
+        tip,
+        first,
+      );
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: wfrRef,
+        expected: first,
+        observed: tip,
+      });
 
-      expect(runs).toEqual([]);
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(tip);
       expect(await objectFiles(repoDir)).toEqual(objectsBefore);
     });
@@ -271,46 +297,7 @@ describe("AgentRepoStore", () => {
       );
     });
 
-    test("a held tip the store holds whole is answered at prepare, with nothing left staged", async () => {
-      const dataDir = await makeTempDir("agent-repo-wfr-held-prepare-");
-      const store = createAgentRepoStore({
-        runtime: createNodeStorageRuntime(),
-        dataDir,
-        signingKey,
-      });
-      const repoId = { kind: "workflow-run" as const, id: "dep-wfr-held" };
-      const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
-      const line = await sourceLine(3);
-      const [, middle, last] = line.commits;
-      if (middle === undefined || last === undefined) throw new Error("line");
-
-      await applyWorkflowRunPack(
-        store,
-        repoId,
-        await line.packAt(last),
-        wfrRef,
-        last,
-      );
-      const prepared = await store.prepareWorkflowRunPack(
-        repoId,
-        await line.packAt(middle),
-        wfrRef,
-        middle,
-        null,
-      );
-
-      expect(prepared.kind).toBe("already_applied");
-      expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
-        last,
-      );
-      expect(
-        await fs.promises
-          .readdir(path.join(repoDir, ".git", "objects", "pack-staging"))
-          .catch(() => []),
-      ).toEqual([]);
-    });
-
-    test("a held tip is answered at commit when another receive reached it first", async () => {
+    test("a commit is refused with the tip another receive set while it validated", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-held-commit-");
       const store = createAgentRepoStore({
         runtime: createNodeStorageRuntime(),
@@ -332,18 +319,23 @@ describe("AgentRepoStore", () => {
         first,
         null,
       );
-      if (prepared.kind !== "prepared") throw new Error("expected prepared");
       await applyWorkflowRunPack(store, repoId, newerPack, wfrRef, last);
       const objectsBefore = await objectFiles(repoDir);
 
-      expect(await prepared.commit()).toEqual({ kind: "already_applied" });
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: wfrRef,
+        expected: null,
+        observed: last,
+      });
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
         last,
       );
       expect(await objectFiles(repoDir)).toEqual(objectsBefore);
     });
 
-    test("a held tip is recognized by a store that starts on existing data", async () => {
+    test("a stale old tip is refused by a store that starts on existing data", async () => {
       const dataDir = await makeTempDir("agent-repo-wfr-cold-");
       const repoId = { kind: "workflow-run" as const, id: "dep-wfr-cold" };
       const repoDir = path.join(dataDir, "workflow-runs", repoId.id);
@@ -362,19 +354,24 @@ describe("AgentRepoStore", () => {
         wfrRef,
         last,
       );
-      const runs = await applyWorkflowRunPack(
-        createAgentRepoStore({
-          runtime: createNodeStorageRuntime(),
-          dataDir,
-          signingKey,
-        }),
+      const prepared = await createAgentRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir,
+        signingKey,
+      }).prepareWorkflowRunPack(
         repoId,
         await line.packAt(first),
         wfrRef,
         first,
+        null,
       );
-
-      expect(runs).toEqual([]);
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: wfrRef,
+        expected: null,
+        observed: last,
+      });
       expect(await git.resolveRef({ fs, dir: repoDir, ref: wfrRef })).toBe(
         last,
       );
@@ -400,8 +397,8 @@ describe("AgentRepoStore", () => {
         wfrRef,
         last,
       );
-      // The ref holds `first`, but only a prepared receive answers a held
-      // tip, so this receive is a move back and is refused.
+      // The ref holds `first`, but this receive is a move back from the
+      // old tip it names, so it is refused.
       await expect(
         store.repoStore.receivePack(
           supervisorOf(repoId.id),

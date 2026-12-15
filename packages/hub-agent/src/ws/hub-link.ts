@@ -1432,8 +1432,10 @@ export function createHubLink(config: HubLinkConfig): HubLink {
   //
   // Each push names the ref's tip the sender last saw as its old tip.
   // The hub moves the ref only while it is still at that old tip, and
-  // otherwise refuses the push with the ref's tip. A pack whose tip the
-  // ref already holds is accepted with no change.
+  // otherwise refuses the push with the ref's tip. It refuses a pack whose
+  // tip the ref already holds the same way, as `incorrect_old_value` or
+  // `reference_already_exists`, unless the push names that tip as its old
+  // tip too; the hub then accepts it with no change.
   //
   // The sender serializes every push per `(repoId, ref)`, so the second
   // push only fires after the first has been acked or rejected and the

@@ -35,17 +35,14 @@ export type AgentRepoStore = {
    * lock and decides whether to move the ref, without materializing a
    * working tree.
    *
-   * The sidecar's pushes can land out of order, so a pack whose tip the
-   * ref already holds (its tip or a first-parent ancestor) moves no ref:
-   * prepare or `commit()` answers `already_applied`, and the ref keeps
-   * the newer tip. On a ref no receive has checked whole, or for an older
-   * commit the ref holds, such a pack must bring any object the store
-   * lost, or it is rejected as `missing_objects`, and prepare publishes
-   * them; a checked ref's own tip needs nothing. Any other pack goes
-   * through the usual receive checks and must descend from `oldSha`, the
-   * ref's tip the sender last saw, since a workflow-run history only
-   * grows. `commit()` moves the ref only while it is still at `oldSha`,
-   * and otherwise fails with `IncorrectOldValueError`.
+   * A pack must descend from `oldSha`, the ref's tip the sender last
+   * saw, since a workflow-run history only grows. `commit()` moves the
+   * ref only while it is still at `oldSha`, and otherwise fails with
+   * `IncorrectOldValueError`, which carries the ref's tip. As in git, a
+   * pack whose tip the ref already holds gets no other answer: a resend
+   * after a lost ack names a stale `oldSha` and is refused, and the
+   * sender adopts the ref's tip. Prepare publishes the pack's objects
+   * even then, so the pack restores any object the store lost.
    *
    * `repoId.kind` must be `"workflow-run"`. Stamps a
    * `WorkflowRunSupervisorPrincipal` whose `anchorRunId` equals

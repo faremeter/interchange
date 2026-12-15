@@ -60,6 +60,7 @@ import {
   deployCodeSourcedWorkflow,
   dequeueToProcessing,
   enqueueInbox,
+  IncorrectOldValueError,
   installAndApproveWorkflowDefinition,
   DEFAULT_ASSET_REF,
   readWorkflowRunRefTips,
@@ -782,10 +783,11 @@ function sse(event: string, data: unknown): string {
 
 /**
  * Prepare and commit a workflow-run pack in one call, for a test that
- * only needs the pack applied. Returns the runs the pack drove terminal,
- * and none when the ref already held the pack tip at either step. The
- * pack names the ref's current tip as its old tip, as a sender that saw
- * that tip does.
+ * only needs the pack applied. Returns the runs the pack drove terminal.
+ * The pack names the ref's current tip as its old tip, as a sender that
+ * saw that tip does. So a ref already at the pack tip passes with old and
+ * new tips equal and drives no run, and a ref that moves before the
+ * commit fails it with `IncorrectOldValueError`.
  *
  * Duplicated in packages/hub-sessions/src/agent-repo.test-helpers.ts:
  * the composite tsconfig boundary between packages/hub-sessions and
@@ -807,7 +809,7 @@ export async function applyWorkflowRunPack(
     commitSha,
     await store.repoStore.resolveRef({ kind: "hub" }, repoId, ref),
   );
-  return result.kind === "applied" ? result.newlyTerminalRuns : [];
+  return result.newlyTerminalRuns;
 }
 
 async function commitWorkflowRunPack(
@@ -825,8 +827,23 @@ async function commitWorkflowRunPack(
     commitSha,
     oldSha,
   );
-  if (prepared.kind === "already_applied") return prepared;
   return prepared.commit();
+}
+
+// The Hub's answer to a push whose old tip is not the ref's tip, as the
+// Hub's workflow-run receive maps the error, so a lost-ack resend through
+// the mock gets the ref's tip to adopt.
+function refusedOldTip(err: IncorrectOldValueError) {
+  return {
+    accepted: false,
+    reason:
+      err.expected === null
+        ? "reference_already_exists"
+        : err.observed === null
+          ? "reference_does_not_exist"
+          : "incorrect_old_value",
+    refTip: err.observed,
+  } as const;
 }
 
 export type HubEnv = {
@@ -1090,10 +1107,9 @@ export async function startHub(
             commitSha,
             oldSha,
           );
-          if (committed.kind === "applied") {
-            await opts.settleApprovalWaits?.(committed.approvalWaitChanges);
-          }
+          await opts.settleApprovalWaits?.(committed.approvalWaitChanges);
         } catch (err) {
+          if (err instanceof IncorrectOldValueError) return refusedOldTip(err);
           const message = err instanceof Error ? err.message : String(err);
           workflowRunPackReceiveFailures.push({
             agentAddress: repoId.id,

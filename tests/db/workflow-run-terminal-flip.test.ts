@@ -1942,7 +1942,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           ...real,
           prepareWorkflowRunPack: async (...args) => {
             const prepared = await real.prepareWorkflowRunPack(...args);
-            if (prepared.kind !== "prepared") return prepared;
             return {
               ...prepared,
               commit: async () => {
