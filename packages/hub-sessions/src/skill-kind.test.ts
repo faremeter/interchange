@@ -16,7 +16,7 @@ import {
   getSkillIndex,
   type SkillIndexEntry,
 } from "./skill-kind";
-import { createRepoStore } from "./repo-store";
+import { createRepoStore, IncorrectOldValueError } from "./repo-store";
 import type {
   KindHandler,
   Principal,
@@ -1044,5 +1044,51 @@ describe("skill index across ref moves", () => {
 
     expect(await target.resolveRef(HUB_PRINCIPAL, repoId, DEPLOY)).toBe(greet);
     expect(indexNames(DEPLOY)).toEqual(["greet"]);
+  });
+
+  test("a refused stale push leaves no index for a later move of the ref to install", async () => {
+    const { repoId, target, write, packOf, indexNames } = await stores();
+    const greet = await write(DEPLOY, "greet");
+    const other = await write(SIDE, "other");
+    const stale = await write(DEPLOY, "stale");
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(greet),
+      greet,
+      null,
+    );
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      SIDE,
+      await packOf(other),
+      other,
+      null,
+    );
+
+    // The push names `other` as the old tip of DEPLOY, which is at `greet`.
+    await expect(
+      target.receivePack(
+        HUB_PRINCIPAL,
+        repoId,
+        DEPLOY,
+        await packOf(stale),
+        stale,
+        other,
+      ),
+    ).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(other),
+      other,
+      greet,
+    );
+
+    expect(await target.resolveRef(HUB_PRINCIPAL, repoId, DEPLOY)).toBe(other);
+    expect(indexNames(DEPLOY)).toEqual(["other"]);
   });
 });

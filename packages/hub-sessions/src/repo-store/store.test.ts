@@ -8331,7 +8331,7 @@ describe("RepoStore prepared pack receive", () => {
     });
   });
 
-  test("a ref moved to a descendant of the pack tip is refused with the ref's tip", async () => {
+  test("a ref moved to a descendant of the pack tip is refused with the ref's tip and keeps the pack's objects", async () => {
     const line = await sourceLine(["v1", "v2", "v3"]);
     const [, middle, tip] = line.commits;
     if (middle === undefined || tip === undefined) throw new Error("line");
@@ -8365,6 +8365,7 @@ describe("RepoStore prepared pack receive", () => {
     expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
     expect(await receivedPacks(repoDirOf(repoId))).toEqual(packsBefore);
     expect(await stagedPacks(repoDirOf(repoId))).toEqual([]);
+    expect(await holdsLoose(repoDirOf(repoId), middle)).toBe(true);
     expect(handler.onRefUpdatedCalls).toHaveLength(updatesBefore);
   });
 
@@ -8442,14 +8443,14 @@ describe("RepoStore prepared pack receive", () => {
     expect(await store.resolveRef(principal, repoId, REF)).toBe(otherTip);
   });
 
-  test("a pack that does not descend from its old tip is a non-fast-forward, though it builds on the ref's tip", async () => {
+  test("a pack that does not descend from its old tip is a non-fast-forward, though it builds on the ref's tip, and keeps its objects", async () => {
     const line = await sourceLine(["v1", "v2"]);
     const unrelated = await sourceLine(["u1"]);
     const [first, tip] = line.commits;
     const [otherTip] = unrelated.commits;
     if (first === undefined || tip === undefined || otherTip === undefined)
       throw new Error("line");
-    const { store } = await targetStore(runsHandler());
+    const { store, repoDirOf } = await targetStore(runsHandler());
     await (
       await prepare(store, repoId, await line.packAt(first), first)
     ).commit();
@@ -8478,6 +8479,8 @@ describe("RepoStore prepared pack receive", () => {
       oldSha: otherTip,
     });
     expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+    expect(await holdsLoose(repoDirOf(repoId), tip)).toBe(true);
+    expect(await stagedPacks(repoDirOf(repoId))).toEqual([]);
   });
 
   test("an old tip the store does not hold is refused at prepare with the ref's tip", async () => {
@@ -8545,7 +8548,7 @@ describe("RepoStore prepared pack receive", () => {
       expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
     });
 
-    test("an old tip held only as an object of a refused prepare is refused at prepare with the ref's tip", async () => {
+    test("an old tip held only as an object of a refused prepare goes to the ancestry check", async () => {
       const line = await sourceLine(["v1", "v2"]);
       const unrelated = await sourceLine(["u1"]);
       const [first, second] = line.commits;
@@ -8588,11 +8591,11 @@ describe("RepoStore prepared pack receive", () => {
         root,
         second,
       );
-      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toBeInstanceOf(NonFastForwardError);
       await expect(refused).rejects.toMatchObject({
         ref: REF,
-        expected: second,
-        observed: first,
+        commitSha: root,
+        oldSha: second,
       });
       expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
     });
@@ -9048,20 +9051,14 @@ describe("RepoStore prepared pack receive", () => {
   });
 
   test.each([
-    ["incorrect_old_value", "stale"],
     ["sha_mismatch", "bogus"],
     ["path_violation", "rejected"],
-    ["non_fast_forward", "fork"],
   ] as const)(
     "a %s rejection on the one-call path never puts the pack in objects/pack",
     async (prefix, variant) => {
       const line = await sourceLine(["v1", "v2"]);
-      const [first, lineTip] = line.commits;
-      if (first === undefined || lineTip === undefined) throw new Error("line");
-      // A line with its own root, so its tip does not build on `first`.
-      const source = variant === "fork" ? await sourceLine(["w1"]) : line;
-      const tip = variant === "fork" ? source.commits[0] : lineTip;
-      if (tip === undefined) throw new Error("line");
+      const [first, tip] = line.commits;
+      if (first === undefined || tip === undefined) throw new Error("line");
       const { store, repoDirOf } = await targetStore(
         runsHandler(async (text) => !(variant === "rejected" && text === "v2")),
       );
@@ -9083,9 +9080,9 @@ describe("RepoStore prepared pack receive", () => {
             principal,
             repoId,
             REF,
-            await source.packAt(tip),
+            await line.packAt(tip),
             variant === "bogus" ? "0".repeat(40) : tip,
-            variant === "stale" ? null : first,
+            first,
           ),
         ).rejects.toThrow(new RegExp(`^${prefix}:`));
         const intoPackDir = renameSpy.mock.calls.filter(([, to]) =>
@@ -9097,9 +9094,122 @@ describe("RepoStore prepared pack receive", () => {
       }
       expect(await receivedPacks(repoDirOf(repoId))).toEqual(packsBefore);
       expect(await stagedPacks(repoDirOf(repoId))).toEqual([]);
+      expect(await holdsLoose(repoDirOf(repoId), tip)).toBe(false);
       expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
     },
   );
+
+  // As git's receive-pack does, a refusal of the ref update comes after the
+  // pack's objects land, so the objects stay with no ref naming them.
+  test.each([
+    ["incorrect_old_value", "stale"],
+    ["non_fast_forward", "fork"],
+  ] as const)(
+    "a %s rejection on the one-call path keeps the pushed objects",
+    async (prefix, variant) => {
+      const line = await sourceLine(["v1", "v2"]);
+      const [first, lineTip] = line.commits;
+      if (first === undefined || lineTip === undefined) throw new Error("line");
+      // A line with its own root, so its tip does not build on `first`.
+      const source = variant === "fork" ? await sourceLine(["w1"]) : line;
+      const tip = variant === "fork" ? source.commits[0] : lineTip;
+      if (tip === undefined) throw new Error("line");
+      const handler = runsHandler();
+      const { store, repoDirOf } = await targetStore(handler);
+      await store.receivePack(
+        principal,
+        repoId,
+        REF,
+        await line.packAt(first),
+        first,
+        null,
+      );
+      const updatesBefore = handler.onRefUpdatedCalls.length;
+
+      await expect(
+        store.receivePack(
+          principal,
+          repoId,
+          REF,
+          await source.packAt(tip),
+          tip,
+          variant === "stale" ? null : first,
+        ),
+      ).rejects.toThrow(new RegExp(`^${prefix}:`));
+
+      expect(await holdsLoose(repoDirOf(repoId), tip)).toBe(true);
+      expect(await stagedPacks(repoDirOf(repoId))).toEqual([]);
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+      expect(handler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+    },
+  );
+
+  test("a one-call push that is stale and does not descend from its old tip is a non-fast-forward", async () => {
+    const line = await sourceLine(["v1", "v2"]);
+    const fork = await sourceLine(["w1"]);
+    const [first, second] = line.commits;
+    const [root] = fork.commits;
+    if (first === undefined || second === undefined || root === undefined) {
+      throw new Error("line");
+    }
+    const { store } = await targetStore(runsHandler());
+    await store.receivePack(
+      principal,
+      repoId,
+      REF,
+      await line.packAt(second),
+      second,
+      null,
+    );
+
+    // The ref is at `second`, so the old tip `first` is stale too. Git
+    // checks the ancestry before the compare-and-set.
+    const refused = store.receivePack(
+      principal,
+      repoId,
+      REF,
+      await fork.packAt(root),
+      root,
+      first,
+    );
+    await expect(refused).rejects.toBeInstanceOf(NonFastForwardError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      commitSha: root,
+      oldSha: first,
+    });
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(second);
+  });
+
+  // Git's receive.denyNonFastForwards checks only refs/heads/.
+  test("a push to a ref outside refs/heads/ that does not descend from its old tip moves the ref", async () => {
+    const line = await sourceLine(["v1"]);
+    const fork = await sourceLine(["w1"]);
+    const [first] = line.commits;
+    const [root] = fork.commits;
+    if (first === undefined || root === undefined) throw new Error("line");
+    const { store } = await targetStore(runsHandler());
+    const ref = "refs/runs/other";
+    await store.receivePack(
+      principal,
+      repoId,
+      ref,
+      await line.packAt(first),
+      first,
+      null,
+    );
+
+    await store.receivePack(
+      principal,
+      repoId,
+      ref,
+      await fork.packAt(root),
+      root,
+      first,
+    );
+
+    expect(await store.resolveRef(principal, repoId, ref)).toBe(root);
+  });
 
   test("two first receives for a fresh repo leave the main branch at the pack tip", async () => {
     const line = await sourceLine(["v1"]);
