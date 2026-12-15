@@ -21,7 +21,7 @@ import {
 // Imported directly from the runtime module: the binding is intentionally not
 // part of the package's public surface, so it is exercised via its source path
 // rather than promoted to the barrel for a test.
-import { boundSignalForContainerAwait } from "./run";
+import { boundSignalForContainerAwait } from "./signal-binding";
 
 const at = "2026-01-01T00:00:00.000Z";
 const SECTION = "section";
