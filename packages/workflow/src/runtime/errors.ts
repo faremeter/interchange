@@ -83,10 +83,7 @@ export class StepOutcomeCommitError extends Error {
       failed === "commit"
         ? "the step's outcome could not be committed"
         : "closing the step's agent failed after its turn";
-    super(
-      `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      { cause },
-    );
+    super(`${what}: ${thrownMessage(cause)}`, { cause });
     this.name = "StepOutcomeCommitError";
     this.stepState = stepState;
   }
@@ -111,4 +108,8 @@ export class WorkflowHostStoppedError extends Error {
     super(message, options);
     this.name = "WorkflowHostStoppedError";
   }
+}
+
+export function thrownMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
 }
