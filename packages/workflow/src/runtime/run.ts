@@ -40,7 +40,6 @@ import {
   isRunDone,
   nextSchedulable,
   resumeResidualOf,
-  type StepKindLookup,
 } from "./dag";
 import {
   commit as commitDurable,
@@ -168,15 +167,6 @@ export interface RuntimeRunOptions {
 }
 
 /**
- * `RuntimeRunOptions` with the run's depth and step path prefix resolved by
- * `runtimeRun`.
- */
-type ResolvedRunOptions = RuntimeRunOptions & {
-  depth: number;
-  stepPathPrefix: readonly string[];
-};
-
-/**
  * Start or resume a workflow. A resumed run restores completed outputs
  * before scheduling dependents. See `resumeResidualOf` for the step
  * phases the scheduler can resume, including a sleep with a pending timer.
@@ -191,13 +181,6 @@ export function runtimeRun(
   env: WorkflowRuntimeEnv,
   options: RuntimeRunOptions = {},
 ): RuntimeWorkflowRun {
-  // A spawned run's seam always passes the run's place in its run tree. Only
-  // a top-level run omits it, so the top-level values are resolved here.
-  const resolved: ResolvedRunOptions = {
-    ...options,
-    depth: options.depth ?? 0,
-    stepPathPrefix: options.stepPathPrefix ?? [],
-  };
   const runId = options.runId ?? env.newId("run");
   // A run id is a durable-store path segment and a mail-address local part, so
   // an unconstrained caller-supplied id is a path-escape and addressing hazard.
@@ -208,6 +191,18 @@ export function runtimeRun(
       `run id ${JSON.stringify(runId)} must match ${RUN_ID_PATTERN.source}`,
     );
   }
+  // Only a top-level run omits its place in the run tree, so the top-level
+  // values are resolved here.
+  const run: RunContext = {
+    definition,
+    env,
+    runId,
+    lineage: {
+      depth: options.depth ?? 0,
+      maxChildSpawnDepth: resolveMaxChildSpawnDepth(options.maxChildSpawnDepth),
+      stepPathPrefix: options.stepPathPrefix ?? [],
+    },
+  };
   const cancelController = new AbortController();
   // A local teardown aborts the run's own controller directly -- no durable
   // `CancelRequested`, so the run fails (a parked/in-flight step aborts to
@@ -222,11 +217,9 @@ export function runtimeRun(
     started.resolve(committed);
   };
   const completePromise = executeRun(
-    definition,
-    env,
-    runId,
+    run,
     cancelController,
-    resolved,
+    options,
     markStarted,
   );
   const settled = () => {
@@ -254,7 +247,7 @@ export function runtimeRun(
         await commitDurable(env, runId, event);
         // Buffer child requests before aborting. A child that exits in
         // response would be skipped by a later cascade.
-        await emitChildCancelCascade(env, runId);
+        await emitChildCancelCascade(run);
       } catch (cause) {
         if (
           cause instanceof TransitionError &&
@@ -268,7 +261,7 @@ export function runtimeRun(
     },
     async applyCommittedCancellation() {
       try {
-        await emitChildCancelCascade(env, runId);
+        await emitChildCancelCascade(run);
       } catch (cause) {
         if (
           !(cause instanceof TransitionError) ||
@@ -289,28 +282,20 @@ export function runtimeRun(
 }
 
 async function executeRun(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   cancelController: AbortController,
-  options: ResolvedRunOptions,
+  options: RuntimeRunOptions,
   onStarted: (committed: boolean) => void,
 ): Promise<RunResult> {
+  const { env, runId } = run;
   const endWork = beginWork();
   try {
-    return await executeRunBody(
-      definition,
-      env,
-      runId,
-      cancelController,
-      options,
-      onStarted,
-    );
+    return await executeRunBody(run, cancelController, options, onStarted);
   } catch (cause) {
     rethrowIfHostStopped(env, cause);
     // Settle against the durable log. A failed read may have rejected
     // the pending events, so flushing them here could repeat the failure.
-    return await settleThrownBody(env, runId, cause);
+    return await settleThrownBody(run, cause);
   } finally {
     dropChain(env, runId);
     options.onSettle?.();
@@ -378,10 +363,8 @@ function thrownMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-async function durableState(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-): Promise<RunState> {
+async function durableState(run: RunContext): Promise<RunState> {
+  const { env, runId } = run;
   return resumeFromLog(runId, await env.repoStore.read(runId));
 }
 
@@ -413,17 +396,17 @@ async function resultFromDurableTerminal(
 }
 
 async function appendEvents(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   events: readonly WorkflowEvent[],
   next: RunState,
   cause: unknown,
   settleCancelling = true,
 ): Promise<RunResult> {
+  const { env, runId } = run;
   try {
     await env.repoStore.appendBatch(runId, events);
   } catch (failure) {
-    const again = await durableState(env, runId);
+    const again = await durableState(run);
     if (isTerminalRunPhase(again.phase)) {
       return resultFromDurableTerminal(env, again);
     }
@@ -434,7 +417,7 @@ async function appendEvents(
     // failure rejects instead of recursing for as long as the store
     // keeps failing.
     if (settleCancelling && again.phase === "cancelling") {
-      return appendCancellingTerminal(env, runId, again, cause);
+      return appendCancellingTerminal(run, again, cause);
     }
     rethrowOriginal(cause, failure);
   }
@@ -442,11 +425,11 @@ async function appendEvents(
 }
 
 async function appendRunFailed(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   state: RunState,
   cause: unknown,
 ): Promise<RunResult> {
+  const { env } = run;
   const at = env.clock().toISOString();
   const failed: EventDraft = {
     kind: "RunFailed",
@@ -457,24 +440,24 @@ async function appendRunFailed(
   try {
     built = prepareBatch(state, [failed]);
   } catch (failure) {
-    const again = await durableState(env, runId);
+    const again = await durableState(run);
     if (isTerminalRunPhase(again.phase)) {
       return resultFromDurableTerminal(env, again);
     }
     if (again.phase === "cancelling") {
-      return appendCancellingTerminal(env, runId, again, cause);
+      return appendCancellingTerminal(run, again, cause);
     }
     rethrowOriginal(cause, failure);
   }
-  return appendEvents(env, runId, built.events, built.next, cause);
+  return appendEvents(run, built.events, built.next, cause);
 }
 
 async function appendCancellingTerminal(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   state: RunState,
   cause: unknown,
 ): Promise<RunResult> {
+  const { env } = run;
   const at = env.clock().toISOString();
   let built: ReturnType<typeof prepareBatch>;
   try {
@@ -483,27 +466,27 @@ async function appendCancellingTerminal(
       { kind: "RunCancelled", at },
     ]);
   } catch (failure) {
-    const again = await durableState(env, runId);
+    const again = await durableState(run);
     if (isTerminalRunPhase(again.phase)) {
       return resultFromDurableTerminal(env, again);
     }
     rethrowOriginal(cause, failure);
   }
-  return appendEvents(env, runId, built.events, built.next, cause, false);
+  return appendEvents(run, built.events, built.next, cause, false);
 }
 
 async function settleThrownBody(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   cause: unknown,
 ): Promise<RunResult> {
+  const { env, runId } = run;
   // A failed write or missing seed blobs can be retried from the durable
   // history. Appending RunFailed would prevent that recovery.
   if (isRepoWriteFailure(cause) || cause instanceof EphemeralResumeSeedError) {
     throw cause;
   }
   return runAfterDiscardingBuffer(env, runId, async () => {
-    const state = await durableState(env, runId);
+    const state = await durableState(run);
     if (isTerminalRunPhase(state.phase)) {
       try {
         return await buildResultFromLog(env, state, "strict");
@@ -514,32 +497,20 @@ async function settleThrownBody(
     }
     if (state.phase === "pending") throw cause;
     if (state.phase === "cancelling") {
-      return appendCancellingTerminal(env, runId, state, cause);
+      return appendCancellingTerminal(run, state, cause);
     }
-    return appendRunFailed(env, runId, state, cause);
+    return appendRunFailed(run, state, cause);
   });
 }
 
 async function executeRunBody(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   cancelController: AbortController,
-  options: ResolvedRunOptions,
+  options: RuntimeRunOptions,
   onStarted: (committed: boolean) => void,
 ): Promise<RunResult> {
+  const { definition, env, runId } = run;
   const initialEvents = options.resumeFromEvents ?? [];
-
-  // Resolve the child-spawn depth guard once at this run edge: this run's
-  // own depth (0 at the top level) and the tree-wide ceiling (clamped so an
-  // injected override can only tighten it). Both thread down to the
-  // childWorkflow spawn site, which checks the child's depth before it
-  // commits anything and passes the incremented depth to the child run.
-  const lineage: RunLineage = {
-    depth: options.depth,
-    maxChildSpawnDepth: resolveMaxChildSpawnDepth(options.maxChildSpawnDepth),
-    stepPathPrefix: options.stepPathPrefix,
-  };
 
   // Seeds already have sequence numbers. The caller owns the log during
   // seeding, so we can append missing events verbatim outside the chain.
@@ -716,9 +687,7 @@ async function executeRunBody(
       if (onFailure === undefined) continue;
       if (state.steps.get(stepId)?.phase === "routed") {
         await pruneAroundRoute(
-          definition,
-          env,
-          runId,
+          run,
           stepId,
           onFailure,
           "routed",
@@ -770,21 +739,12 @@ async function executeRunBody(
     const runner: StepRunner = {
       controller,
       settled: false,
-      done: runPrimitiveSafe(
-        definition,
-        env,
-        runId,
-        primitive,
-        ctx,
-        controller.signal,
-        lineage,
-        () => {
-          for (const [id, other] of runners) {
-            if (id !== primitive.id && !other.settled) return false;
-          }
-          return true;
-        },
-      )
+      done: runPrimitiveSafe(run, primitive, ctx, controller.signal, () => {
+        for (const [id, other] of runners) {
+          if (id !== primitive.id && !other.settled) return false;
+        }
+        return true;
+      })
         .then((output) => {
           stepOutputs[primitive.id] = output;
         })
@@ -838,9 +798,7 @@ async function executeRunBody(
       if (state.phase === "running") {
         try {
           state = await skipUnroutedHandlerBranches(
-            definition,
-            env,
-            runId,
+            run,
             state,
             runners,
             cancelController.signal,
@@ -941,7 +899,7 @@ async function executeRunBody(
   // requires every run reach a terminal event; the runtime body owns
   // emitting one.
   if (state.phase === "cancelling") {
-    state = await settleCancelling(env, runId);
+    state = await settleCancelling(run);
   } else if (state.phase === "running") {
     const terminal: EventDraft = hasFailedStep(state)
       ? {
@@ -961,7 +919,7 @@ async function executeRunBody(
       if (cause instanceof TransitionError && cause.code === "phase") {
         state = await reloadState(env, runId);
         if (state.phase === "cancelling") {
-          state = await settleCancelling(env, runId);
+          state = await settleCancelling(run);
         } else if (!isTerminalRunPhase(state.phase)) {
           throw cause;
         }
@@ -1044,20 +1002,16 @@ function canonicalEventJSON(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalEventJSON(v)}`).join(",")}}`;
 }
 
-function settleCancelling(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-): Promise<RunState> {
+function settleCancelling(run: RunContext): Promise<RunState> {
+  const { env, runId } = run;
   return commitDurableFrom(env, runId, (fresh) => {
     const at = env.clock().toISOString();
     return [...childCancelEvents(fresh, at), { kind: "RunCancelled", at }];
   });
 }
 
-function emitChildCancelCascade(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-): Promise<RunState> {
+function emitChildCancelCascade(run: RunContext): Promise<RunState> {
+  const { env, runId } = run;
   return commitBufferedFrom(env, runId, (fresh) =>
     childCancelEvents(fresh, env.clock().toISOString()),
   );
@@ -1122,117 +1076,86 @@ function createStepAbort(
 }
 
 /**
- * The lineage of a run in its run tree, resolved once at the `runtimeRun`
- * edge and passed to each primitive that starts a child run or invokes a
- * step. `depth` is this run's depth in the childWorkflow spawn chain: a
- * `childWorkflow` child runs one deeper, and a loop or onTrigger body runs at
- * its container's depth. `maxChildSpawnDepth` is the same for the whole run
- * tree. `stepPathPrefix` is the start of the `StepPlace.stepPath` of each step
- * of this run: a loop, onTrigger or childWorkflow child's prefix is this
- * prefix plus the container step id.
+ * Where a run sits in its run tree. `depth` counts childWorkflow spawns; a
+ * loop or onTrigger body runs at its container's depth. `maxChildSpawnDepth`
+ * is shared by the whole tree. `stepPathPrefix` starts the
+ * `StepPlace.stepPath` of each of this run's steps, and a child's prefix adds
+ * its container step id.
  */
 type RunLineage = {
-  depth: number;
-  maxChildSpawnDepth: number;
-  stepPathPrefix: readonly string[];
+  readonly depth: number;
+  readonly maxChildSpawnDepth: number;
+  readonly stepPathPrefix: readonly string[];
+};
+
+/** The run a runtime function acts on, built once by `runtimeRun`. */
+type RunContext = {
+  readonly definition: WorkflowDefinition;
+  readonly env: WorkflowRuntimeEnv;
+  readonly runId: string;
+  readonly lineage: RunLineage;
 };
 
 async function runPrimitive(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: Primitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  lineage: RunLineage,
   canCoalesceRunCompleted: () => boolean,
 ): Promise<unknown> {
   switch (primitive.kind) {
     case "step":
       return runStep(
-        definition,
-        env,
-        runId,
+        run,
         primitive,
-        { stepPath: [...lineage.stepPathPrefix, primitive.id] },
+        { stepPath: [...run.lineage.stepPathPrefix, primitive.id] },
         selectorCtx,
         abort,
         { mode: "durable", canCoalesceRunCompleted },
       );
     case "action":
       return runAction(
-        definition,
-        env,
-        runId,
+        run,
         primitive,
         selectorCtx,
         abort,
         canCoalesceRunCompleted,
       );
     case "loop":
-      return runLoop(
-        definition,
-        env,
-        runId,
-        primitive,
-        selectorCtx,
-        abort,
-        lineage,
-      );
+      return runLoop(run, primitive, selectorCtx, abort);
     case "onTrigger":
-      return runOnTrigger(env, runId, primitive, selectorCtx, abort, lineage);
+      return runOnTrigger(run, primitive, selectorCtx, abort);
     case "map":
-      return runMap(
-        definition,
-        env,
-        runId,
-        primitive,
-        selectorCtx,
-        abort,
-        lineage,
-      );
+      return runMap(run, primitive, selectorCtx, abort);
     case "gate":
-      return runGate(definition, env, runId, primitive, selectorCtx, abort);
+      return runGate(run, primitive, selectorCtx, abort);
     case "awaitSignal":
-      return runAwaitSignal(definition, env, runId, primitive, abort);
+      return runAwaitSignal(run, primitive, abort);
     case "sleep":
-      return runSleep(definition, env, runId, primitive, abort);
+      return runSleep(run, primitive, abort);
     case "childWorkflow":
-      return runChildWorkflow(
-        definition,
-        env,
-        runId,
-        primitive,
-        selectorCtx,
-        abort,
-        lineage,
-      );
+      return runChildWorkflow(run, primitive, selectorCtx, abort);
     case "escalation":
-      return runEscalation(env, runId, primitive, selectorCtx);
+      return runEscalation(run, primitive, selectorCtx);
   }
 }
 
 // Record failures the primitive did not settle. Host stops and failed
 // flushes leave recovery to the next run over the durable log.
 async function runPrimitiveSafe(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: Primitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  lineage: RunLineage,
   canCoalesceRunCompleted: () => boolean,
 ): Promise<unknown> {
+  const { definition, env, runId } = run;
   try {
     return await runPrimitive(
-      definition,
-      env,
-      runId,
+      run,
       primitive,
       selectorCtx,
       abort,
-      lineage,
       canCoalesceRunCompleted,
     );
   } catch (cause) {
@@ -1335,12 +1258,9 @@ async function runPrimitiveSafe(
           !(cause instanceof SuccessTerminalizationError)
         ) {
           const failedState = await commitFailure(
-            env,
-            runId,
+            run,
             await buildFailureTerminal(
-              definition,
-              env,
-              runId,
+              run,
               primitive.id,
               onFailure,
               stepState.currentAttempt,
@@ -1348,7 +1268,7 @@ async function runPrimitiveSafe(
             ),
             false,
           );
-          await flushParkedChildWorkflowFailure(env, runId, primitive.kind);
+          await flushParkedChildWorkflowFailure(run, primitive.kind);
           if (failedState.steps.get(primitive.id)?.phase !== "routed")
             throw cause;
           return routedOutput(primitive.id, message);
@@ -1362,13 +1282,12 @@ async function runPrimitiveSafe(
           retriesExhausted: true,
         };
         await commitUnroutedFailure(
-          env,
-          runId,
+          run,
           failed,
           isCrashedInvocationStep(definition, primitive.id, stepState.phase) &&
             onFailureOf(primitive) !== undefined,
         );
-        await flushParkedChildWorkflowFailure(env, runId, primitive.kind);
+        await flushParkedChildWorkflowFailure(run, primitive.kind);
       }
     }
     throw cause;
@@ -1395,15 +1314,14 @@ async function runPrimitiveSafe(
  * second flush.
  */
 async function runStep(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   step: StepPrimitive,
   place: StepPlace,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
   completion: InvocationCompletion,
 ): Promise<unknown> {
+  const { env, runId } = run;
   let attempt = 1;
   const maxAttempts = step.retry?.maxAttempts ?? 1;
   // StepStarted is committed exactly once per step -- the entry to
@@ -1575,8 +1493,7 @@ async function runStep(
       if (resumeFromPark !== undefined) {
         const parkState = await reloadState(env, runId);
         const decision = await parkOnSignal(
-          env,
-          runId,
+          run,
           {
             stepId: step.id,
             signalName: resumeFromPark.signalName,
@@ -1642,8 +1559,7 @@ async function runStep(
         // gate.
         const parkState = await reloadState(env, runId);
         const decision = await parkOnSignal(
-          env,
-          runId,
+          run,
           {
             stepId: step.id,
             signalName: signalName(result.suspend.correlationId),
@@ -1675,9 +1591,7 @@ async function runStep(
         // failure handler off its `after: [unit]` once the unit is terminal.
         // The prune lands in the same commit as the StepCompleted.
         await commitInvocationCompleted(
-          definition,
-          env,
-          runId,
+          run,
           step.id,
           step.onFailure,
           attempt,
@@ -1718,7 +1632,7 @@ async function runStep(
         if (stepState.delta === undefined) {
           await commitBuffered(env, runId, propagated);
         } else {
-          await commitWithStepState(env, runId, stepState, () => [propagated]);
+          await commitWithStepState(run, stepState, () => [propagated]);
         }
         rethrowIfHostStopped(env, cause);
         throw cause;
@@ -1748,8 +1662,7 @@ async function runStep(
         // StepFailed and would leave a settled turn's state change with no
         // event to land with.
         await commitFailure(
-          env,
-          runId,
+          run,
           (fresh) =>
             fresh.phase === "cancelling"
               ? [
@@ -1789,12 +1702,9 @@ async function runStep(
         // Decide the route and record its skips together. If the handler
         // survives, it reads the same failure value here and on resume.
         after = await commitFailure(
-          env,
-          runId,
+          run,
           await buildFailureTerminal(
-            definition,
-            env,
-            runId,
+            run,
             step.id,
             step.onFailure,
             attempt,
@@ -1815,7 +1725,7 @@ async function runStep(
         retriesExhausted: final,
       };
       if (final) {
-        await commitUnroutedFailure(env, runId, failed, routedOnResume);
+        await commitUnroutedFailure(run, failed, routedOnResume);
         throw cause;
       }
       // Publish the failed attempt with its retry. State readers include buffered
@@ -1863,16 +1773,7 @@ async function runStep(
       // Wait for the scheduler to commit TimerFired before looping
       // into the next attempt. The step itself stays awaiting-timer
       // through the wait.
-      await waitForTimer(
-        definition,
-        env,
-        runId,
-        timerId,
-        fireAtDate,
-        abort,
-        env.drain,
-        step.id,
-      );
+      await waitForTimer(run, timerId, fireAtDate, abort, step.id);
       throwIfHostStopped(env);
       // Drain observation point #2: retry-between-attempts in
       // runStep. If drain has fired and the step's behavior is
@@ -1919,14 +1820,13 @@ async function runStep(
  * runtime cannot make a side effect already in flight transactional.
  */
 async function runAction(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: ActionPrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
   canCoalesceRunCompleted: () => boolean,
 ): Promise<unknown> {
+  const { env, runId } = run;
   const invokeAction = env.invokeAction;
   if (invokeAction === undefined) {
     throw new Error(
@@ -2000,9 +1900,7 @@ async function runAction(
         result.output,
       );
       await commitInvocationCompleted(
-        definition,
-        env,
-        runId,
+        run,
         primitive.id,
         primitive.onFailure,
         1,
@@ -2036,14 +1934,12 @@ async function runAction(
  * StepCompleted lands.
  */
 async function runLoop(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: LoopPrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  lineage: RunLineage,
 ): Promise<unknown> {
+  const { definition, env, runId } = run;
   const spawnLoopIteration = env.spawnLoopIteration;
   const loopFns = env.loopFns;
   if (spawnLoopIteration === undefined || loopFns === undefined) {
@@ -2067,7 +1963,7 @@ async function runLoop(
   // The loop container is in state.steps only on resume; a fresh run
   // emits its StepStarted, a resumed run must not (re-emit throws).
   if (!state.steps.has(primitive.id)) {
-    await emitStepStartedWithValue(env, runId, primitive.id, {
+    await emitStepStartedWithValue(run, primitive.id, {
       while: primitive.while,
       carry: primitive.carry,
       maxIterations: primitive.maxIterations,
@@ -2164,15 +2060,7 @@ async function runLoop(
   // every later iteration spawns fresh.
   let occurrenceRelays = terminated
     ? []
-    : await planLoopResume(
-        env,
-        primitive,
-        runId,
-        [...lineage.stepPathPrefix, primitive.id],
-        state,
-        log,
-        iteration,
-      );
+    : await planLoopResume(run, primitive, state, log, iteration);
 
   let iterations = iteration;
   for (let i = iteration; !terminated && i < primitive.maxIterations; i += 1) {
@@ -2183,7 +2071,7 @@ async function runLoop(
 
     state = await reloadState(env, runId);
     if (!state.steps.has(stepId)) {
-      await emitStepStartedWithValue(env, runId, stepId, currentInput);
+      await emitStepStartedWithValue(run, stepId, currentInput);
     }
     // Drive the iteration body through the suspendable-child seam: this commits
     // ChildSpawned on the loop container step, spawns the body under the
@@ -2196,13 +2084,12 @@ async function runLoop(
     // only on the recovered iteration of a crash resume, where it re-links a
     // body parked or mid-relay at the crash; it is cleared after this drive so
     // every later iteration spawns fresh.
-    const driven = await driveSuspendableOccurrence(env, runId, primitive.id, {
+    const driven = await driveSuspendableOccurrence(run, primitive.id, {
       childRunId,
       bodyRef,
       input: currentInput,
       relays: occurrenceRelays,
       spawnSuspendableChild: spawnLoopIteration,
-      lineage,
       abort,
       signalRelayAddressing: "name",
     });
@@ -2260,7 +2147,7 @@ async function runLoop(
 
     const after = await reloadState(env, runId);
     if (after.steps.get(stepId)?.phase !== "completed") {
-      await emitStepCompletedWithValue(env, runId, stepId, output);
+      await emitStepCompletedWithValue(run, stepId, output);
     }
     await flush(env, runId);
 
@@ -2287,14 +2174,14 @@ async function runLoop(
       `loop ${primitive.id} settled ${outcome} without running an iteration`,
     );
   }
-  await routeLoopOutcome(definition, env, runId, primitive, outcome, abort);
+  await routeLoopOutcome(run, primitive, outcome, abort);
   const output = {
     outcome,
     iterations,
     carry: currentInput,
     final: lastIteration === undefined ? null : lastIteration.output,
   };
-  await emitStepCompletedWithValue(env, runId, primitive.id, output);
+  await emitStepCompletedWithValue(run, primitive.id, output);
   return output;
 }
 
@@ -2332,8 +2219,7 @@ type SignalRelayAddressing = "name" | "correlation";
  * parent would need a second knob.
  */
 async function driveSuspendableOccurrence(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   args: {
     childRunId: string;
@@ -2342,18 +2228,17 @@ async function driveSuspendableOccurrence(
     // A recovered body's relays, run before its queue is read.
     relays: readonly ChildRelay[];
     spawnSuspendableChild: SpawnSuspendableChild;
-    lineage: RunLineage;
     abort: AbortSignal;
     signalRelayAddressing: SignalRelayAddressing;
   },
 ): Promise<{ terminalStatus: "completed" | "failed" | "cancelled" }> {
+  const { env, runId, lineage } = run;
   const {
     childRunId,
     bodyRef,
     input,
     relays,
     spawnSuspendableChild,
-    lineage,
     abort,
     signalRelayAddressing,
   } = args;
@@ -2411,8 +2296,7 @@ async function driveSuspendableOccurrence(
       let driven: ChildDriveResult;
       try {
         driven = await drivePlannedChildRelay(
-          env,
-          runId,
+          run,
           containerStepId,
           child,
           relay,
@@ -2422,7 +2306,7 @@ async function driveSuspendableOccurrence(
       } catch (cause) {
         if (!(cause instanceof ChildRelayRetiredError)) throw cause;
         // The body left this approval and goes on, so the container does too.
-        await abandonRelayIfOpen(env, runId, containerStepId, cause.parkName);
+        await abandonRelayIfOpen(run, containerStepId, cause.parkName);
         continue;
       }
       if (driven.kind === "terminal") {
@@ -2444,7 +2328,7 @@ async function driveSuspendableOccurrence(
     // already, and this close writes no `abortedTeardown`, so a resume under
     // `tolerate` would take the abort for a real failure.
     if (!abort.aborted) {
-      await closeFailedChild(env, runId, childRunId, bodyTeardown, child);
+      await closeFailedChild(run, childRunId, bodyTeardown, child);
     }
     throw cause;
   }
@@ -2488,8 +2372,7 @@ async function driveSuspendableOccurrence(
         // step does, retires the container's wait so it can relay the next.
         try {
           pending = await awaitChildPark(
-            env,
-            runId,
+            run,
             containerStepId,
             child,
             bodyEvent.park.correlationId,
@@ -2498,7 +2381,7 @@ async function driveSuspendableOccurrence(
           );
         } catch (cause) {
           if (!(cause instanceof ChildRelayRetiredError)) throw cause;
-          await abandonRelayIfOpen(env, runId, containerStepId, cause.parkName);
+          await abandonRelayIfOpen(run, containerStepId, cause.parkName);
         }
         continue;
       }
@@ -2508,8 +2391,7 @@ async function driveSuspendableOccurrence(
       // body's next event (its `next()` was consumed in the race), so continue
       // the loop with it.
       pending = await driveContainerSignalRelay(
-        env,
-        runId,
+        run,
         containerStepId,
         child,
         bodyEvent.name,
@@ -2537,7 +2419,7 @@ async function driveSuspendableOccurrence(
       containerStepId,
     );
     if (open !== undefined && controlParkKindOf(open) === "approval") {
-      await abandonRelayIfOpen(env, runId, containerStepId, open.name);
+      await abandonRelayIfOpen(run, containerStepId, open.name);
     }
   }
 
@@ -2601,13 +2483,12 @@ async function driveSuspendableOccurrence(
  * re-running from event 0.
  */
 async function runOnTrigger(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: OnTriggerPrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  lineage: RunLineage,
 ): Promise<unknown> {
+  const { env, runId } = run;
   if (!("ref" in primitive.body)) {
     throw new Error(
       `onTrigger ${primitive.id} reached the runtime with an inline body; ` +
@@ -2632,7 +2513,7 @@ async function runOnTrigger(
   let resumeRelays: ChildRelay[] = [];
 
   if (!initial.steps.has(primitive.id)) {
-    await emitStepStartedWithValue(env, runId, primitive.id, {
+    await emitStepStartedWithValue(run, primitive.id, {
       on: primitive.on,
       bodyRef,
     });
@@ -2645,13 +2526,7 @@ async function runOnTrigger(
     // after a crash. Reconstruct the drive position from the reduced state and
     // the log rather than re-running from event 0.
     const log = await env.repoStore.read(runId);
-    const plan = await planOnTriggerResume(
-      env,
-      primitive,
-      [...lineage.stepPathPrefix, primitive.id],
-      initial,
-      log,
-    );
+    const plan = await planOnTriggerResume(run, primitive, initial, log);
     switch (plan.kind) {
       case "fresh":
         eventIndex = 0;
@@ -2693,8 +2568,7 @@ async function runOnTrigger(
           plan.existingSignalName ?? signalName(env.newId("corr"));
         const rearm = await reloadState(env, runId);
         currentInput = await parkOnSignal(
-          env,
-          runId,
+          run,
           {
             stepId: primitive.id,
             signalName: inputSignalName,
@@ -2718,8 +2592,7 @@ async function runOnTrigger(
       (await reloadState(env, runId)).children,
     );
     const { terminalStatus } = await driveSuspendableOccurrence(
-      env,
-      runId,
+      run,
       primitive.id,
       {
         childRunId,
@@ -2727,7 +2600,6 @@ async function runOnTrigger(
         input: currentInput,
         relays: resumeRelays,
         spawnSuspendableChild,
-        lineage,
         abort,
         signalRelayAddressing: "correlation",
       },
@@ -2768,8 +2640,7 @@ async function runOnTrigger(
     const correlationId = env.newId("corr");
     const rearm = await reloadState(env, runId);
     currentInput = await parkOnSignal(
-      env,
-      runId,
+      run,
       {
         stepId: primitive.id,
         signalName: signalName(correlationId),
@@ -2826,8 +2697,7 @@ function finishRelayPull(
 }
 
 async function driveContainerSignalRelay(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   child: SuspendableChildHandle,
   name: string,
@@ -2837,6 +2707,7 @@ async function driveContainerSignalRelay(
   timeout?: number,
   pull: ChildRelayPull = "next",
 ): Promise<ChildDriveResult> {
+  const { env, runId } = run;
   const state = await reloadState(env, runId);
 
   // Name mode still assumes this container is the sole name-addressed
@@ -2912,8 +2783,7 @@ async function driveContainerSignalRelay(
       const snapshot = await child.readParkRelease(name);
       if (snapshot.kind !== "open") {
         return closeChildRelayWithoutDelivery(
-          env,
-          runId,
+          run,
           containerStepId,
           child,
           name,
@@ -2956,8 +2826,7 @@ async function driveContainerSignalRelay(
 
   // Race the signal's arrival against the body advancing on its own.
   return raceContainerSignalRelay(
-    env,
-    runId,
+    run,
     containerStepId,
     child,
     name,
@@ -2977,11 +2846,11 @@ async function driveContainerSignalRelay(
  * idempotently instead, and the await is not abandoned.
  */
 async function abandonRelayIfOpen(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   name: string,
 ): Promise<boolean> {
+  const { env, runId } = run;
   const afterRace = await reloadState(env, runId);
   const container = afterRace.steps.get(containerStepId);
   if (
@@ -3004,14 +2873,14 @@ async function abandonRelayIfOpen(
 }
 
 async function settleStaleSignalRelay(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   child: SuspendableChildHandle,
   name: string,
   awaitSeq: number,
 ): Promise<void> {
-  if (await abandonRelayIfOpen(env, runId, containerStepId, name)) {
+  const { env, runId } = run;
+  if (await abandonRelayIfOpen(run, containerStepId, name)) {
     return;
   }
   const log = await env.repoStore.read(runId);
@@ -3037,15 +2906,14 @@ type ChildParkSnapshot = Awaited<
  * delivering it would take a path the gate has left.
  */
 async function closeChildRelayWithoutDelivery(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   child: SuspendableChildHandle,
   name: string,
   read: Exclude<ChildParkSnapshot, { kind: "open" }>,
   pull: ChildRelayPull,
 ): Promise<ChildDriveResult> {
-  await abandonRelayIfOpen(env, runId, containerStepId, name);
+  await abandonRelayIfOpen(run, containerStepId, name);
   if (read.kind === "terminal") {
     return { kind: "terminal", terminalStatus: read.terminalStatus };
   }
@@ -3067,8 +2935,7 @@ type ChildParkRelease = Awaited<
  * and the log holds no signal for this await.
  */
 async function raceChildSignalRelease(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   child: SuspendableChildHandle,
   name: string,
@@ -3078,6 +2945,7 @@ async function raceChildSignalRelease(
   pull: ChildRelayPull,
   onWaiting?: () => void,
 ): Promise<ChildDriveResult> {
+  const { env, runId } = run;
   // A signal already on the channel resolves before the watch's first
   // read. Snapshot first, and do not start the wait when the gate has
   // already moved on, so that signal stays queued instead of being recorded
@@ -3085,8 +2953,7 @@ async function raceChildSignalRelease(
   const before = await child.readParkRelease(name);
   if (before.kind !== "open") {
     return closeChildRelayWithoutDelivery(
-      env,
-      runId,
+      run,
       containerStepId,
       child,
       name,
@@ -3127,7 +2994,7 @@ async function raceChildSignalRelease(
   let logged: { payload: unknown; signalId: string } | undefined;
   try {
     if (correlationId === undefined) {
-      logged = await findBoundSignalForAwait(env, runId, containerStepId, name);
+      logged = await findBoundSignalForAwait(run, containerStepId, name);
     } else {
       const log = await env.repoStore.read(runId);
       throwIfHostStopped(env);
@@ -3158,8 +3025,7 @@ async function raceChildSignalRelease(
     const again = await child.readParkRelease(name);
     if (again.kind !== "open") {
       return closeChildRelayWithoutDelivery(
-        env,
-        runId,
+        run,
         containerStepId,
         child,
         name,
@@ -3200,8 +3066,7 @@ async function raceChildSignalRelease(
     const again = await child.readParkRelease(name);
     if (again.kind !== "open") {
       return closeChildRelayWithoutDelivery(
-        env,
-        runId,
+        run,
         containerStepId,
         child,
         name,
@@ -3230,8 +3095,7 @@ async function raceChildSignalRelease(
   // `awaitNext` is still pending. Relaying that signal takes the path
   // the gate has left, and a settled child channel throws on delivery.
   return closeChildRelayWithoutDelivery(
-    env,
-    runId,
+    run,
     containerStepId,
     child,
     name,
@@ -3253,8 +3117,7 @@ async function raceChildSignalRelease(
  * relay and of a live childWorkflow.
  */
 async function raceContainerSignalRelay(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   containerStepId: string,
   child: SuspendableChildHandle,
   name: string,
@@ -3264,10 +3127,10 @@ async function raceContainerSignalRelay(
   bodyLeg: "next" | "park-release",
   pull: ChildRelayPull = "next",
 ): Promise<ChildDriveResult> {
+  const { env, runId } = run;
   if (bodyLeg === "park-release") {
     return raceChildSignalRelease(
-      env,
-      runId,
+      run,
       containerStepId,
       child,
       name,
@@ -3299,10 +3162,10 @@ async function raceContainerSignalRelay(
   const race = { idle, waker: onNext };
   const waited =
     correlationId === undefined
-      ? awaitSignalFor(env, runId, containerStepId, name, raceAbort.signal, {
+      ? awaitSignalFor(run, containerStepId, name, raceAbort.signal, {
           race,
         })
-      : awaitSignalFor(env, runId, containerStepId, name, raceAbort.signal, {
+      : awaitSignalFor(run, containerStepId, name, raceAbort.signal, {
           correlationId,
           race,
         });
@@ -3356,14 +3219,7 @@ async function raceContainerSignalRelay(
   // consumed during the race.
   raceAbort.abort();
   await pSignal.catch(() => undefined);
-  await settleStaleSignalRelay(
-    env,
-    runId,
-    containerStepId,
-    child,
-    name,
-    awaitSeq,
-  );
+  await settleStaleSignalRelay(run, containerStepId, child, name, awaitSeq);
   return outcome.ev;
 }
 
@@ -3487,12 +3343,12 @@ function highestSectionEventIndex(
 }
 
 async function planOnTriggerResume(
-  env: WorkflowRuntimeEnv,
+  run: RunContext,
   primitive: OnTriggerPrimitive,
-  bodyStepPathPrefix: readonly string[],
   state: RunState,
   log: readonly WorkflowEvent[],
 ): Promise<OnTriggerResumePlan<ChildRelay>> {
+  const { env, lineage } = run;
   const plan = await finishOnTriggerResume(
     primitive,
     state,
@@ -3514,7 +3370,7 @@ async function planOnTriggerResume(
       env,
       `onTrigger ${primitive.id}`,
       childRunId,
-      bodyStepPathPrefix,
+      [...lineage.stepPathPrefix, primitive.id],
       resumeFromLog(childRunId, childLog),
       plan.relays,
     ),
@@ -3689,21 +3545,20 @@ async function finishOnTriggerResume(
  * re-adopt cases.
  */
 async function planLoopResume(
-  env: WorkflowRuntimeEnv,
+  run: RunContext,
   primitive: LoopPrimitive,
-  runId: string,
-  bodyStepPathPrefix: readonly string[],
   state: RunState,
   log: readonly WorkflowEvent[],
   iteration: number,
 ): Promise<ChildRelay[]> {
+  const { env, runId, lineage } = run;
   const childRunId = loopBodyRunId(runId, primitive.id, iteration);
   const childLog = await env.repoStore.read(childRunId);
   return loadPlannedRelays(
     env,
     `loop ${primitive.id}`,
     childRunId,
-    bodyStepPathPrefix,
+    [...lineage.stepPathPrefix, primitive.id],
     resumeFromLog(childRunId, childLog),
     finishLoopResume(
       primitive,
@@ -4359,13 +4214,12 @@ async function resolveIterationOutput(
  * normal-dependent set here.
  */
 async function routeLoopOutcome(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: LoopPrimitive,
   outcome: "converged" | "exhausted",
   abort: AbortSignal,
 ): Promise<void> {
+  const { definition } = run;
   const normalDependents = Object.entries(definition.steps)
     .filter(
       ([id, p]) =>
@@ -4379,7 +4233,7 @@ async function routeLoopOutcome(
 
   const toSkip = collectBranchClosure(definition, notSelected, selected);
   const sentinel = { skipped: true, loopId: primitive.id, outcome };
-  await emitSkipClosure(env, runId, definition, toSkip, sentinel, abort);
+  await emitSkipClosure(run, toSkip, sentinel, abort);
 }
 
 /**
@@ -4395,21 +4249,20 @@ async function routeLoopOutcome(
  * a handler off such a unit.
  */
 async function pruneAroundRoute(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   unitId: string,
   handlerId: string,
   settled: "routed" | "failed",
   abort: AbortSignal,
 ): Promise<void> {
+  const { definition } = run;
   const { toSkip, sentinel } = onFailurePrune(
     definition,
     unitId,
     handlerId,
     settled,
   );
-  await emitSkipClosure(env, runId, definition, toSkip, sentinel, abort);
+  await emitSkipClosure(run, toSkip, sentinel, abort);
 }
 
 // The closure an onFailure unit's outcome prunes, and the sentinel each
@@ -4445,13 +4298,12 @@ function onFailurePrune(
  * yet retry, so it waits for the runner to return.
  */
 async function skipUnroutedHandlerBranches(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   state: RunState,
   inFlight: Pick<ReadonlySet<string>, "has">,
   abort: AbortSignal,
 ): Promise<RunState> {
+  const { definition, env, runId } = run;
   let skipped = false;
   for (const [unitId, unit] of Object.entries(definition.steps)) {
     const onFailure = onFailureOf(unit);
@@ -4462,15 +4314,7 @@ async function skipUnroutedHandlerBranches(
       continue;
     }
     skipped = true;
-    await pruneAroundRoute(
-      definition,
-      env,
-      runId,
-      unitId,
-      onFailure,
-      "failed",
-      abort,
-    );
+    await pruneAroundRoute(run, unitId, onFailure, "failed", abort);
   }
   return skipped ? reloadState(env, runId) : state;
 }
@@ -4500,15 +4344,13 @@ async function skipUnroutedHandlerBranches(
  * work and a host waits it out before it stops the process.
  */
 async function waitForTimer(
-  definition: StepKindLookup,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   timerId: string,
   fireAt: Date,
   abort: AbortSignal,
-  drain: import("./drain").DrainController,
   stepId: string,
 ): Promise<void> {
+  const { definition, env, runId } = run;
   // Segment boundary: the run parks here, tailing the durable log for
   // the scheduler-committed `TimerFired`. Flush the buffered segment
   // (the `TimerSet` -- and, on the retry path, the preceding
@@ -4533,7 +4375,7 @@ async function waitForTimer(
   // Drain observation point #3: waitForTimer entry. If drain is
   // already aborted and the step's behavior is `"cancel"`, bail
   // immediately without arming the subscription.
-  if (shouldAbortForDrain(drain, stepId)) {
+  if (shouldAbortForDrain(env.drain, stepId)) {
     throw new Error("aborted: drain requested");
   }
   // The flush queues behind every commit already on the run's chain, so a
@@ -4550,12 +4392,12 @@ async function waitForTimer(
   // fires after the subscription has armed must abort the local
   // controller so the `for await` ends cleanly.
   const onDrain = (): void => {
-    if (shouldAbortForDrain(drain, stepId)) {
+    if (shouldAbortForDrain(env.drain, stepId)) {
       wake();
       ac.abort();
     }
   };
-  drain.signal.addEventListener("abort", onDrain, { once: true });
+  env.drain.signal.addEventListener("abort", onDrain, { once: true });
   const dispose = env.scheduler.scheduleIn(runId, timerId, fireAt);
   try {
     const waiting = (async () => {
@@ -4580,7 +4422,7 @@ async function waitForTimer(
     if (fired) return;
     if (env.hostStop?.aborted) throw new WorkflowHostStoppedError();
     if (abort.aborted) throw new Error("aborted");
-    if (shouldAbortForDrain(drain, stepId)) {
+    if (shouldAbortForDrain(env.drain, stepId)) {
       throw new Error("aborted: drain requested");
     }
     // The subscription ended without a matching TimerFired and the
@@ -4595,7 +4437,7 @@ async function waitForTimer(
     dispose();
     abort.removeEventListener("abort", onOuterAbort);
     detachHostStop?.();
-    drain.signal.removeEventListener("abort", onDrain);
+    env.drain.signal.removeEventListener("abort", onDrain);
   }
 }
 
@@ -4609,13 +4451,10 @@ function computeBackoff(
 }
 
 async function runMap(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: MapPrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  lineage: RunLineage,
 ): Promise<unknown> {
   const over = evaluate(primitive.over, selectorCtx);
   if (!Array.isArray(over)) {
@@ -4625,7 +4464,7 @@ async function runMap(
   // while an item waits: stopping the process would fail its run.
   const endMapWork = beginWork();
   try {
-    await emitStepStartedWithValue(env, runId, primitive.id, over);
+    await emitStepStartedWithValue(run, primitive.id, over);
     // v1 runs the inner steps sequentially. A parallel fan-out would
     // need per-item commit serialization against the same run log
     // beyond what the existing commit chain offers, plus a parallelism
@@ -4655,18 +4494,19 @@ async function runMap(
       // stays buffered when it carries no step state. One that does lands
       // durably, since its state change lands only with its event.
       const output = await runStep(
-        definition,
-        env,
-        runId,
+        run,
         scopedStep,
-        { stepPath: [...lineage.stepPathPrefix, primitive.id], mapIndex: i },
+        {
+          stepPath: [...run.lineage.stepPathPrefix, primitive.id],
+          mapIndex: i,
+        },
         itemCtx,
         abort,
         { mode: "buffered" },
       );
       outputs.push(output);
     }
-    await emitStepCompletedWithValue(env, runId, primitive.id, outputs);
+    await emitStepCompletedWithValue(run, primitive.id, outputs);
     return outputs;
   } finally {
     endMapWork();
@@ -4674,17 +4514,16 @@ async function runMap(
 }
 
 async function runGate(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: GatePrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
 ): Promise<unknown> {
+  const { definition } = run;
   const value = evaluate(primitive.when, selectorCtx);
   const selected = value ? primitive.then : primitive.else;
   const notSelected = value ? primitive.else : primitive.then;
-  await emitStepStartedWithValue(env, runId, primitive.id, {
+  await emitStepStartedWithValue(run, primitive.id, {
     when: value,
     then: primitive.then,
     else: primitive.else,
@@ -4700,9 +4539,9 @@ async function runGate(
   // legitimate `null`.
   const toSkip = collectBranchClosure(definition, [notSelected], [selected]);
   const sentinel = { skipped: true, gateId: primitive.id, branch: notSelected };
-  await emitSkipClosure(env, runId, definition, toSkip, sentinel, abort);
+  await emitSkipClosure(run, toSkip, sentinel, abort);
   const output = { branch: selected, value };
-  await emitStepCompletedWithValue(env, runId, primitive.id, output);
+  await emitStepCompletedWithValue(run, primitive.id, output);
   return output;
 }
 
@@ -4810,13 +4649,12 @@ function leafFirstOrder(
  * StepCompleted land in one commit, so no step is left half-emitted.
  */
 async function emitSkipClosure(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-  definition: WorkflowDefinition,
+  run: RunContext,
   toSkip: readonly string[],
   sentinel: unknown,
   abort: AbortSignal,
 ): Promise<void> {
+  const { definition, env, runId } = run;
   const snapshot = await reloadState(env, runId);
   // Bail only when an abort coincides with the run no longer being `running`:
   // then the cancel sweep owns settling the closure and a skip StepStarted
@@ -4832,7 +4670,7 @@ async function emitSkipClosure(
     const skip = await recordSkipSentinels(env, snapshot, skipId, sentinel);
     if (skip === null) continue;
     await commitBufferedFrom(env, runId, (fresh) =>
-      skipEvents(env, definition, fresh, skip),
+      skipEvents(run, fresh, skip),
     );
   }
 }
@@ -4891,11 +4729,11 @@ function canRouteTo(state: RunState, handlerId: string): boolean {
 // the unit routed there. Nothing else would handle that failure, so the
 // handler fails instead of being skipped, and the run fails with it.
 function skipEvents(
-  env: WorkflowRuntimeEnv,
-  definition: WorkflowDefinition,
+  run: RunContext,
   fresh: RunState,
   skip: SkipWrite,
 ): EventDraft[] {
+  const { definition, env } = run;
   if (fresh.steps.has(skip.stepId)) return [];
   const at = env.clock().toISOString();
   const routedUnit = unitRoutedTo(definition, fresh, skip.stepId);
@@ -4931,13 +4769,12 @@ function skipEvents(
 }
 
 async function recordHandlerSkips(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   unitId: string,
   handlerId: string,
   settled: "routed" | "completed",
 ): Promise<SkipWrite[]> {
+  const { definition, env, runId } = run;
   const snapshot = await reloadState(env, runId);
   if (
     snapshot.phase !== "running" ||
@@ -4993,22 +4830,14 @@ function retireOpenApproval(
 // Decide the route under the commit lock, and only include its skips if the
 // handler is still available. No partially pruned route becomes observable.
 async function buildFailureTerminal(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   unitId: string,
   handlerId: string,
   attempt: number,
   message: string,
 ): Promise<(fresh: RunState) => EventDraft[]> {
-  const skips = await recordHandlerSkips(
-    definition,
-    env,
-    runId,
-    unitId,
-    handlerId,
-    "routed",
-  );
+  const { env } = run;
+  const skips = await recordHandlerSkips(run, unitId, handlerId, "routed");
   return (fresh) => {
     const at = env.clock().toISOString();
     if (fresh.phase === "cancelling") {
@@ -5023,9 +4852,7 @@ async function buildFailureTerminal(
     const routed = canRouteTo(fresh, handlerId);
     return [
       ...retireOpenApproval(env, fresh, unitId),
-      ...(routed
-        ? skips.flatMap((skip) => skipEvents(env, definition, fresh, skip))
-        : []),
+      ...(routed ? skips.flatMap((skip) => skipEvents(run, fresh, skip)) : []),
       {
         kind: "StepFailed",
         at,
@@ -5051,25 +4878,17 @@ async function buildFailureTerminal(
  * skip's StepStarted.
  */
 async function buildSuccessTerminal(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   unitId: string,
   onFailure: string | undefined,
   attempt: number,
   outputRef: string,
 ): Promise<(fresh: RunState) => EventDraft[]> {
+  const { env } = run;
   const skips =
     onFailure === undefined
       ? []
-      : await recordHandlerSkips(
-          definition,
-          env,
-          runId,
-          unitId,
-          onFailure,
-          "completed",
-        );
+      : await recordHandlerSkips(run, unitId, onFailure, "completed");
   return (fresh) => {
     const completed: EventDraft = {
       kind: "StepCompleted",
@@ -5080,7 +4899,7 @@ async function buildSuccessTerminal(
     };
     if (fresh.phase !== "running") return [completed];
     return [
-      ...skips.flatMap((skip) => skipEvents(env, definition, fresh, skip)),
+      ...skips.flatMap((skip) => skipEvents(run, fresh, skip)),
       completed,
     ];
   };
@@ -5094,21 +4913,21 @@ async function buildSuccessTerminal(
  * the primitive saw rather than a literal marker.
  */
 async function emitStepStartedWithValue(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   value: unknown,
 ): Promise<void> {
+  const { env } = run;
   const { ref } = await env.blobs.recordOutput(`${stepId}.input`, 1, value);
-  await emitStepStarted(env, runId, stepId, ref);
+  await emitStepStarted(run, stepId, ref);
 }
 
 async function emitStepStarted(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   ref: string,
 ): Promise<void> {
+  const { env, runId } = run;
   const started: EventDraft = {
     kind: "StepStarted",
     at: env.clock().toISOString(),
@@ -5120,11 +4939,11 @@ async function emitStepStarted(
 }
 
 async function emitStepCompleted(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   ref: string,
 ): Promise<void> {
+  const { env, runId } = run;
   const completed: EventDraft = {
     kind: "StepCompleted",
     at: env.clock().toISOString(),
@@ -5153,12 +4972,12 @@ type PendingStepState = { delta: StepStateDelta | undefined };
  * event the caller commits instead.
  */
 async function commitWithStepState(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   pending: PendingStepState,
   build: (fresh: RunState) => readonly EventDraft[],
   finish?: FinishBatch,
 ): Promise<ReturnType<typeof resumeFromLog>> {
+  const { env, runId } = run;
   const delta = pending.delta;
   if (delta === undefined) {
     throw new Error(
@@ -5178,9 +4997,7 @@ type InvocationCompletion =
 // Only map items without a state change can wait for the next flush.
 // A settled turn must land with its event, even inside a map.
 async function commitInvocationCompleted(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   onFailure: string | undefined,
   attempt: number,
@@ -5188,10 +5005,9 @@ async function commitInvocationCompleted(
   completion: InvocationCompletion,
   stepState?: PendingStepState,
 ): Promise<void> {
+  const { definition, env, runId } = run;
   const build = await buildSuccessTerminal(
-    definition,
-    env,
-    runId,
+    run,
     stepId,
     onFailure,
     attempt,
@@ -5209,7 +5025,7 @@ async function commitInvocationCompleted(
     return { kind: "RunCompleted", at: env.clock().toISOString() };
   };
   if (stepState?.delta !== undefined) {
-    await commitWithStepState(env, runId, stepState, build, finish);
+    await commitWithStepState(run, stepState, build, finish);
   } else if (completion.mode === "buffered") {
     await commitBufferedFrom(env, runId, build);
   } else {
@@ -5222,12 +5038,12 @@ async function commitInvocationCompleted(
 // and write nothing more, and the retire is read from the durable log. One
 // that carries a settled turn's state change lands durably with it.
 async function commitFailure(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   build: (fresh: RunState) => readonly EventDraft[],
   durable: boolean,
   stepState?: PendingStepState,
 ): Promise<ReturnType<typeof resumeFromLog>> {
+  const { env, runId } = run;
   let retires = false;
   const tracked = (fresh: RunState): readonly EventDraft[] => {
     const events = build(fresh);
@@ -5235,7 +5051,7 @@ async function commitFailure(
     return events;
   };
   if (stepState?.delta !== undefined) {
-    return commitWithStepState(env, runId, stepState, tracked);
+    return commitWithStepState(run, stepState, tracked);
   }
   if (durable) return commitDurableFrom(env, runId, tracked);
   const state = await commitBufferedFrom(env, runId, tracked);
@@ -5248,14 +5064,13 @@ async function commitFailure(
 // Other branches can keep the run going past it, so the retire of an approval
 // the unit waits on lands with it.
 function commitUnroutedFailure(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   failed: EventDraft<StepFailed>,
   routedOnResume: boolean,
 ): Promise<ReturnType<typeof resumeFromLog>> {
+  const { env } = run;
   return commitFailure(
-    env,
-    runId,
+    run,
     (fresh) => [...retireOpenApproval(env, fresh, failed.stepId), failed],
     routedOnResume,
   );
@@ -5271,13 +5086,13 @@ function commitUnroutedFailure(
  * hydration loop only resolves substrate-readable refs.
  */
 async function emitStepCompletedWithValue(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   value: unknown,
 ): Promise<void> {
+  const { env } = run;
   const { ref } = await env.blobs.recordOutput(stepId, 1, value);
-  await emitStepCompleted(env, runId, stepId, ref);
+  await emitStepCompleted(run, stepId, ref);
 }
 
 type GateOutcome =
@@ -5509,11 +5324,11 @@ function signalBoundToAwait(
 }
 
 async function findBoundSignalForAwait(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   signalName: string,
 ): Promise<{ payload: unknown; signalId: string } | undefined> {
+  const { env, runId } = run;
   const state = await reloadState(env, runId);
   throwIfHostStopped(env);
   if (findAwaitedSignalNameForStep(state, stepId) === signalName) {
@@ -5534,8 +5349,7 @@ async function findBoundSignalForAwait(
  * its waker ends this wait too.
  */
 async function awaitSignalFor(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   stepId: string,
   signalName: string,
   abort: AbortSignal,
@@ -5545,6 +5359,7 @@ async function awaitSignalFor(
     race?: { idle: IdleWait; waker: () => void };
   },
 ): Promise<{ payload: unknown; signalId: string; correlationId?: string }> {
+  const { env } = run;
   throwIfHostStopped(env);
   const correlationId = opts?.correlationId;
   const idle = opts?.race?.idle ?? createIdleWait();
@@ -5575,7 +5390,7 @@ async function awaitSignalFor(
     () => undefined,
   );
   try {
-    const bound = await findBoundSignalForAwait(env, runId, stepId, signalName);
+    const bound = await findBoundSignalForAwait(run, stepId, signalName);
     if (bound !== undefined) {
       return correlationId === undefined ? bound : { ...bound, correlationId };
     }
@@ -5656,8 +5471,7 @@ function requireSignalPayload(result: ParkResult): unknown {
 }
 
 async function parkOnSignalResult(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   opts: {
     stepId: string;
     signalName: string;
@@ -5684,6 +5498,7 @@ async function parkOnSignalResult(
   state: ReturnType<typeof resumeFromLog>,
   abort: AbortSignal,
 ): Promise<ParkResult> {
+  const { env, runId } = run;
   // An untimed park waits for a signal from outside this run, so it can only
   // be answered where something upstream can deliver one. This env has no
   // upstream resolver, so the wait would never end. The flag is the sole
@@ -5753,9 +5568,7 @@ async function parkOnSignalResult(
     state =
       opts.stepState?.delta === undefined
         ? await commitBuffered(env, runId, awaited)
-        : await commitWithStepState(env, runId, opts.stepState, () => [
-            awaited,
-          ]);
+        : await commitWithStepState(run, opts.stepState, () => [awaited]);
     // Only a park on a reserved `signalName(correlationId)` channel (the
     // agent-step suspend arm) carries a correlation the resolver routes a
     // decision back on; a plain `awaitSignal` gate parked on an
@@ -5972,8 +5785,7 @@ async function parkOnSignalResult(
     // notification while the wait is outstanding. A fresh park omits the
     // notify; its delivery arrives later, once this subscription exists.
     const received = await awaitSignalFor(
-      env,
-      runId,
+      run,
       opts.stepId,
       opts.signalName,
       combinedAbort.signal,
@@ -6031,24 +5843,22 @@ async function parkOnSignalResult(
  * `parkOnSignalResult` directly.
  */
 async function parkOnSignal(
-  env: WorkflowRuntimeEnv,
-  runId: string,
-  opts: Parameters<typeof parkOnSignalResult>[2],
+  run: RunContext,
+  opts: Parameters<typeof parkOnSignalResult>[1],
   state: ReturnType<typeof resumeFromLog>,
   abort: AbortSignal,
 ): Promise<unknown> {
   return requireSignalPayload(
-    await parkOnSignalResult(env, runId, opts, state, abort),
+    await parkOnSignalResult(run, opts, state, abort),
   );
 }
 
 async function runAwaitSignal(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: AwaitSignalPrimitive,
   abort: AbortSignal,
 ): Promise<unknown> {
+  const { env, runId } = run;
   // Read the log once for resume idempotency. On a run re-driving the
   // durable log, the gate's `StepStarted`/`SignalAwaited`/`TimerSet` are
   // already committed; re-emitting any of them throws in the state
@@ -6076,9 +5886,7 @@ async function runAwaitSignal(
       // A timeout has no payload to bind.
       if (timerMovedGate(log, runId, primitive.id)) {
         return completeAwaitSignalOutcome(
-          definition,
-          env,
-          runId,
+          run,
           primitive,
           { timedOut: true },
           abort,
@@ -6109,18 +5917,11 @@ async function runAwaitSignal(
         `runAwaitSignal resume: step ${primitive.id} is in-flight but the log shows no mover (signal or timeout) for ${primitive.name}`,
       );
     }
-    return completeAwaitSignalOutcome(
-      definition,
-      env,
-      runId,
-      primitive,
-      outcome,
-      abort,
-    );
+    return completeAwaitSignalOutcome(run, primitive, outcome, abort);
   }
 
   if (!resumed) {
-    await emitStepStartedWithValue(env, runId, primitive.id, {
+    await emitStepStartedWithValue(run, primitive.id, {
       name: primitive.name,
       ...(primitive.timeout !== undefined
         ? { timeout: primitive.timeout }
@@ -6145,8 +5946,7 @@ async function runAwaitSignal(
   // payload, whereas the step-suspend arm re-invokes and completes with a
   // reply.
   const result = await parkOnSignalResult(
-    env,
-    runId,
+    run,
     {
       stepId: primitive.id,
       signalName: primitive.name,
@@ -6158,27 +5958,19 @@ async function runAwaitSignal(
     abort,
   );
 
-  return completeAwaitSignalOutcome(
-    definition,
-    env,
-    runId,
-    primitive,
-    result,
-    abort,
-  );
+  return completeAwaitSignalOutcome(run, primitive, result, abort);
 }
 
 /**
  * Settle an `awaitSignal` gate from its resolved {@link ParkResult}.
  */
 async function completeAwaitSignalOutcome(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: AwaitSignalPrimitive,
   result: ParkResult,
   abort: AbortSignal,
 ): Promise<unknown> {
+  const { definition } = run;
   // No onTimeout: preserve the prior behavior -- a delivered signal completes
   // the gate with its payload; a fired timer fails the step.
   if (primitive.onTimeout === undefined) {
@@ -6187,7 +5979,7 @@ async function completeAwaitSignalOutcome(
         `signal-await on ${primitive.name} timed out after ${String(primitive.timeout)}ms`,
       );
     }
-    await emitStepCompletedWithValue(env, runId, primitive.id, result.payload);
+    await emitStepCompletedWithValue(run, primitive.id, result.payload);
     return result.payload;
   }
 
@@ -6213,19 +6005,18 @@ async function completeAwaitSignalOutcome(
     gateId: primitive.id,
     timedOut: result.timedOut,
   };
-  await emitSkipClosure(env, runId, definition, toSkip, sentinel, abort);
+  await emitSkipClosure(run, toSkip, sentinel, abort);
   const output = result.timedOut ? { timedOut: true } : result.payload;
-  await emitStepCompletedWithValue(env, runId, primitive.id, output);
+  await emitStepCompletedWithValue(run, primitive.id, output);
   return output;
 }
 
 async function runSleep(
-  definition: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: SleepPrimitive,
   abort: AbortSignal,
 ): Promise<unknown> {
+  const { env, runId } = run;
   // Read the log once for resume idempotency. A fresh sleep has no state
   // entry and mints its `StepStarted`/`TimerSet`; a re-driving run re-adopts
   // the durable timer instead (mirroring runAwaitSignal / parkOnSignalResult).
@@ -6247,7 +6038,7 @@ async function runSleep(
         `runSleep resume: step ${primitive.id} is in-flight but still has a pending timer; a fired sleep timer must be cleared from pendingTimers`,
       );
     }
-    await emitStepCompletedWithValue(env, runId, primitive.id, null);
+    await emitStepCompletedWithValue(run, primitive.id, null);
     return null;
   }
 
@@ -6272,7 +6063,7 @@ async function runSleep(
   } else {
     const delay =
       primitive.duration ?? computeDelayToUntil(primitive.until, env);
-    await emitStepStartedWithValue(env, runId, primitive.id, {
+    await emitStepStartedWithValue(run, primitive.id, {
       ...(primitive.duration !== undefined
         ? { duration: primitive.duration }
         : {}),
@@ -6292,17 +6083,8 @@ async function runSleep(
     };
     await commitBuffered(env, runId, timerSet);
   }
-  await waitForTimer(
-    definition,
-    env,
-    runId,
-    timerId,
-    fireAtDate,
-    abort,
-    env.drain,
-    primitive.id,
-  );
-  await emitStepCompletedWithValue(env, runId, primitive.id, null);
+  await waitForTimer(run, timerId, fireAtDate, abort, primitive.id);
+  await emitStepCompletedWithValue(run, primitive.id, null);
   return null;
 }
 
@@ -6326,12 +6108,12 @@ function computeDelayToUntil(
  * A child the parent log already closed is left as it is.
  */
 async function closeFailedChild(
-  env: WorkflowRuntimeEnv,
-  parentRunId: string,
+  run: RunContext,
   childRunId: string,
   childAbort: AbortController,
   handle: SuspendableChildHandle | undefined,
 ): Promise<void> {
+  const { env, runId: parentRunId } = run;
   if (!childAbort.signal.aborted) childAbort.abort();
   let drained: "completed" | "failed" | "cancelled" | undefined;
   if (handle !== undefined) {
@@ -6367,10 +6149,10 @@ async function closeFailedChild(
  * them. The supervisor reads the durable log.
  */
 async function flushParkedChildWorkflowFailure(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   kind: Primitive["kind"],
 ): Promise<void> {
+  const { env, runId } = run;
   if (kind !== "childWorkflow") return;
   await flush(env, runId);
 }
@@ -6389,8 +6171,7 @@ async function flushParkedChildWorkflowFailure(
  * failure path's later `next` takes the one wake slot.
  */
 async function awaitChildPark(
-  env: WorkflowRuntimeEnv,
-  parentRunId: string,
+  run: RunContext,
   stepId: string,
   handle: SuspendableChildHandle,
   correlationId: string,
@@ -6399,6 +6180,7 @@ async function awaitChildPark(
   pull: ChildRelayPull = "next",
   handDown: "at-once" | "after-rearm" = "at-once",
 ): Promise<ChildDriveResult> {
+  const { env, runId: parentRunId } = run;
   const name = signalName(correlationId);
   const before = await handle.readParkRelease(name);
   if (before.kind === "terminal") {
@@ -6427,8 +6209,7 @@ async function awaitChildPark(
   const idle = createIdleWait();
   const onRelease = idle.waker();
   const decision = parkOnSignal(
-    env,
-    parentRunId,
+    run,
     {
       stepId,
       signalName: name,
@@ -7165,17 +6946,17 @@ async function awaitChildRearm(
 }
 
 async function drivePlannedChildRelay(
-  env: WorkflowRuntimeEnv,
-  parentRunId: string,
+  run: RunContext,
   stepId: string,
   handle: SuspendableChildHandle,
   relay: ChildRelay,
   abort: AbortSignal,
   addressing: SignalRelayAddressing,
 ): Promise<ChildDriveResult> {
+  const { env, runId: parentRunId } = run;
   switch (relay.kind) {
     case "signal-abandon": {
-      await abandonRelayIfOpen(env, parentRunId, stepId, relay.name);
+      await abandonRelayIfOpen(run, stepId, relay.name);
       return { kind: "held" };
     }
     case "signal-reestablish": {
@@ -7183,8 +6964,7 @@ async function drivePlannedChildRelay(
       // This run's own parent can hold a signal for this relay that it hands
       // down only once the relay waits again, as it would for a re-parked gate.
       return raceChildSignalRelease(
-        env,
-        parentRunId,
+        run,
         stepId,
         handle,
         relay.name,
@@ -7230,8 +7010,7 @@ async function drivePlannedChildRelay(
       }
       if (snapshot.kind === "released") return { kind: "held" };
       return driveContainerSignalRelay(
-        env,
-        parentRunId,
+        run,
         stepId,
         handle,
         relay.name,
@@ -7244,8 +7023,7 @@ async function drivePlannedChildRelay(
     }
     case "control-reestablish":
       return awaitChildPark(
-        env,
-        parentRunId,
+        run,
         stepId,
         handle,
         relay.correlationId,
@@ -7286,8 +7064,7 @@ async function drivePlannedChildRelay(
       }
       if (snapshot.kind === "released") return { kind: "held" };
       return awaitChildPark(
-        env,
-        parentRunId,
+        run,
         stepId,
         handle,
         relay.correlationId,
@@ -7305,14 +7082,12 @@ async function drivePlannedChildRelay(
 }
 
 async function runChildWorkflow(
-  parent: WorkflowDefinition,
-  env: WorkflowRuntimeEnv,
-  parentRunId: string,
+  run: RunContext,
   primitive: ChildWorkflowPrimitive,
   selectorCtx: SelectorContext,
   abort: AbortSignal,
-  lineage: RunLineage,
 ): Promise<unknown> {
+  const { env, runId: parentRunId, lineage } = run;
   // Bound the spawn chain BEFORE committing StepStarted/ChildSpawned. A
   // reject here lands a clean StepFailed on this spawn step (runPrimitiveSafe
   // synthesizes it) and never writes a phantom child-run log. The child runs
@@ -7368,7 +7143,7 @@ async function runChildWorkflow(
       // visit emits StepStarted, then ChildSpawned, before the spawner
       // runs, so a cancel sweep can find the child.
       if (!plan.stepStarted) {
-        await emitStepStartedWithValue(env, parentRunId, primitive.id, {
+        await emitStepStartedWithValue(run, primitive.id, {
           definitionRef,
           input: childInput,
           ...(primitive.drainBehavior !== undefined
@@ -7435,8 +7210,7 @@ async function runChildWorkflow(
         if (plan.kind === "reattach") {
           for (const relay of plan.relays) {
             const driven = await drivePlannedChildRelay(
-              env,
-              parentRunId,
+              run,
               primitive.id,
               spawnedHandle,
               relay,
@@ -7472,8 +7246,7 @@ async function runChildWorkflow(
             }
             if (bodyEvent.kind === "park") {
               pending = await awaitChildPark(
-                env,
-                parentRunId,
+                run,
                 primitive.id,
                 spawnedHandle,
                 bodyEvent.park.correlationId,
@@ -7491,8 +7264,7 @@ async function runChildWorkflow(
               );
             }
             pending = await driveContainerSignalRelay(
-              env,
-              parentRunId,
+              run,
               primitive.id,
               spawnedHandle,
               bodyEvent.name,
@@ -7514,13 +7286,7 @@ async function runChildWorkflow(
           await waitChildDetached(handle);
           rethrowIfHostStopped(env, cause);
         }
-        await closeFailedChild(
-          env,
-          parentRunId,
-          childRunId,
-          childAbort,
-          handle,
-        );
+        await closeFailedChild(run, childRunId, childAbort, handle);
         throw cause;
       }
     } finally {
@@ -7568,9 +7334,7 @@ async function runChildWorkflow(
       env,
       parentRunId,
       await buildSuccessTerminal(
-        parent,
-        env,
-        parentRunId,
+        run,
         primitive.id,
         primitive.onFailure,
         1,
@@ -7614,18 +7378,17 @@ class SuccessTerminalizationError extends Error {
 }
 
 async function runEscalation(
-  env: WorkflowRuntimeEnv,
-  runId: string,
+  run: RunContext,
   primitive: EscalationPrimitive,
   selectorCtx: SelectorContext,
 ): Promise<unknown> {
   const payload =
     primitive.data !== undefined ? evaluate(primitive.data, selectorCtx) : null;
-  await emitStepStartedWithValue(env, runId, primitive.id, {
+  await emitStepStartedWithValue(run, primitive.id, {
     to: primitive.to,
     data: payload,
   });
   const output = { escalatedTo: primitive.to, payload };
-  await emitStepCompletedWithValue(env, runId, primitive.id, output);
+  await emitStepCompletedWithValue(run, primitive.id, output);
   return output;
 }
