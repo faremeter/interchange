@@ -131,7 +131,8 @@ function runFiles(runs: readonly WorkflowRunPackRun[]): Record<string, string> {
 /**
  * Build one line of workflow-run history in the empty directory `srcDir`.
  * Each step is one more commit that adds the event logs of its runs, so
- * the line grows from a root the way a sidecar's history does.
+ * the line grows from a root the way a sidecar's history does. Lines
+ * built with the same first steps share the commits of those steps.
  */
 export async function buildWorkflowRunLine(
   srcDir: string,
@@ -139,7 +140,15 @@ export async function buildWorkflowRunLine(
   steps: readonly (readonly WorkflowRunPackRun[])[],
 ): Promise<WorkflowRunLine> {
   await git.init({ fs, dir: srcDir, defaultBranch: "main" });
-  const author = { name: "probe", email: "probe@example.com" };
+  // A fixed time makes each commit depend only on the steps up to it, so
+  // two lines that start with the same steps share those commits and fork
+  // after them.
+  const author = {
+    name: "probe",
+    email: "probe@example.com",
+    timestamp: 0,
+    timezoneOffset: 0,
+  };
 
   const commits: string[] = [];
   let parent: string | undefined;

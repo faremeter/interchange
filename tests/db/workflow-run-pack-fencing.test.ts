@@ -779,9 +779,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    for (const order of [
-      ["c", "a", "b"],
-      ["a", "c", "b"],
+    // Each receive names the unborn tip as its old tip. A receive whose
+    // tip the ref holds by its commit changes nothing; any other that
+    // commits after the first is refused, and its sender pushes again
+    // from the tip the refusal names.
+    for (const { order, refused } of [
+      { order: ["c", "a", "b"], refused: [] },
+      { order: ["a", "c", "b"], refused: ["c", "b"] },
     ] as const) {
       test(`overlapping receives on one line that finish in the order ${order.join(", ")} project each terminal run once`, async () => {
         for (const runId of ["run-a", "run-b", "run-c"]) {
@@ -840,11 +844,27 @@ describe.skipIf(!harnessDbEnvAvailable())(
           await Promise.all(receives.values());
         }
 
-        expect(verdicts).toEqual([
-          { accepted: true },
-          { accepted: true },
-          { accepted: true },
-        ]);
+        const winnerTip = commitAt(line, indexOf[order[0]]);
+        expect(verdicts).toEqual(
+          order.map((name) =>
+            refused.some((loser) => loser === name)
+              ? {
+                  accepted: false,
+                  reason: "reference_already_exists",
+                  refTip: winnerTip,
+                }
+              : { accepted: true },
+          ),
+        );
+        expect(await refTip(agentRepoStore)).toBe(winnerTip);
+        if (refused.length !== 0) {
+          expect(
+            await receivePack(lookups, {
+              ...(await pushOf(line, 2)),
+              oldSha: winnerTip,
+            }),
+          ).toEqual({ accepted: true });
+        }
         expect(await refTip(agentRepoStore)).toBe(commitAt(line, 2));
         const projected: NewlyTerminalRun[] = commits.flatMap((result) =>
           result.kind === "applied" ? result.newlyTerminalRuns : [],
@@ -865,6 +885,102 @@ describe.skipIf(!harnessDbEnvAvailable())(
           { id: "run-b", status: "failed" },
           { id: "run-c", status: "completed" },
         ]);
+        expect(await pendingRows()).toEqual([]);
+      });
+    }
+
+    // Two senders push different lines from one old tip, and both packs
+    // validate before either commits. As in git's ref transaction, only
+    // the first commit finds the ref at that old tip.
+    for (const race of [
+      {
+        name: "two packs that fork from one tip",
+        base: [[{ runId: "run-t" }]],
+        first: [[{ runId: "run-x" }], [{ runId: "run-y" }]],
+        second: [[{ runId: "run-z" }]],
+        reason: "incorrect_old_value",
+      },
+      {
+        name: "two creates of an unborn ref",
+        base: [],
+        first: [[{ runId: "run-x" }]],
+        second: [[{ runId: "run-z" }]],
+        reason: "reference_already_exists",
+      },
+    ] as const) {
+      test(`of ${race.name}, the second to commit is rejected as ${race.reason} with the first's tip`, async () => {
+        const winner = await runLine([...race.base, ...race.first]);
+        const loser = await runLine([...race.base, ...race.second]);
+        const oldSha =
+          race.base.length === 0
+            ? null
+            : commitAt(winner, race.base.length - 1);
+        if (oldSha !== null) {
+          expect(commitAt(loser, race.base.length - 1)).toBe(oldSha);
+        }
+        const winnerTip = commitAt(winner, winner.commits.length - 1);
+        const loserTip = commitAt(loser, loser.commits.length - 1);
+        const gates = new Map([
+          [winnerTip, Promise.withResolvers<boolean>()],
+          [loserTip, Promise.withResolvers<boolean>()],
+        ]);
+        const ready = new Map([
+          [winnerTip, Promise.withResolvers<boolean>()],
+          [loserTip, Promise.withResolvers<boolean>()],
+        ]);
+        const commits: PackCommitResult[] = [];
+        const agentRepoStore = await createRepoStore(
+          pausingPrepare(
+            new Map([...gates].map(([tip, gate]) => [tip, gate.promise])),
+            ready,
+            commits,
+          ),
+        );
+        const lookups = createLookups(agentRepoStore);
+        if (oldSha !== null) {
+          expect(
+            await receivePack(
+              lookups,
+              await pushOf(winner, race.base.length - 1),
+            ),
+          ).toEqual({ accepted: true });
+        }
+
+        const pushOn = async (line: WorkflowRunLine, tip: string) =>
+          receivePack(lookups, {
+            pack: await line.packAt(tip),
+            ref: RUN_EVENTS_REF,
+            commitSha: tip,
+            oldSha,
+          });
+        const first = pushOn(winner, winnerTip);
+        const second = pushOn(loser, loserTip);
+        const verdicts: unknown[] = [];
+        try {
+          for (const signal of ready.values()) await signal.promise;
+          gates.get(winnerTip)?.resolve(true);
+          verdicts.push(await first);
+          gates.get(loserTip)?.resolve(true);
+          verdicts.push(await second);
+        } finally {
+          for (const gate of gates.values()) gate.resolve(true);
+          await Promise.all([first, second]);
+        }
+
+        expect(verdicts).toEqual([
+          { accepted: true },
+          { accepted: false, reason: race.reason, refTip: winnerTip },
+        ]);
+        expect(await refTip(agentRepoStore)).toBe(winnerTip);
+        const reachable = (
+          await git.log({
+            fs,
+            dir: repoDirOf(agentRepoStore),
+            ref: RUN_EVENTS_REF,
+          })
+        ).map(({ oid }) => oid);
+        expect(reachable.toReversed()).toEqual(winner.commits);
+        expect(await stagedEntries(agentRepoStore)).toEqual([]);
         expect(await pendingRows()).toEqual([]);
       });
     }
@@ -1029,6 +1145,55 @@ describe.skipIf(!harnessDbEnvAvailable())(
         reason: "non_fast_forward",
       });
       expect(await refTip(agentRepoStore)).toBe(tip);
+      expect(await stagedEntries(agentRepoStore)).toEqual([]);
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    test("a pack built on a stale old tip is rejected as incorrect_old_value with the Hub's tip", async () => {
+      const agentRepoStore = await createRepoStore();
+      const lookups = createLookups(agentRepoStore);
+      const line = await runLine([[{ runId: "run-a" }], [{ runId: "run-b" }]]);
+      // A sender that missed the Hub's second commit builds on the first.
+      const stale = await runLine([[{ runId: "run-a" }], [{ runId: "run-c" }]]);
+      const first = commitAt(line, 0);
+      const tip = commitAt(line, 1);
+      expect(commitAt(stale, 0)).toBe(first);
+
+      for (const index of [0, 1]) {
+        expect(await receivePack(lookups, await pushOf(line, index))).toEqual({
+          accepted: true,
+        });
+      }
+      expect(await receivePack(lookups, await pushOf(stale, 1))).toEqual({
+        accepted: false,
+        reason: "incorrect_old_value",
+        refTip: tip,
+      });
+      expect(await refTip(agentRepoStore)).toBe(tip);
+      expect(await stagedEntries(agentRepoStore)).toEqual([]);
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    test("a pack whose old tip the Hub does not hold is rejected as incorrect_old_value with the Hub's tip", async () => {
+      const agentRepoStore = await createRepoStore();
+      const lookups = createLookups(agentRepoStore);
+      const line = await runLine([[{ runId: "run-a" }], [{ runId: "run-b" }]]);
+      const first = commitAt(line, 0);
+
+      expect(await receivePack(lookups, await pushOf(line, 0))).toEqual({
+        accepted: true,
+      });
+      expect(
+        await receivePack(lookups, {
+          ...(await pushOf(line, 1)),
+          oldSha: "f".repeat(40),
+        }),
+      ).toEqual({
+        accepted: false,
+        reason: "incorrect_old_value",
+        refTip: first,
+      });
+      expect(await refTip(agentRepoStore)).toBe(first);
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([]);
     });

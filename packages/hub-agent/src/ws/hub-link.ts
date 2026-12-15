@@ -1430,9 +1430,9 @@ export function createHubLink(config: HubLinkConfig): HubLink {
   // A per-(repoId.id, ref) serialization queue for workflow-run pack
   // pushes.
   //
-  // The hub's workflow-run receive reads the ref's tip under its own
-  // per-repo lock and decides there whether a pack moves the ref; it
-  // takes no expected old tip from the sender. A pack whose tip the
+  // Each push names the ref's tip the sender last saw as its old tip.
+  // The hub moves the ref only while it is still at that old tip, and
+  // otherwise refuses the push with the ref's tip. A pack whose tip the
   // ref already holds is accepted with no change.
   //
   // The sender serializes every push per `(repoId, ref)`, so the second
