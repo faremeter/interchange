@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import git from "isomorphic-git";
 import { initAgentRepo } from "./node";
 import {
@@ -16,6 +18,7 @@ import { createNodeStorageRuntime } from "./node-runtime";
 import { syncObjectsAndRefs } from "./sync-record";
 import {
   PACK_COUNT_LIMIT,
+  PackReadFaultError,
   stagePack as stagePackOn,
   UNPACK_LIMIT,
   UnreadablePackError,
@@ -331,6 +334,111 @@ describe("stagePack", () => {
       expect(await packDirEntries(targetDir)).toEqual([]);
     },
   );
+
+  // isomorphic-git indexes each of these, or what it reads of it, where
+  // git's unpackers fail.
+  test.each([
+    {
+      name: "a pack whose trailer does not match",
+      damage: (pack: Uint8Array) => {
+        const damaged = pack.slice();
+        const last = damaged.length - 1;
+        damaged[last] = (damaged[last] ?? 0) ^ 0xff;
+        return damaged;
+      },
+      status: "unpack-objects abnormal exit",
+    },
+    {
+      name: "a pack cut short by 30 bytes",
+      damage: (pack: Uint8Array) => pack.slice(0, pack.length - 30),
+      status: "unpack-objects abnormal exit",
+    },
+    {
+      name: "a header naming one object, with no data and no trailer",
+      damage: () => packHeader(2, 1),
+      status: "unpack-objects abnormal exit",
+    },
+    {
+      name: "a header naming 200 objects, with no data and no trailer",
+      damage: () => packHeader(2, 200),
+      status: "index-pack abnormal exit",
+    },
+  ])(
+    "$name rejects as $status and leaves no staging directory",
+    async ({ damage, status }) => {
+      const source = await makeSourceRepo();
+      const pack = damage(await createPackFromRepo(source.dir, source.oids));
+      const targetDir = await tempDir();
+      await initAgentRepo(targetDir);
+
+      const staged = stagePack(targetDir, pack, "damaged");
+      await expect(staged).rejects.toBeInstanceOf(UnreadablePackError);
+      await expect(staged).rejects.toMatchObject({ status });
+      await expect(
+        fs.promises.access(stagingDirOf(targetDir, "damaged")),
+      ).rejects.toThrow();
+      expect(await packDirEntries(targetDir)).toEqual([]);
+    },
+  );
+
+  // git reads version 3 as it reads version 2, which isomorphic-git
+  // refuses.
+  test("a version 3 pack stages and publishes its objects", async () => {
+    const source = await makeSourceRepo();
+    const version2 = await createPackFromRepo(source.dir, source.oids);
+    const version3 = version2.slice(0, version2.length - 20);
+    new DataView(version3.buffer).setUint32(4, 3);
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+
+    const staged = await stagePack(targetDir, withTrailer(version3), "v3");
+    expect([...staged.oids].sort()).toEqual([...source.oids].sort());
+    await staged.publish();
+
+    const { commit } = await git.readCommit({
+      fs,
+      dir: targetDir,
+      oid: source.commitSha,
+    });
+    expect(commit.message).toBe("Initial deploy\n");
+  });
+
+  // A disk fault is the Hub's, not the sender's, so it is not git's
+  // unpacker error.
+  test("a staged pack the filesystem fails to read rejects with that fault", async () => {
+    const source = await makeSourceRepo();
+    const pack = await createPackFromRepo(source.dir, source.oids);
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+    const node = createNodeStorageRuntime();
+    const eio = Object.assign(new Error("EIO: i/o error, read"), {
+      code: "EIO",
+    });
+    const runtime = normalizeRuntime({
+      ...node,
+      fs: {
+        promises: {
+          ...fs.promises,
+          readFile: async (
+            ...args: Parameters<typeof fs.promises.readFile>
+          ) => {
+            if (String(args[0]).endsWith(path.join("eio", "pack.pack"))) {
+              throw eio;
+            }
+            return fs.promises.readFile(...args);
+          },
+        },
+      },
+    });
+
+    const staged = stagePackOn(runtime, targetDir, pack, "eio");
+    const err = await staged.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PackReadFaultError);
+    expect(err).toHaveProperty("cause", eio);
+    await expect(
+      fs.promises.access(stagingDirOf(targetDir, "eio")),
+    ).rejects.toThrow();
+  });
 
   test("discard leaves no staging directory and nothing in objects/pack", async () => {
     const source = await makeSourceRepo();
@@ -1212,6 +1320,69 @@ test("a large resend into a repository whose torn pack was set aside reads back"
   }
 });
 
+// Packs built byte by byte, for layouts no git client sends. Each pins how
+// the Hub answers such a pack today, where that differs from git or where
+// isomorphic-git could differ from it.
+describe("stagePack on a hand-built pack", () => {
+  // git accepts this pack too.
+  test("accepts a pack that holds one object twice", async () => {
+    const pack = packOf([
+      ...commitEntries(),
+      packEntry(3, sampleCommit().blob),
+    ]);
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+
+    const staged = await stagePack(targetDir, pack, "twice");
+    await staged.discard();
+  });
+
+  // git refuses this pack: its unpackers check that the trailer follows
+  // the last object. isomorphic-git reads only the objects the header
+  // counts.
+  test("accepts bytes between the last object and a trailer that covers them", async () => {
+    const pack = packOf(commitEntries(), 2, Buffer.from("junkjunkjunk"));
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+
+    const staged = await stagePack(targetDir, pack, "inner-junk");
+    expect(staged.oids).toHaveLength(3);
+    await staged.discard();
+  });
+
+  // git accepts this pack. isomorphic-git resolves a delta only on a base
+  // earlier in the pack or in the repository.
+  test("refuses a delta whose base comes later in the pack as git's unpacker error", async () => {
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+
+    const staged = stagePack(targetDir, laterBasePack(), "later-base");
+    await expect(staged).rejects.toBeInstanceOf(UnreadablePackError);
+    await expect(staged).rejects.toMatchObject({
+      status: "unpack-objects abnormal exit",
+    });
+  });
+
+  test("stages a version 3 pack with version 2 bytes and a new trailer", async () => {
+    const pack = packOf(commitEntries(), 3);
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+
+    const staged = await stagePack(targetDir, pack, "v3-bytes");
+    expect(staged.oids).toHaveLength(3);
+    const stagedPack = await fs.promises.readFile(
+      path.join(stagingDirOf(targetDir, "v3-bytes"), "pack.pack"),
+    );
+    expect(stagedPack.readUInt32BE(4)).toBe(2);
+    expect(
+      Buffer.from(stagedPack.subarray(-20)).equals(
+        Buffer.from(pack.subarray(-20)),
+      ),
+    ).toBe(false);
+    await staged.discard();
+  });
+});
+
 // isomorphic-git's packObjects writes no deltas, so these build thin packs
 // with the git CLI, as a git client pushing over smart HTTP sends them, and
 // let git fsck judge the loose objects a publish resolves them into.
@@ -1346,6 +1517,63 @@ describe("a thin pack with deltas", () => {
     }
   }
 
+  test("refuses one whose base the repository does not hold as git's unpacker error", async () => {
+    const source = await sourceWithHistory(2, 3);
+    const [base, tip] = source.shas;
+    if (base === undefined || tip === undefined) throw new Error("no history");
+    const target = await tempDir();
+    await initAgentRepo(target);
+    const pack = thinPack(source.dir, tip, base);
+    expect(await deltaCount(source.dir, base, pack)).toBeGreaterThan(0);
+
+    const staged = stagePack(target, pack, "thin-no-base");
+    await expect(staged).rejects.toBeInstanceOf(UnreadablePackError);
+    await expect(staged).rejects.toMatchObject({
+      status: "unpack-objects abnormal exit",
+    });
+  });
+
+  // isomorphic-git drops a delta whose base it fails to read, whatever the
+  // failure. A disk fault on a base the repository holds is the Hub's, not
+  // the sender's, so it is not git's unpacker error.
+  test("rejects with the fault when the disk fails to read a base the repository holds", async () => {
+    const source = await sourceWithHistory(2, 3);
+    const [base, tip] = source.shas;
+    if (base === undefined || tip === undefined) throw new Error("no history");
+    const target = await targetHolding(source.dir, base, 1);
+    const pack = thinPack(source.dir, tip, base);
+    expect(await deltaCount(source.dir, base, pack)).toBeGreaterThan(0);
+    const heldPacks = path.join(target, ".git", "objects", "pack");
+    const eio = Object.assign(new Error("EIO: i/o error, read"), {
+      code: "EIO",
+    });
+    const runtime = normalizeRuntime({
+      ...createNodeStorageRuntime(),
+      fs: {
+        promises: {
+          ...fs.promises,
+          readFile: async (
+            ...args: Parameters<typeof fs.promises.readFile>
+          ) => {
+            const file = String(args[0]);
+            if (path.dirname(file) === heldPacks && file.endsWith(".pack")) {
+              throw eio;
+            }
+            return fs.promises.readFile(...args);
+          },
+        },
+      },
+    });
+
+    const staged = stagePackOn(runtime, target, pack, "thin-eio");
+    const err = await staged.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PackReadFaultError);
+    expect(err).toHaveProperty("cause", eio);
+    await expect(
+      fs.promises.access(stagingDirOf(target, "thin-eio")),
+    ).rejects.toThrow();
+  });
+
   test("publishes a small one on bases the repository holds in a pack", async () => {
     const source = await sourceWithHistory(4, 3);
     const [base, , , tip] = source.shas;
@@ -1376,3 +1604,123 @@ describe("a thin pack with deltas", () => {
     await expectLooseAndValid(target, tip, staged.oids);
   }, 30_000);
 });
+
+// A pack header of `version` naming `count` objects.
+function packHeader(version: number, count: number): Uint8Array {
+  const header = new Uint8Array(12);
+  header.set(new TextEncoder().encode("PACK"));
+  const view = new DataView(header.buffer);
+  view.setUint32(4, version);
+  view.setUint32(8, count);
+  return header;
+}
+
+// `body` followed by its SHA-1, as git ends a pack.
+function withTrailer(body: Uint8Array): Uint8Array {
+  const out = new Uint8Array(body.length + 20);
+  out.set(body);
+  out.set(createHash("sha1").update(body).digest(), body.length);
+  return out;
+}
+
+// The type and size header of a pack entry.
+function entryHeader(type: number, size: number): number[] {
+  let byte = (type << 4) | (size & 0x0f);
+  let rest = size >> 4;
+  const out: number[] = [];
+  while (rest > 0) {
+    out.push(byte | 0x80);
+    byte = rest & 0x7f;
+    rest >>= 7;
+  }
+  out.push(byte);
+  return out;
+}
+
+// A whole pack entry of `type` that holds `data`.
+function packEntry(type: number, data: Buffer): Buffer {
+  return Buffer.concat([
+    Buffer.from(entryHeader(type, data.length)),
+    zlib.deflateSync(data),
+  ]);
+}
+
+function objectId(type: string, data: Buffer): string {
+  return createHash("sha1")
+    .update(Buffer.from(`${type} ${String(data.length)}\0`))
+    .update(data)
+    .digest("hex");
+}
+
+// A pack of `version` that holds `entries`, then `junk`, then a trailer
+// that covers all of them.
+function packOf(entries: Buffer[], version = 2, junk = Buffer.alloc(0)) {
+  const header = packHeader(version, entries.length);
+  return withTrailer(Buffer.concat([header, ...entries, junk]));
+}
+
+// git's variable-length size in a delta.
+function deltaSize(n: number): number[] {
+  const out: number[] = [];
+  let rest = n;
+  for (;;) {
+    const byte = rest & 0x7f;
+    rest >>= 7;
+    if (rest === 0) {
+      out.push(byte);
+      return out;
+    }
+    out.push(byte | 0x80);
+  }
+}
+
+function commitOn(tree: Buffer): Buffer {
+  return Buffer.from(
+    `tree ${objectId("tree", tree)}\nauthor a <a@a> 0 +0000\ncommitter a <a@a> 0 +0000\n\nm\n`,
+  );
+}
+
+function sampleCommit() {
+  const blob = Buffer.from("hello\n");
+  const tree = Buffer.concat([
+    Buffer.from("100644 f\0"),
+    Buffer.from(objectId("blob", blob), "hex"),
+  ]);
+  return { blob, tree, commit: commitOn(tree) };
+}
+
+function commitEntries(): Buffer[] {
+  const { blob, tree, commit } = sampleCommit();
+  return [packEntry(1, commit), packEntry(2, tree), packEntry(3, blob)];
+}
+
+// A commit whose tree holds two blobs, where the second blob is a
+// REF_DELTA on the first, and the first comes after the delta.
+function laterBasePack(): Uint8Array {
+  const { blob } = sampleCommit();
+  const second = Buffer.from("hello world\n");
+  const tree = Buffer.concat([
+    Buffer.from("100644 f\0"),
+    Buffer.from(objectId("blob", blob), "hex"),
+    Buffer.from("100644 g\0"),
+    Buffer.from(objectId("blob", second), "hex"),
+  ]);
+  // Sizes, then one insert of the whole second blob.
+  const delta = Buffer.from([
+    ...deltaSize(blob.length),
+    ...deltaSize(second.length),
+    second.length,
+    ...second,
+  ]);
+  const refDelta = Buffer.concat([
+    Buffer.from(entryHeader(7, delta.length)),
+    Buffer.from(objectId("blob", blob), "hex"),
+    zlib.deflateSync(delta),
+  ]);
+  return packOf([
+    packEntry(1, commitOn(tree)),
+    packEntry(2, tree),
+    refDelta,
+    packEntry(3, blob),
+  ]);
+}

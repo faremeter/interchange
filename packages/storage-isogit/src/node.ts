@@ -39,6 +39,7 @@ export {
   HUB_REF_NAMESPACE,
   isValidRefName,
   packHeaderStatus,
+  PackReadFaultError,
   RefNotDurableError,
   UnreadablePackError,
 } from "./index";

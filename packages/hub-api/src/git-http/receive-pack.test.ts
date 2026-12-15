@@ -1,7 +1,9 @@
 import { describe, test, expect, afterAll } from "bun:test";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
 import {
@@ -912,6 +914,77 @@ describe("handleReceivePack unreadable packs", () => {
   });
 });
 
+// git verifies the whole pack, where isomorphic-git indexes each of these
+// or what it reads of it.
+describe("handleReceivePack damaged packs", () => {
+  test.each([
+    {
+      name: "a pack whose trailer does not match",
+      damage: (pack: Uint8Array) => {
+        const damaged = pack.slice();
+        const last = damaged.length - 1;
+        damaged[last] = (damaged[last] ?? 0) ^ 0xff;
+        return damaged;
+      },
+    },
+    {
+      name: "a pack cut short by 30 bytes",
+      damage: (pack: Uint8Array) => pack.slice(0, pack.length - 30),
+    },
+    {
+      name: "a header naming one object, with no data and no trailer",
+      damage: (pack: Uint8Array) => pack.slice(0, 12),
+    },
+    {
+      name: "a thin pack whose delta base the store does not hold",
+      damage: () => thinPackOnMissingBase(),
+    },
+  ])("$name is answered as git's unpacker error", async ({ damage }) => {
+    const { store, commitSha, pack } = await createStoreWithMain();
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: commitSha, ref: "refs/heads/dev" }],
+      damage(pack),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack unpack-objects abnormal exit\n") +
+        pktText("ng refs/heads/dev unpacker error\n") +
+        "0000",
+    );
+    expect(
+      await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/dev"),
+    ).toBeNull();
+  });
+
+  // The store refuses a push to a Hub-owned ref before it reads the pack,
+  // where git, which has no such refusal, unpacks first.
+  test("a pack that is not a pack, for a ref the principal may not push, is an unpacker error", async () => {
+    const { store, commitSha } = await createStoreWithMain();
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: commitSha, ref: "refs/interchange/x" }],
+      new TextEncoder().encode("not a pack at all"),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack protocol error (pack signature mismatch detected)\n") +
+        pktText("ng refs/interchange/x unpacker error\n") +
+        "0000",
+    );
+  });
+});
+
 // git unpacks the pack whenever a command is not a delete, so even a
 // command that changes nothing fails on a pack it cannot read.
 describe("handleReceivePack no-op commands", () => {
@@ -963,4 +1036,26 @@ function packWithBadData(count: number): Uint8Array {
     0x35,
     ...new Array<number>(30).fill(0),
   ]);
+}
+
+// A pack of one delta on a base object no store holds.
+function thinPackOnMissingBase(): Uint8Array {
+  // Source size 5, target size 3, then an insert of "abc".
+  const delta = new Uint8Array([0x05, 0x03, 0x03, 0x61, 0x62, 0x63]);
+  const body = new Uint8Array([
+    ...new TextEncoder().encode("PACK"),
+    0x00,
+    0x00,
+    0x00,
+    0x02,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    // A ref delta (type 7) of `delta.length` bytes, then its base's id.
+    0x70 | delta.length,
+    ...new Array<number>(20).fill(0xee),
+    ...zlib.deflateSync(delta),
+  ]);
+  return new Uint8Array([...body, ...createHash("sha1").update(body).digest()]);
 }
