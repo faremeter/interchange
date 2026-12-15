@@ -1211,12 +1211,7 @@ async function runPrimitiveSafe(
       // ordering as "cancellation wins over failure" but only at
       // the run-level; the step-level guarantee lives here.
       if (state.phase === "cancelling") {
-        const propagated: EventDraft = {
-          kind: "CancelPropagated",
-          at: env.clock().toISOString(),
-          stepId: primitive.id,
-        };
-        await commitBuffered(env, runId, propagated);
+        await commitBuffered(env, runId, cancelPropagated(env, primitive.id));
       } else {
         const message = thrownMessage(cause);
         // action/childWorkflow route their permanent failure to an onFailure
@@ -1615,11 +1610,7 @@ async function runStep(
       // cancelled the step while its turn settled makes the step's own
       // terminal event fail, and the change has no other event left.
       if (after.phase === "cancelling") {
-        const propagated: EventDraft = {
-          kind: "CancelPropagated",
-          at: env.clock().toISOString(),
-          stepId: step.id,
-        };
+        const propagated = cancelPropagated(env, step.id);
         if (stepState.delta === undefined) {
           await commitBuffered(env, runId, propagated);
         } else {
@@ -1656,13 +1647,7 @@ async function runStep(
           run,
           (fresh) =>
             fresh.phase === "cancelling"
-              ? [
-                  {
-                    kind: "CancelPropagated",
-                    at: env.clock().toISOString(),
-                    stepId: step.id,
-                  },
-                ]
+              ? [cancelPropagated(env, step.id)]
               : [...retireOpenApproval(env, fresh, step.id), failed],
           routedOnResume,
           stepState,
@@ -1746,13 +1731,7 @@ async function runStep(
       // given an attempt the run never makes.
       const retrying = await commitBufferedFrom(env, runId, (fresh) =>
         fresh.phase === "cancelling"
-          ? [
-              {
-                kind: "CancelPropagated",
-                at: env.clock().toISOString(),
-                stepId: step.id,
-              },
-            ]
+          ? [cancelPropagated(env, step.id)]
           : [
               ...retireOpenApproval(env, fresh, step.id),
               failed,
@@ -4802,6 +4781,14 @@ async function recordHandlerSkips(
   return skips;
 }
 
+/** The event that cancels a step of a run that is cancelling. */
+function cancelPropagated(
+  env: Pick<WorkflowRuntimeEnv, "clock">,
+  stepId: string,
+): EventDraft {
+  return { kind: "CancelPropagated", at: env.clock().toISOString(), stepId };
+}
+
 /**
  * The retire of the approval `stepId` waits on, if it waits on one. A step
  * that fails while it waits leaves that approval with no one to take the
@@ -4845,16 +4832,8 @@ async function buildFailureTerminal(
   const { env } = run;
   const skips = await recordHandlerSkips(run, unitId, handlerId, "routed");
   return (fresh) => {
+    if (fresh.phase === "cancelling") return [cancelPropagated(env, unitId)];
     const at = env.clock().toISOString();
-    if (fresh.phase === "cancelling") {
-      return [
-        {
-          kind: "CancelPropagated",
-          at,
-          stepId: unitId,
-        },
-      ];
-    }
     const routed = canRouteTo(fresh, handlerId);
     return [
       ...retireOpenApproval(env, fresh, unitId),
