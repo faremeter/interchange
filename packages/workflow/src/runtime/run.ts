@@ -81,6 +81,7 @@ import {
   EphemeralResumeSeedError,
   RuntimeResumeUnsupportedError,
   StepOutcomeCommitError,
+  thrownMessage,
   WorkflowHostStoppedError,
 } from "./errors";
 import { loopBodyRunId, scopedStepId, sectionBodyRunId } from "./step-scope";
@@ -357,10 +358,6 @@ async function waitChildDetached(
   } catch {
     // Expected once the child detaches on hostStop or settles with an error.
   }
-}
-
-function thrownMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 async function durableState(run: RunContext): Promise<RunState> {
@@ -1186,7 +1183,7 @@ async function runPrimitiveSafe(
       // batch: a durable StepStarted alone reads on resume as a crash
       // mid-invocation, which routes to an onFailure handler this
       // failure does not.
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const message = thrownMessage(cause);
       const syntheticStarted: EventDraft = {
         kind: "StepStarted",
         at: env.clock().toISOString(),
@@ -1227,7 +1224,7 @@ async function runPrimitiveSafe(
         };
         await commitBuffered(env, runId, propagated);
       } else {
-        const message = cause instanceof Error ? cause.message : String(cause);
+        const message = thrownMessage(cause);
         // action/childWorkflow route their permanent failure to an onFailure
         // handler HERE -- this arm commits their terminal StepFailed (unlike
         // `step`, which routes inside runStep and reaches this safety-net arm
@@ -1608,7 +1605,7 @@ async function runStep(
       // the step, when the host stops: the turn ran, as for a step that
       // returned its output before the stop.
       if (stepState.delta === undefined) rethrowIfHostStopped(env, cause);
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const message = thrownMessage(cause);
       const exhausted = attempt >= maxAttempts;
       // A map item is never resumed in flight: its whole map fails instead.
       const routedOnResume =
@@ -7372,7 +7369,7 @@ class ChildWorkflowFailedError extends Error {
 // and a retry would re-invoke it.
 class SuccessTerminalizationError extends Error {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    super(thrownMessage(cause), { cause });
     this.name = "SuccessTerminalizationError";
   }
 }
