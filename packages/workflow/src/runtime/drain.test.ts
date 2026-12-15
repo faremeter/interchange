@@ -513,7 +513,7 @@ describe("observation point #1: step drain listeners", () => {
   });
 });
 
-describe("observation point #2: retry-between-attempts in runStep", () => {
+describe("retry-between-attempts in runStep", () => {
   test("drain fired during the retry backoff aborts before the next attempt", async () => {
     const a = makeAgent("a");
     const def = defineWorkflow({
@@ -553,8 +553,7 @@ describe("observation point #2: retry-between-attempts in runStep", () => {
       (e) => e.kind === "AttemptScheduled",
     );
     // The marker precedes the wait; the arming is inside it. Waiting for the
-    // arm is what puts the run at observation point #2 rather than merely
-    // near it.
+    // arm is what puts the run in the retry wait rather than merely near it.
     await timers.nextArmed();
     expect(attempts).toBe(1);
     const seen = drain.observed();
@@ -568,7 +567,7 @@ describe("observation point #2: retry-between-attempts in runStep", () => {
   });
 });
 
-describe("observation point #3: waitForTimer", () => {
+describe("waitForTimer", () => {
   test("drain fired during a sleep (cancel-mode default) aborts the sleep", async () => {
     const def = defineWorkflow({
       id: "sleep-drain",
