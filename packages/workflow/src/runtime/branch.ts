@@ -16,16 +16,12 @@ import { isTerminalStepPhase, type RunState } from "../state-machine/index";
 import type { RunContext } from "./run-context";
 
 /**
- * Prune around an onFailure unit whose terminal is already written, the mirror
- * of `routeLoopOutcome`. A routed failure prunes the unit's normal
- * after-dependents and spares the handler branch; a failure that did not route
- * prunes the handler branch and spares the normal dependents. A diamond-join
- * reachable from the spared side stays live (the `collectBranchClosure` guard).
- * A live outcome writes the same skips with its terminal instead
- * (`recordHandlerSkips`). This covers the resume pass, which completes a routed
- * unit's prune before it schedules anything, and a failure that did not route,
- * which is safe to prune after its terminal because the scheduler never offers
- * a handler off such a unit.
+ * Prune around an onFailure unit whose terminal is already written. A routed
+ * failure prunes the unit's normal dependents; an unrouted one prunes the
+ * handler branch. A live outcome writes the same skips with its terminal
+ * instead (`recordHandlerSkips`). This serves the resume pass, which finishes
+ * a routed unit's prune before scheduling, and an unrouted failure, safe to
+ * prune late because the scheduler never offers a handler off it.
  */
 export async function pruneAroundRoute(
   run: RunContext,
@@ -44,8 +40,7 @@ export async function pruneAroundRoute(
   await emitSkipClosure(run, toSkip, sentinel, abort);
 }
 
-// The closure an onFailure unit's outcome prunes, and the sentinel each
-// skipped member records.
+/** The closure an onFailure unit's outcome prunes, and its skip sentinel. */
 function onFailurePrune(
   definition: WorkflowDefinition,
   unitId: string,
@@ -64,14 +59,12 @@ function onFailurePrune(
 }
 
 /**
- * Skip the handler branch of each onFailure unit whose failure did not route:
- * one whose work succeeded but whose terminal could not land, that the run
- * stopped, whose child was cancelled, or that failed before it started. The
- * scheduler never offers the handler off such a unit, so the run cannot finish
- * until the branch is skipped. A failure a resume would route were it lost is
- * already durable (`commitUnroutedFailure`), so a skip that cannot be written
- * does not turn it into a route. A unit whose runner is still in flight may
- * yet retry, so it waits for the runner to return.
+ * Skip the handler branch of each onFailure unit whose failure did not route.
+ * The scheduler never offers the handler off such a unit, so the run cannot
+ * finish until the branch is skipped. A failure a resume would route were it
+ * lost is already durable (`commitUnroutedFailure`), so a skip that cannot be
+ * written does not turn it into a route. A unit whose runner is still in
+ * flight may yet retry, so it waits for the runner to return.
  */
 export async function skipUnroutedHandlerBranches(
   run: RunContext,
@@ -96,18 +89,9 @@ export async function skipUnroutedHandlerBranches(
 }
 
 /**
- * Compute the set of steps to skip when the `notSelected` branch roots
- * are suppressed in favor of the `selected` roots.
- *
- * The skip set is the transitive downstream closure of the not-selected
- * roots, MINUS any step also reachable from the selected roots. A
- * diamond-join step that lists both a selected and a not-selected root
- * in its `after` is reachable from the selected side and must stay live.
- * Both sides are sets: a `gate` calls this with singleton roots
- * (`then`/`else`), while a `loop` calls it with `onExhausted` against the
- * set of the loop's normal dependents. Computing `reachableFromSelected`
- * as one union closure over all selected roots keeps the diamond guard a
- * plain set-membership test regardless of how many roots each side has.
+ * The steps to skip when the `notSelected` roots lose to the `selected` ones:
+ * the downstream closure of `notSelected`, minus every step also reachable
+ * from `selected`, so a diamond join below both sides stays live.
  */
 export function collectBranchClosure(
   definition: WorkflowDefinition,
@@ -163,11 +147,9 @@ export function outcomeBranchClosure(
 }
 
 /**
- * Order the members of a skip closure so a member is completed before any
- * member it `after`-depends on -- leaf-first over the induced subgraph (edges
- * = `after` restricted to closure members). `collectBranchClosure` returns
- * BFS-from-roots order, which is not topological across a diamond, so this
- * recomputes the order rather than reversing that output.
+ * Order a skip closure leaf-first: each member before the members it
+ * `after`-depends on. `collectBranchClosure` returns BFS order, which is not
+ * topological across a diamond.
  */
 function leafFirstOrder(
   definition: WorkflowDefinition,
@@ -185,39 +167,19 @@ function leafFirstOrder(
     depsFirst.push(node);
   };
   for (const node of closure) visit(node);
-  // depsFirst puts a dependency before its dependents; reverse so a dependent
-  // is completed first.
   return depsFirst.reverse();
 }
 
 /**
- * Emit the skip sentinels for a branch-prune closure, the shared body of
- * every route-to-handler prune (gate, loop, await-signal timeout, onFailure).
- * Completes the closure LEAF-FIRST: a skipped step is completed only after
- * every skipped step that depends on it. This closes a scheduling race --
- * while the container/unit is in-flight the scheduler offers none of its
- * direct dependents, but a skipped INTERMEDIATE that completed before its
- * skipped dependent was settled would unblock that dependent, and the drive
- * loop (woken by an unrelated sibling settling) could schedule it. Leaf-first
- * means a skipped step's dependents are already terminal when it completes,
- * and while a step is briefly in-flight its dependencies are not yet terminal,
- * so `areDepsResolved` never offers it -- this holds even for the resumable
- * kinds (sleep/loop/onTrigger/awaitSignal) that `nextSchedulable` offers while
- * in-flight.
+ * Commit the skips of a prune closure leaf-first: completing an intermediate
+ * first would unblock its skipped dependent, and the scheduler could run it.
  *
- * A step already in the log is left alone, whatever its phase: a skip lands in
- * one commit, so a step the prune finds in flight is running, not half
- * skipped. That check is made in the same chain commit as the write, so a step
- * two prunes share -- a join below two skipped handlers -- is skipped by
- * whichever prune reaches it first and left alone by the other. The prune
- * bails only for a run that is no longer `running` (a cancelling/terminal run,
- * whose cancel sweep settles the closure via CancelPropagated); it MUST
- * complete for a drained-but-still-running run, since a half-pruned branch
- * would leave the not-taken side live once the unit is terminal, whether the
- * caller commits that terminal right after or, as an onFailure prune does,
- * already has. A cancel that lands mid-prune makes the next
- * StepStarted throw and propagate; a skipped step's StepStarted and
- * StepCompleted land in one commit, so no step is left half-emitted.
+ * A step already in the log is left alone. The check is made in the commit
+ * that writes the skip, so a step two prunes share is skipped once. The prune
+ * stops only for a run that is no longer `running`, whose cancel sweep
+ * settles the closure; it must finish for a drained run, or the branch not
+ * taken stays live. A cancel mid-prune makes the next StepStarted throw, and
+ * each skip's StepStarted and StepCompleted land in one commit.
  */
 export async function emitSkipClosure(
   run: RunContext,
@@ -227,17 +189,8 @@ export async function emitSkipClosure(
 ): Promise<void> {
   const { definition, env, runId } = run;
   const snapshot = await reloadState(env, runId);
-  // Bail only when an abort coincides with the run no longer being `running`:
-  // then the cancel sweep owns settling the closure and a skip StepStarted
-  // would throw anyway. A DRAIN abort leaves the run `running`, and the prune
-  // -- DAG bookkeeping -- MUST complete, or the caller commits the unit's
-  // terminal over a half-pruned branch and the not-taken side runs. `abort`
-  // fires on drain too, so `abort.aborted` alone cannot make this call.
   if (abort.aborted && snapshot.phase !== "running") return;
   for (const skipId of leafFirstOrder(definition, toSkip)) {
-    // No per-iteration abort bail: if the run turns cancelling mid-prune the
-    // next StepStarted throws (the reducer requires `running`) and propagates
-    // to the cancel sweep.
     const skip = await recordSkipSentinels(env, snapshot, skipId, sentinel);
     if (skip === null) continue;
     await commitBufferedFrom(env, runId, (fresh) =>
@@ -252,8 +205,10 @@ type SkipWrite = {
   outputRef: string;
 };
 
-// Record the sentinel blobs a skip of `stepId` commits, or return null when
-// `snapshot` shows the step already started.
+/**
+ * Record the sentinel blobs a skip of `stepId` commits, or return null when
+ * `snapshot` shows the step already started.
+ */
 async function recordSkipSentinels(
   env: WorkflowRuntimeEnv,
   snapshot: RunState,
@@ -268,7 +223,7 @@ async function recordSkipSentinels(
   return { stepId, inputRef, outputRef };
 }
 
-// The unit that routed its failure to `handlerId`, if one has.
+/** The unit that routed its failure to `handlerId`, if one has. */
 function unitRoutedTo(
   definition: WorkflowDefinition,
   state: RunState,
@@ -285,20 +240,21 @@ function unitRoutedTo(
   return undefined;
 }
 
-// A unit routes its failure only to a handler that has not settled. A branch
-// that does not hold the unit can skip the handler before the unit fails, and
-// a failure routed there would go unhandled while the run completes, so it
-// lands unrouted and fails the run instead.
+/**
+ * A unit routes its failure only to a handler that has not started. A branch
+ * that does not hold the unit can skip the handler first, and a failure
+ * routed there would go unhandled, so it lands unrouted and fails the run.
+ */
 export function canRouteTo(state: RunState, handlerId: string): boolean {
   return state.steps.get(handlerId) === undefined;
 }
 
-// The events that skip one closure member, built from the state its commit
-// sees. The step is written only while it has still not started: a prune that
-// shares the step may have skipped it since, and then it is left alone.
-// A branch that does not hold a unit can also reach the unit's handler after
-// the unit routed there. Nothing else would handle that failure, so the
-// handler fails instead of being skipped, and the run fails with it.
+/**
+ * The events that skip one closure member, built from the state its commit
+ * sees: none if another prune skipped it since. A handler a unit already
+ * routed to fails instead of being skipped, since nothing else would handle
+ * that failure.
+ */
 export function skipEvents(
   run: RunContext,
   fresh: RunState,
@@ -339,6 +295,10 @@ export function skipEvents(
   ];
 }
 
+/**
+ * Record the skips of the branch a live onFailure outcome prunes, for the
+ * unit's terminal batch to commit.
+ */
 export async function recordHandlerSkips(
   run: RunContext,
   unitId: string,

@@ -51,8 +51,7 @@ export async function seedLog(
     }
   }
 
-  // Diagnose missing seed storage before either result reconstruction
-  // or a downstream selector tries to resolve the first blob.
+  // Fail before a result or a selector tries to resolve a seed blob.
   const seedBlobRefs = seed.filter(
     (e): e is typeof e & { kind: "StepCompleted" } =>
       e.kind === "StepCompleted" && e.output.ref.startsWith("blob:"),
@@ -90,12 +89,9 @@ export async function settleCrashedInvocations(
       });
       continue;
     }
-    // Every other non-terminal residual still throws. The throw is
-    // recorded as `RunFailed`.
     if (residual === "unsupported") {
-      // `resumeResidualOf` returns this only for a non-terminal phase.
-      // The constructor's phase is that same set, so a terminal phase
-      // here is a broken guard.
+      // `resumeResidualOf` returns this only for the phases the error
+      // takes, so any other phase is a broken guard.
       if (
         stepState.phase !== "in-flight" &&
         stepState.phase !== "awaiting-signal" &&
@@ -170,10 +166,8 @@ export async function restoreRoutedOutputs(
 }
 
 /**
- * Structural equality for two events at the same seq. The events are
- * plain JSON-serializable objects by the state-machine contract; a
- * canonical-JSON comparison ignores key order and absent-vs-undefined
- * field differences.
+ * Compare two events as canonical JSON, ignoring key order and undefined
+ * fields.
  */
 function eventsStructurallyEqual(a: WorkflowEvent, b: WorkflowEvent): boolean {
   return canonicalEventJSON(a) === canonicalEventJSON(b);

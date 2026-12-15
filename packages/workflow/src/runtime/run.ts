@@ -68,50 +68,37 @@ export interface RuntimeRunOptions {
   consumedMail?: ConsumedMailIdentity;
   runId?: string;
   /**
-   * Seed the run with prior events. Existing events at the same sequence
-   * must match. The store may already hold a longer history.
-   *
-   * Recovery uses the stored log whether or not a seed was supplied.
-   * An empty log starts a run. A terminal log supplies the result without
-   * invoking any steps. To resume a seed with blob-backed outputs, use a
-   * durable blob store that can resolve the recorded references.
-   * An ephemeral store rejects such a seed with `EphemeralResumeSeedError`.
+   * Prior events to seed the log with. An event the store already holds at
+   * the same seq must match, and the store may hold a longer history. The
+   * run resumes from the stored log with or without a seed, and a terminal
+   * log returns its result without running any step. A seed with
+   * blob-backed outputs needs a durable blob store: an ephemeral one rejects
+   * it with `EphemeralResumeSeedError`.
    */
   resumeFromEvents?: readonly WorkflowEvent[];
   /**
-   * This run's nesting depth in the childWorkflow spawn chain. The
-   * top-level triggered run is depth 0; a `childWorkflow` child is one
-   * deeper than the run that spawned it. Carried on the spawn seam, not in
-   * the durable log. The spawning parent passes the depth when it
-   * reattaches a child, and that child counts from the depth it is given.
-   * Default 0.
+   * This run's depth in the childWorkflow spawn chain: 0 for a top-level run,
+   * one deeper for each `childWorkflow` child. Passed on the spawn seam, not
+   * stored in the log. Default 0.
    */
   depth?: number;
   /**
-   * Ceiling on child spawn depth for this run tree, resolved once at the
-   * `runtimeRun` edge (see `resolveMaxChildSpawnDepth`). An injected value
-   * can only lower the ceiling below `MAX_CHILD_SPAWN_DEPTH`, never raise
-   * it. Threaded to each spawned child so the whole tree shares one
-   * ceiling. Default `MAX_CHILD_SPAWN_DEPTH`.
+   * Ceiling on child spawn depth, shared by the whole run tree. A value can
+   * only lower `MAX_CHILD_SPAWN_DEPTH`, never raise it. Default
+   * `MAX_CHILD_SPAWN_DEPTH`.
    */
   maxChildSpawnDepth?: number;
   /**
-   * This run's step path prefix: the step ids of the container steps
-   * (loop, onTrigger, childWorkflow) from the top-level run down to this
-   * run. The top-level triggered run's prefix is empty. Carried on the spawn
-   * seam, not in the durable log. The spawning parent passes the prefix when
-   * it reattaches a child. Default `[]`. See `StepPlace`.
+   * The ids of the container steps (loop, onTrigger, childWorkflow) from the
+   * top-level run down to this run. Passed on the spawn seam, not stored in
+   * the log. Default `[]`. See `StepPlace`.
    */
   stepPathPrefix?: readonly string[];
   /**
-   * A parent-supplied abort that tears this run down LOCALLY on fire: it
-   * aborts the run's own cancel controller directly, so an in-flight or parked
-   * step rethrows and settles `StepFailed` and the run settles `RunFailed`
-   * under THIS run's own principal. Unlike `WorkflowRun.cancel`, it writes NO
-   * durable `CancelRequested` and the run never enters the `cancelling` phase.
-   * This is the teardown for an in-process suspendable child -- a loop iteration
-   * OR an onTrigger section body -- whose `workflow-process` principal cannot
-   * sign the control-plane `CancelRequested` a cascade cancel would require.
+   * Tears this run down locally: its steps fail and the run settles
+   * `RunFailed`. Unlike `cancel`, it writes no `CancelRequested`, so an
+   * in-process loop iteration or onTrigger section body can use it: its
+   * `workflow-process` principal cannot sign a control-plane cancel.
    */
   localAbort?: AbortSignal;
   /**
@@ -137,10 +124,8 @@ export function runtimeRun(
   options: RuntimeRunOptions = {},
 ): RuntimeWorkflowRun {
   const runId = options.runId ?? env.newId("run");
-  // A run id is a durable-store path segment and a mail-address local part, so
-  // an unconstrained caller-supplied id is a path-escape and addressing hazard.
-  // Validate at this boundary, where a run id enters the system; derived child
-  // run ids are built from already-validated components and satisfy the shape.
+  // A run id is a store path segment and a mail local part. Child run ids are
+  // derived from validated parts, so checking here covers them.
   if (!RUN_ID_PATTERN.test(runId)) {
     throw new Error(
       `run id ${JSON.stringify(runId)} must match ${RUN_ID_PATTERN.source}`,
@@ -159,10 +144,6 @@ export function runtimeRun(
     },
   };
   const cancelController = new AbortController();
-  // A local teardown aborts the run's own controller directly -- no durable
-  // `CancelRequested`, so the run fails (a parked/in-flight step aborts to
-  // `StepFailed` -> `RunFailed`) rather than cancelling. See
-  // `RuntimeRunOptions.localAbort`.
   const detachLocal =
     options.localAbort === undefined
       ? undefined
@@ -428,17 +409,14 @@ async function driveSteps(
     return settled;
   }
 
-  // A step's terminal event can be visible before its runner publishes
-  // the output. Keep dependents blocked until the runner settles.
   try {
     while (
       !isTerminalRunPhase(state.phase) &&
       (runners.size > 0 || !isRunDone(definition, state))
     ) {
       throwIfStopped();
-      // Once the host is stopping, schedule no further branches or steps;
-      // active invocations observe env.hostStop directly and parked steps
-      // detach cleanly while the catch waits for all in-flight promises.
+      // A stopping host schedules nothing more. Running steps observe
+      // env.hostStop themselves, and the catch joins them.
       throwIfHostStopped(env);
       if (cancel.aborted && state.phase !== "cancelling") {
         state = await reloadState(env, runId);
@@ -466,6 +444,8 @@ async function driveSteps(
         if (runners.size === 0 && isRunDone(definition, state)) break;
       }
 
+      // A step's terminal event can be visible before its runner publishes
+      // the output, so a step with a live runner still blocks its dependents.
       for (const primitive of nextSchedulable(definition, state, runners)) {
         startStep(primitive);
       }
@@ -517,12 +497,10 @@ async function driveSteps(
       throwIfStopped();
     }
   } catch (cause) {
-    // On hostStop, do not abort sibling step controllers -- parked siblings
-    // observe env.hostStop directly and detach without writing StepFailed,
-    // while active invocations observe env.hostStop on their own signal.
+    // On host stop each step sees the stop itself. Otherwise nothing
+    // supervises a step once the error leaves the loop, so each one still
+    // running is stopped.
     if (!isHostStopped(cause) && !env.hostStop?.aborted) {
-      // Nothing supervises a step once the error leaves the loop, so each one
-      // still running is stopped before the run settles.
       for (const runner of runners.values()) {
         if (!runner.settled) runner.controller.abort();
       }
@@ -609,9 +587,9 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 /**
- * Check drain when the step starts or when the signal fires. A step
- * with `wait` behavior (the default for `awaitSignal`) ignores drain
- * but still responds to cancellation.
+ * A step's abort: the run's cancel, or a drain the step does not wait out. A
+ * step with `wait` drain behavior (the default for `awaitSignal`) ignores
+ * drain.
  */
 function createStepAbort(
   stepId: string,

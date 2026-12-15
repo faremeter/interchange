@@ -91,8 +91,10 @@ async function runPrimitive(
   }
 }
 
-// Record failures the primitive did not settle. Host stops and failed
-// flushes leave recovery to the next run over the durable log.
+/**
+ * Run a primitive and record a failure it did not settle. A host stop or a
+ * failed flush is left to recovery over the durable log.
+ */
 export async function runPrimitiveSafe(
   run: RunContext,
   primitive: Primitive,
@@ -111,32 +113,21 @@ export async function runPrimitiveSafe(
     );
   } catch (cause) {
     rethrowIfHostStopped(env, cause);
-    // Only this run's failed flush. A nested run stamps the same
-    // marker on its own append error, and that error rejects the
-    // child. The parent still records this step's failure; rethrowing
-    // the marker here would drop the buffered ChildCompleted and
-    // leave the parent without a terminal event.
+    // Only this run's failed flush. A child's carries the same marker, and
+    // the parent must still record this step's failure and ChildCompleted.
     if (isRunFlushFailure(env, runId, cause)) throw cause;
     const state = await reloadState(env, runId);
     const stepState = state.steps.get(primitive.id);
     if (!stepState) {
-      // The step never reached `StepStarted`. If the run is being
-      // cancelled (or already cancelled/terminal), the body's cleanup
-      // path owns the terminal events; emitting synthetic step events
-      // here would be rejected by the state machine because
-      // `StepStarted` requires `running`. Surface the original cause
-      // so the awaiter sees a coherent failure shape, but leave the
-      // log untouched.
+      // The step never started. A cancelling or ended run settles it
+      // itself, and the state machine refuses StepStarted there.
       if (state.phase === "cancelling" || isTerminalRunPhase(state.phase)) {
         throw cause;
       }
-      // No StepStarted was committed (e.g., the input-materialization
-      // selector threw before runStep emitted StepStarted). Emit a
-      // synthetic StepStarted + StepFailed so the scheduler sees the
-      // step as terminal and does not busy-loop on it. They land in one
-      // batch: a durable StepStarted alone reads on resume as a crash
-      // mid-invocation, which routes to an onFailure handler this
-      // failure does not.
+      // E.g. an input selector threw. A synthetic StepStarted and
+      // StepFailed end the step so the scheduler does not spin on it. They
+      // land in one batch: a durable StepStarted alone reads on resume as a
+      // crash mid-invocation, which routes to a handler this failure does not.
       const message = thrownMessage(cause);
       const syntheticStarted: EventDraft = {
         kind: "StepStarted",
@@ -164,25 +155,17 @@ export async function runPrimitiveSafe(
       stepState.phase === "awaiting-signal" ||
       stepState.phase === "awaiting-timer";
     if (stillRunning) {
-      // If the run is being cancelled, propagate cancellation
-      // directly rather than landing StepFailed -- a step that was
-      // mid-flight when cancellation reached it should end up
-      // `cancelled`, not `failed`. The state machine documents this
-      // ordering as "cancellation wins over failure" but only at
-      // the run-level; the step-level guarantee lives here.
+      // Cancellation wins over failure for a step the cancel reached.
       if (state.phase === "cancelling") {
         await commitBuffered(env, runId, cancelPropagated(env, primitive.id));
       } else {
         const message = thrownMessage(cause);
-        // action/childWorkflow route their permanent failure to an onFailure
-        // handler HERE -- this arm commits their terminal StepFailed (unlike
-        // `step`, which routes inside runStep and reaches this safety-net arm
-        // only on an out-of-band rejection; it is NOT routed here, so gate on
-        // the invocation kinds explicitly). This covers only a post-StepStarted
-        // invocation failure; a structural pre-StepStarted throw lands in the
-        // no-StepStarted arm above and fails hard by design. A cancelled child
-        // or a unit this run stopped keeps a bare StepFailed, no routedTo:
-        // routing it would fire the fallback handler on an intentional stop.
+        // An action or childWorkflow routes its failure to its handler
+        // here. A step routes inside runStep and reaches this arm only on an
+        // out-of-band rejection, so it is not routed here. A cancelled child,
+        // a unit this run stopped and a SuccessTerminalizationError keep a
+        // bare StepFailed: a route would fire the handler on an intentional
+        // stop or on work that succeeded.
         const unit = definition.steps[primitive.id];
         const onFailure =
           unit !== undefined &&
@@ -192,11 +175,6 @@ export async function runPrimitiveSafe(
         const cancelledChild =
           cause instanceof ChildWorkflowFailedError &&
           cause.childTerminalStatus === "cancelled";
-        // A SuccessTerminalizationError means the unit's WORK succeeded but
-        // landing its terminal failed; it must NOT route (that would fire the
-        // handler on a success) and NOT retry. It falls through to the bare
-        // failure below, so the run fails loudly via the verdict rather than
-        // inverting a success into a routed failure.
         if (
           onFailure !== undefined &&
           !cancelledChild &&
@@ -255,11 +233,8 @@ async function runMap(
   const endMapWork = beginWork();
   try {
     await emitStepStarted(run, primitive.id, over);
-    // v1 runs the inner steps sequentially. A parallel fan-out would
-    // need per-item commit serialization against the same run log
-    // beyond what the existing commit chain offers, plus a parallelism
-    // bound on the env. The spec does not commit to either semantic;
-    // sequential keeps the event log readable and the runtime simple.
+    // Items run one at a time. A parallel fan-out would need per-item
+    // commit ordering on one run log and a parallelism bound on the env.
     const inner = primitive.step;
     const outputs: unknown[] = [];
     for (let i = 0; i < over.length; i += 1) {
@@ -271,11 +246,7 @@ async function runMap(
       const scopedStep: StepPrimitive = {
         ...inner,
         id: scopedStepId(primitive.id, i),
-        // The outer map's retry policy applies as the fan-out-level
-        // default when the inner step does not declare its own. The
-        // inner step's policy already rides in via `...inner`; the
-        // spread below only fills in from the map when the inner is
-        // missing one.
+        // The map's retry policy fills in for an inner step without one.
         ...(inner.retry === undefined && primitive.retry !== undefined
           ? { retry: primitive.retry }
           : {}),
@@ -318,15 +289,9 @@ async function runGate(
     then: primitive.then,
     else: primitive.else,
   });
-  // Mark every step in the not-selected branch's transitive downstream
-  // closure as skipped before the gate's own StepCompleted lands, so
-  // the DAG scheduler treats them as resolved without ever invoking
-  // their bodies. The selected branch's closure is left untouched and
-  // proceeds through the normal schedule path. The skipped step's output
-  // is a structured sentinel naming the gate and the not-selected branch
-  // head, so a diamond-join reading both branches sees a well-defined
-  // value and can branch on `skipped` without ambiguity against a
-  // legitimate `null`.
+  // Skip the not-selected branch before the gate completes, so the scheduler
+  // never runs it. A skipped step's output names the gate and branch, so a
+  // join reading both branches can tell a skip from a real `null`.
   const toSkip = collectBranchClosure(definition, [notSelected], [selected]);
   const sentinel = { skipped: true, gateId: primitive.id, branch: notSelected };
   await emitSkipClosure(run, toSkip, sentinel, abort);
