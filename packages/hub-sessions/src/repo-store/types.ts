@@ -771,40 +771,31 @@ export type RepoStoreSubscribeEvent = {
 };
 
 /**
- * The outcome of a prepared receive's `commit()`. `already_applied`
- * means the ref already held the pack's tip, so the ref did not move. The
- * objects the prepare wrote stay, which restores an object the store lost
- * when the tip's tree was walked whole.
+ * The outcome of a prepared receive's `commit()` that the compare-and-set
+ * passed. The ref is at the pack's tip.
  */
-export type PackCommitResult =
-  | { readonly kind: "already_applied" }
-  | ({
-      readonly kind: "applied";
-      /**
-       * True when the ref may now also reach commits the store already
-       * held that this receive did not validate, such as commits of
-       * another ref: the findings and the prepared dispatch evidence leave
-       * those out.
-       */
-      readonly findingsPartial: boolean;
-    } & Readonly<Omit<PushFindings, "dispatchEvidence">>);
+export type PackCommitResult = {
+  readonly kind: "applied";
+  /**
+   * True when the ref may now also reach commits the store already
+   * held that this receive did not validate, such as commits of
+   * another ref: the findings and the prepared dispatch evidence leave
+   * those out.
+   */
+  readonly findingsPartial: boolean;
+} & Readonly<Omit<PushFindings, "dispatchEvidence">>;
 
 /**
  * A pack that `prepareReceivePack` staged, validated and wrote into the
  * repo, where no ref names its objects yet. `commit()` moves the ref;
  * `discard()` leaves the ref and the objects as they are.
- * `already_applied` means the ref already held the pack's tip when the
- * receive began, and needed nothing of the pack, so nothing stays staged.
  */
-export type PreparedReceivePack =
-  | { readonly kind: "already_applied" }
-  | {
-      readonly kind: "prepared";
-      /** What every commit of the pack records about dispatches. */
-      readonly dispatchEvidence: WorkflowDispatchEvidence;
-      commit(): Promise<PackCommitResult>;
-      discard(): Promise<void>;
-    };
+export type PreparedReceivePack = {
+  /** What every commit of the pack records about dispatches. */
+  readonly dispatchEvidence: WorkflowDispatchEvidence;
+  commit(): Promise<PackCommitResult>;
+  discard(): Promise<void>;
+};
 
 /**
  * A write whose ref names its commit but could not be synced. It carries
@@ -826,22 +817,6 @@ export class NoBlobAtPathError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "NoBlobAtPathError";
-  }
-}
-
-/**
- * A receive of a commit the ref held when its pack was staged found that
- * the ref moved to another line before the receive finished, so the ref
- * does not move. The message starts with `path_violation`, which a git
- * smart-HTTP receive reports; a workflow-run pack receive answers this
- * error with `conflict` instead.
- */
-export class HeldCommitMovedOffError extends Error {
-  constructor(commitSha: string, ref: string, liveTip: string | null) {
-    super(
-      `path_violation: commit ${commitSha} is no longer on ${ref}, which moved to ${String(liveTip)} while the receive was checked; a workflow-run history only grows`,
-    );
-    this.name = "HeldCommitMovedOffError";
   }
 }
 
@@ -916,6 +891,29 @@ export class RepoRemovedDuringReceiveError extends Error {
     );
     this.name = "RepoRemovedDuringReceiveError";
     this.repoId = repoId;
+  }
+}
+
+/**
+ * A prepared receive that read no pack, because the ref was checked at
+ * the pack tip when it was staged, found the ref at its old tip, not at
+ * the pack tip, when it committed. It validated nothing, so it cannot
+ * move the ref. Neither the pack nor the sender is at fault: a sender
+ * that sends again is staged against the ref's live tip.
+ */
+export class UnreadPackTipMovedError extends Error {
+  readonly ref: string;
+  readonly commitSha: string;
+  readonly liveTip: string | null;
+
+  constructor(ref: string, commitSha: string, liveTip: string | null) {
+    super(
+      `unread_pack_tip_moved: ${ref} moved from ${commitSha} to ${liveTip ?? "nothing"} after a receive that read no pack was staged`,
+    );
+    this.name = "UnreadPackTipMovedError";
+    this.ref = ref;
+    this.commitSha = commitSha;
+    this.liveTip = liveTip;
   }
 }
 

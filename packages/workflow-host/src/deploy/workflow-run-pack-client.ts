@@ -662,7 +662,8 @@ export type PushRetryScheduler = (
  * multiple local commits into one network push therefore keeps every
  * commit transition validated, while collapsing N hub round-trips
  * into 1. The hub keeps the newest tip this store sent: a push of a
- * tip the hub ref already holds changes nothing.
+ * tip the hub ref already holds, from an old tip that is not the hub's,
+ * is refused with the hub's tip, and the client adopts that tip.
  *
  * Reconnect-safe re-shipping: the substrate advances its shipped-tip
  * cursor on the ack (`push` calls `commitPackedTip` only after

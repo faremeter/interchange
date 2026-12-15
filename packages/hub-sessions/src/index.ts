@@ -343,11 +343,11 @@ export type {
 export {
   createRepoDirectoryReads,
   createRepoStore,
-  HeldCommitMovedOffError,
   IncorrectOldValueError,
   isPlainPathSegment,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
   subscribeKind,
+  UnreadPackTipMovedError,
   UserPrincipal,
 } from "./repo-store";

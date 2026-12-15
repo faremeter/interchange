@@ -25,12 +25,12 @@ export type {
   WriteTreePreservingPrefixArgs,
 } from "./types";
 export {
-  HeldCommitMovedOffError,
   IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
+  UnreadPackTipMovedError,
   UserPrincipal,
 } from "./types";
 export {

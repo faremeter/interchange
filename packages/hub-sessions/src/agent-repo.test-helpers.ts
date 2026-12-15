@@ -3,10 +3,11 @@ import type { NewlyTerminalRun, RepoId } from "./repo-store";
 
 /**
  * Prepare and commit a workflow-run pack in one call, for a test that
- * only needs the pack applied. Returns the runs the pack drove terminal,
- * and none when the ref already held the pack tip at either step. The
- * pack names the ref's current tip as its old tip, as a sender that saw
- * that tip does.
+ * only needs the pack applied. Returns the runs the pack drove terminal.
+ * The pack names the ref's current tip as its old tip, as a sender that
+ * saw that tip does. So a ref already at the pack tip passes with old and
+ * new tips equal and drives no run, and a ref that moves before the
+ * commit fails it with `IncorrectOldValueError`.
  *
  * Duplicated in tests/hub-agent/lib/deploy-flow-env.ts: the composite
  * tsconfig boundary between packages/hub-sessions and tests/ stops
@@ -26,7 +27,5 @@ export async function applyWorkflowRunPack(
     commitSha,
     await store.repoStore.resolveRef({ kind: "hub" }, repoId, ref),
   );
-  if (prepared.kind === "already_applied") return [];
-  const result = await prepared.commit();
-  return result.kind === "applied" ? result.newlyTerminalRuns : [];
+  return (await prepared.commit()).newlyTerminalRuns;
 }

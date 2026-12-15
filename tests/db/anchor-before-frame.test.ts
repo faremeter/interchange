@@ -211,10 +211,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           dataDir,
           signingKey,
         }),
-        // A prepared pack, not an already_applied one, so the receive takes
-        // the allocation lock and runs its locked rechecks.
         prepareWorkflowRunPack: async () => ({
-          kind: "prepared",
           dispatchEvidence: { consumed: [], accepted: [] },
           commit: async () => ({
             kind: "applied",

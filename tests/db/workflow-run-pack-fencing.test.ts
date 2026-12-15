@@ -25,9 +25,9 @@ import {
   createWorkflowHistoryReceiveTracker,
   createAgentRepoStore,
   createHubSessionLookups,
-  HeldCommitMovedOffError,
   IncorrectOldValueError,
   RepoRemovedDuringReceiveError,
+  UnreadPackTipMovedError,
   type AgentRepoStore,
   type NewlyTerminalRun,
   type PackCommitResult,
@@ -71,7 +71,6 @@ function preparedWith(
   commit: () => Promise<PackCommitResult>,
 ): PrepareWorkflowRunPack {
   return async () => ({
-    kind: "prepared",
     dispatchEvidence: { consumed: [], accepted: [] },
     commit,
     discard: () => Promise.resolve(),
@@ -333,9 +332,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             ready.get(tip)?.resolve(true);
             await gate;
           }
-          if (prepared.kind !== "prepared") return prepared;
           return {
-            kind: "prepared",
             dispatchEvidence: prepared.dispatchEvidence,
             commit: async () => {
               const result = await prepared.commit();
@@ -611,13 +608,15 @@ describe.skipIf(!harnessDbEnvAvailable())(
         gateA.resolve(true);
       }
 
-      // B moved the ref past A's tip while A waited, so A changes nothing.
-      expect(await receiveA).toEqual({ accepted: true });
+      // B created the ref while A waited, so A's compare-and-set fails and
+      // names B's tip.
+      expect(await receiveA).toEqual({
+        accepted: false,
+        reason: "reference_already_exists",
+        refTip: tipB,
+      });
       expect(await refTip(agentRepoStore)).toBe(tipB);
-      expect(commits.map(({ kind }) => kind)).toEqual([
-        "applied",
-        "already_applied",
-      ]);
+      expect(commits.map(({ kind }) => kind)).toEqual(["applied"]);
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([]);
     });
@@ -691,15 +690,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    test("a re-push of the tip the Hub holds is accepted with no pending row, receive or commit", async () => {
-      const kinds: string[] = [];
+    test("a re-push of the tip the Hub holds is rejected as incorrect_old_value with the Hub's tip and clears its pending row", async () => {
       let commitCalls = 0;
       const agentRepoStore = await createRepoStore(
         (real) =>
           async (...args) => {
             const prepared = await real.prepareWorkflowRunPack(...args);
-            kinds.push(prepared.kind);
-            if (prepared.kind !== "prepared") return prepared;
             return {
               ...prepared,
               commit: () => {
@@ -718,14 +714,56 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tracker.begin(id);
         },
       });
+      const line = await runLine([[{ runId: "run-a" }], [{ runId: "run-b" }]]);
+      const push = await pushOf(line, 1);
+
+      expect(await receivePack(lookups, await pushOf(line, 0))).toEqual({
+        accepted: true,
+      });
+      expect(await receivePack(lookups, push)).toEqual({ accepted: true });
+      // A resend after a lost ack names the old tip the first send named.
+      expect(await receivePack(lookups, push)).toEqual({
+        accepted: false,
+        reason: "incorrect_old_value",
+        refTip: push.commitSha,
+      });
+      expect(commitCalls).toBe(3);
+      expect(begun).toHaveLength(3);
+      expect(await refTip(agentRepoStore)).toBe(push.commitSha);
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    test("a push whose old tip is its own tip and the Hub's tip is accepted, settles no runs, and leaves no pending row", async () => {
+      const commits: PackCommitResult[] = [];
+      const agentRepoStore = await createRepoStore(
+        (real) =>
+          async (...args) => {
+            const prepared = await real.prepareWorkflowRunPack(...args);
+            return {
+              ...prepared,
+              commit: async () => {
+                const result = await prepared.commit();
+                commits.push(result);
+                return result;
+              },
+            };
+          },
+      );
+      const lookups = createLookups(agentRepoStore);
       const line = await runLine([[{ runId: "run-a" }]]);
       const push = await pushOf(line, 0);
 
       expect(await receivePack(lookups, push)).toEqual({ accepted: true });
-      expect(await receivePack(lookups, push)).toEqual({ accepted: true });
-      expect(kinds).toEqual(["prepared", "already_applied"]);
-      expect(commitCalls).toBe(1);
-      expect(begun).toHaveLength(1);
+      expect(
+        await receivePack(lookups, { ...push, oldSha: push.commitSha }),
+      ).toEqual({ accepted: true });
+      expect(commits).toHaveLength(2);
+      expect(commits[1]).toEqual({
+        kind: "applied",
+        findingsPartial: false,
+        newlyTerminalRuns: [],
+        approvalWaitChanges: [],
+      });
       expect(await refTip(agentRepoStore)).toBe(push.commitSha);
       expect(await pendingRows()).toEqual([]);
     });
@@ -779,12 +817,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    // Each receive names the unborn tip as its old tip. A receive whose
-    // tip the ref holds by its commit changes nothing; any other that
-    // commits after the first is refused, and its sender pushes again
-    // from the tip the refusal names.
+    // Each receive names the unborn tip as its old tip, so every receive
+    // that commits after the first is refused with the first's tip. The
+    // sender then pushes its line's tip again from that tip, unless it is
+    // that tip.
     for (const { order, refused } of [
-      { order: ["c", "a", "b"], refused: [] },
+      { order: ["c", "a", "b"], refused: ["a", "b"] },
       { order: ["a", "c", "b"], refused: ["c", "b"] },
     ] as const) {
       test(`overlapping receives on one line that finish in the order ${order.join(", ")} project each terminal run once`, async () => {
@@ -857,7 +895,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           ),
         );
         expect(await refTip(agentRepoStore)).toBe(winnerTip);
-        if (refused.length !== 0) {
+        if (winnerTip !== commitAt(line, 2)) {
           expect(
             await receivePack(lookups, {
               ...(await pushOf(line, 2)),
@@ -866,8 +904,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
           ).toEqual({ accepted: true });
         }
         expect(await refTip(agentRepoStore)).toBe(commitAt(line, 2));
-        const projected: NewlyTerminalRun[] = commits.flatMap((result) =>
-          result.kind === "applied" ? result.newlyTerminalRuns : [],
+        const projected: NewlyTerminalRun[] = commits.flatMap(
+          (result) => result.newlyTerminalRuns,
         );
         expect(projected.map(({ runId }) => runId).sort()).toEqual([
           "run-a",
@@ -1006,11 +1044,18 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await holdsLoose(agentRepoStore, tip)).toBe(true);
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([{ anchorRunId: ANCHOR_RUN_ID }]);
-      // Sent again once the Hub recovers, the pack is accepted: Git holds
-      // its tip already.
+      // Sent again once the Hub recovers, the pack is refused with the tip
+      // Git holds already, which the sender adopts. Recovery settles the
+      // runs from the pending row the first receive kept.
       expect(
         await receivePack(createLookups(agentRepoStore), await pushOf(line, 0)),
-      ).toEqual({ accepted: true });
+      ).toEqual({
+        accepted: false,
+        reason: "reference_already_exists",
+        refTip: tip,
+      });
+      expect(await refTip(agentRepoStore)).toBe(tip);
+      expect(await pendingRows()).toEqual([{ anchorRunId: ANCHOR_RUN_ID }]);
     });
 
     test("a failed deployment read is rejected as unavailable before any Git work", async () => {
@@ -1237,20 +1282,22 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    // The commit checks this before the ref moves, so Git is unchanged.
-    test("a commit that finds the ref moved off the commit it held clears its pending projection", async () => {
+    // A receive that read no pack found the ref moved before its commit, so
+    // it moved nothing. The sender sends again, and that receive is staged
+    // against the ref's live tip.
+    test("a commit that read no pack and found the ref moved is rejected as unavailable and clears its pending projection", async () => {
       const agentRepoStore = await createRepoStore(() =>
         preparedWith(async () => {
-          throw new HeldCommitMovedOffError(
-            "a".repeat(40),
-            "refs/heads/main",
+          throw new UnreadPackTipMovedError(
+            WORKFLOW_RUN_REF,
             "b".repeat(40),
+            "a".repeat(40),
           );
         }),
       );
       expect(await receivePack(createLookups(agentRepoStore))).toEqual({
         accepted: false,
-        reason: "conflict",
+        reason: "unavailable",
       });
       expect(await pendingRows()).toEqual([]);
     });
@@ -1262,9 +1309,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         (real) =>
           async (...args) => {
             const prepared = await real.prepareWorkflowRunPack(...args);
-            if (prepared.kind !== "prepared") return prepared;
             return {
-              kind: "prepared",
               dispatchEvidence: prepared.dispatchEvidence,
               commit: prepared.commit,
               discard: async () => {

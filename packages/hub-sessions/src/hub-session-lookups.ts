@@ -36,10 +36,10 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import type { AgentRepoStore } from "./agent-repo";
 import { generateId } from "@intx/hub-common";
 import {
-  HeldCommitMovedOffError,
   IncorrectOldValueError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
+  UnreadPackTipMovedError,
   type ApprovalWaitChange,
 } from "./repo-store";
 import type {
@@ -145,11 +145,11 @@ function packFailureReason(
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the repository was removed during the receive`;
     return { reason: "path_violation" };
   }
-  if (err instanceof HeldCommitMovedOffError) {
-    // Another receive moved the ref while this one was checked, so the
-    // sender may send the pack again against the ref as it now stands.
-    logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a conflict: the ref moved while the receive was checked: ${err.message}`;
-    return { reason: "conflict" };
+  if (err instanceof UnreadPackTipMovedError) {
+    // The receive read no pack, so it moved nothing, and the pack is not at
+    // fault. A send staged against the ref's live tip reads the pack.
+    logger.warn`Workflow-run pack for ${workflowRunRepoId} not applied: ${err.message}`;
+    return { reason: "unavailable" };
   }
   if (err instanceof NonFastForwardError) {
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a non-fast-forward: ${err.message}`;
@@ -189,8 +189,8 @@ function packFailureReason(
 
 // A receive step that failed on the Hub's own database or filesystem rather
 // than on the pack. The sender may retry the same pack once the Hub
-// recovers: a pack whose ref write landed before the failure is accepted as
-// already applied.
+// recovers: a pack whose ref write landed before the failure is refused with
+// the ref's tip, which the sender adopts.
 function hubFaultReject(workflowRunRepoId: string, step: string, err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
   logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: ${step}: ${msg}`;
@@ -624,12 +624,6 @@ export function createHubSessionLookups(
           ...packFailureReason(workflowRunRepoId, err),
         };
       }
-      // The ref already holds this tip, so Git stays as it is. The receive
-      // that moved the ref to this tip settles its runs, approvals and
-      // dispatches with its own ref write. When it fails after that write,
-      // recovery projects from Git.
-      if (prepared.kind === "already_applied") return { accepted: true };
-
       // Recorded before Git can advance: Git acceptance and the projection
       // below are not atomic, and this row is the only durable trace of a
       // projection that fails after the ref moves. It is removed here only
@@ -704,10 +698,7 @@ export function createHubSessionLookups(
           // or after a pack. A failed update rolls back only its savepoint:
           // failing the transaction would reject a pack Git already holds.
           let approvalsSettled = true;
-          if (
-            committed.kind === "applied" &&
-            committed.approvalWaitChanges.length > 0
-          ) {
+          if (committed.approvalWaitChanges.length > 0) {
             const { approvalWaitChanges } = committed;
             try {
               await tx.transaction((savepoint) =>
@@ -729,31 +720,27 @@ export function createHubSessionLookups(
           // A failure keeps the pending row for lifecycle recovery. Each kind
           // of evidence counts only on the ref recovery reads it from.
           let dispatchesSettled = true;
-          if (committed.kind === "applied") {
-            const refConsumed =
-              ref === WORKFLOW_RUN_CLAIM_CHECK_REF
-                ? prepared.dispatchEvidence.consumed
-                : [];
-            const refAccepted =
-              ref === WORKFLOW_RUN_REF
-                ? prepared.dispatchEvidence.accepted
-                : [];
-            if (refConsumed.length > 0 || refAccepted.length > 0) {
-              try {
-                await tx.transaction((savepoint) =>
-                  applyWorkflowDispatchEvidence(
-                    dispatchStore,
-                    savepoint,
-                    { id: anchor.id, address: anchorAddress },
-                    { consumed: refConsumed, accepted: refAccepted },
-                    new Date(),
-                  ),
-                );
-              } catch (err) {
-                dispatchesSettled = false;
-                const msg = err instanceof Error ? err.message : String(err);
-                logger.error`Dispatch settlement failed for deployment ${anchor.id}; its projection stays pending: ${msg}`;
-              }
+          const refConsumed =
+            ref === WORKFLOW_RUN_CLAIM_CHECK_REF
+              ? prepared.dispatchEvidence.consumed
+              : [];
+          const refAccepted =
+            ref === WORKFLOW_RUN_REF ? prepared.dispatchEvidence.accepted : [];
+          if (refConsumed.length > 0 || refAccepted.length > 0) {
+            try {
+              await tx.transaction((savepoint) =>
+                applyWorkflowDispatchEvidence(
+                  dispatchStore,
+                  savepoint,
+                  { id: anchor.id, address: anchorAddress },
+                  { consumed: refConsumed, accepted: refAccepted },
+                  new Date(),
+                ),
+              );
+            } catch (err) {
+              dispatchesSettled = false;
+              const msg = err instanceof Error ? err.message : String(err);
+              logger.error`Dispatch settlement failed for deployment ${anchor.id}; its projection stays pending: ${msg}`;
             }
           }
           return { committed, approvalsSettled, dispatchesSettled } as const;
@@ -767,26 +754,25 @@ export function createHubSessionLookups(
         // The ref now reaches commits this receive did not validate, so
         // their runs, approvals and dispatches are left to lifecycle
         // recovery, which projects the deployment from the tips.
-        if (committed.kind === "applied" && committed.findingsPartial) {
+        if (committed.findingsPartial) {
           decided = false;
           logger.warn`Workflow-run pack for ${workflowRunRepoId} moved ${ref} onto commits the store held already; its projection stays pending`;
         }
-        newlyTerminalRuns =
-          committed.kind === "applied" ? committed.newlyTerminalRuns : [];
+        newlyTerminalRuns = committed.newlyTerminalRuns;
       } catch (err) {
         // A receive that reached Git keeps its pending row: the ref may have
         // advanced before the failure, so only a Git read can prove nothing was
         // lost. One that failed earlier provably left Git unchanged, and so
-        // did a commit that found its repository removed, found the ref moved
-        // off the commit it held, or failed the compare-and-set on the ref's
-        // old tip: those checks run before the ref moves. A row kept for a
-        // removed repository would make recovery report lost history on
-        // every pass.
+        // did a commit that found its repository removed, failed the
+        // compare-and-set on the ref's old tip, or read no pack and found
+        // the ref moved: those checks run before the ref moves. A row kept
+        // for a removed repository would make recovery report lost history
+        // on every pass.
         if (
           progress.phase === "before-git" ||
           err instanceof RepoRemovedDuringReceiveError ||
-          err instanceof HeldCommitMovedOffError ||
-          err instanceof IncorrectOldValueError
+          err instanceof IncorrectOldValueError ||
+          err instanceof UnreadPackTipMovedError
         )
           await pendingProjections.close(pendingId).catch((cause: unknown) => {
             logger.warn`Cannot clear pending projection for ${anchor.id}: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -811,15 +797,16 @@ export function createHubSessionLookups(
         });
       }
 
-      // The substrate has already durably advanced the git ref by the time it
-      // returns, so the pack is accepted regardless of what happens below. The
-      // approval updates above, the per-run status flip and the principal
-      // deactivation are a downstream side effect of that durable advance, not
-      // part of accepting the pack, so the verdict stays accepted and the
-      // sidecar does not wedge re-pushing a pack that already landed. A
-      // redelivery of the same durable tip reports nothing as new, so a failed
-      // update is not retried here; the pending row stays and lifecycle
-      // recovery projects the deployment from Git.
+      // By the time the substrate returns, the git ref is durably at the pack
+      // tip: the commit advanced it, or the push named that tip as its old tip
+      // and the ref was already there. So the pack is accepted regardless of
+      // what happens below. The approval updates above, the per-run status
+      // flip and the principal deactivation are a downstream side effect of
+      // that durable tip, not part of accepting the pack, so the verdict stays
+      // accepted and the sidecar does not wedge re-pushing a pack that already
+      // landed. A redelivery of the same durable tip is refused or reports
+      // nothing as new, so a failed update is not retried here; the pending
+      // row stays and lifecycle recovery projects the deployment from Git.
       //
       // No signal can be queued for a run this push ended, and its log no
       // longer changes, so its signals settle from Git after the lock is

@@ -18,10 +18,10 @@ import {
   WORKFLOW_RUN_REF,
 } from "../workflow-run-layout";
 import {
-  HeldCommitMovedOffError,
   IncorrectOldValueError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
+  UnreadPackTipMovedError,
 } from "./types";
 import type {
   ApprovalWaitChange,
@@ -4411,7 +4411,6 @@ describe("RepoStore", () => {
         commitSha,
         await liveTip(receiver, wfRepoId, REF),
       );
-      if (prepared.kind !== "prepared") throw new Error("expected prepared");
       return prepared;
     }
 
@@ -4564,11 +4563,12 @@ describe("RepoStore", () => {
       );
     });
 
-    test("a receive whose ref lands but cannot sync runs its hooks, fails, and a retry syncs the ref and answers already_applied", async () => {
+    test("a receive whose ref lands but cannot sync runs its hooks, fails, and a retry syncs the ref before it is refused", async () => {
       const {
         targetStore,
         refDir,
         targetHandler,
+        firstSha,
         secondSha,
         newObjects,
         packOf,
@@ -4588,18 +4588,25 @@ describe("RepoStore", () => {
         newSha: secondSha,
       });
 
-      const retry = await syncedDuring(async () =>
-        targetStore.prepareReceivePack(
+      // The retry names the old tip the first send named.
+      const { synced } = await syncedDuring(async () => {
+        const prepared = await targetStore.prepareReceivePack(
           principal,
           wfRepoId,
           REF,
           pack,
           secondSha,
-          await liveTip(targetStore, wfRepoId, REF),
-        ),
-      );
-      expect(retry.result).toEqual({ kind: "already_applied" });
-      expect(retry.synced).toContain(refDir);
+          firstSha,
+        );
+        const refused = prepared.commit();
+        await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+        await expect(refused).rejects.toMatchObject({
+          ref: REF,
+          expected: firstSha,
+          observed: secondSha,
+        });
+      });
+      expect(synced).toContain(refDir);
     });
 
     test("a receive retried with its old tip after its ref did not sync syncs the ref before it is refused", async () => {
@@ -5231,6 +5238,8 @@ describe("RepoStore", () => {
       const lostPath = looseObjectPath(targetDir, lost);
       const fanout = path.dirname(lostPath);
       await fs.promises.rm(lostPath);
+      // A resend of the first commit names the old tip its first send
+      // named: none, as that send was a create.
       const resend = async (sha: string) =>
         targetStore.prepareReceivePack(
           principal,
@@ -5238,88 +5247,29 @@ describe("RepoStore", () => {
           REF,
           await set.packOf(await collectReachableObjects(sourceDir, sha)),
           sha,
-          await liveTip(targetStore, wfRepoId, REF),
+          null,
         );
       return { ...set, lost, thirdSha, fanout, lostPath, resend };
     }
 
-    // A sibling of the second commit, which the store holds on another ref,
-    // and the second commit landed on the ref. `moveToSide` then moves the
-    // ref onto the sibling, off the line that holds the second, with a raw
-    // ref write that bypasses the store.
-    async function sideLineThenSecond(set: Awaited<ReturnType<typeof setUp>>) {
-      const { sourceStore, sourceDir, targetStore, targetDir, firstSha } = set;
-      await git.writeRef({
-        fs,
-        dir: sourceDir,
-        ref: "refs/heads/side",
-        value: firstSha,
-      });
-      const { commitSha: sideSha } = await sourceStore.writeTree(
-        principal,
-        wfRepoId,
-        "refs/heads/side",
-        { files: { "runs/r2/events/0.json": "side" }, message: "side" },
-      );
-      await targetStore.receivePack(
-        principal,
-        wfRepoId,
-        "refs/heads/side",
-        await set.packOf(await collectReachableObjects(sourceDir, sideSha)),
-        sideSha,
-        null,
-      );
-      expect(
-        await (
-          await prepareOn(
-            targetStore,
-            await set.packOf(set.newObjects),
-            set.secondSha,
-          )
-        ).commit(),
-      ).toMatchObject({ kind: "applied" });
-      const moveToSide = () =>
-        git.writeRef({
-          fs,
-          dir: targetDir,
-          ref: REF,
-          value: sideSha,
-          force: true,
-        });
-      return { moveToSide, sideSha };
-    }
-
-    test("an older commit a checked ref holds is walked whole, so its resend restores what an older store lost", async () => {
+    test("an older commit a checked ref holds is walked whole, so its refused resend still restores what an older store lost", async () => {
       const { targetStore, targetDir, firstSha, thirdSha, lost, resend } =
         await olderCommitMissingABlob();
 
       const repair = await resend(firstSha);
-      if (repair.kind !== "prepared") throw new Error("expected prepared");
-      expect(await repair.commit()).toEqual({ kind: "already_applied" });
+      const refused = repair.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: null,
+        observed: thirdSha,
+      });
       expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
         lost,
       );
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
         thirdSha,
       );
-    });
-
-    test("a resend answered at prepare after a failed repair syncs the directory that repair left", async () => {
-      const { firstSha, fanout, lostPath, resend } =
-        await olderCommitMissingABlob();
-      // The repair writes its objects when it is prepared.
-      await syncedDuring(
-        async () => {
-          await expect(resend(firstSha)).rejects.toThrow("sync failed");
-        },
-        { failing: fanout },
-      );
-      // The repair put the blob in place before its sync failed.
-      expect(fs.existsSync(lostPath)).toBe(true);
-
-      const retry = await syncedDuring(() => resend(firstSha));
-      expect(retry.result).toEqual({ kind: "already_applied" });
-      expect(retry.synced).toContain(fanout);
     });
 
     test("a durable ref read after a repair that failed to sync syncs the directory that repair left", async () => {
@@ -5338,258 +5288,29 @@ describe("RepoStore", () => {
       expect(synced).toContain(fanout);
     });
 
-    test("a resend whose repair another receive makes during its validation is answered at prepare", async () => {
-      const { sourceDir, firstSha, lost, lostPath, resend } =
+    test("a refused resend after a failed repair syncs the directory that repair left", async () => {
+      const { firstSha, thirdSha, fanout, lostPath, resend } =
         await olderCommitMissingABlob();
-      const lstat = fs.promises.lstat.bind(fs.promises);
-      let repaired = false;
-      // The first walk finds the blob missing, and another receive's repair
-      // puts it back before the next look. Declared with lstat's overloads,
-      // which a single signature cannot satisfy.
-      function repairing(
-        file: fs.PathLike,
-        opts?: fs.StatOptions & { bigint?: false | undefined },
-      ): Promise<fs.Stats>;
-      function repairing(
-        file: fs.PathLike,
-        opts: fs.StatOptions & { bigint: true },
-      ): Promise<fs.BigIntStats>;
-      function repairing(
-        file: fs.PathLike,
-        opts?: fs.StatOptions,
-      ): Promise<fs.Stats | fs.BigIntStats>;
-      async function repairing(file: fs.PathLike, opts?: fs.StatOptions) {
-        try {
-          return await lstat(file, opts);
-        } catch (err) {
-          if (!repaired && path.resolve(String(file)) === lostPath) {
-            repaired = true;
-            await fs.promises.copyFile(
-              looseObjectPath(sourceDir, lost),
-              lostPath,
-            );
-          }
-          throw err;
-        }
-      }
-      const spy = spyOn(fs.promises, "lstat").mockImplementation(repairing);
-      try {
-        expect(await resend(firstSha)).toEqual({ kind: "already_applied" });
-      } finally {
-        spy.mockRestore();
-      }
-      expect(repaired).toBe(true);
-    });
-
-    test("a resend staged to repair an older commit is refused once the ref moved to another line", async () => {
-      const set = await setUp();
-      const { sourceStore, sourceDir, targetStore, targetDir } = set;
-      const { moveToSide, sideSha } = await sideLineThenSecond(set);
-      const lost = await set.oidAt("runs/r1/events/1.json");
-      // The tip no longer names the second commit's blob, so the store can
-      // lose it while the ref stays checked.
-      const { commitSha: thirdSha } = await sourceStore.writeTreeDelta(
-        principal,
-        wfRepoId,
-        REF,
-        {
-          changedPathPrefixes: new Set(["runs/"]),
-          message: "v3",
-          computeDelta: async () => ({
-            puts: { "runs/r1/events/2.json": "two" },
-            deletes: ["runs/r1/events/1.json"],
-          }),
+      await syncedDuring(
+        async () => {
+          await expect(resend(firstSha)).rejects.toThrow("sync failed");
         },
+        { failing: fanout },
       );
-      expect(
-        await (
-          await prepareOn(
-            targetStore,
-            await set.packOf(
-              await collectReachableObjects(sourceDir, thirdSha),
-            ),
-            thirdSha,
-          )
-        ).commit(),
-      ).toMatchObject({ kind: "applied" });
-      await fs.promises.rm(looseObjectPath(targetDir, lost));
-      const repair = await prepareOn(
-        targetStore,
-        await set.packOf(
-          await collectReachableObjects(sourceDir, set.secondSha),
-        ),
-        set.secondSha,
-      );
+      // The repair put the blob in place before its sync failed.
+      expect(fs.existsSync(lostPath)).toBe(true);
 
-      await moveToSide();
-      await expect(repair.commit()).rejects.toBeInstanceOf(
-        HeldCommitMovedOffError,
-      );
-      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
-        sideSha,
-      );
-    });
-
-    test("a resend staged to repair an older commit is answered already_applied once the ref moved on past it", async () => {
-      const set = await olderCommitMissingABlob();
-      const {
-        sourceStore,
-        sourceDir,
-        targetStore,
-        targetDir,
-        firstSha,
-        lost,
-        resend,
-      } = set;
-      const repair = await resend(firstSha);
-      if (repair.kind !== "prepared") throw new Error("expected prepared");
-      const { commitSha: fourthSha } = await sourceStore.writeTree(
-        principal,
-        wfRepoId,
-        REF,
-        { files: { "runs/r1/events/3.json": "three" }, message: "v4" },
-      );
-      expect(
-        await (
-          await prepareOn(
-            targetStore,
-            await set.packOf(
-              await collectReachableObjects(sourceDir, fourthSha),
-            ),
-            fourthSha,
-          )
-        ).commit(),
-      ).toMatchObject({ kind: "applied" });
-
-      expect(await repair.commit()).toEqual({ kind: "already_applied" });
-      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
-        fourthSha,
-      );
-      expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
-        lost,
-      );
-    });
-
-    test("an older commit the store holds whole is refused when the ref moves off it while it is checked", async () => {
-      const set = await setUp();
-      const { sourceStore, sourceDir, targetStore, secondSha } = set;
-      const { moveToSide, sideSha } = await sideLineThenSecond(set);
-      const { commitSha: thirdSha } = await sourceStore.writeTree(
-        principal,
-        wfRepoId,
-        REF,
-        { files: { "runs/r1/events/2.json": "two" }, message: "v3" },
-      );
-      expect(
-        await (
-          await prepareOn(
-            targetStore,
-            await set.packOf(
-              await collectReachableObjects(sourceDir, thirdSha),
-            ),
-            thirdSha,
-          )
-        ).commit(),
-      ).toMatchObject({ kind: "applied" });
-
-      // The ref moves to the side line while the resend walks the second
-      // commit's tree.
-      const readCommit = git.readCommit.bind(git);
-      let armed = true;
-      const spy = spyOn(git, "readCommit").mockImplementation(async (args) => {
-        if (armed && args.oid === secondSha) {
-          armed = false;
-          await moveToSide();
-        }
-        return readCommit(args);
+      const { synced } = await syncedDuring(async () => {
+        const prepared = await resend(firstSha);
+        const refused = prepared.commit();
+        await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+        await expect(refused).rejects.toMatchObject({
+          ref: REF,
+          expected: null,
+          observed: thirdSha,
+        });
       });
-      try {
-        await expect(
-          targetStore.prepareReceivePack(
-            principal,
-            wfRepoId,
-            REF,
-            await set.packOf(
-              await collectReachableObjects(sourceDir, secondSha),
-            ),
-            secondSha,
-            await liveTip(targetStore, wfRepoId, REF),
-          ),
-        ).rejects.toBeInstanceOf(HeldCommitMovedOffError);
-      } finally {
-        spy.mockRestore();
-      }
-      expect(armed).toBe(false);
-      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
-        sideSha,
-      );
-    });
-
-    test("an older commit the store holds whole is answered already_applied when the ref moves on past it while it is checked", async () => {
-      const set = await setUp();
-      const { sourceStore, sourceDir, targetStore, secondSha } = set;
-      const packAt = async (sha: string) =>
-        set.packOf(await collectReachableObjects(sourceDir, sha));
-      expect(
-        await (
-          await prepareOn(
-            targetStore,
-            await set.packOf(set.newObjects),
-            secondSha,
-          )
-        ).commit(),
-      ).toMatchObject({ kind: "applied" });
-      const { commitSha: thirdSha } = await sourceStore.writeTree(
-        principal,
-        wfRepoId,
-        REF,
-        { files: { "runs/r1/events/2.json": "two" }, message: "v3" },
-      );
-      expect(
-        await (
-          await prepareOn(targetStore, await packAt(thirdSha), thirdSha)
-        ).commit(),
-      ).toMatchObject({ kind: "applied" });
-      const { commitSha: fourthSha } = await sourceStore.writeTree(
-        principal,
-        wfRepoId,
-        REF,
-        { files: { "runs/r1/events/3.json": "three" }, message: "v4" },
-      );
-      const fourth = await prepareOn(
-        targetStore,
-        await packAt(fourthSha),
-        fourthSha,
-      );
-
-      // The fourth commit lands while the resend walks the second's tree.
-      const readCommit = git.readCommit.bind(git);
-      let armed = true;
-      const spy = spyOn(git, "readCommit").mockImplementation(async (args) => {
-        if (armed && args.oid === secondSha) {
-          armed = false;
-          await fourth.commit();
-        }
-        return readCommit(args);
-      });
-      try {
-        expect(
-          await targetStore.prepareReceivePack(
-            principal,
-            wfRepoId,
-            REF,
-            await packAt(secondSha),
-            secondSha,
-            await liveTip(targetStore, wfRepoId, REF),
-          ),
-        ).toEqual({ kind: "already_applied" });
-      } finally {
-        spy.mockRestore();
-      }
-      expect(armed).toBe(false);
-      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
-        fourthSha,
-      );
+      expect(synced).toContain(fanout);
     });
 
     test("a push onto a tip whose tree the store lost fails as missing_objects", async () => {
@@ -5621,7 +5342,7 @@ describe("RepoStore", () => {
       ).rejects.toThrow(/missing_objects/);
     });
 
-    test("a held tip on an unchecked ref is not recorded as checked when its ref cannot sync", async () => {
+    test("a push whose old tip is its own tip on an unchecked ref is not recorded as checked when its ref cannot sync", async () => {
       const { targetStore, targetDir, refDir, sourceDir, firstSha, packOf } =
         await setUp();
       await createOtherRef(targetStore);
@@ -5838,11 +5559,12 @@ describe("RepoStore", () => {
       }
     });
 
-    test("a resent tip that a ref an older store wrote holds restores a lost object", async () => {
+    test("a refused resend of the tip of a ref an older store wrote restores a lost object", async () => {
       const {
         targetStore,
         targetDir,
         sourceDir,
+        firstSha,
         secondSha,
         newObjects,
         oidAt,
@@ -5854,25 +5576,28 @@ describe("RepoStore", () => {
       const lost = await oidAt("runs/r1/blobs/b0");
       await loseObjectOfOlderStore(targetDir, lost);
 
-      const full = await packOf(
-        await collectReachableObjects(sourceDir, secondSha),
+      // A resend after a lost ack names the old tip the first send named.
+      const prepared = await targetStore.prepareReceivePack(
+        principal,
+        wfRepoId,
+        REF,
+        await packOf(await collectReachableObjects(sourceDir, secondSha)),
+        secondSha,
+        firstSha,
       );
-      expect(
-        await (await prepareOn(targetStore, full, secondSha)).commit(),
-      ).toEqual({ kind: "already_applied" });
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: firstSha,
+        observed: secondSha,
+      });
       expect((await git.readBlob({ fs, dir: targetDir, oid: lost })).oid).toBe(
         lost,
       );
-      expect(
-        await targetStore.prepareReceivePack(
-          principal,
-          wfRepoId,
-          REF,
-          full,
-          secondSha,
-          await liveTip(targetStore, wfRepoId, REF),
-        ),
-      ).toEqual({ kind: "already_applied" });
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        secondSha,
+      );
     });
 
     test("a receive at a tip the store does not vouch for syncs what an older store wrote, and one at a tip it vouches for as synced does not", async () => {
@@ -6075,7 +5800,7 @@ describe("RepoStore", () => {
       ).rejects.toThrow(/missing_objects/);
     });
 
-    test("a resent ancestor checks only itself, so the live tip past it stays unchecked", async () => {
+    test("a refused resend of an ancestor records no check, so the live tip past it stays unchecked", async () => {
       const {
         targetStore,
         targetDir,
@@ -6092,12 +5817,23 @@ describe("RepoStore", () => {
       const lost = await oidAt("runs/r1/events/1.json");
       await loseObjectOfOlderStore(targetDir, lost);
 
-      const ancestor = await packOf(
-        await collectReachableObjects(sourceDir, firstSha),
+      // The first commit's send was a create, so its resend names no old
+      // tip.
+      const ancestor = await targetStore.prepareReceivePack(
+        principal,
+        wfRepoId,
+        REF,
+        await packOf(await collectReachableObjects(sourceDir, firstSha)),
+        firstSha,
+        null,
       );
-      expect(
-        await (await prepareOn(targetStore, ancestor, firstSha)).commit(),
-      ).toEqual({ kind: "already_applied" });
+      const refused = ancestor.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: null,
+        observed: secondSha,
+      });
 
       await expect(
         targetStore.prepareReceivePack(
@@ -6159,11 +5895,12 @@ describe("RepoStore", () => {
       expect(await fs.promises.readdir(records)).toHaveLength(recorded + 1);
     });
 
-    test("a retried tip the ref holds is already applied and stages nothing", async () => {
+    test("a retried tip the ref holds is refused with the ref's tip and leaves nothing staged", async () => {
       const {
         targetStore,
         targetDir,
         targetHandler,
+        firstSha,
         secondSha,
         newObjects,
         packOf,
@@ -6172,16 +5909,22 @@ describe("RepoStore", () => {
       await (await prepareOn(targetStore, retry, secondSha)).commit();
       const updatesBefore = targetHandler.onRefUpdatedCalls.length;
 
-      expect(
-        await targetStore.prepareReceivePack(
-          principal,
-          wfRepoId,
-          REF,
-          retry,
-          secondSha,
-          await liveTip(targetStore, wfRepoId, REF),
-        ),
-      ).toEqual({ kind: "already_applied" });
+      // The retry names the old tip the first send named.
+      const prepared = await targetStore.prepareReceivePack(
+        principal,
+        wfRepoId,
+        REF,
+        retry,
+        secondSha,
+        firstSha,
+      );
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: firstSha,
+        observed: secondSha,
+      });
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
         secondSha,
       );
@@ -6189,23 +5932,14 @@ describe("RepoStore", () => {
       expect(await stagedPacks(targetDir)).toEqual([]);
     });
 
-    // A held tip needs nothing of the pack, so its bytes are never read:
-    // the answer for one that is not a pack is the same.
-    test("a pack whose tip is a checked ref's tip is already applied without reading the pack", async () => {
+    // A one-call receive that expects a checked ref at the pack tip needs
+    // nothing of the pack, so its bytes are never read: the answer for one
+    // that is not a pack is the same.
+    test("a one-call receive that expects a checked ref at its pack tip answers without reading the pack", async () => {
       const { targetStore, targetDir, targetHandler, firstSha } = await setUp();
       const updatesBefore = targetHandler.onRefUpdatedCalls.length;
       const notAPack = new TextEncoder().encode("not a pack at all");
 
-      expect(
-        await targetStore.prepareReceivePack(
-          principal,
-          wfRepoId,
-          REF,
-          notAPack,
-          firstSha,
-          await liveTip(targetStore, wfRepoId, REF),
-        ),
-      ).toEqual({ kind: "already_applied" });
       expect(
         await targetStore.receivePack(
           principal,
@@ -6216,6 +5950,113 @@ describe("RepoStore", () => {
           firstSha,
         ),
       ).toEqual([]);
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        firstSha,
+      );
+      expect(targetHandler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+      expect(await stagedPacks(targetDir)).toEqual([]);
+    });
+
+    // The ref's check covers its tip's tree, so a resend of that tip reads
+    // neither the pack nor the tree: one that is not a pack, onto a tree
+    // that lost a blob, is still refused with the ref's tip.
+    test("a resend at a checked ref's tip is refused with the ref's tip without reading the pack or walking the tree", async () => {
+      const { targetStore, targetDir, targetHandler, firstSha, oidAt } =
+        await setUp();
+      await fs.promises.rm(
+        looseObjectPath(targetDir, await oidAt("runs/r1/blobs/b0")),
+      );
+      const updatesBefore = targetHandler.onRefUpdatedCalls.length;
+      const notAPack = new TextEncoder().encode("not a pack at all");
+
+      // The first send was a create, so its resend names no old tip.
+      const prepared = await targetStore.prepareReceivePack(
+        principal,
+        wfRepoId,
+        REF,
+        notAPack,
+        firstSha,
+        null,
+      );
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: null,
+        observed: firstSha,
+      });
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        firstSha,
+      );
+      expect(targetHandler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+      expect(await stagedPacks(targetDir)).toEqual([]);
+    });
+
+    test("a push whose old tip is a checked ref's tip and its own passes without reading the pack", async () => {
+      const { targetStore, targetDir, targetHandler, firstSha } = await setUp();
+      const updatesBefore = targetHandler.onRefUpdatedCalls.length;
+      const notAPack = new TextEncoder().encode("not a pack at all");
+
+      const prepared = await targetStore.prepareReceivePack(
+        principal,
+        wfRepoId,
+        REF,
+        notAPack,
+        firstSha,
+        firstSha,
+      );
+      expect(await prepared.commit()).toEqual({
+        kind: "applied",
+        findingsPartial: false,
+        newlyTerminalRuns: [],
+        approvalWaitChanges: [],
+      });
+      expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
+        firstSha,
+      );
+      expect(targetHandler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+      expect(await stagedPacks(targetDir)).toEqual([]);
+    });
+
+    // A receive that read no pack has validated nothing, so it can answer
+    // only a no-op or a refusal. A ref put back on the sender's old tip
+    // before the commit passes the compare-and-set, and must still not move
+    // to a tip this receive never checked.
+    test("a receive that read no pack does not move a ref put back on its old tip", async () => {
+      const {
+        targetStore,
+        targetDir,
+        targetHandler,
+        firstSha,
+        secondSha,
+        newObjects,
+        packOf,
+      } = await setUp();
+      await (
+        await prepareOn(targetStore, await packOf(newObjects), secondSha)
+      ).commit();
+      const notAPack = new TextEncoder().encode("not a pack at all");
+
+      const prepared = await targetStore.prepareReceivePack(
+        principal,
+        wfRepoId,
+        REF,
+        notAPack,
+        secondSha,
+        firstSha,
+      );
+      await git.writeRef({
+        fs,
+        dir: targetDir,
+        ref: REF,
+        value: firstSha,
+        force: true,
+      });
+      const updatesBefore = targetHandler.onRefUpdatedCalls.length;
+
+      await expect(prepared.commit()).rejects.toBeInstanceOf(
+        UnreadPackTipMovedError,
+      );
       expect(await targetStore.resolveRef(principal, wfRepoId, REF)).toBe(
         firstSha,
       );
@@ -7703,7 +7544,6 @@ describe("RepoStore pack receive reads", () => {
       commitSha,
       await liveTip(store, runRepoId, REF),
     );
-    if (prepared.kind !== "prepared") throw new Error("expected prepared");
     expect((await prepared.commit()).kind).toBe("applied");
 
     const loads = await countPackLoads(repoDir, () =>
@@ -8190,7 +8030,6 @@ describe("RepoStore prepared pack receive", () => {
       commitSha,
       await liveTip(store, id, ref),
     );
-    if (prepared.kind !== "prepared") throw new Error("expected prepared");
     return prepared;
   }
 
@@ -8411,7 +8250,6 @@ describe("RepoStore prepared pack receive", () => {
 
     hold.release(true);
     const prepared = await preparing;
-    if (prepared.kind !== "prepared") throw new Error("expected prepared");
     // The one-call receive moved the ref off the old tip the prepare named.
     const refused = prepared.commit();
     await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
@@ -8469,7 +8307,6 @@ describe("RepoStore prepared pack receive", () => {
       tip,
       middle,
     );
-    if (prepared.kind !== "prepared") throw new Error("expected prepared");
     await store.receivePack(
       principal,
       repoId,
@@ -8494,7 +8331,7 @@ describe("RepoStore prepared pack receive", () => {
     });
   });
 
-  test("a ref moved to a descendant of the pack tip answers already_applied", async () => {
+  test("a ref moved to a descendant of the pack tip is refused with the ref's tip", async () => {
     const line = await sourceLine(["v1", "v2", "v3"]);
     const [, middle, tip] = line.commits;
     if (middle === undefined || tip === undefined) throw new Error("line");
@@ -8518,11 +8355,64 @@ describe("RepoStore prepared pack receive", () => {
     const packsBefore = await receivedPacks(repoDirOf(repoId));
     const updatesBefore = handler.onRefUpdatedCalls.length;
 
-    expect(await prepared.commit()).toEqual({ kind: "already_applied" });
+    const refused = prepared.commit();
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      expected: null,
+      observed: tip,
+    });
     expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
     expect(await receivedPacks(repoDirOf(repoId))).toEqual(packsBefore);
     expect(await stagedPacks(repoDirOf(repoId))).toEqual([]);
     expect(handler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+  });
+
+  test("a push whose old tip is its own tip and the ref's tip passes, leaves the ref, and runs no hook", async () => {
+    const line = await sourceLine(["v1", "v2"]);
+    const [first, tip] = line.commits;
+    if (first === undefined || tip === undefined) throw new Error("line");
+    const handler = runsHandler();
+    const { store } = await targetStore(handler);
+    const pack = await line.packAt(first);
+    await (await prepare(store, repoId, pack, first)).commit();
+    const ac = new AbortController();
+    const events = store.subscribe(principal, repoId, REF, {
+      signal: ac.signal,
+      from: "head",
+    });
+    const updatesBefore = handler.onRefUpdatedCalls.length;
+
+    const same = await store.prepareReceivePack(
+      principal,
+      repoId,
+      REF,
+      pack,
+      first,
+      first,
+    );
+    expect(await same.commit()).toEqual({
+      kind: "applied",
+      findingsPartial: false,
+      newlyTerminalRuns: [],
+      approvalWaitChanges: [],
+    });
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+    expect(handler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+
+    // The next event is the next push's, so the update that matched
+    // emitted none.
+    const [next] = await Promise.all([
+      events.next(),
+      (async () =>
+        (await prepare(store, repoId, await line.packAt(tip), tip)).commit())(),
+    ]);
+    ac.abort();
+    if (next.done) throw new Error("subscription ended");
+    expect(asRefUpdated(next.value.event)).toMatchObject({
+      oldSha: first,
+      newSha: tip,
+    });
   });
 
   test("a ref moved to an unrelated commit is refused", async () => {
@@ -8646,7 +8536,6 @@ describe("RepoStore prepared pack receive", () => {
         tip,
         first,
       );
-      if (prepared.kind !== "prepared") throw new Error("expected prepared");
       expect(await prepared.commit()).toEqual({
         kind: "applied",
         findingsPartial: true,
@@ -8782,7 +8671,7 @@ describe("RepoStore prepared pack receive", () => {
   // A copy of the data dir stands in for a process that stopped before it
   // synced the ref it renamed into place: this process has synced nothing
   // there yet.
-  test("an already applied answer from a repository this process has not synced syncs its refs first", async () => {
+  test("a refusal from a repository this process has not synced syncs its refs first", async () => {
     const line = await sourceLine(["v1"]);
     const [tip] = line.commits;
     if (tip === undefined) throw new Error("line");
@@ -8804,17 +8693,25 @@ describe("RepoStore prepared pack receive", () => {
       ".git",
       ...REF.split("/"),
     );
-    const { result, synced } = await syncedDuring(async () =>
-      copied.prepareReceivePack(
+    // A resend after a lost ack names the old tip the first send named:
+    // none, as that send was a create.
+    const { synced } = await syncedDuring(async () => {
+      const prepared = await copied.prepareReceivePack(
         principal,
         repoId,
         REF,
         pack,
         tip,
-        await liveTip(copied, repoId, REF),
-      ),
-    );
-    expect(result).toEqual({ kind: "already_applied" });
+        null,
+      );
+      const refused = prepared.commit();
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: null,
+        observed: tip,
+      });
+    });
     expect(synced).toEqual(
       expect.arrayContaining([refFile, path.dirname(refFile)]),
     );
@@ -8836,7 +8733,7 @@ describe("RepoStore prepared pack receive", () => {
     ).toMatchObject({ kind: "applied", findingsPartial: true });
   });
 
-  test("two prepares of one pack commit once and then answer already_applied", async () => {
+  test("two prepares of one pack commit once, and the second is refused with the ref's tip", async () => {
     const line = await sourceLine(["v1", "v2"]);
     const [, tip] = line.commits;
     if (tip === undefined) throw new Error("line");
@@ -8853,7 +8750,13 @@ describe("RepoStore prepared pack receive", () => {
       newlyTerminalRuns: [runOf("v1"), runOf("v2")],
       approvalWaitChanges: [waitOf("v1"), waitOf("v2")],
     });
-    expect(await b.commit()).toEqual({ kind: "already_applied" });
+    const refused = b.commit();
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      expected: null,
+      observed: tip,
+    });
     expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
     expect(handler.onRefUpdatedCalls).toEqual([
       { repoId, ref: REF, oldSha: null, newSha: tip },
@@ -8930,9 +8833,7 @@ describe("RepoStore prepared pack receive", () => {
     // The pack may still read from the cache after its files are gone, so
     // the validation can pass; the commit then finds the repo removed.
     const outcome = await preparing
-      .then(async (prepared) =>
-        prepared.kind === "prepared" ? prepared.commit() : prepared,
-      )
+      .then((prepared) => prepared.commit())
       .catch((err: unknown) => err);
     expect(outcome).toBeInstanceOf(RepoRemovedDuringReceiveError);
     await expect(fs.promises.access(repoDirOf(repoId))).rejects.toThrow();
@@ -8976,9 +8877,7 @@ describe("RepoStore prepared pack receive", () => {
 
       await removing;
       const outcome = await preparing
-        .then(async (prepared) =>
-          prepared.kind === "prepared" ? prepared.commit() : prepared,
-        )
+        .then((prepared) => prepared.commit())
         .catch((err: unknown) => err);
       expect(outcome).toBeInstanceOf(RepoRemovedDuringReceiveError);
       await expect(fs.promises.access(repoDirOf(repoId))).rejects.toThrow();
@@ -9215,10 +9114,12 @@ describe("RepoStore prepared pack receive", () => {
     const pack = await line.packAt(tip);
 
     // A receive as the Hub runs it: init the repo, then prepare and
-    // commit the pack outside that init.
+    // commit the pack outside that init. Each is a create, as the first
+    // push of a sender is, so the one that loses the compare-and-set
+    // finds the ref the other created.
     async function receive(
       commitSha: string,
-    ): Promise<PackCommitResult["kind"]> {
+    ): Promise<"applied" | "reference_already_exists"> {
       await store.initRepo(repoId);
       const prepared = await store.prepareReceivePack(
         principal,
@@ -9226,10 +9127,20 @@ describe("RepoStore prepared pack receive", () => {
         main,
         pack,
         commitSha,
-        await liveTip(store, repoId, main),
+        null,
       );
-      if (prepared.kind !== "prepared") return prepared.kind;
-      return (await prepared.commit()).kind;
+      try {
+        return (await prepared.commit()).kind;
+      } catch (err) {
+        if (
+          err instanceof IncorrectOldValueError &&
+          err.expected === null &&
+          err.observed === commitSha
+        ) {
+          return "reference_already_exists";
+        }
+        throw err;
+      }
     }
 
     // Holds the first `git.init` of the target repo, which builds the
@@ -9256,8 +9167,8 @@ describe("RepoStore prepared pack receive", () => {
     const repoDirMkdirs = () =>
       mkdirSpy.mock.calls.filter(([p]) => p === dir).length;
 
-    let first: Promise<PackCommitResult["kind"]> | undefined;
-    let second: Promise<PackCommitResult["kind"]> | undefined;
+    let first: ReturnType<typeof receive> | undefined;
+    let second: ReturnType<typeof receive> | undefined;
     try {
       first = receive(tip);
       await initHeld;
@@ -9272,8 +9183,8 @@ describe("RepoStore prepared pack receive", () => {
       releaseInit();
 
       expect((await Promise.all([first, second])).sort()).toEqual([
-        "already_applied",
         "applied",
+        "reference_already_exists",
       ]);
       expect(await store.resolveRef(principal, repoId, main)).toBe(tip);
     } finally {
