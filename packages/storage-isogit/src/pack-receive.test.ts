@@ -255,6 +255,27 @@ describe("stagePack", () => {
     expect(read.oid).toBe(source.commitSha);
   });
 
+  // Git sends a pack with no objects when the receiver holds every object
+  // the update needs.
+  test("a pack with no objects stages nothing and publishes nothing", async () => {
+    const targetDir = await tempDir();
+    await initAgentRepo(targetDir);
+    const header = new Uint8Array([
+      0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    const trailer = new Uint8Array(await crypto.subtle.digest("SHA-1", header));
+    const pack = new Uint8Array([...header, ...trailer]);
+
+    const staged = await stagePack(targetDir, pack, "empty");
+    expect(staged.oids).toEqual([]);
+    await staged.publish();
+
+    expect(await packDirEntries(targetDir)).toEqual([]);
+    await expect(
+      fs.promises.access(stagingDirOf(targetDir, "empty")),
+    ).rejects.toThrow();
+  });
+
   test("unindexable bytes reject and leave no staging directory or pack", async () => {
     const targetDir = await tempDir();
     await initAgentRepo(targetDir);

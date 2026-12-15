@@ -157,6 +157,16 @@ describe("PackRejectFrame reason forward-compat", () => {
     );
   });
 
+  test("PackRejectReason names an old tip the receiver does not hold", () => {
+    expect(PackRejectReason("bad_ref") instanceof type.errors).toBe(false);
+  });
+
+  test("PackRejectReason names a new tip that is not a commit", () => {
+    expect(PackRejectReason("invalid_new_value") instanceof type.errors).toBe(
+      false,
+    );
+  });
+
   test.each([
     "incorrect_old_value",
     "reference_already_exists",

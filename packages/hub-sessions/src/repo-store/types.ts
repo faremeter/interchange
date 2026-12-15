@@ -313,8 +313,9 @@ export interface KindHandler {
    * of the authorize verdict: authorize gates access, validatePush
    * enforces content rules.
    *
-   * Every ref move calls validatePush for the new tip last, in the same
-   * lock span as the move, before `onRefUpdated`. This holds for a
+   * Every move of a kind's ref calls validatePush for the new tip last,
+   * in the same lock span as the move, before `onRefUpdated`. The store's
+   * own retained refs are not kind refs and call neither. This holds for a
    * receive that brings no new commit too: a ref that moves to a commit
    * the store holds already validates that commit against its own first
    * parent. A handler may so stage state in validatePush for its
@@ -710,9 +711,9 @@ export interface RepoStore {
    * Gated under the same `resolveRef` action as `openCommittedReads`.
    * `commitSha` is validated at the boundary: a malformed SHA throws
    * `commit_sha_invalid`. Returns `null` when the repo does not yet exist
-   * or when `commitSha` names no commit in the object store, so a caller
-   * diffing a commit the repo does not hold gets an empty view rather than
-   * a mid-walk throw.
+   * or when `commitSha` names no commit object in the object store (an
+   * annotated tag is not peeled), so a caller diffing a commit the repo
+   * does not hold gets an empty view rather than a mid-walk throw.
    */
   openCommittedReadsAtCommit(
     principal: Principal,
@@ -867,6 +868,64 @@ export class IncorrectOldValueError extends Error {
     this.ref = ref;
     this.expected = expected;
     this.observed = observed;
+  }
+}
+
+/**
+ * A workflow-run receive of an update to an existing branch
+ * (`refs/heads/`) found that the old tip its sender named, or the new tip
+ * it pushed, is not a commit the store holds, so it cannot check that the
+ * push descends from the old tip, and the ref does not move. Git's
+ * receive-pack answers such an update `bad ref` under
+ * receive.denyNonFastForwards, and does not peel an annotated tag. The
+ * ref's tip is not part of the answer: the sender learns it from a fresh
+ * advertisement. `nonCommitNewSha` is the new tip when it is the one that
+ * is not a commit, and null when the old tip is.
+ */
+export class BadRefError extends Error {
+  readonly ref: string;
+  readonly oldSha: string;
+  readonly nonCommitNewSha: string | null;
+
+  constructor(
+    ref: string,
+    oldSha: string,
+    nonCommitNewSha: string | null,
+    options?: ErrorOptions,
+  ) {
+    super(
+      nonCommitNewSha === null
+        ? `bad_ref: the old tip ${oldSha} named for ${ref} is not a commit the receiver holds`
+        : `bad_ref: the new tip ${nonCommitNewSha} pushed to ${ref} is not a commit`,
+      options,
+    );
+    this.name = "BadRefError";
+    this.ref = ref;
+    this.oldSha = oldSha;
+    this.nonCommitNewSha = nonCommitNewSha;
+  }
+}
+
+/**
+ * A receive's ref transaction found that the new tip is not a commit, so
+ * the ref does not move. Git answers `invalid new value provided` for a
+ * branch (`refs/heads/`). Git lets a ref outside `refs/heads/` name any
+ * object, but every Hub kind reads a tree from its ref's tip, so the Hub
+ * refuses such an update the same way. An annotated tag is not peeled to
+ * the commit it names, as git does not peel it.
+ */
+export class InvalidNewValueError extends Error {
+  readonly ref: string;
+  readonly newSha: string;
+
+  constructor(ref: string, newSha: string, options?: ErrorOptions) {
+    super(
+      `invalid_new_value: the new tip ${newSha} pushed to ${ref} is not a commit`,
+      options,
+    );
+    this.name = "InvalidNewValueError";
+    this.ref = ref;
+    this.newSha = newSha;
   }
 }
 

@@ -52,6 +52,8 @@ import {
   type MessageHeaders,
 } from "@intx/mime";
 import {
+  BadRefError,
+  InvalidNewValueError,
   committedReadsToSourceTree,
   createAgentRepoStore,
   createSessionService,
@@ -1110,6 +1112,12 @@ export async function startHub(
           await opts.settleApprovalWaits?.(committed.approvalWaitChanges);
         } catch (err) {
           if (err instanceof IncorrectOldValueError) return refusedOldTip(err);
+          if (err instanceof BadRefError) {
+            return { accepted: false, reason: "bad_ref" as const };
+          }
+          if (err instanceof InvalidNewValueError) {
+            return { accepted: false, reason: "invalid_new_value" as const };
+          }
           const message = err instanceof Error ? err.message : String(err);
           workflowRunPackReceiveFailures.push({
             agentAddress: repoId.id,

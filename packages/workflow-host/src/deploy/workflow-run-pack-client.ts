@@ -173,11 +173,10 @@ export function createWorkflowRunPackClient(
         anchorRunId: repoId.id,
       };
       // Nothing to ship when the ref does not exist here, or its tip is the
-      // one the hub holds, as its last ack or `welcome` said. Building a pack
-      // then would produce an empty delta whose declared tip is not in the
-      // pack, which the hub rejects as `sha_mismatch`, so a re-drive of an
+      // one the hub holds, as its last ack or `welcome` said. The Hub would
+      // change nothing for a push of that tip, so a re-drive of an
       // already-shipped tip, such as the reconnect re-drive
-      // (`notifyAddressRoutable`), returns without a wire send instead.
+      // (`notifyAddressRoutable`), returns without a wire send.
       const tip = await substrate.resolveRef(principal, repoId, ref);
       // The packed tip is the tip of `ref` this sidecar last saw on the Hub.
       // Every ship of this push names it as the old tip, the full-history
@@ -717,11 +716,12 @@ export const PUSH_RETRY_INITIAL_DELAY_MS = 1_000;
 export const PUSH_RETRY_MAX_DELAY_MS = 30_000;
 
 // Whether a push failure is worth sending again on a timer. A refusal is
-// not: `path_violation`, `non_fast_forward`, `corrupt`, `sha_mismatch`, a
-// `missing_objects` after the full-history resend, an `incorrect_old_value`,
-// `reference_already_exists` or `reference_does_not_exist` that gives no tip
-// other than the old tip the push named, and a reason this build does not
-// know.
+// not: `path_violation`, `non_fast_forward`, `bad_ref`,
+// `invalid_new_value`, `corrupt`, a `missing_objects` after the
+// full-history resend, an `incorrect_old_value`,
+// `reference_already_exists` or `reference_does_not_exist` that gives no
+// tip other than the old tip the push named, and a reason this build does
+// not know.
 // Each waits for the next `welcome` or tips report instead.
 // `conflict` is in the retry class on purpose: the Hub takes one transfer
 // per address at a time, so the two branches a `welcome` pushes together

@@ -16,7 +16,11 @@ import {
   getSkillIndex,
   type SkillIndexEntry,
 } from "./skill-kind";
-import { createRepoStore, IncorrectOldValueError } from "./repo-store";
+import {
+  createRepoStore,
+  IncorrectOldValueError,
+  InvalidNewValueError,
+} from "./repo-store";
 import type {
   KindHandler,
   Principal,
@@ -991,7 +995,7 @@ describe("skill index across ref moves", () => {
     };
     const indexNames = (ref: string) =>
       getSkillIndex(repoId.id, ref).map((entry) => entry.name);
-    return { repoId, target, write, packOf, indexNames };
+    return { repoId, target, sourceDir, write, packOf, indexNames };
   }
 
   test("a receive that moves a ref to a commit another ref holds installs that commit's index", async () => {
@@ -1090,5 +1094,79 @@ describe("skill index across ref moves", () => {
 
     expect(await target.resolveRef(HUB_PRINCIPAL, repoId, DEPLOY)).toBe(other);
     expect(indexNames(DEPLOY)).toEqual(["other"]);
+  });
+
+  // What git sends when the receiver holds every object the update needs.
+  async function emptyPack(): Promise<Uint8Array> {
+    const header = new Uint8Array([
+      0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    const trailer = new Uint8Array(await crypto.subtle.digest("SHA-1", header));
+    return new Uint8Array([...header, ...trailer]);
+  }
+
+  test("an empty pack that creates a ref at a held commit installs that commit's index", async () => {
+    const { repoId, target, write, packOf, indexNames } = await stores();
+    const greet = await write(DEPLOY, "greet");
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(greet),
+      greet,
+      null,
+    );
+
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      SIDE,
+      await emptyPack(),
+      greet,
+      null,
+    );
+
+    expect(await target.resolveRef(HUB_PRINCIPAL, repoId, SIDE)).toBe(greet);
+    expect(indexNames(SIDE)).toEqual(["greet"]);
+  });
+
+  test("an annotated tag pushed over a skill branch is an invalid new value", async () => {
+    const { repoId, target, sourceDir, write, packOf, indexNames } =
+      await stores();
+    const greet = await write(DEPLOY, "greet");
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(greet),
+      greet,
+      null,
+    );
+    const tag = await git.writeTag({
+      fs,
+      dir: sourceDir,
+      tag: {
+        object: greet,
+        type: "commit",
+        tag: "v1",
+        tagger: { name: "t", email: "t@e", timestamp: 0, timezoneOffset: 0 },
+        message: "v1",
+      },
+    });
+    const { packfile } = await git.packObjects({
+      fs,
+      dir: sourceDir,
+      oids: [tag],
+      write: false,
+    });
+    if (packfile === undefined) {
+      throw new Error("git.packObjects returned no packfile");
+    }
+
+    await expect(
+      target.receivePack(HUB_PRINCIPAL, repoId, DEPLOY, packfile, tag, greet),
+    ).rejects.toBeInstanceOf(InvalidNewValueError);
+    expect(await target.resolveRef(HUB_PRINCIPAL, repoId, DEPLOY)).toBe(greet);
+    expect(indexNames(DEPLOY)).toEqual(["greet"]);
   });
 });

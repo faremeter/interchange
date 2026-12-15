@@ -190,7 +190,7 @@ function isFrameTypeIn<T extends string>(
  * sees the specific cause.
  */
 export function classifyPackRejectReason(msg: string): PackRejectReason {
-  if (msg.startsWith("sha_mismatch")) return "sha_mismatch";
+  if (msg.startsWith("missing_objects")) return "missing_objects";
   if (msg.startsWith("workflow_run_restore_conflict")) return "conflict";
   return "corrupt";
 }

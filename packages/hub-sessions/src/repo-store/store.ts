@@ -44,7 +44,9 @@ import type {
   WriteTreePreservingPrefixArgs,
 } from "./types";
 import {
+  BadRefError,
   IncorrectOldValueError,
+  InvalidNewValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
   NonFastForwardError,
@@ -240,9 +242,10 @@ export type LocalRepoStore = RepoStore & {
    * descend from `expectedOldSha` with `NonFastForwardError`, as git does
    * under receive.denyNonFastForwards. It reads `expectedOldSha` from the
    * object store, so a commit no ref reached counts, and refuses with
-   * `IncorrectOldValueError` and the ref's tip an `expectedOldSha` the
-   * store does not hold as a commit. An `expectedOldSha` in the pack's own
-   * chain is not refused here; `commit()` compares it with the live tip.
+   * `BadRefError` an `expectedOldSha` the store does not hold as a commit
+   * object, an annotated tag included, or a `commitSha` that is not a
+   * commit object. An `expectedOldSha` in the pack's own chain is not
+   * refused here; `commit()` compares it with the live tip.
    *
    * The returned `commit()` takes the repo lock and moves `ref` to
    * `commitSha`, durably, only while the live tip is `expectedOldSha`. It
@@ -250,10 +253,12 @@ export type LocalRepoStore = RepoStore & {
    * own, though its repo lock can wait for another receive into the repo
    * to publish. The ref can move while the pack validates, so a live tip
    * other than `expectedOldSha` fails with `IncorrectOldValueError`, even
-   * one that holds `commitSha`. When `expectedOldSha` is `commitSha`, the
-   * ref stays where it is and no hook runs. When `expectedOldSha` is a
-   * commit of this pack, only the findings of the later commits are
-   * returned.
+   * one that holds `commitSha`. Past that check, a `commitSha` that is not
+   * a commit object fails with `InvalidNewValueError`, on any ref, since
+   * every kind reads a tree from its ref's tip. When `expectedOldSha` is
+   * `commitSha`, the ref stays where it is and no hook runs. When
+   * `expectedOldSha` is a commit of this pack, only the findings of the
+   * later commits are returned.
    *
    * `discard()` takes the repo lock and ends the receive without moving
    * the ref; the published objects stay, with no ref naming them. Either
@@ -2291,6 +2296,11 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // receive validated nothing, so it can only leave the ref where it is
     // or be refused.
     readonly tipVouched: boolean;
+    // Whether `commitSha` names a commit object. An annotated tag is not
+    // peeled, as git does not peel a ref update's new value. A receive of
+    // another object type walks and validates nothing, since the ref does
+    // not move to it.
+    readonly tipIsCommit: boolean;
     // The repo's `existingCommitsCache` entry when the pack was staged.
     // `removeRepo` deletes that entry, so a different entry, or none,
     // means the repo this pack was staged in is gone.
@@ -2298,7 +2308,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     // The ref's tip when the pack was staged.
     readonly priorTip: string | null;
     // The pack's new commits, oldest first. Empty when the store already
-    // held `commitSha`.
+    // held `commitSha`, or when `commitSha` is not a commit.
     readonly chain: readonly string[];
     // The commit the walk for `chain` stopped at because the store held
     // it: the oldest new commit's parent, or `commitSha` when the pack
@@ -2653,10 +2663,45 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           ? NOTHING_STAGED
           : await stagePack(dir, pack, crypto.randomUUID().replace(/-/g, ""));
         try {
-          if (!tipVouched && !staged.oids.includes(commitSha)) {
+          // Git's connectivity check, before any check of the ref: a
+          // pushed tip must be in the pack or in the store, whatever its
+          // type. One the store holds, even with no ref naming it, needs
+          // nothing of the pack.
+          if (
+            !tipVouched &&
+            !staged.oids.includes(commitSha) &&
+            !(await createObjectPresence(dir)(commitSha))
+          ) {
             throw new Error(
-              `sha_mismatch: expected commit ${commitSha} not found in pack`,
+              `missing_objects: commit ${commitSha} is neither in the receiver's store nor in the pack`,
             );
+          }
+          // A checked ref's tip is a commit. Any other tip is read without
+          // peeling, and one that is no commit is refused by the update
+          // checks once the pack lands, so nothing of it is walked.
+          const tipIsCommit =
+            tipVouched ||
+            (await objectTypeIn(staged.fs, dir, cache, commitSha)) === "commit";
+          if (!tipIsCommit) {
+            return {
+              principal,
+              repoId,
+              ref,
+              commitSha,
+              dir,
+              handler,
+              staged,
+              tipVouched,
+              tipIsCommit,
+              incarnation: existingCommits,
+              priorTip,
+              chain: [],
+              base: null,
+              baseHoldsHistory: false,
+              held,
+              checkWhole,
+              releaseSyncRecord,
+            };
           }
           // A pack may carry more than one new commit (e.g. supervisor
           // bootstrap that batches enqueue + dequeue before the hub has
@@ -2687,7 +2732,18 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           // workflow-run sender leaves out only what its ref's own history
           // holds, but another, such as a git client, leaves out what any
           // ref holds, so its pack can rely on another ref's objects too.
-          if (!held && (base !== priorTip || repoId.kind !== "workflow-run")) {
+          // A new commit the store held before the pack can rely on
+          // objects the disk does not hold yet, which the publish of this
+          // pack does not sync. A refused push synced the objects it
+          // published, but an older Hub that synced nothing can have left
+          // such a commit.
+          const inPack = new Set(staged.oids);
+          if (
+            !held &&
+            (base !== priorTip ||
+              repoId.kind !== "workflow-run" ||
+              chain.some((oid) => !inPack.has(oid)))
+          ) {
             await syncWholeOnce(dir);
           }
           // Only a prepared receive reports partial findings.
@@ -2701,6 +2757,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
             handler,
             staged,
             tipVouched,
+            tipIsCommit,
             incarnation: existingCommits,
             priorTip,
             chain,
@@ -2754,6 +2811,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // changes.
   async function validateStaged(s: StagedReceive): Promise<ValidatedPack> {
     const { principal, repoId, ref, dir, handler } = s;
+    if (!s.tipIsCommit) return { findings: [], checked: new Set() };
     return withReceiveCache(dir, async (cache) => {
       const receive = receiveReads(dir, s.staged.fs, cache);
       const { reads } = receive;
@@ -2974,15 +3032,14 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
   // transaction, with the pack's objects published. A workflow-run
   // repository refuses a non-fast-forward, as git does under
   // receive.denyNonFastForwards, which checks only branches. Git reads the
-  // old tip from its object store, so an old tip no ref reached, such as
-  // a commit a refused push left, is checked like any other. An old tip
-  // the store does not hold as a commit is refused with the ref's tip when
-  // the pack was staged. A held tip leaves the ref in place, and a create
-  // has no old tip to drop history from, so neither is checked. It takes
-  // no lock: it reads only published objects, which only `removeRepo`
-  // removes. A one-call receive holds the repo lock, and a prepared
-  // receive's catch answers a read that a removal failed with
-  // `RepoRemovedDuringReceiveError`.
+  // old tip from its object store, so an old tip no ref reached, such as a
+  // commit a refused push left, is checked like any other, and one it does
+  // not hold as a commit is a bad ref, as is a new tip that is not a commit.
+  // A held tip leaves the ref in place, and a create has no old tip to drop
+  // history from, so neither is checked. It takes no lock: it reads only
+  // published objects, which only `removeRepo` removes. A one-call receive
+  // holds the repo lock, and a prepared receive's catch answers a read that
+  // a removal failed with `RepoRemovedDuringReceiveError`.
   async function checkUpdate(
     s: StagedReceive,
     oldSha: string | null,
@@ -2997,9 +3054,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       return;
     }
     await withReceiveCache(dir, async (cache) => {
-      if (!(await holdsCommit(dir, oldSha))) {
-        throw new IncorrectOldValueError(ref, oldSha, s.priorTip);
+      if (!(await isCommitObject(dir, oldSha))) {
+        throw new BadRefError(ref, oldSha, null);
       }
+      if (!s.tipIsCommit) throw new BadRefError(ref, oldSha, commitSha);
       if (
         !(await descendsFrom(dir, cache, commitSha, oldSha, s.chain, s.base))
       ) {
@@ -3041,6 +3099,10 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     if (liveTip !== mode.expectedOldSha) {
       throw new IncorrectOldValueError(ref, mode.expectedOldSha, liveTip);
     }
+    // After the old value, as in git's ref transaction. Git refuses a
+    // non-commit only on a branch, but every kind reads a tree from its
+    // ref's tip, so the Hub refuses it on any ref.
+    if (!s.tipIsCommit) throw new InvalidNewValueError(ref, commitSha);
     // As in git, an update whose old and new ids match passes and changes
     // nothing: the ref stays, and no hook runs.
     if (liveTip === commitSha) {
@@ -3525,33 +3587,47 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const present =
       opts?.durable === true
         ? await readDurably(repoId, false, async () => {
-            if (!(await holdsCommit(dir, commitSha))) return false;
+            if (!(await isCommitObject(dir, commitSha))) return false;
             // No ref vouches for a bare commit, so an older store's
             // unsynced objects are synced as for a tip with no vouch.
             await syncWholeOnce(dir);
             return true;
           })
-        : (await repoHasGitDir(dir)) && (await holdsCommit(dir, commitSha));
+        : (await repoHasGitDir(dir)) && (await isCommitObject(dir, commitSha));
     if (!present) return null;
     return committedReadsAt(dir, commitSha);
   }
 
-  // Whether the repo holds the commit object, so a pruned commit reads as a
-  // clean `null` rather than a lazy throw on the first tree walk. An id of
-  // another object type names no commit.
-  function holdsCommit(dir: string, commitSha: string): Promise<boolean> {
-    return git
-      .readCommit({ fs, dir, cache: cacheFor(dir), oid: commitSha })
-      .then(() => true)
-      .catch((err: unknown) => {
-        if (
-          hasCode(err) &&
-          (err.code === "NotFoundError" || err.code === "ObjectTypeError")
-        ) {
-          return false;
-        }
-        throw err;
+  // The type of the object at `oid` through `gitFs`, or null when it holds
+  // none. An annotated tag reads as a tag: as git's update() does with an
+  // old or new value, nothing here peels it to the commit it names.
+  async function objectTypeIn(
+    gitFs: FsClient,
+    dir: string,
+    cache: () => object,
+    oid: string,
+  ): Promise<string | null> {
+    try {
+      const { type } = await git.readObject({
+        fs: gitFs,
+        dir,
+        cache: cache(),
+        oid,
+        format: "content",
       });
+      return type;
+    } catch (err) {
+      if (hasCode(err) && err.code === "NotFoundError") return null;
+      throw err;
+    }
+  }
+
+  // Whether the repo holds a commit object at `oid`, so a pruned commit
+  // reads as a clean `null` rather than a lazy throw on the first tree
+  // walk. An object of another type, an annotated tag included, is no
+  // commit.
+  async function isCommitObject(dir: string, oid: string): Promise<boolean> {
+    return (await objectTypeIn(fs, dir, () => cacheFor(dir), oid)) === "commit";
   }
 
   function subscribe(

@@ -1226,7 +1226,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    test("a pack whose old tip the Hub does not hold is rejected as incorrect_old_value with the Hub's tip", async () => {
+    test("a pack whose old tip the Hub does not hold is rejected as bad_ref with no tip", async () => {
       const agentRepoStore = await createRepoStore();
       const lookups = createLookups(agentRepoStore);
       const line = await runLine([[{ runId: "run-a" }], [{ runId: "run-b" }]]);
@@ -1242,10 +1242,43 @@ describe.skipIf(!harnessDbEnvAvailable())(
         }),
       ).toEqual({
         accepted: false,
-        reason: "incorrect_old_value",
-        refTip: first,
+        reason: "bad_ref",
       });
       expect(await refTip(agentRepoStore)).toBe(first);
+      expect(await stagedEntries(agentRepoStore)).toEqual([]);
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    test("a pack whose tip is not a commit is rejected as invalid_new_value with no tip", async () => {
+      const agentRepoStore = await createRepoStore();
+      const lookups = createLookups(agentRepoStore);
+      const line = await runLine([[{ runId: "run-a" }]]);
+      expect(await receivePack(lookups, await pushOf(line, 0))).toEqual({
+        accepted: true,
+      });
+      const dir = repoDirOf(agentRepoStore);
+      const blob = await git.writeBlob({
+        fs,
+        dir,
+        blob: new TextEncoder().encode("not a commit"),
+      });
+      const { packfile } = await git.packObjects({ fs, dir, oids: [blob] });
+      if (packfile === undefined) throw new Error("packObjects");
+
+      expect(
+        await receivePack(lookups, {
+          pack: packfile,
+          ref: WORKFLOW_RUN_REF,
+          commitSha: blob,
+          oldSha: null,
+        }),
+      ).toEqual({
+        accepted: false,
+        reason: "invalid_new_value",
+      });
+      await expect(
+        git.resolveRef({ fs, dir, ref: WORKFLOW_RUN_REF }),
+      ).rejects.toThrow();
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([]);
     });
