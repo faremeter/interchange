@@ -225,6 +225,8 @@ A `403` from the substrate authz layer (rather than the bearer middleware) carri
 
 A push to a ref name that git does not accept as a ref under `refs/`, such as `refs/heads/../x`, `refs/heads/main.lock`, `refs/main` or `HEAD`, gets `! [remote rejected] <ref> (funny refname)`, as from git's receive-pack. The hub refuses the name before it reads any ref, for a create, an update or a delete. Unlike git, the hub also refuses a name with a component that ends in `.`, such as `refs/heads/a./b`, because the hub cannot write such a ref.
 
+The hub deletes no ref. A push that deletes a ref, such as `git push origin :main`, gets `! [remote rejected] main (deletion prohibited)`, as from a git server with `receive.denyDeletes` set, and the ref stays. Unlike git, the hub also refuses a delete outside `refs/heads/`, such as a tag. Other ref updates in the same push are applied.
+
 ### `401` vs `403` distinction
 
 - **`401 Unauthorized`** — "I don't know who you are." Sent when the request carries no credential, or the credential is unparseable, or no token row matches.

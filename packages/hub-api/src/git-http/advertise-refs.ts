@@ -100,9 +100,13 @@ export const UPLOAD_PACK_CAPABILITIES = [
 // the `report-status` payload as raw pkt-lines, not channel-wrapped.
 // Advertising side-band-64k would invite the client to expect a
 // channel-framed response, which `handleReceivePack` does not emit.
+// `delete-refs` is advertised as git's receive-pack always does, so a
+// client sends a delete and gets the Hub's refusal instead of refusing it
+// itself.
 export const RECEIVE_PACK_CAPABILITIES = [
   ...BASELINE_CAPABILITIES,
   "report-status",
+  "delete-refs",
 ].join(" ");
 
 export const EMPTY_REPO_OID = "0".repeat(40);

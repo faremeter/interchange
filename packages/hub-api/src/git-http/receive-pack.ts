@@ -32,6 +32,12 @@
  * under `refs/` gets `funny refname` before the store sees it. The store
  * reads a ref by its name as a path on disk, so a name such as
  * `refs/heads/../x` must not reach it.
+ *
+ * The Hub deletes no ref. git's receive-pack with `receive.denyDeletes`
+ * refuses a delete under `refs/heads/` as `deletion prohibited`; the Hub
+ * refuses every delete that way, a delete of any other ref included. A
+ * delete reaches no store, so a request that only deletes, which sends
+ * no pack, reads none.
  */
 
 import {
@@ -115,8 +121,7 @@ function parseRequestBody(body: Uint8Array): ParsedRequest {
     off += 4;
     if (length === 0) {
       // Flush packet marks end of command list; rest of body is the
-      // packfile (or empty when the client only deleted refs, which
-      // this hub does not support yet).
+      // packfile (or empty when the client only deleted refs).
       break;
     }
     if (length === 1) {
@@ -218,6 +223,9 @@ async function runCommand(
 ): Promise<RefStatus> {
   if (isFunnyRefName(command.ref)) {
     return { kind: "ng", ref: command.ref, reason: "funny refname" };
+  }
+  if (command.newSha === ZERO_OID) {
+    return { kind: "ng", ref: command.ref, reason: "deletion prohibited" };
   }
   const expectedOldSha = command.oldSha === ZERO_OID ? null : command.oldSha;
   try {

@@ -1,6 +1,12 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, afterAll } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { generateKeyPair } from "@intx/crypto";
 import {
+  createRepoStore,
   IncorrectOldValueError,
+  type KindHandler,
   type Principal,
   type RepoId,
   type RepoStore,
@@ -536,3 +542,123 @@ function pktText(payload: string): string {
   const enc = new TextEncoder().encode(payload);
   return hex4(enc.length + 4) + payload;
 }
+
+const tempDirs: string[] = [];
+
+afterAll(async () => {
+  await Promise.all(
+    tempDirs.map((d) => fs.promises.rm(d, { recursive: true, force: true })),
+  );
+});
+
+// A store whose `refs/heads/main` holds one commit, with a pack of that
+// commit, to push it again under another name.
+async function createStoreWithMain() {
+  const dataDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "receive-pack-"),
+  );
+  tempDirs.push(dataDir);
+  const handler: KindHandler = {
+    kind: "skill",
+    directoryPrefix: "skills-under-test",
+    validatePush: () => ({ ok: true }),
+    onRefUpdated: () => undefined,
+  };
+  const store = createRepoStore({
+    runtime: createNodeStorageRuntime(),
+    dataDir,
+    signingKey: await generateKeyPair(),
+    handlers: { skill: handler },
+    authorize: () => ({ allowed: true }),
+  });
+  await store.initRepo(REPO_ID);
+  const { commitSha } = await store.writeTree(
+    { kind: "hub" },
+    REPO_ID,
+    "refs/heads/main",
+    { files: { "a.txt": "a" }, message: "first" },
+  );
+  const { pack } = await store.createPack(
+    { kind: "hub" },
+    REPO_ID,
+    "refs/heads/main",
+  );
+  return { store, commitSha, pack };
+}
+
+// git's receive-pack with `receive.denyDeletes` refuses to delete a
+// branch. A request that only deletes sends no pack.
+describe("handleReceivePack deletes", () => {
+  test("a delete-only request with no pack is refused as deletion prohibited", async () => {
+    const { store, commitSha } = await createStoreWithMain();
+    const body = buildBody(
+      [{ oldSha: commitSha, newSha: ZERO_OID, ref: "refs/heads/main" }],
+      new Uint8Array(0),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") +
+        pktText("ng refs/heads/main deletion prohibited\n") +
+        "0000",
+    );
+    expect(await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/main")).toBe(
+      commitSha,
+    );
+  });
+
+  test("a delete beside an update is refused, and the update applies", async () => {
+    const { store, commitSha, pack } = await createStoreWithMain();
+    const body = buildBody(
+      [
+        { oldSha: ZERO_OID, newSha: commitSha, ref: "refs/heads/dev" },
+        { oldSha: commitSha, newSha: ZERO_OID, ref: "refs/heads/main" },
+      ],
+      pack,
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") +
+        pktText("ok refs/heads/dev\n") +
+        pktText("ng refs/heads/main deletion prohibited\n") +
+        "0000",
+    );
+    expect(await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/main")).toBe(
+      commitSha,
+    );
+  });
+
+  // The Hub deletes no ref, so a delete outside refs/heads/, which git
+  // would apply, is refused too.
+  test("a delete of a tag is refused as deletion prohibited", async () => {
+    const { store, calls } = createStubStore(() => undefined);
+    const body = buildBody(
+      [{ oldSha: "a".repeat(40), newSha: ZERO_OID, ref: "refs/tags/v1" }],
+      new Uint8Array(0),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") +
+        pktText("ng refs/tags/v1 deletion prohibited\n") +
+        "0000",
+    );
+    expect(calls).toEqual([]);
+  });
+});
