@@ -219,6 +219,17 @@ describe("repo.pack.done old tip", () => {
     );
   });
 
+  test("a sidecar done frame whose tip or old tip is not an object id is invalid", () => {
+    const path = "../../../../dev/zero";
+    expect(SidecarFrame({ ...done, oldSha: path }) instanceof type.errors).toBe(
+      true,
+    );
+    expect(
+      SidecarFrame({ ...done, commitSha: path, oldSha: null }) instanceof
+        type.errors,
+    ).toBe(true);
+  });
+
   test("a sidecar done frame without an old tip is invalid", () => {
     expect(SidecarFrame(done) instanceof type.errors).toBe(true);
   });

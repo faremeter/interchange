@@ -1107,7 +1107,7 @@ export const PackRestoreDoneFrame = type({
   repoId: RepoId,
   transferId: "string",
   ref: "string",
-  commitSha: "string",
+  commitSha: /^[0-9a-f]{40}$/,
 });
 export type PackRestoreDoneFrame = typeof PackRestoreDoneFrame.infer;
 
@@ -1122,7 +1122,7 @@ export type PackRestoreDoneFrame = typeof PackRestoreDoneFrame.infer;
  * it saw none, as in a git ref-update command.
  */
 export const PackUpdateDoneFrame = PackRestoreDoneFrame.merge({
-  oldSha: "string | null",
+  oldSha: type(/^[0-9a-f]{40}$/).or("null"),
 });
 export type PackUpdateDoneFrame = typeof PackUpdateDoneFrame.infer;
 

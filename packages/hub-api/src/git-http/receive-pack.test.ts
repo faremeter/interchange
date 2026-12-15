@@ -202,6 +202,30 @@ describe("handleReceivePack response framing", () => {
   });
 });
 
+// As in git, a command id must be a full object id. The store reads an id
+// as a path on disk, so a path must not reach it.
+describe("handleReceivePack command ids", () => {
+  test.each([
+    ["new", ZERO_OID, "../../../../etc/hosts"],
+    ["old", "../../../../etc/hosts", "1".repeat(40)],
+    ["short new", ZERO_OID, "1".repeat(39)],
+  ])(
+    "a %s id that is not an object id is a malformed command",
+    async (_, oldSha, newSha) => {
+      const { store, calls } = createStubStore(() => undefined);
+      const body = buildBody(
+        [{ oldSha, newSha, ref: "refs/heads/main" }],
+        PACK_BYTES,
+        "report-status",
+      );
+      await expect(
+        handleReceivePack(store, PRINCIPAL, REPO_ID, buildRequest(body)),
+      ).rejects.toThrow("malformed receive-pack command");
+      expect(calls).toEqual([]);
+    },
+  );
+});
+
 describe("handleReceivePack single-ref happy path", () => {
   test("emits unpack ok and ok <ref>", async () => {
     const { store, calls } = createStubStore(() => undefined);
