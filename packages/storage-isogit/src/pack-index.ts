@@ -63,8 +63,14 @@ function readPackIndexNames(
  */
 export async function trailerMatches(bytes: Uint8Array): Promise<boolean> {
   if (bytes.byteLength < NAME_BYTES) return false;
-  const body = bytes.slice(0, bytes.byteLength - NAME_BYTES);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", body));
+  const body = bytes.subarray(0, bytes.byteLength - NAME_BYTES);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-1",
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- Web Crypto's BufferSource type rejects Uint8Array<ArrayBufferLike> under TS 5.9 (microsoft/TypeScript#62240); the digest only reads the bytes, so a view hashes the pack without a copy
+      body as Uint8Array<ArrayBuffer>,
+    ),
+  );
   const trailer = bytes.subarray(bytes.byteLength - NAME_BYTES);
   return digest.every((byte, i) => byte === trailer[i]);
 }

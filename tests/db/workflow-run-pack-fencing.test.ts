@@ -47,7 +47,10 @@ import {
   dbWithFailingCommit,
   type WorkflowRunLine,
 } from "./workflow-run-pack-test-helpers";
-import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import {
+  createNodeStorageRuntime,
+  PackReadFaultError,
+} from "@intx/storage-isogit/node";
 
 const TENANT_ID = "tnt-pack-fence";
 const ANCHOR_RUN_ID = "dep-pack-fence";
@@ -1318,6 +1321,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await receivePack(createLookups(agentRepoStore))).toEqual({
         accepted: false,
         reason: "path_violation",
+      });
+      expect(await pendingRows()).toEqual([]);
+    });
+
+    // The Hub failed to read an object it holds while it indexed the pack,
+    // so the pack is not at fault, and the sender retries.
+    test("a prepare that fails to read an object the Hub holds is rejected as unavailable", async () => {
+      const agentRepoStore = await createRepoStore(() => async () => {
+        throw new PackReadFaultError({ cause: new Error("EIO") });
+      });
+      expect(await receivePack(createLookups(agentRepoStore))).toEqual({
+        accepted: false,
+        reason: "unavailable",
       });
       expect(await pendingRows()).toEqual([]);
     });

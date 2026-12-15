@@ -14,7 +14,7 @@ import {
   stagingRootOf,
   type LooseObjectWriter,
 } from "./loose-objects";
-import { packedObjectLookup } from "./pack-index";
+import { packedObjectLookup, trailerMatches } from "./pack-index";
 import { forgetSyncRecord, syncObjectsAndRefs } from "./sync-record";
 
 const SAFE_PATH_SEGMENT = /^[a-zA-Z0-9_-]+$/;
@@ -57,6 +57,21 @@ async function looseObjectBytes(
 }
 
 /**
+ * The Hub failed to read an object it holds while it indexed a received
+ * pack, so the failure is the Hub's, not the pack's. `cause` is the
+ * filesystem error.
+ */
+export class PackReadFaultError extends Error {
+  constructor(options: ErrorOptions) {
+    super(
+      "pack_read_fault: the Hub failed to read an object it holds",
+      options,
+    );
+    this.name = "PackReadFaultError";
+  }
+}
+
+/**
  * A received pack that cannot be read. `status` is what git's
  * receive-pack reports as `unpack <status>` for the same bytes.
  */
@@ -72,6 +87,7 @@ export class UnreadablePackError extends Error {
 
 const PACK_SIGNATURE = 0x5041434b;
 const PACK_HEADER_BYTES = 12;
+const PACK_TRAILER_BYTES = 20;
 
 /**
  * What git's receive-pack reports for a pack whose header it cannot read,
@@ -93,18 +109,104 @@ export function packHeaderStatus(pack: Uint8Array): string | null {
   return null;
 }
 
-// What git's receive-pack reports for a pack whose header it reads but
-// whose objects it cannot: it unpacks a pack of fewer than `UNPACK_LIMIT`
-// objects with unpack-objects, and indexes a larger one with index-pack.
-function unreadableObjectsStatus(pack: Uint8Array): string {
-  const count = new DataView(
+// The object count of a pack whose header `packHeaderStatus` reads.
+function packObjectCount(pack: Uint8Array): number {
+  return new DataView(
     pack.buffer,
     pack.byteOffset,
     PACK_HEADER_BYTES,
   ).getUint32(8);
-  return count < UNPACK_LIMIT
+}
+
+// What git's receive-pack reports for a pack whose header it reads but
+// whose objects it cannot: it unpacks a pack of fewer than `UNPACK_LIMIT`
+// objects with unpack-objects, and indexes a larger one with index-pack.
+function unreadableObjectsStatus(pack: Uint8Array): string {
+  return packObjectCount(pack) < UNPACK_LIMIT
     ? "unpack-objects abnormal exit"
     : "index-pack abnormal exit";
+}
+
+// The bytes isomorphic-git indexes for a pack whose header
+// `packHeaderStatus` reads, once its trailing SHA-1 matches, as git's
+// unpackers require. isomorphic-git does not check the trailer, and reads
+// only version 2. Version 3 differs from version 2 only in the version
+// word, so a version 3 pack is indexed as version 2 with its trailer made
+// again. git ignores bytes after a pack's trailer; this takes the last 20
+// bytes as the trailer, so such bytes fail the check. git refuses bytes
+// between the last object and a trailer that covers them; isomorphic-git
+// reads only the objects the header counts, so such bytes pass.
+async function indexablePack(pack: Uint8Array): Promise<Uint8Array> {
+  if (
+    pack.byteLength < PACK_HEADER_BYTES + PACK_TRAILER_BYTES ||
+    !(await trailerMatches(pack))
+  ) {
+    throw new UnreadablePackError(unreadableObjectsStatus(pack));
+  }
+  const header = new DataView(pack.buffer, pack.byteOffset, PACK_HEADER_BYTES);
+  if (header.getUint32(4) === 2) return pack;
+  const version2 = pack.slice();
+  new DataView(version2.buffer).setUint32(4, 2);
+  const body = version2.subarray(0, version2.byteLength - PACK_TRAILER_BYTES);
+  version2.set(
+    new Uint8Array(await crypto.subtle.digest("SHA-1", body)),
+    body.byteLength,
+  );
+  return version2;
+}
+
+// The codes isomorphic-git takes as a path that is not there.
+function isAbsentPath(cause: unknown): boolean {
+  return (
+    hasCode(cause) &&
+    (cause.code === "ENOENT" ||
+      cause.code === "ENOTDIR" ||
+      cause.code === "EISDIR" ||
+      cause.code.includes("ENS"))
+  );
+}
+
+// A view of `fs` for isomorphic-git's indexPack that keeps the first read
+// failure other than an absent path. indexPack leaves out a delta whose
+// base it fails to read, whatever the failure, so without this view a
+// disk fault on a base the repository holds looks like an absent base.
+function recordReadFaults(fs: FsClient): {
+  readonly fs: FsClient;
+  readonly fault: () => { readonly cause: unknown } | undefined;
+} {
+  const methods = promiseFsMethods(fs);
+  let fault: { readonly cause: unknown } | undefined;
+  const recorded =
+    (read: (...args: unknown[]) => Promise<unknown>) =>
+    async (...args: unknown[]) => {
+      try {
+        return await read(...args);
+      } catch (cause) {
+        // isomorphic-git calls readFile with no path to learn whether
+        // `fs` returns promises; that probe is not a read.
+        if (
+          fault === undefined &&
+          typeof args[0] === "string" &&
+          !isAbsentPath(cause)
+        ) {
+          fault = { cause };
+        }
+        throw cause;
+      }
+    };
+  return {
+    fs: {
+      promises: {
+        ...methods,
+        readFile: recorded(methods.readFile),
+        readdir: recorded(methods.readdir),
+        stat: recorded(methods.stat),
+        lstat: recorded(methods.lstat),
+        readlink: recorded(methods.readlink),
+      },
+    },
+    fault: () => fault,
+  };
 }
 
 /**
@@ -184,6 +286,7 @@ export async function stagePack(
 
   const headerStatus = packHeaderStatus(pack);
   if (headerStatus !== null) throw new UnreadablePackError(headerStatus);
+  const indexable = await indexablePack(pack);
 
   const objectsDir = runtime.path.join(dir, ".git", "objects");
   const packDir = runtime.path.join(objectsDir, "pack");
@@ -221,14 +324,28 @@ export async function stagePack(
   // the two stay coupled.
   const stagingFilepath = runtime.path.relative(dir, stagingPackPath);
 
+  const indexReads = recordReadFaults(runtime.fs.git);
   let oids: string[];
   try {
-    await runtime.fs.writeFile(stagingPackPath, pack);
+    await runtime.fs.writeFile(stagingPackPath, indexable);
     const result = await git.indexPack({
-      fs: runtime.fs.git,
+      fs: indexReads.fs,
       dir,
       filepath: stagingFilepath,
     });
+    // isomorphic-git indexes what it reads of a truncated pack, and leaves
+    // out a delta whose base it cannot read, where git's unpackers fail.
+    // When no read failed, the base is absent from both the pack and the
+    // repository, and the pack is at fault. A read fault is the Hub's.
+    // isomorphic-git also leaves out a delta whose base comes later in the
+    // pack, which git resolves; git clients put a base first.
+    if (result.oids.length !== packObjectCount(pack)) {
+      const fault = indexReads.fault();
+      if (fault !== undefined) {
+        throw new PackReadFaultError({ cause: fault.cause });
+      }
+      throw new UnreadablePackError(unreadableObjectsStatus(pack));
+    }
     oids = result.oids;
   } catch (err) {
     // The rm is wrapped so a secondary cleanup failure does not mask the
@@ -237,7 +354,12 @@ export async function stagePack(
       .remove(stagingDir, { recursive: true, force: true })
       .catch(() => undefined);
     // isomorphic-git raises an InternalError for bytes it cannot parse or
-    // inflate. A filesystem failure keeps its own error.
+    // inflate. A filesystem read failure is a PackReadFaultError, also
+    // when isomorphic-git raises an InternalError after it.
+    const fault = indexReads.fault();
+    if (fault !== undefined) {
+      throw new PackReadFaultError({ cause: fault.cause });
+    }
     if (err instanceof Errors.InternalError) {
       throw new UnreadablePackError(unreadableObjectsStatus(pack), {
         cause: err,

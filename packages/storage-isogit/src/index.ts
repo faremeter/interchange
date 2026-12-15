@@ -64,7 +64,11 @@ export { indexPackIntoGitDir } from "./index-pack";
 export { HUB_REF_NAMESPACE } from "./hub-refs";
 export { RefNotDurableError } from "./commit-helpers";
 export { isValidRefName } from "./ref-name";
-export { packHeaderStatus, UnreadablePackError } from "./pack-receive";
+export {
+  packHeaderStatus,
+  PackReadFaultError,
+  UnreadablePackError,
+} from "./pack-receive";
 export {
   DEFAULT_PACK_MATERIALIZATION_LIMITS,
   type PackMaterializationLimits,

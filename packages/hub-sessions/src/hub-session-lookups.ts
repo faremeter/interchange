@@ -29,6 +29,7 @@ import {
   workflowRun,
 } from "@intx/db/schema";
 import { getLogger } from "@intx/log";
+import { PackReadFaultError } from "@intx/storage-isogit";
 import type { PackRejectReason } from "@intx/types/sidecar";
 import { signalName } from "@intx/types/signals";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
@@ -147,6 +148,12 @@ function packFailureReason(
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the repository was removed during the receive`;
     return { reason: "path_violation" };
   }
+  if (err instanceof PackReadFaultError) {
+    // The Hub failed to read an object it holds while it indexed the
+    // pack, so the pack is not at fault, and the sender may retry.
+    logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: ${err.message}: ${String(err.cause)}`;
+    return { reason: "unavailable" };
+  }
   if (err instanceof CheckedTipMovedError) {
     // The receive relied on its ref's check at the pack tip, and the ref
     // left that tip before the commit, so the receive moved nothing, and
@@ -195,9 +202,10 @@ function packFailureReason(
   // match its tip, kind-handler diagnostics surfaced as Error messages, etc.)
   // becomes a structured `corrupt` rejection, and the underlying error is
   // logged so the cause stays traceable on the hub side. Prepare and commit
-  // also mix the Hub's own disk faults into this path: nothing tells them
-  // apart from an unprefixed error a malformed pack raises, so they stay
-  // `corrupt` rather than inviting a retry that could never succeed.
+  // also mix other Hub disk faults into this path: apart from a failed read
+  // while the pack is indexed, nothing tells them apart from an unprefixed
+  // error a malformed pack raises, so they stay `corrupt` rather than
+  // inviting a retry that could never succeed.
   logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: ${msg}`;
   return { reason: "corrupt" };
 }
