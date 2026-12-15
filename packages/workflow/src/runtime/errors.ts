@@ -3,29 +3,11 @@
 import type { StepStateDelta, WorkflowRuntimeEnv } from "./env";
 
 /**
- * Thrown when `runtimeRun` is asked to resume from a durable log it
- * cannot honour with its in-process re-arming surface. The log may be a
- * supplied `resumeFromEvents` seed or one this call adopts from the
- * durable store (a seedless recovery call).
- *
- * The v1 runtime body supports resume when every remaining non-terminal
- * entry in the reconstructed `state.steps` is either aligned on a step
- * boundary or left in one of the resumable carve-outs (an in-flight
- * `loop` container, or an `awaitSignal` step still `awaiting-signal`
- * [re-parked] or left `in-flight` after a mover already logged, a
- * `SignalReceived` or a timed gate's `TimerFired`), or is a
- * crash-mid-invocation step (an agent `step` or `action` left
- * `in-flight`) which the runtime settles as a terminal `StepFailed`
- * rather than re-arming. A log that stops while a step is
- * `awaiting-timer`, mid-`map`, or otherwise `in-flight` with no
- * resumable carve-out has no schedulable primitive to advance it.
- * The runtime cannot re-arm the timer scheduler entry or rebuild the
- * inner-map iteration state from the log alone. The run records that
- * throw as `RunFailed`.
- *
- * Surfacing the limitation as a structured error keeps the contract
- * honest instead of stalling with an opaque "no schedulable
- * primitives" message.
+ * Thrown when a resumed run's log leaves a step in a phase no schedulable
+ * primitive can advance, such as mid-`map`, or a consumed signal it cannot
+ * bind to one gate. `resumeResidualOf` decides which phases resume. The run
+ * records the throw as `RunFailed`, rather than stalling with no schedulable
+ * primitives.
  */
 export class RuntimeResumeUnsupportedError extends Error {
   readonly stepId: string;
@@ -60,15 +42,12 @@ export class EphemeralResumeSeedError extends Error {
 }
 
 /**
- * Thrown by a step invoker whose step did its work but whose outcome the run
- * must not record: settling the turn failed after the inference loop's send
- * settled, the connector thread refused a reply that was sent, or closing the
- * inference loop failed after the turn. The work already happened, so the
- * runtime records neither the step's output nor its park, lands it as a failure
- * with its retries exhausted, and neither retries nor routes it, the same as
- * when recording a completed step's output fails. `stepState` is the settled
- * turn's state change, when the turn produced one: the runtime commits it with
- * that failure, so the step's state records the turn that ran.
+ * Thrown by a step invoker whose step did its work but whose outcome cannot
+ * be recorded: settling the turn, a connector reply or closing the inference
+ * loop failed after the work ran. The work already happened, so the runtime
+ * lands a failure with retries exhausted and neither retries nor routes it.
+ * `stepState` is the settled turn's state change, committed with that
+ * failure so the step's state records the turn that ran.
  */
 export class StepOutcomeCommitError extends Error {
   readonly stepState: StepStateDelta | undefined;
@@ -90,15 +69,12 @@ export class StepOutcomeCommitError extends Error {
 }
 
 /**
- * Thrown when `env.hostStop` aborts while a run is executing, parked, or
- * between steps. Parked waits unwind without writing terminal or failure
- * events, active step/action invocations receive an abort signal and unwind
- * without recording `StepFailed` or `RunFailed` (settled on resume under the
- * crash-mid-invocation path if they did not complete), and a step/action that
- * already returned an output commits normally if writes are still accepted.
- * A step turn that settled commits its state change with the event that
- * records it, its `SignalAwaited` or its `StepFailed`, before the run
- * unwinds.
+ * Thrown when `env.hostStop` aborts. Parked waits detach and an invocation
+ * that did not finish settles on resume as crashed mid-invocation, so the
+ * run writes no `RunFailed` and no `StepFailed` for them. An output a step
+ * already returned still commits if the store accepts writes, and so does a
+ * settled turn's state change, with the event that records the turn, such
+ * as its `SignalAwaited` or `StepFailed`.
  */
 export class WorkflowHostStoppedError extends Error {
   constructor(
@@ -124,6 +100,7 @@ export function throwIfHostStopped(
   }
 }
 
+/** Rethrow a failure as a host stop when the host stopped during it. */
 export function rethrowIfHostStopped(
   env: Pick<WorkflowRuntimeEnv, "hostStop">,
   cause: unknown,
@@ -139,12 +116,9 @@ export function thrownMessage(cause: unknown): string {
 }
 
 /**
- * Sentinel error type the `childWorkflow` primitive throws when the
- * spawned child run ends in a non-success terminal phase. The runtime
- * body's safe-runner catches it and commits `StepFailed` on the
- * parent's spawn step; downstream parent steps then see the parent
- * step as failed rather than `completed` with a hidden
- * `terminalStatus` payload.
+ * Thrown by the `childWorkflow` primitive when its child ends failed or
+ * cancelled, so the spawn step fails rather than completing with the
+ * child's status as its output.
  */
 export class ChildWorkflowFailedError extends Error {
   readonly childTerminalStatus: "failed" | "cancelled";
@@ -155,12 +129,11 @@ export class ChildWorkflowFailedError extends Error {
   }
 }
 
-// A unit's work succeeded but landing its terminal -- pruning the handler
-// branch or committing StepCompleted -- threw (e.g. a transient durable-store
-// failure). Distinct from an invocation failure so the runner catches land a
-// bare failure rather than routing to the onFailure handler or retrying: the
-// work is already done, so a route would invert a success into a fired handler
-// and a retry would re-invoke it.
+/**
+ * A unit's work succeeded, but committing its terminal (the handler branch
+ * prune or StepCompleted) threw. It lands as a bare failure: a route would
+ * fire the handler for work that succeeded, and a retry would repeat it.
+ */
 export class SuccessTerminalizationError extends Error {
   constructor(cause: unknown) {
     super(thrownMessage(cause), { cause });

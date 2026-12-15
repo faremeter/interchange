@@ -39,8 +39,9 @@ export function childCancelEvents(state: RunState, at: string): EventDraft[] {
   return events;
 }
 
-// Discovery skips terminal runs. Retry once in case a read failed transiently.
-// If the log is readable, a missing blob must not hide its terminal event.
+// Discovery skips a terminal run, so an unreadable output blob must not hide
+// its terminal event: the second read retries a transient failure and omits a
+// blob that stays unreadable.
 async function resultFromDurableTerminal(
   env: WorkflowRuntimeEnv,
   state: RunState,
@@ -67,12 +68,9 @@ async function appendEvents(
     if (isTerminalRunPhase(again.phase)) {
       return resultFromDurableTerminal(env, again);
     }
-    // A cancel written on the supervisor store can land while this
-    // append is in flight. The phase is then `cancelling` and nothing
-    // in the body is left to record `RunCancelled`. One attempt does.
-    // That attempt appends with `settleCancelling` false, so a second
-    // failure rejects instead of recursing for as long as the store
-    // keeps failing.
+    // A supervisor cancel can land during the append, and nothing in the
+    // body is left to record `RunCancelled`. One attempt does, with
+    // `settleCancelling` false so a store that keeps failing rejects.
     if (settleCancelling && again.phase === "cancelling") {
       return appendCancellingTerminal(run, again, cause);
     }
@@ -132,6 +130,11 @@ async function appendCancellingTerminal(
   return appendEvents(run, built.events, built.next, cause, false);
 }
 
+/**
+ * Settle a run whose body threw: return its result if the log already ended
+ * it, and otherwise commit `RunCancelled` or `RunFailed`. A failure a retry
+ * can recover, and a run that never started, are rethrown instead.
+ */
 export async function settleThrownBody(
   run: RunContext,
   cause: unknown,
@@ -175,8 +178,11 @@ export function runResult(
 
 type OutputPolicy = "strict" | "omit-unreadable";
 
-// Skips record StepCompleted without a runner. Routed failures have no
-// StepCompleted, so resuming a handler also needs its unit's StepFailed.
+/**
+ * The outputs of the log's StepCompleted events, skip sentinels included. A
+ * routed unit has none: `restoreRoutedOutputs` rebuilds it from the unit's
+ * StepFailed.
+ */
 export async function readStepOutputs(
   env: WorkflowRuntimeEnv,
   events: readonly WorkflowEvent[],

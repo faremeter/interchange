@@ -21,6 +21,7 @@ import {
 import type { RunContext } from "./run-context";
 import { canRouteTo, recordHandlerSkips, skipEvents } from "./branch";
 
+/** The output a unit that routed its failure hands its onFailure handler. */
 export function routedOutput(stepId: string, message: string) {
   return { failed: true, stepId, error: { message } };
 }
@@ -34,12 +35,10 @@ export function cancelPropagated(
 }
 
 /**
- * The retire of the approval `stepId` waits on, if it waits on one. A step
- * that fails while it waits leaves that approval with no one to take the
- * decision, and the run can go on without it: to a retry, to a handler, or on
- * its other branches. The failure names only the step, so the retire names
- * the approval for whoever offers it for a decision. It lands in the batch
- * that fails the step.
+ * Retire the approval `stepId` waits on, if any. A step that fails while it
+ * waits leaves the approval with no one to decide it, and the run can go on
+ * without it. The failure names only the step, so the retire names the
+ * approval. It lands in the batch that fails the step.
  */
 export function retireOpenApproval(
   env: WorkflowRuntimeEnv,
@@ -63,9 +62,11 @@ export function retireOpenApproval(
   ];
 }
 
-// Blob recording can yield to another branch's skip or to cancellation.
-// Decide the route under the commit lock, and only include its skips if the
-// handler is still available. No partially pruned route becomes observable.
+/**
+ * Build a unit's routed failure. Recording blobs can yield to another
+ * branch's skip or to a cancel, so the route is decided under the commit lock
+ * and its skips land only if the handler can still run.
+ */
 export async function buildFailureTerminal(
   run: RunContext,
   unitId: string,
@@ -96,15 +97,11 @@ export async function buildFailureTerminal(
 }
 
 /**
- * Build a unit's success terminal: its StepCompleted, preceded by the skips
- * that prune its handler branch when it carries `onFailure`. The caller
- * commits them as one batch. Written apart, another writer's flush could land
- * the skips without the completion, and resume would settle the unit as a
- * crash mid-invocation and route it to a handler already skipped, so neither
- * branch would run.
- * A run that is no longer `running` gets the completion alone, with its
- * output: its cancel sweep settles the branch, and the reducer refuses a
- * skip's StepStarted.
+ * Build a unit's StepCompleted, preceded by the skips that prune its handler
+ * branch. They commit as one batch: apart, another writer's flush could land
+ * the skips alone, and resume would route the unit as crashed to a handler
+ * already skipped. A run no longer `running` gets the completion alone: its
+ * cancel sweep settles the branch, and the reducer refuses a skip there.
  */
 export async function buildSuccessTerminal(
   run: RunContext,
@@ -174,21 +171,17 @@ export async function emitStepStarted(
 }
 
 /**
- * The state change of a step turn that settled, held by `runStep` until the
- * one durable commit that records the turn takes it. It never enters the
- * pending buffer, where another writer's flush could carry the events that
- * record it without it.
+ * A settled step turn's state change, held by `runStep` until the durable
+ * commit that records the turn. It never enters the pending buffer, where
+ * another writer's flush could land the turn's events without it.
  */
 export type PendingStepState = { delta: StepStateDelta | undefined };
 
 /**
- * Commit the events `build` returns for the chain's current state together
- * with the pending state change, in one durable commit. A failure leaves the
- * change pending. After a failed store write that is harmless: the failure
- * is sticky for the run, so no later commit reaches the store, and a write
- * that landed without saying so does not land twice. A `build` that throws,
- * such as a transition the state machine refuses, leaves the change for the
- * event the caller commits instead.
+ * Commit `build`'s events with the pending state change in one durable
+ * commit. A failure leaves the change pending. A failed store write is sticky
+ * for the run, so the change cannot land twice; a `build` that throws leaves
+ * it for the event the caller commits instead.
  */
 export async function commitWithStepState(
   run: RunContext,
@@ -208,13 +201,16 @@ export async function commitWithStepState(
   return state;
 }
 
-// Only a durable completion can close the run in the same batch.
+/** Only a durable completion can close the run in the same batch. */
 export type InvocationCompletion =
   | { mode: "durable"; canCoalesceRunCompleted: () => boolean }
   | { mode: "buffered" };
 
-// Only map items without a state change can wait for the next flush.
-// A settled turn must land with its event, even inside a map.
+/**
+ * Commit a unit's success terminal. Only a map item without a state change
+ * can wait for the next flush: a settled turn lands with its event, even
+ * inside a map.
+ */
 export async function commitInvocationCompleted(
   run: RunContext,
   stepId: string,
@@ -252,10 +248,12 @@ export async function commitInvocationCompleted(
   }
 }
 
-// Commit the batch that fails a unit. One that retires an approval lands
-// durably whatever the caller asked: the run's other steps can stay parked
-// and write nothing more, and the retire is read from the durable log. One
-// that carries a settled turn's state change lands durably with it.
+/**
+ * Commit the batch that fails a unit. One that retires an approval lands
+ * durably whatever the caller asked: the other steps can stay parked and
+ * write nothing more, and the retire is read from the durable log. One that
+ * carries a settled turn's state change lands durably with it.
+ */
 export async function commitFailure(
   run: RunContext,
   build: (fresh: RunState) => readonly EventDraft[],
@@ -278,10 +276,11 @@ export async function commitFailure(
   return state;
 }
 
-// A failure that does not route, of a unit a resume would route were it left
-// in flight, lands durably: lost to a crash, the failure would become a route.
-// Other branches can keep the run going past it, so the retire of an approval
-// the unit waits on lands with it.
+/**
+ * Commit a failure that does not route. It lands durably when a resume would
+ * route the unit left in flight: lost to a crash, the failure would become a
+ * route. The retire of an approval the unit waits on lands with it.
+ */
 export function commitUnroutedFailure(
   run: RunContext,
   failed: EventDraft<StepFailed>,
