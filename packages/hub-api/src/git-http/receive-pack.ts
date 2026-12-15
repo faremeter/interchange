@@ -42,8 +42,11 @@
  * The Hub deletes no ref. git's receive-pack with `receive.denyDeletes`
  * refuses a delete under `refs/heads/` as `deletion prohibited`; the Hub
  * refuses every delete that way, a delete of any other ref included. A
- * delete reaches no store, so a request that only deletes, which sends
- * no pack, reads none.
+ * delete whose old id is zero is the exception: git answers it `ok` for a
+ * ref that does not exist, and so does the Hub, which reads the ref to
+ * know. It reads the ref only for a name that passed the `funny refname`
+ * check. A delete stages no pack, so a request that only deletes, which
+ * sends no pack, reads none.
  *
  * A pack that cannot be read is reported as git's receive-pack reports
  * it: `unpack <error>`, with `ng <ref> unpacker error` for every command.
@@ -252,11 +255,21 @@ async function runCommand(
   if (isFunnyRefName(command.ref)) {
     return { kind: "ng", ref: command.ref, reason: "funny refname" };
   }
-  if (isDelete(command)) {
-    return { kind: "ng", ref: command.ref, reason: "deletion prohibited" };
-  }
   const expectedOldSha = command.oldSha === ZERO_OID ? null : command.oldSha;
   try {
+    if (isDelete(command)) {
+      // git deletes a ref whose delete names no old tip without the
+      // denyDeletes check, and answers one for a ref that does not exist
+      // as done. The name check above runs first, so this read stays
+      // under the repository's `refs/`.
+      if (
+        expectedOldSha === null &&
+        (await repoStore.resolveRef(principal, repoId, command.ref)) === null
+      ) {
+        return { kind: "ok", ref: command.ref };
+      }
+      return { kind: "ng", ref: command.ref, reason: "deletion prohibited" };
+    }
     await repoStore.receivePack(
       principal,
       repoId,

@@ -659,6 +659,54 @@ describe("handleReceivePack deletes", () => {
     );
   });
 
+  // git takes a command whose old and new ids are both zero as a delete
+  // that names no old tip, which no denyDeletes refuses. It answers one
+  // for a ref that does not exist as done.
+  test("a delete naming no old tip of a ref that does not exist is ok", async () => {
+    const { store } = await createStoreWithMain();
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: ZERO_OID, ref: "refs/heads/nope" }],
+      new Uint8Array(0),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") + pktText("ok refs/heads/nope\n") + "0000",
+    );
+    expect(
+      await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/nope"),
+    ).toBeNull();
+  });
+
+  // git deletes the ref here; the Hub deletes no ref.
+  test("a delete naming no old tip of a ref that exists is refused as deletion prohibited", async () => {
+    const { store, commitSha } = await createStoreWithMain();
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: ZERO_OID, ref: "refs/heads/main" }],
+      new Uint8Array(0),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") +
+        pktText("ng refs/heads/main deletion prohibited\n") +
+        "0000",
+    );
+    expect(await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/main")).toBe(
+      commitSha,
+    );
+  });
+
   // The Hub deletes no ref, so a delete outside refs/heads/, which git
   // would apply, is refused too.
   test("a delete of a tag is refused as deletion prohibited", async () => {
@@ -680,6 +728,61 @@ describe("handleReceivePack deletes", () => {
         "0000",
     );
     expect(calls).toEqual([]);
+  });
+});
+
+// The store reads the ref of a delete that names no old tip. The name
+// check runs first, so the answer cannot tell whether a path outside the
+// repository's refs exists on the Hub host.
+describe("handleReceivePack ref name check before a delete reads the ref", () => {
+  test.each([
+    "HEAD",
+    "main",
+    "refs/heads/../../config",
+    "refs/heads/../HEAD",
+    "refs/heads/../../../../../../../../../../../../../etc/hosts",
+    "refs/heads/../../../../../../../../../../../../../etc/no-such-file",
+  ])("a delete naming no old tip of %s is a funny refname", async (ref) => {
+    const { store } = await createStoreWithMain();
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: ZERO_OID, ref }],
+      new Uint8Array(0),
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") + pktText(`ng ${ref} funny refname\n`) + "0000",
+    );
+  });
+
+  test("a push that names a path outside the repository writes nothing there", async () => {
+    const { store, commitSha, pack } = await createStoreWithMain();
+    const outside = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), "receive-pack-outside-"),
+    );
+    tempDirs.push(outside);
+    const probe = path.join(outside, "probe");
+    const ref = `refs/heads/${"../".repeat(32)}${probe.slice(1)}`;
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: commitSha, ref }],
+      pack,
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") + pktText(`ng ${ref} funny refname\n`) + "0000",
+    );
+    expect(fs.existsSync(probe)).toBe(false);
   });
 });
 
