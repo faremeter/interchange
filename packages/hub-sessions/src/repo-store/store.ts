@@ -234,16 +234,26 @@ export type LocalRepoStore = RepoStore & {
    * missing. An object the store holds is kept in place without being
    * read, so one a crash left torn stays torn.
    *
+   * Prepare refuses a pack that does not descend from `expectedOldSha`
+   * with `NonFastForwardError`. It refuses with `IncorrectOldValueError`
+   * an `expectedOldSha` that is not the ref's tip, that no ref of the
+   * repository has reached, and that the pack does not carry, since the
+   * ref cannot be at a commit no ref reached. A refused prepare can leave
+   * such a commit in the store with no ref naming it, so holding the
+   * object is not enough. An `expectedOldSha` in the pack's own chain is
+   * not refused here; `commit()` compares it with the live tip.
+   *
    * The returned `commit()` takes the repo lock and moves `ref` to
-   * `commitSha` from the live tip, durably. It is left with the ref only,
-   * so a caller can run it under a lock of its own, though its repo lock
-   * can wait for another receive into the repo to publish. The ref can
-   * move while the pack validates: a live tip that holds `commitSha`
-   * answers `already_applied`, a live tip that is a commit of this pack
-   * returns the findings of the later commits only, and any other gets
-   * the pack tip, since the sender is authoritative for the shape of its
-   * history. A pack staged only to restore a commit the ref held at
-   * prepare fails instead, so a retry validates against the new tip.
+   * `commitSha`, durably, only while the live tip is `expectedOldSha`. It
+   * is left with the ref only, so a caller can run it under a lock of its
+   * own, though its repo lock can wait for another receive into the repo
+   * to publish. The ref can move while the pack validates: a live tip
+   * that holds `commitSha` answers `already_applied`, and any other live
+   * tip than `expectedOldSha` fails with `IncorrectOldValueError`. When
+   * `expectedOldSha` is a commit of this pack, only the findings of the
+   * later commits are returned. A pack staged only to restore a commit the
+   * ref held at prepare fails instead, so a retry validates against the
+   * new tip.
    *
    * `discard()` takes the repo lock and ends the receive without moving
    * the ref; the published objects stay, with no ref naming them. Either
@@ -1570,20 +1580,32 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     return { chain: chain.reverse(), base: null };
   }
 
-  // A push that does not build on the ref's tip would drop whatever the tip
-  // holds past the point the push branched from.
-  async function buildsOnTip(
+  // Whether `commitSha` descends from `oldSha` on first parents, as git's
+  // fast-forward check asks before it moves a ref from `oldSha`. A push
+  // that does not would drop whatever `oldSha` holds past the point the
+  // push branched from. `chain` and `base` are the walk of
+  // `collectNewCommits`, and `reads` reads the staged pack. Answers null
+  // when the pack reaches no commit the store holds and does not start at
+  // a root: its oldest commit's parent is missing, which the validation
+  // refuses as `missing_objects`.
+  async function descendsFrom(
+    dir: string,
     reads: ObjectReads,
+    cache: () => object,
     commitSha: string,
-    tipSha: string,
+    oldSha: string,
     chain: readonly string[],
-  ): Promise<boolean> {
-    if (commitSha === tipSha) return true;
-    const oldest = chain[0];
-    return (
-      oldest !== undefined &&
-      (await reads.readCommit(oldest)).parent[0] === tipSha
-    );
+    base: string | null,
+  ): Promise<boolean | null> {
+    if (commitSha === oldSha || chain.includes(oldSha)) return true;
+    if (base === null) {
+      const oldest = chain[0];
+      if (oldest === undefined) return null;
+      return (await reads.readCommit(oldest)).parent.length === 0
+        ? false
+        : null;
+    }
+    return refHoldsCommit(dir, cache, base, oldSha, new Set());
   }
 
   // Assemble a new root tree by splicing `puts` (repo-root-relative path
@@ -2259,13 +2281,12 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     });
   }
 
-  // How a receive decides whether the ref may move. A one-call receive
-  // holds the repo lock from stage to ref write, so the caller's
-  // `expectedOldSha` still names the tip at the ref write. A prepared
-  // receive validates with no lock held, so the ref can move before its
-  // commit; commit decides from the live tip instead. A prepared
-  // receive carries the tip of the ref its sender last saw as
-  // `expectedOldSha`, which nothing reads.
+  // How a receive decides whether the ref may move. Both modes move the
+  // ref only from `expectedOldSha`. A one-call receive holds the repo lock
+  // from stage to ref write, so its compare-and-set at stage still holds at
+  // the ref write. A prepared receive validates with no lock held, so the
+  // ref can move before its commit, and the commit runs the
+  // compare-and-set against the live tip.
   type ReceiveMode =
     | { readonly kind: "expected"; readonly expectedOldSha: string | null }
     | { readonly kind: "prepared"; readonly expectedOldSha: string | null };
@@ -2674,20 +2695,39 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
           // findings.
           const baseHoldsHistory =
             mode.kind === "prepared" && !held && base !== null;
-          // A held tip leaves the ref in place, and an unborn ref has
-          // nothing to drop, so neither can lose history.
-          if (
-            repoId.kind === "workflow-run" &&
-            !held &&
-            priorTip !== null &&
-            !(await buildsOnTip(
+          // A held tip leaves the ref in place, and a create has no old tip
+          // to drop history from, so neither is checked. In the expected
+          // mode the check above already found the ref at the old tip.
+          const oldSha = mode.expectedOldSha;
+          if (repoId.kind === "workflow-run" && !held && oldSha !== null) {
+            // No ref of this repository has reached the sender's old tip,
+            // and the pack does not carry it, so the ref cannot be at it.
+            // A refused prepare can leave that commit as an object no ref
+            // names, so the object alone does not count. An old tip in
+            // the pack's chain is left to the commit step. The sender
+            // learns the tip from the refusal, as from a fresh
+            // advertisement.
+            if (
+              mode.kind === "prepared" &&
+              oldSha !== priorTip &&
+              !existingCommits.has(oldSha) &&
+              !chain.includes(oldSha)
+            ) {
+              throw new IncorrectOldValueError(ref, oldSha, priorTip);
+            }
+            // Null passes: the validation refuses the missing parent.
+            const descends = await descendsFrom(
+              dir,
               readsWith(dir, staged.fs, cache),
+              cache,
               commitSha,
-              priorTip,
+              oldSha,
               chain,
-            ))
-          ) {
-            throw new NonFastForwardError(ref, commitSha, priorTip);
+              base,
+            );
+            if (descends === false) {
+              throw new NonFastForwardError(ref, commitSha, oldSha);
+            }
           }
           return {
             principal,
@@ -3021,11 +3061,17 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
       // A commit the ref held at prepare was staged only to restore its
       // objects.
       if (s.held) throw new HeldCommitMovedOffError(commitSha, ref, liveTip);
-      // A live tip inside this pack's chain already applied the commits
-      // up to it, so only the later commits' findings are new. Any other
-      // live tip takes the whole chain: the sender is authoritative for the
-      // shape of its history.
-      firstNew = liveTip === null ? 0 : s.chain.indexOf(liveTip) + 1;
+      // The compare-and-set of git's ref transaction: the ref moves only
+      // while it is still at the sender's old tip.
+      if (liveTip !== mode.expectedOldSha) {
+        throw new IncorrectOldValueError(ref, mode.expectedOldSha, liveTip);
+      }
+      // An old tip inside this pack's chain already applied the commits up
+      // to it, so only the later commits' findings are new.
+      firstNew =
+        mode.expectedOldSha === null
+          ? 0
+          : s.chain.indexOf(mode.expectedOldSha) + 1;
     } else if (s.held) {
       return answerHeld();
     }
@@ -3057,11 +3103,11 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     const applied = validated.findings.slice(firstNew);
     return {
       kind: "applied",
-      // What `base` holds was already reachable when it is the live tip.
+      // What `base` holds was already reachable when it is the old tip.
       // Otherwise the ref may now reach what commits up to `base` recorded,
       // which no finding here covers.
       findingsPartial:
-        firstNew === 0 && s.baseHoldsHistory && s.base !== liveTip,
+        firstNew === 0 && s.baseHoldsHistory && s.base !== mode.expectedOldSha,
       newlyTerminalRuns: applied.flatMap((found) => found.newlyTerminalRuns),
       approvalWaitChanges: applied.flatMap(
         (found) => found.approvalWaitChanges,
@@ -3128,8 +3174,8 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
         `prepareReceivePack: kind ${repoId.kind} is not workflow-run; a prepared receive validates with no repo lock, so it accepts only the workflow-run kind`,
       );
     }
-    // The ref can move while this receive validates, so commit decides
-    // from the live tip instead of a CAS.
+    // The ref can move while this receive validates, so the
+    // compare-and-set on `expectedOldSha` runs in commit.
     const mode = { kind: "prepared", expectedOldSha } as const;
     const prebuilt = await prebuildExistingCommits(repoId);
     const s = await withRepoLock(repoId, () =>

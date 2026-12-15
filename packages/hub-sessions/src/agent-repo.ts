@@ -42,8 +42,10 @@ export type AgentRepoStore = {
    * commit the ref holds, such a pack must bring any object the store
    * lost, or it is rejected as `missing_objects`, and prepare publishes
    * them; a checked ref's own tip needs nothing. Any other pack goes
-   * through the usual receive checks and must build on the ref's tip at
-   * prepare, since a workflow-run history only grows.
+   * through the usual receive checks and must descend from `oldSha`, the
+   * ref's tip the sender last saw, since a workflow-run history only
+   * grows. `commit()` moves the ref only while it is still at `oldSha`,
+   * and otherwise fails with `IncorrectOldValueError`.
    *
    * `repoId.kind` must be `"workflow-run"`. Stamps a
    * `WorkflowRunSupervisorPrincipal` whose `anchorRunId` equals

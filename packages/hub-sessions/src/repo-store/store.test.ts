@@ -8064,6 +8064,7 @@ describe("RepoStore prepared pack receive", () => {
   // `contents`.
   async function sourceLine(contents: readonly string[]): Promise<{
     commits: string[];
+    dir: string;
     packAt: (commitSha: string) => Promise<Uint8Array>;
   }> {
     const dataDir = await makeTempDir("repo-store-prepared-source-");
@@ -8085,7 +8086,11 @@ describe("RepoStore prepared pack receive", () => {
       commits.push(commitSha);
     }
     const dir = path.join(dataDir, "repos-under-test", repoId.id);
-    return { commits, packAt: (commitSha) => historyPack(dir, commitSha) };
+    return {
+      commits,
+      dir,
+      packAt: (commitSha) => historyPack(dir, commitSha),
+    };
   }
 
   // Holds the validation of the commit whose `deploy/a.md` is `content`
@@ -8407,17 +8412,18 @@ describe("RepoStore prepared pack receive", () => {
     hold.release(true);
     const prepared = await preparing;
     if (prepared.kind !== "prepared") throw new Error("expected prepared");
-    expect(await prepared.commit()).toEqual({
-      kind: "applied",
-      findingsPartial: false,
-      newlyTerminalRuns: [runOf("v2")],
-      approvalWaitChanges: [waitOf("v2")],
+    // The one-call receive moved the ref off the old tip the prepare named.
+    const refused = prepared.commit();
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      expected: null,
+      observed: first,
     });
-    expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
     expect(await store.resolveRef(principal, other, REF)).toBe(tip);
   });
 
-  test("a ref moved to a commit in the prepared chain gets the rest and only the later runs", async () => {
+  test("a ref moved off the old tip to a commit in the prepared chain is refused", async () => {
     const line = await sourceLine(["v1", "v2", "v3"]);
     const [, middle, tip] = line.commits;
     if (middle === undefined || tip === undefined) throw new Error("line");
@@ -8425,6 +8431,45 @@ describe("RepoStore prepared pack receive", () => {
     const { store } = await targetStore(handler);
 
     const prepared = await prepare(store, repoId, await line.packAt(tip), tip);
+    await store.receivePack(
+      principal,
+      repoId,
+      REF,
+      await line.packAt(middle),
+      middle,
+      null,
+    );
+    const updatesBefore = handler.onRefUpdatedCalls.length;
+
+    const refused = prepared.commit();
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      expected: null,
+      observed: middle,
+    });
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(middle);
+    expect(handler.onRefUpdatedCalls).toHaveLength(updatesBefore);
+  });
+
+  test("a pack whose old tip is a commit of its own chain gets only the later runs", async () => {
+    const line = await sourceLine(["v1", "v2", "v3"]);
+    const [, middle, tip] = line.commits;
+    if (middle === undefined || tip === undefined) throw new Error("line");
+    const handler = runsHandler();
+    const { store } = await targetStore(handler);
+
+    // The sender names `middle` before the store holds it, and another
+    // receive puts the ref there before the commit.
+    const prepared = await store.prepareReceivePack(
+      principal,
+      repoId,
+      REF,
+      await line.packAt(tip),
+      tip,
+      middle,
+    );
+    if (prepared.kind !== "prepared") throw new Error("expected prepared");
     await store.receivePack(
       principal,
       repoId,
@@ -8480,7 +8525,7 @@ describe("RepoStore prepared pack receive", () => {
     expect(handler.onRefUpdatedCalls).toHaveLength(updatesBefore);
   });
 
-  test("a ref moved to an unrelated commit gets the pack tip and every run", async () => {
+  test("a ref moved to an unrelated commit is refused", async () => {
     const line = await sourceLine(["v1", "v2"]);
     const unrelated = await sourceLine(["u1"]);
     const [, tip] = line.commits;
@@ -8498,13 +8543,202 @@ describe("RepoStore prepared pack receive", () => {
       null,
     );
 
-    expect(await prepared.commit()).toEqual({
-      kind: "applied",
-      findingsPartial: false,
-      newlyTerminalRuns: [runOf("v1"), runOf("v2")],
-      approvalWaitChanges: [waitOf("v1"), waitOf("v2")],
+    const refused = prepared.commit();
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      expected: null,
+      observed: otherTip,
     });
-    expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(otherTip);
+  });
+
+  test("a pack that does not descend from its old tip is a non-fast-forward, though it builds on the ref's tip", async () => {
+    const line = await sourceLine(["v1", "v2"]);
+    const unrelated = await sourceLine(["u1"]);
+    const [first, tip] = line.commits;
+    const [otherTip] = unrelated.commits;
+    if (first === undefined || tip === undefined || otherTip === undefined)
+      throw new Error("line");
+    const { store } = await targetStore(runsHandler());
+    await (
+      await prepare(store, repoId, await line.packAt(first), first)
+    ).commit();
+    await (
+      await prepare(
+        store,
+        repoId,
+        await unrelated.packAt(otherTip),
+        otherTip,
+        "refs/heads/other",
+      )
+    ).commit();
+
+    const refused = store.prepareReceivePack(
+      principal,
+      repoId,
+      REF,
+      await line.packAt(tip),
+      tip,
+      otherTip,
+    );
+    await expect(refused).rejects.toBeInstanceOf(NonFastForwardError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      commitSha: tip,
+      oldSha: otherTip,
+    });
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+  });
+
+  test("an old tip the store does not hold is refused at prepare with the ref's tip", async () => {
+    const line = await sourceLine(["v1", "v2"]);
+    const [first, tip] = line.commits;
+    if (first === undefined || tip === undefined) throw new Error("line");
+    const { store } = await targetStore(runsHandler());
+    await (
+      await prepare(store, repoId, await line.packAt(first), first)
+    ).commit();
+    const unknown = "f".repeat(40);
+
+    const refused = store.prepareReceivePack(
+      principal,
+      repoId,
+      REF,
+      await line.packAt(tip),
+      tip,
+      unknown,
+    );
+    await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+    await expect(refused).rejects.toMatchObject({
+      ref: REF,
+      expected: unknown,
+      observed: first,
+    });
+    expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+  });
+
+  describe("an old tip the sender named", () => {
+    test("a push whose walk stops at another ref's commit that descends from the old tip applies with partial findings", async () => {
+      const line = await sourceLine(["v1", "v2", "v3"]);
+      const [first, second, tip] = line.commits;
+      if (first === undefined || second === undefined || tip === undefined) {
+        throw new Error("line");
+      }
+      const { store } = await targetStore(runsHandler());
+      await (
+        await prepare(store, repoId, await line.packAt(first), first)
+      ).commit();
+      await (
+        await prepare(
+          store,
+          repoId,
+          await line.packAt(second),
+          second,
+          "refs/heads/other",
+        )
+      ).commit();
+
+      const prepared = await store.prepareReceivePack(
+        principal,
+        repoId,
+        REF,
+        await line.packAt(tip),
+        tip,
+        first,
+      );
+      if (prepared.kind !== "prepared") throw new Error("expected prepared");
+      expect(await prepared.commit()).toEqual({
+        kind: "applied",
+        findingsPartial: true,
+        newlyTerminalRuns: [runOf("v3")],
+        approvalWaitChanges: [waitOf("v3")],
+      });
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(tip);
+    });
+
+    test("an old tip held only as an object of a refused prepare is refused at prepare with the ref's tip", async () => {
+      const line = await sourceLine(["v1", "v2"]);
+      const unrelated = await sourceLine(["u1"]);
+      const [first, second] = line.commits;
+      const [root] = unrelated.commits;
+      if (first === undefined || second === undefined || root === undefined) {
+        throw new Error("line");
+      }
+      const { store, repoDirOf } = await targetStore(runsHandler());
+      const stale = await prepare(
+        store,
+        repoId,
+        await line.packAt(second),
+        second,
+      );
+      await store.receivePack(
+        principal,
+        repoId,
+        REF,
+        await line.packAt(first),
+        first,
+        null,
+      );
+      await expect(stale.commit()).rejects.toBeInstanceOf(
+        IncorrectOldValueError,
+      );
+      // The refused prepare left `second` in the repository, with no ref
+      // that ever reached it.
+      const held = await git.readCommit({
+        fs,
+        dir: repoDirOf(repoId),
+        oid: second,
+      });
+      expect(held.oid).toBe(second);
+
+      const refused = store.prepareReceivePack(
+        principal,
+        repoId,
+        REF,
+        await unrelated.packAt(root),
+        root,
+        second,
+      );
+      await expect(refused).rejects.toBeInstanceOf(IncorrectOldValueError);
+      await expect(refused).rejects.toMatchObject({
+        ref: REF,
+        expected: second,
+        observed: first,
+      });
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+    });
+
+    test("a thin pack whose oldest parent is missing fails as missing_objects, not as a non-fast-forward", async () => {
+      const line = await sourceLine(["v1", "v2", "v3"]);
+      const [first, second, tip] = line.commits;
+      if (first === undefined || second === undefined || tip === undefined) {
+        throw new Error("line");
+      }
+      const { store } = await targetStore(runsHandler());
+      await (
+        await prepare(store, repoId, await line.packAt(first), first)
+      ).commit();
+      // Only the objects `tip` reaches through its own tree: `second` is
+      // in neither the store nor the pack.
+      const { packfile } = await git.packObjects({
+        fs,
+        dir: line.dir,
+        oids: await collectReachableObjects(line.dir, tip),
+      });
+      if (packfile === undefined) throw new Error("packObjects");
+
+      const refused = store.prepareReceivePack(
+        principal,
+        repoId,
+        REF,
+        packfile,
+        tip,
+        first,
+      );
+      await expect(refused).rejects.toThrow(/^missing_objects: /);
+      await expect(refused).rejects.not.toBeInstanceOf(NonFastForwardError);
+      expect(await store.resolveRef(principal, repoId, REF)).toBe(first);
+    });
   });
 
   test("discard moves no ref, and leaves the objects prepare wrote with none naming them", async () => {
@@ -9504,7 +9738,11 @@ describe("RepoStore prepared pack receive", () => {
       await store.removeRepo(repoId);
       await store.initRepo(repoId);
       scan.release();
-      await (await preparing).commit();
+      // The prepare named the removed repository's tip as its old tip, so
+      // the commit finds the new, unborn ref off it.
+      await expect((await preparing).commit()).rejects.toBeInstanceOf(
+        IncorrectOldValueError,
+      );
       expect(validated).toEqual(contents);
     } finally {
       readCommit.mockRestore();
