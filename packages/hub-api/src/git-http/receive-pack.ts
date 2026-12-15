@@ -27,6 +27,11 @@
  * `reference does not exist` and `incorrect old value provided` for a
  * failed compare-and-set on the ref, and `missing necessary objects`
  * for a pack that does not complete the new tip's history.
+ *
+ * As in git's receive-pack, a command whose ref name is not a valid ref
+ * under `refs/` gets `funny refname` before the store sees it. The store
+ * reads a ref by its name as a path on disk, so a name such as
+ * `refs/heads/../x` must not reach it.
  */
 
 import {
@@ -35,6 +40,7 @@ import {
   type RepoId,
   type RepoStore,
 } from "@intx/hub-sessions";
+import { isValidRefName } from "@intx/storage-isogit";
 
 import { writePktLine, writeFlush } from "./pkt-line";
 
@@ -190,6 +196,19 @@ function translateError(err: unknown, ref: string): RefStatus {
   }
 }
 
+// git's receive-pack checks `name + 5` after `refs/` with
+// check_refname_format and no flags, so it also refuses a single component
+// such as `refs/main`. isValidRefName also refuses a component that ends
+// in `.`, such as `refs/heads/a./b`, which git accepts. The store cannot
+// write such a ref, so the Hub refuses it here.
+function isFunnyRefName(ref: string): boolean {
+  return (
+    !ref.startsWith("refs/") ||
+    !ref.slice("refs/".length).includes("/") ||
+    !isValidRefName(ref)
+  );
+}
+
 async function runCommand(
   repoStore: RepoStore,
   principal: Principal,
@@ -197,6 +216,9 @@ async function runCommand(
   command: RefCommand,
   pack: Uint8Array,
 ): Promise<RefStatus> {
+  if (isFunnyRefName(command.ref)) {
+    return { kind: "ng", ref: command.ref, reason: "funny refname" };
+  }
   const expectedOldSha = command.oldSha === ZERO_OID ? null : command.oldSha;
   try {
     await repoStore.receivePack(

@@ -223,6 +223,8 @@ The hub returns `403` with one of the `git_token` error codes when the request a
 
 A `403` from the substrate authz layer (rather than the bearer middleware) carries the standard `forbidden` envelope and reflects that the token's `resource`/`refPattern`/`actions` claims do not cover the requested operation, or that the underlying principal does not hold a matching grant. Tokens and grants compose: both must allow the operation. See `docs/AUTH.md` for the full grant model. Independent of any token, the hub refuses a push to a ref under `refs/interchange/` or to a ref name containing non-ASCII characters; only the hub writes those.
 
+A push to a ref name that git does not accept as a ref under `refs/`, such as `refs/heads/../x`, `refs/heads/main.lock`, `refs/main` or `HEAD`, gets `! [remote rejected] <ref> (funny refname)`, as from git's receive-pack. The hub refuses the name before it reads any ref, for a create, an update or a delete. Unlike git, the hub also refuses a name with a component that ends in `.`, such as `refs/heads/a./b`, because the hub cannot write such a ref.
+
 ### `401` vs `403` distinction
 
 - **`401 Unauthorized`** — "I don't know who you are." Sent when the request carries no credential, or the credential is unparseable, or no token row matches.

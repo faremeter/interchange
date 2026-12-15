@@ -459,6 +459,65 @@ describe("handleReceivePack substrate error translations", () => {
   });
 });
 
+describe("handleReceivePack ref name check", () => {
+  test.each([
+    ["a path that leaves the repository", "refs/heads/../../../../etc/hosts"],
+    ["a component that ends in `.lock`", "refs/heads/main.lock"],
+    ["a name outside refs/", "HEAD"],
+    ["a one-level name under refs/", "refs/main"],
+  ])("refuses %s as funny refname and touches no store", async (_case, ref) => {
+    const { store, calls } = createStubStore(() => undefined);
+    const body = buildBody(
+      [
+        { oldSha: ZERO_OID, newSha: "a".repeat(40), ref },
+        { oldSha: "b".repeat(40), newSha: ZERO_OID, ref },
+      ],
+      PACK_BYTES,
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    const text = await readBody(response);
+    expect(text).toBe(
+      pktText("unpack ok\n") +
+        pktText(`ng ${ref} funny refname\n`) +
+        pktText(`ng ${ref} funny refname\n`) +
+        "0000",
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  test("applies the valid refs of a push that also names a funny ref", async () => {
+    const { store, calls } = createStubStore(() => undefined);
+    const body = buildBody(
+      [
+        { oldSha: ZERO_OID, newSha: "a".repeat(40), ref: "refs/heads/a..b" },
+        { oldSha: ZERO_OID, newSha: "a".repeat(40), ref: "refs/heads/main" },
+      ],
+      PACK_BYTES,
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    const text = await readBody(response);
+    expect(text).toBe(
+      pktText("unpack ok\n") +
+        pktText("ng refs/heads/a..b funny refname\n") +
+        pktText("ok refs/heads/main\n") +
+        "0000",
+    );
+    expect(calls.map((call) => call.ref)).toEqual(["refs/heads/main"]);
+  });
+});
+
 describe("handleReceivePack capability parsing", () => {
   test("strips NUL-separated capabilities from the first command line", async () => {
     const { store, calls } = createStubStore(() => undefined);

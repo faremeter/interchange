@@ -37,6 +37,7 @@ export {
   DEFAULT_PACK_MATERIALIZATION_LIMITS,
   type PackMaterializationLimits,
   HUB_REF_NAMESPACE,
+  isValidRefName,
   RefNotDurableError,
 } from "./index";
 
