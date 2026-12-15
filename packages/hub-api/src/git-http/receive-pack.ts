@@ -272,11 +272,12 @@ async function runCommand(
 }
 
 // Run each command in order. As in git, a request that only deletes reads
-// no pack, and a pack that cannot be read fails every command. A command
-// can read no pack and still answer before a later one finds the pack
-// unreadable: the store answers a push onto a ref whose tip it checked
-// from that check. Such an answer moves no ref, so every command fails as
-// in git.
+// no pack, and a pack that cannot be read fails every command. The store
+// reads the pack for each command it does not refuse first, such as one
+// the principal may not push. Such a refusal moves no ref, so a later
+// command that finds the pack unreadable still fails every command as in
+// git. The header check here answers a request whose every command the
+// store refuses before it reads the pack.
 async function runCommands(
   repoStore: RepoStore,
   principal: Principal,

@@ -27,7 +27,7 @@ import {
   createHubSessionLookups,
   IncorrectOldValueError,
   RepoRemovedDuringReceiveError,
-  UnreadPackTipMovedError,
+  CheckedTipMovedError,
   type AgentRepoStore,
   type NewlyTerminalRun,
   type PackCommitResult,
@@ -1322,13 +1322,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    // A receive that read no pack found the ref moved before its commit, so
-    // it moved nothing. The sender sends again, and that receive is staged
-    // against the ref's live tip.
-    test("a commit that read no pack and found the ref moved is rejected as unavailable and clears its pending projection", async () => {
+    // A receive that relied on its ref's check at the pack tip found the
+    // ref moved before its commit, so it moved nothing. The sender sends
+    // again, and that receive is staged against the ref's live tip.
+    test("a commit that relied on its ref's check and found the ref moved is rejected as unavailable and clears its pending projection", async () => {
       const agentRepoStore = await createRepoStore(() =>
         preparedWith(async () => {
-          throw new UnreadPackTipMovedError(
+          throw new CheckedTipMovedError(
             WORKFLOW_RUN_REF,
             "b".repeat(40),
             "a".repeat(40),

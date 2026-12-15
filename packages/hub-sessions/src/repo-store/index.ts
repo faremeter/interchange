@@ -27,12 +27,12 @@ export type {
 export {
   BadRefError,
   InvalidNewValueError,
+  CheckedTipMovedError,
   IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
-  UnreadPackTipMovedError,
   UserPrincipal,
 } from "./types";
 export {

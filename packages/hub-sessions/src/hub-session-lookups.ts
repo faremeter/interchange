@@ -41,7 +41,7 @@ import {
   InvalidNewValueError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
-  UnreadPackTipMovedError,
+  CheckedTipMovedError,
   type ApprovalWaitChange,
 } from "./repo-store";
 import type {
@@ -147,9 +147,11 @@ function packFailureReason(
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the repository was removed during the receive`;
     return { reason: "path_violation" };
   }
-  if (err instanceof UnreadPackTipMovedError) {
-    // The receive read no pack, so it moved nothing, and the pack is not at
-    // fault. A send staged against the ref's live tip reads the pack.
+  if (err instanceof CheckedTipMovedError) {
+    // The receive relied on its ref's check at the pack tip, and the ref
+    // left that tip before the commit, so the receive moved nothing, and
+    // the pack is not at fault. A send staged against the ref's live tip
+    // walks the tree.
     logger.warn`Workflow-run pack for ${workflowRunRepoId} not applied: ${err.message}`;
     return { reason: "unavailable" };
   }
@@ -774,19 +776,19 @@ export function createHubSessionLookups(
         newlyTerminalRuns = committed.newlyTerminalRuns;
       } catch (err) {
         // A receive that reached Git keeps its pending row: the ref may have
-        // advanced before the failure, so only a Git read can prove nothing was
-        // lost. One that failed earlier provably left Git unchanged, and so
-        // did a commit that found its repository removed, failed the
+        // advanced before the failure, so only a Git read can prove nothing
+        // was lost. One that failed earlier provably left Git unchanged, and
+        // so did a commit that found its repository removed, failed the
         // compare-and-set on the ref's old tip, found a new tip that is not
-        // a commit, or read no pack and found the ref moved: those checks
-        // run before the ref moves. A row kept for a removed repository
-        // would make recovery report lost history on every pass.
+        // a commit, or relied on its ref's check and found the ref moved:
+        // those checks run before the ref moves. A row kept for a removed
+        // repository would make recovery report lost history on every pass.
         if (
           progress.phase === "before-git" ||
           err instanceof RepoRemovedDuringReceiveError ||
           err instanceof IncorrectOldValueError ||
           err instanceof InvalidNewValueError ||
-          err instanceof UnreadPackTipMovedError
+          err instanceof CheckedTipMovedError
         )
           await pendingProjections.close(pendingId).catch((cause: unknown) => {
             logger.warn`Cannot clear pending projection for ${anchor.id}: ${cause instanceof Error ? cause.message : String(cause)}`;
