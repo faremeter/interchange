@@ -40,9 +40,9 @@ export { runtimeRun, type RuntimeRunOptions } from "./run";
 export {
   loopIterationCursor,
   loopOccurrenceReattach,
-  onTriggerOccurrenceReattach,
   type LoopIterationCursor,
-} from "./run";
+} from "./loop";
+export { onTriggerOccurrenceReattach } from "./on-trigger";
 export type { OccurrenceReattach } from "./occurrence";
 export {
   bufferedEvents,
