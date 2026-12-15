@@ -127,7 +127,7 @@ export interface ChildState {
   childRunId: RunId;
   spawnedBy: StepId;
   cancelRequested: boolean;
-  terminalStatus?: "completed" | "failed" | "cancelled";
+  terminalStatus?: TerminalRunPhase;
   /**
    * Reduced from `ChildCompleted.abortedTeardown`: a `failed` terminal that is
    * a parent-cascade abort teardown rather than a genuine body failure. The

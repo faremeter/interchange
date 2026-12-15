@@ -2156,7 +2156,7 @@ async function driveSuspendableOccurrence(
     abort: AbortSignal;
     signalRelayAddressing: SignalRelayAddressing;
   },
-): Promise<{ terminalStatus: "completed" | "failed" | "cancelled" }> {
+): Promise<{ terminalStatus: TerminalRunPhase }> {
   const { env, runId, lineage } = run;
   const {
     childRunId,
@@ -2207,7 +2207,7 @@ async function driveSuspendableOccurrence(
       ? relays.filter((relay) => relay.kind !== "signal-abandon").map(relayName)
       : [];
 
-  let terminalStatus: "completed" | "failed" | "cancelled";
+  let terminalStatus: TerminalRunPhase;
   // `pending` carries a body event already pulled by a signal-relay drive
   // below (its `next()` raced the signal), so the loop consumes it rather
   // than calling `next()` a second time and dropping it.
@@ -2215,7 +2215,7 @@ async function driveSuspendableOccurrence(
 
   // A resumed body does not surface the parks already in its log, so each is
   // relayed here, one at a time, before the queue is read.
-  let relayedTerminal: "completed" | "failed" | "cancelled" | undefined;
+  let relayedTerminal: TerminalRunPhase | undefined;
   try {
     for (const relay of relays) {
       let driven: ChildDriveResult;
@@ -6302,7 +6302,7 @@ type ChildWorkflowResumePlan =
   | {
       kind: "terminal";
       childRunId: string;
-      terminalStatus: "completed" | "failed" | "cancelled";
+      terminalStatus: TerminalRunPhase;
     };
 
 function recordedChildSpawn(
@@ -6313,7 +6313,7 @@ function recordedChildSpawn(
 ):
   | {
       childRunId: string;
-      terminalStatus: "completed" | "failed" | "cancelled" | undefined;
+      terminalStatus: TerminalRunPhase | undefined;
     }
   | undefined {
   const spawned: Extract<WorkflowEvent, { kind: "ChildSpawned" }>[] = [];
@@ -6330,7 +6330,7 @@ function recordedChildSpawn(
   const logged = spawned[0];
   const fromState: {
     childRunId: string;
-    terminalStatus: "completed" | "failed" | "cancelled" | undefined;
+    terminalStatus: TerminalRunPhase | undefined;
   }[] = [];
   for (const child of state.children.values()) {
     if (child.spawnedBy !== stepId) continue;
@@ -7042,9 +7042,7 @@ async function runChildWorkflow(
     parentLog,
   );
   let childRunId: string;
-  let child:
-    | { terminalStatus: "completed" | "failed" | "cancelled" }
-    | undefined;
+  let child: { terminalStatus: TerminalRunPhase } | undefined;
   if (plan.kind === "terminal") {
     childRunId = plan.childRunId;
     child = { terminalStatus: plan.terminalStatus };
@@ -7122,7 +7120,7 @@ async function runChildWorkflow(
           ...(childEvents.length > 0 ? { resumeFromEvents: childEvents } : {}),
         });
         handle = spawnedHandle;
-        let terminalStatus: "completed" | "failed" | "cancelled" | undefined;
+        let terminalStatus: TerminalRunPhase | undefined;
         if (plan.kind === "reattach") {
           for (const relay of plan.relays) {
             const driven = await drivePlannedChildRelay(

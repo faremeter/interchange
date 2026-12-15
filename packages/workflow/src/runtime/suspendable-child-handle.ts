@@ -23,7 +23,11 @@ import type {
   SuspendableChildSettlement,
   WorkflowRuntimeEnv,
 } from "./env";
-import { resumeFromLog, type WorkflowEvent } from "../state-machine/index";
+import {
+  resumeFromLog,
+  type TerminalRunPhase,
+  type WorkflowEvent,
+} from "../state-machine/index";
 import { bridgeAbort, bridgeAborts } from "./abort-bridge";
 import { beginDelivery, beginTeardown } from "./activity";
 import { WorkflowHostStoppedError } from "./errors";
@@ -37,7 +41,7 @@ import { runtimeRun } from "./run";
  * caller bug.
  */
 export function createTerminalChildHandle(
-  terminalStatus: "completed" | "failed" | "cancelled",
+  terminalStatus: TerminalRunPhase,
 ): SuspendableChildHandle {
   const terminal = {
     kind: "terminal" as const,
@@ -272,7 +276,7 @@ export function createSuspendableChildHandle(
   });
 
   let settled: {
-    terminalStatus: "completed" | "failed" | "cancelled";
+    terminalStatus: TerminalRunPhase;
   } | null = null;
   let failure: Error | null = null;
   let caughtFailure: Error | null = null;
@@ -353,7 +357,7 @@ export function createSuspendableChildHandle(
     | { kind: "released" }
     | {
         kind: "terminal";
-        terminalStatus: "completed" | "failed" | "cancelled";
+        terminalStatus: TerminalRunPhase;
       }
   > => {
     if (caughtFailure !== null) throw caughtFailure;
@@ -392,7 +396,7 @@ export function createSuspendableChildHandle(
     | { kind: "released" }
     | {
         kind: "terminal";
-        terminalStatus: "completed" | "failed" | "cancelled";
+        terminalStatus: TerminalRunPhase;
       }
   > => {
     const read = await classifyPark(name);
@@ -418,7 +422,7 @@ export function createSuspendableChildHandle(
     | { kind: "released" }
     | {
         kind: "terminal";
-        terminalStatus: "completed" | "failed" | "cancelled";
+        terminalStatus: TerminalRunPhase;
       }
   > => {
     if (openParkWatch !== null) {

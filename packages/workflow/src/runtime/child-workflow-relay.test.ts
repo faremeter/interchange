@@ -57,6 +57,7 @@ import {
 import { waitForEvent } from "@intx/workflow/testing";
 
 import { createInMemorySpawnChild } from "../runlocal/run-local";
+import type { TerminalRunPhase } from "../state-machine/index";
 import { commit } from "./commit-chain";
 
 const agent = defineAgent({
@@ -1344,7 +1345,7 @@ async function raceLoggedSignalAgainstRelease(
       | { kind: "released" }
       | {
           kind: "terminal";
-          terminalStatus: "completed" | "failed" | "cancelled";
+          terminalStatus: TerminalRunPhase;
         },
   ): void => {
     throw new Error("watch finish was not armed");
@@ -1353,7 +1354,7 @@ async function raceLoggedSignalAgainstRelease(
     | { kind: "released" }
     | {
         kind: "terminal";
-        terminalStatus: "completed" | "failed" | "cancelled";
+        terminalStatus: TerminalRunPhase;
       }
   >((resolve) => {
     finishWatch = resolve;
