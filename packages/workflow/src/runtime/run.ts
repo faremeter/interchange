@@ -8,26 +8,24 @@ import type {
   ControlParkKind,
 } from "@intx/types/tool-execution";
 
-import type {
-  ActionPrimitive,
-  AwaitSignalPrimitive,
-  BodyFailurePolicy,
-  ChildWorkflowPrimitive,
-  EscalationPrimitive,
-  GatePrimitive,
-  LoopPrimitive,
-  MapPrimitive,
-  OnTriggerPrimitive,
-  Primitive,
-  SleepPrimitive,
-  StepPrimitive,
-  WorkflowDefinition,
-} from "../definition/index";
 import {
+  type ActionPrimitive,
+  type AwaitSignalPrimitive,
+  type BodyFailurePolicy,
+  type ChildWorkflowPrimitive,
   downstreamClosure,
+  type EscalationPrimitive,
+  type GatePrimitive,
   hashDefinition,
+  type LoopPrimitive,
+  type MapPrimitive,
   onFailureOf,
+  type OnTriggerPrimitive,
+  type Primitive,
   RUN_ID_PATTERN,
+  type SleepPrimitive,
+  type StepPrimitive,
+  type WorkflowDefinition,
 } from "../definition/index";
 import {
   evaluate,
@@ -49,18 +47,18 @@ import {
   commitFrom as commitDurableFrom,
   commitFromWithStepState,
   dropChain,
+  type EventDraft,
+  type FinishBatch,
   flushChain as flush,
-  isRepoWriteFailure,
   flushFailureCause,
+  isRepoWriteFailure,
   isRunFlushFailure,
   markRepoWriteFailure,
   onRunFlushFailure,
-  whenRunDurable,
   prepareBatch,
   reloadState,
-  type EventDraft,
-  type FinishBatch,
   runAfterDiscardingBuffer,
+  whenRunDurable,
 } from "./commit-chain";
 import type {
   RunResult,
@@ -79,9 +77,14 @@ import {
   resolveMaxChildSpawnDepth,
 } from "./child-depth";
 import {
+  ChildWorkflowFailedError,
   EphemeralResumeSeedError,
+  isHostStopped,
+  rethrowIfHostStopped,
   RuntimeResumeUnsupportedError,
   StepOutcomeCommitError,
+  SuccessTerminalizationError,
+  throwIfHostStopped,
   thrownMessage,
   WorkflowHostStoppedError,
 } from "./errors";
@@ -90,6 +93,7 @@ import { inlineBodyRef } from "../inline-body-ref";
 import { findParkedApprovalSnapshot } from "./parked-approval";
 import {
   applyEvent,
+  type ConsumedMailIdentity,
   controlParkKindOf,
   decideTerminalRunFlip,
   emptyState,
@@ -97,15 +101,15 @@ import {
   isTerminalRunPhase,
   isTerminalStepPhase,
   resumeFromLog,
-  TransitionError,
-  type ConsumedMailIdentity,
   type RunStarted,
   type RunState,
   type StepFailed,
   type StepState,
   type TerminalRunPhase,
+  TransitionError,
   type WorkflowEvent,
 } from "../state-machine/index";
+import type { RunContext } from "./run-context";
 
 export interface RuntimeRunOptions {
   triggerPayload?: unknown;
@@ -304,26 +308,6 @@ async function executeRun(
     dropChain(env, runId);
     options.onSettle?.();
     endWork();
-  }
-}
-
-function isHostStopped(cause: unknown): cause is WorkflowHostStoppedError {
-  return cause instanceof WorkflowHostStoppedError;
-}
-
-function throwIfHostStopped(env: Pick<WorkflowRuntimeEnv, "hostStop">): void {
-  if (env.hostStop?.aborted) {
-    throw new WorkflowHostStoppedError();
-  }
-}
-
-function rethrowIfHostStopped(
-  env: Pick<WorkflowRuntimeEnv, "hostStop">,
-  cause: unknown,
-): void {
-  if (isHostStopped(cause)) throw cause;
-  if (env.hostStop?.aborted) {
-    throw new WorkflowHostStoppedError("workflow host stopped", { cause });
   }
 }
 
@@ -1105,27 +1089,6 @@ function createStepAbort(
     },
   };
 }
-
-/**
- * Where a run sits in its run tree. `depth` counts childWorkflow spawns; a
- * loop or onTrigger body runs at its container's depth. `maxChildSpawnDepth`
- * is shared by the whole tree. `stepPathPrefix` starts the
- * `StepPlace.stepPath` of each of this run's steps, and a child's prefix adds
- * its container step id.
- */
-type RunLineage = {
-  readonly depth: number;
-  readonly maxChildSpawnDepth: number;
-  readonly stepPathPrefix: readonly string[];
-};
-
-/** The run a runtime function acts on, built once by `runtimeRun`. */
-type RunContext = {
-  readonly definition: WorkflowDefinition;
-  readonly env: WorkflowRuntimeEnv;
-  readonly runId: string;
-  readonly lineage: RunLineage;
-};
 
 async function runPrimitive(
   run: RunContext,
@@ -7289,36 +7252,6 @@ async function runChildWorkflow(
     throw new SuccessTerminalizationError(termCause);
   }
   return output;
-}
-
-/**
- * Sentinel error type the `childWorkflow` primitive throws when the
- * spawned child run ends in a non-success terminal phase. The runtime
- * body's safe-runner catches it and commits `StepFailed` on the
- * parent's spawn step; downstream parent steps then see the parent
- * step as failed rather than `completed` with a hidden
- * `terminalStatus` payload.
- */
-class ChildWorkflowFailedError extends Error {
-  readonly childTerminalStatus: "failed" | "cancelled";
-  constructor(message: string, childTerminalStatus: "failed" | "cancelled") {
-    super(message);
-    this.name = "ChildWorkflowFailedError";
-    this.childTerminalStatus = childTerminalStatus;
-  }
-}
-
-// A unit's work succeeded but landing its terminal -- pruning the handler
-// branch or committing StepCompleted -- threw (e.g. a transient durable-store
-// failure). Distinct from an invocation failure so the runner catches land a
-// bare failure rather than routing to the onFailure handler or retrying: the
-// work is already done, so a route would invert a success into a fired handler
-// and a retry would re-invoke it.
-class SuccessTerminalizationError extends Error {
-  constructor(cause: unknown) {
-    super(thrownMessage(cause), { cause });
-    this.name = "SuccessTerminalizationError";
-  }
 }
 
 async function runEscalation(
