@@ -619,7 +619,7 @@ section of `packages/workflow/README.md`, the `hasUpstreamSignalResolver`
 doc comment, `packages/workflow/src/runtime/env.ts`, and the
 `AwaitSignalPrimitive` and `ChildWorkflowPrimitive` doc comments,
 `packages/workflow/src/definition/primitives.ts` (enforced by
-`parkOnSignalResult`, `packages/workflow/src/runtime/run.ts`)
+`parkOnSignalResult`, `packages/workflow/src/runtime/signal-park.ts`)
 
 **28.** An action step inside an `onTrigger` body or a `childWorkflow` body
 runs. `buildChildRunEnv` installs `invokeAction` for that body only when the
