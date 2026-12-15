@@ -658,7 +658,7 @@ with no `correlationId` stay name-FIFO, including a signal queued before
 the await.
 
 Where it lives today: `driveContainerSignalRelay`,
-`packages/workflow/src/runtime/run.ts`; `handleSignalReceived`,
+`packages/workflow/src/runtime/child-relay.ts`; `handleSignalReceived`,
 `packages/workflow/src/state-machine/transition.ts`;
 `DeliverSignalRequest`, `packages/types/src/workflows.ts`
 
@@ -672,7 +672,7 @@ top-level gates, and a gate beside a loop stay rejected.
 Where it lives today: `validateConcurrentAwaitSignalNames` and
 `collectRelayedAwaitSignalNames`,
 `packages/workflow/src/definition/workflow.ts`; the name-mode guard in
-`driveContainerSignalRelay`, `packages/workflow/src/runtime/run.ts`
+`driveContainerSignalRelay`, `packages/workflow/src/runtime/child-relay.ts`
 
 **31.** A tool declares the credential handles it resolves in
 `defineTool({ ..., credentials: [{ handle }] })`. The declaration is part of

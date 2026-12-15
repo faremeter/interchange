@@ -42,8 +42,8 @@ export {
   loopOccurrenceReattach,
   onTriggerOccurrenceReattach,
   type LoopIterationCursor,
-  type OccurrenceReattach,
 } from "./run";
+export type { OccurrenceReattach } from "./occurrence";
 export {
   bufferedEvents,
   commitBuffered,

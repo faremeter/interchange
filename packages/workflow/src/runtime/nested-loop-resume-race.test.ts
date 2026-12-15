@@ -233,7 +233,12 @@ async function parkedLogs(): Promise<Map<string, WorkflowEvent[]>> {
 function isRunLoopRead(): boolean {
   const frame = (new Error().stack ?? "")
     .split("\n")
-    .find((line) => line.includes("runtime/run.ts"));
+    .find(
+      (line) =>
+        line.includes("/runtime/") &&
+        !line.includes("/runtime/commit-chain.ts") &&
+        !line.includes(".test.ts"),
+    );
   return frame?.includes("runLoop") === true;
 }
 
