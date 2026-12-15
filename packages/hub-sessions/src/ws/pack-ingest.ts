@@ -53,6 +53,7 @@ export function createPackIngest({
     conn: Connection,
     frame: Pick<PackUpdateDoneFrame, "agentAddress" | "repoId" | "transferId">,
     reason: PackRejectFrame["reason"],
+    refTip?: string | null,
   ): void {
     conn.send({
       type: "repo.pack.reject",
@@ -60,6 +61,7 @@ export function createPackIngest({
       repoId: frame.repoId,
       transferId: frame.transferId,
       reason,
+      ...(refTip !== undefined ? { refTip } : {}),
     });
   }
 
@@ -179,7 +181,7 @@ export function createPackIngest({
         transferId: frame.transferId,
       });
     } else {
-      reject(currentConn, frame, verdict.reason);
+      reject(currentConn, frame, verdict.reason, verdict.refTip);
     }
   }
 

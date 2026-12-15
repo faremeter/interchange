@@ -26,6 +26,7 @@ import {
   createAgentRepoStore,
   createHubSessionLookups,
   HeldCommitMovedOffError,
+  IncorrectOldValueError,
   RepoRemovedDuringReceiveError,
   type AgentRepoStore,
   type NewlyTerminalRun,
@@ -1031,6 +1032,32 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await stagedEntries(agentRepoStore)).toEqual([]);
       expect(await pendingRows()).toEqual([]);
     });
+
+    for (const [reason, expected, observed] of [
+      ["incorrect_old_value", "a".repeat(40), "b".repeat(40)],
+      ["reference_already_exists", null, "b".repeat(40)],
+      ["reference_does_not_exist", "a".repeat(40), null],
+    ] as const) {
+      // The commit step throws the error a failed compare-and-set gives,
+      // which leaves Git unchanged.
+      test(`a commit whose compare-and-set fails is rejected as ${reason} with the ref's tip and clears its pending projection`, async () => {
+        const agentRepoStore = await createRepoStore(() =>
+          preparedWith(async () => {
+            throw new IncorrectOldValueError(
+              WORKFLOW_RUN_REF,
+              expected,
+              observed,
+            );
+          }),
+        );
+        expect(await receivePack(createLookups(agentRepoStore))).toEqual({
+          accepted: false,
+          reason,
+          refTip: observed,
+        });
+        expect(await pendingRows()).toEqual([]);
+      });
+    }
 
     test("a commit that finds its repository removed clears its pending projection", async () => {
       const agentRepoStore = await createRepoStore(() =>

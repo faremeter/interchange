@@ -37,6 +37,7 @@ import type { AgentRepoStore } from "./agent-repo";
 import { generateId } from "@intx/hub-common";
 import {
   HeldCommitMovedOffError,
+  IncorrectOldValueError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
   type ApprovalWaitChange,
@@ -131,37 +132,49 @@ function sourceOwnsAllocation(
 }
 
 // Maps a failure from either step of a workflow-run receive, prepare or the
-// locked commit, to the reason the sidecar gets, and logs it.
+// locked commit, to the reason the sidecar gets, and logs it. A failed
+// compare-and-set on the sender's old tip also carries the ref's tip, so the
+// sender can name it as the old tip of its next push.
 function packFailureReason(
   workflowRunRepoId: string,
   err: unknown,
-): PackRejectReason {
+): { reason: PackRejectReason; refTip?: string | null } {
   if (err instanceof RepoRemovedDuringReceiveError) {
     // The repository was removed during the receive, so the pack is not
     // at fault.
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the repository was removed during the receive`;
-    return "path_violation";
+    return { reason: "path_violation" };
   }
   if (err instanceof HeldCommitMovedOffError) {
     // Another receive moved the ref while this one was checked, so the
     // sender may send the pack again against the ref as it now stands.
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a conflict: the ref moved while the receive was checked: ${err.message}`;
-    return "conflict";
+    return { reason: "conflict" };
   }
   if (err instanceof NonFastForwardError) {
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a non-fast-forward: ${err.message}`;
-    return "non_fast_forward";
+    return { reason: "non_fast_forward" };
+  }
+  if (err instanceof IncorrectOldValueError) {
+    logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the sender's old tip is not the ref's tip: ${err.message}`;
+    const reason =
+      err.expected === null
+        ? "reference_already_exists"
+        : err.observed === null
+          ? "reference_does_not_exist"
+          : "incorrect_old_value";
+    return { reason, refTip: err.observed };
   }
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.startsWith("path_violation")) {
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: ${msg}`;
-    return "path_violation";
+    return { reason: "path_violation" };
   }
   // The pack is well formed but assumed the Hub holds an object it does
   // not, so the sidecar answers with the full history.
   if (msg.startsWith("missing_objects")) {
     logger.error`Workflow-run pack rejected for ${workflowRunRepoId}: ${msg}`;
-    return "missing_objects";
+    return { reason: "missing_objects" };
   }
   // Any other failure (filesystem races, a staged pack whose bytes do not
   // match its tip, kind-handler diagnostics surfaced as Error messages, etc.)
@@ -171,7 +184,7 @@ function packFailureReason(
   // apart from an unprefixed error a malformed pack raises, so they stay
   // `corrupt` rather than inviting a retry that could never succeed.
   logger.error`Workflow-run pack receive failed for ${workflowRunRepoId}: ${msg}`;
-  return "corrupt";
+  return { reason: "corrupt" };
 }
 
 // A receive step that failed on the Hub's own database or filesystem rather
@@ -608,7 +621,7 @@ export function createHubSessionLookups(
       } catch (err) {
         return {
           accepted: false,
-          reason: packFailureReason(workflowRunRepoId, err),
+          ...packFailureReason(workflowRunRepoId, err),
         };
       }
       // The ref already holds this tip, so Git stays as it is. The receive
@@ -764,14 +777,16 @@ export function createHubSessionLookups(
         // A receive that reached Git keeps its pending row: the ref may have
         // advanced before the failure, so only a Git read can prove nothing was
         // lost. One that failed earlier provably left Git unchanged, and so
-        // did a commit that found its repository removed, or the ref moved
-        // off the commit it held: those checks run before the ref moves. A
-        // row kept for a removed repository would make recovery report lost
-        // history on every pass.
+        // did a commit that found its repository removed, found the ref moved
+        // off the commit it held, or failed the compare-and-set on the ref's
+        // old tip: those checks run before the ref moves. A row kept for a
+        // removed repository would make recovery report lost history on
+        // every pass.
         if (
           progress.phase === "before-git" ||
           err instanceof RepoRemovedDuringReceiveError ||
-          err instanceof HeldCommitMovedOffError
+          err instanceof HeldCommitMovedOffError ||
+          err instanceof IncorrectOldValueError
         )
           await pendingProjections.close(pendingId).catch((cause: unknown) => {
             logger.warn`Cannot clear pending projection for ${anchor.id}: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -784,7 +799,7 @@ export function createHubSessionLookups(
           );
         return {
           accepted: false,
-          reason: packFailureReason(workflowRunRepoId, err),
+          ...packFailureReason(workflowRunRepoId, err),
         };
       } finally {
         historyReceives.end(pendingId);
