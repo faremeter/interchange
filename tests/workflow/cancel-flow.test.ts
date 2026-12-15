@@ -1,7 +1,8 @@
 // Cancellation log invariants.
 //
 // The runtime body's responsibility for the cancel cascade lives in
-// `runtime/run.ts`. The state machine documents in `state-machine/
+// `driveSteps`, `runtime/run.ts`, and `settleCancelling`,
+// `runtime/run-terminal.ts`. The state machine documents in `state-machine/
 // resume.ts` that a `CancelRequested` without a matching
 // `RunCancelled` requires the runtime to emit a `CancelPropagated`
 // for every non-terminal step and a `ChildCancelRequested` for every
