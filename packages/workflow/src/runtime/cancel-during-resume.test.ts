@@ -8,7 +8,7 @@
 // `StepCompleted` for the workflow's single step. `resumeFromLog`
 // reports phase=running with the step terminal, so `isRunDone`
 // returns true and the main loop never iterates. Control reaches
-// the post-loop branch at `run.ts` and the body issues
+// `settleRunEnd` in `run.ts` and the body issues
 // `RunCompleted`. A `cancel()` invoked immediately after
 // `runtimeRun` lands `CancelRequested` on the chain before the
 // post-loop `RunCompleted` reaches it; the chain pre-validates,
