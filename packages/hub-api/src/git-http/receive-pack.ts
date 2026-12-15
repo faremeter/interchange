@@ -100,6 +100,8 @@ function parseHex4(buf: Uint8Array, off: number): number {
   return v;
 }
 
+const OBJECT_ID = /^[0-9a-f]{40}$/;
+
 function parseCommandLine(line: string): RefCommand {
   // A command line is `<old-sha> <new-sha> <ref>`. The first command
   // may carry capabilities after a NUL byte; the trailing `\n` is
@@ -117,7 +119,15 @@ function parseCommandLine(line: string): RefCommand {
   // The ref may not contain a space, but split() guarantees it does
   // not; everything after the second space is the ref.
   const ref = parts.slice(2).join(" ");
-  if (oldSha === undefined || newSha === undefined || ref.length === 0) {
+  // As in git, each id must be a full object id. The store reads an id
+  // as a path on disk, so any other value must not reach it.
+  if (
+    oldSha === undefined ||
+    newSha === undefined ||
+    !OBJECT_ID.test(oldSha) ||
+    !OBJECT_ID.test(newSha) ||
+    ref.length === 0
+  ) {
     throw new Error(`malformed receive-pack command: ${JSON.stringify(line)}`);
   }
   return { oldSha, newSha, ref };

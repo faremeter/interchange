@@ -8,6 +8,7 @@ import {
   createIsogitStorage,
   flushRuntime,
   HUB_REF_NAMESPACE,
+  isValidRefName,
   RefNotDurableError,
   syncPath,
   type CommitSigner,
@@ -3164,6 +3165,26 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     };
   }
 
+  // The store reads a ref name and an object id as paths on disk, so a
+  // receive takes only a ref under `refs/` that git accepts, and only full
+  // object ids, as `openCommittedReadsAtCommit` does. A name such as
+  // `refs/heads/../../<repo>/.git/refs/heads/main` would otherwise read
+  // another repository's ref.
+  function assertReceiveArgs(
+    ref: string,
+    commitSha: string,
+    expectedOldSha: string | null,
+  ): void {
+    if (!ref.startsWith("refs/") || !isValidRefName(ref)) {
+      throw new Error(`ref_invalid: ${JSON.stringify(ref)}`);
+    }
+    for (const sha of [commitSha, expectedOldSha]) {
+      if (sha !== null && !/^[0-9a-f]{40}$/.test(sha)) {
+        throw new Error(`commit_sha_invalid: ${sha}`);
+      }
+    }
+  }
+
   async function receivePack(
     principal: Principal,
     repoId: RepoId,
@@ -3173,6 +3194,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     expectedOldSha: string | null,
   ): Promise<NewlyTerminalRun[]> {
     gateAccess(principal, repoId, ref, "receivePack");
+    assertReceiveArgs(ref, commitSha, expectedOldSha);
     const mode = { kind: "expected", expectedOldSha } as const;
     const prebuilt = await prebuildExistingCommits(repoId);
 
@@ -3214,6 +3236,7 @@ export function createRepoStore(config: CreateRepoStoreConfig): LocalRepoStore {
     expectedOldSha: string | null,
   ): Promise<PreparedReceivePack> {
     gateAccess(principal, repoId, ref, "receivePack");
+    assertReceiveArgs(ref, commitSha, expectedOldSha);
     // The validation runs with no lock, and commit runs onRefUpdated
     // under a later lock. A kind whose validatePush stages state for
     // onRefUpdated (the skill kind does) needs one lock span over both,

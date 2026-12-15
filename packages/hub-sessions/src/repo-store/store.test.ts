@@ -7263,6 +7263,115 @@ describe("RepoStore", () => {
     ).rejects.toThrow("commit_sha_invalid");
   });
 
+  // The store reads an object id as a path on disk. A pushed id that is a
+  // path, such as one to a FIFO or /dev/zero, can block a read under the
+  // repo lock, so a receive refuses it before any read.
+  test("a receive refuses a tip or old tip that is not an object id", async () => {
+    const dataDir = await makeTempDir("repo-store-receive-bad-id-");
+    const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+      handlers: {
+        skill: createTestHandler(),
+        "workflow-run": { ...createTestHandler(), kind: "workflow-run" },
+      },
+      authorize: allowAll,
+    });
+    const runId: RepoId = { kind: "workflow-run", id: "subject" };
+    await store.initRepo(repoId);
+    await store.initRepo(runId);
+    const header = new Uint8Array([
+      0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0,
+    ]);
+    const trailer = new Uint8Array(await crypto.subtle.digest("SHA-1", header));
+    const emptyPack = new Uint8Array([...header, ...trailer]);
+    const hostPath = `${"../".repeat(30)}etc/hosts`;
+    const held = (await store.resolveRef(principal, repoId, REF)) ?? "";
+
+    await expect(
+      store.receivePack(principal, repoId, REF, emptyPack, hostPath, null),
+    ).rejects.toThrow("commit_sha_invalid");
+    await expect(
+      store.receivePack(principal, repoId, REF, emptyPack, held, hostPath),
+    ).rejects.toThrow("commit_sha_invalid");
+    await expect(
+      store.prepareReceivePack(
+        principal,
+        runId,
+        REF,
+        emptyPack,
+        hostPath,
+        null,
+      ),
+    ).rejects.toThrow("commit_sha_invalid");
+    await expect(
+      store.prepareReceivePack(
+        principal,
+        runId,
+        REF,
+        emptyPack,
+        held,
+        hostPath,
+      ),
+    ).rejects.toThrow("commit_sha_invalid");
+  });
+
+  // The store reads a ref name as a path on disk. A name that climbs out
+  // of `refs/` could read another repository's ref, and a refused
+  // compare-and-set would report that ref's tip to the sender.
+  test("a receive refuses a ref name that climbs out of the repository", async () => {
+    const dataDir = await makeTempDir("repo-store-receive-bad-ref-");
+    const store = createRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+      handlers: {
+        "workflow-run": { ...createTestHandler(), kind: "workflow-run" },
+      },
+      authorize: allowAll,
+    });
+    const victim: RepoId = { kind: "workflow-run", id: "victim" };
+    const sender: RepoId = { kind: "workflow-run", id: "sender" };
+    await store.initRepo(victim);
+    await store.initRepo(sender);
+    await store.writeTree(principal, victim, REF, {
+      files: { "deploy/a.md": "victim" },
+      message: "victim",
+    });
+    const { commitSha } = await store.writeTree(principal, sender, REF, {
+      files: { "deploy/a.md": "sender" },
+      message: "sender",
+    });
+    const header = new Uint8Array([
+      0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0,
+    ]);
+    const trailer = new Uint8Array(await crypto.subtle.digest("SHA-1", header));
+    const emptyPack = new Uint8Array([...header, ...trailer]);
+    const climbing = "refs/heads/../../../../victim/.git/refs/heads/main";
+
+    await expect(
+      store.prepareReceivePack(
+        principal,
+        sender,
+        climbing,
+        emptyPack,
+        commitSha,
+        null,
+      ),
+    ).rejects.toThrow("ref_invalid");
+    await expect(
+      store.receivePack(
+        principal,
+        sender,
+        climbing,
+        emptyPack,
+        commitSha,
+        null,
+      ),
+    ).rejects.toThrow("ref_invalid");
+  });
+
   test("openCommittedReadsAtCommit is gated on the resolveRef authorize action", async () => {
     const dataDir = await makeTempDir("repo-store-committed-at-gate-");
     const handler = createTestHandler();
