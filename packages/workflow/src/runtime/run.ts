@@ -1418,19 +1418,11 @@ async function runStep(
         ? resolveStepInference(step.inference, selectorCtx)
         : undefined;
     if (!stepStartedEmitted) {
-      const { ref: inputRef } = await env.blobs.recordOutput(
-        `${step.id}.input`,
-        attempt,
-        input,
+      await commitDurable(
+        env,
+        runId,
+        await recordStepStarted(run, step.id, attempt, input),
       );
-      const started: EventDraft = {
-        kind: "StepStarted",
-        at: env.clock().toISOString(),
-        stepId: step.id,
-        attempt,
-        input: { ref: inputRef },
-      };
-      await commitDurable(env, runId, started);
       stepStartedEmitted = true;
     }
 
@@ -1808,23 +1800,11 @@ async function runAction(
       ? evaluate(primitive.input, selectorCtx)
       : null;
   const input = rawInput === undefined ? null : rawInput;
-  // Action-invoke durability barrier: flush `StepStarted` durably before
-  // `invokeAction` runs, inline like `runStep` rather than through the
-  // buffered `emitStepStartedWithValue` the coordination runners share.
-  // An action is single-attempt, so `attempt` is 1.
-  const { ref: inputRef } = await env.blobs.recordOutput(
-    `${primitive.id}.input`,
-    1,
-    input,
+  await commitDurable(
+    env,
+    runId,
+    await recordStepStarted(run, primitive.id, 1, input),
   );
-  const startedEvent: EventDraft = {
-    kind: "StepStarted",
-    at: env.clock().toISOString(),
-    stepId: primitive.id,
-    attempt: 1,
-    input: { ref: inputRef },
-  };
-  await commitDurable(env, runId, startedEvent);
 
   // As in `runStep`: the durable commit above is an await, so check the outer
   // signal's level before subscribing to its edge, or an abort raised during
@@ -1929,7 +1909,7 @@ async function runLoop(
   // The loop container is in state.steps only on resume; a fresh run
   // emits its StepStarted, a resumed run must not (re-emit throws).
   if (!state.steps.has(primitive.id)) {
-    await emitStepStartedWithValue(run, primitive.id, {
+    await emitStepStarted(run, primitive.id, {
       while: primitive.while,
       carry: primitive.carry,
       maxIterations: primitive.maxIterations,
@@ -2037,7 +2017,7 @@ async function runLoop(
 
     state = await reloadState(env, runId);
     if (!state.steps.has(stepId)) {
-      await emitStepStartedWithValue(run, stepId, currentInput);
+      await emitStepStarted(run, stepId, currentInput);
     }
     // Drive the iteration body through the suspendable-child seam: this commits
     // ChildSpawned on the loop container step, spawns the body under the
@@ -2114,7 +2094,7 @@ async function runLoop(
 
     const after = await reloadState(env, runId);
     if (after.steps.get(stepId)?.phase !== "completed") {
-      await emitStepCompletedWithValue(run, stepId, output);
+      await emitStepCompleted(run, stepId, output);
     }
     await flush(env, runId);
 
@@ -2148,7 +2128,7 @@ async function runLoop(
     carry: currentInput,
     final: lastIteration === undefined ? null : lastIteration.output,
   };
-  await emitStepCompletedWithValue(run, primitive.id, output);
+  await emitStepCompleted(run, primitive.id, output);
   return output;
 }
 
@@ -2468,7 +2448,7 @@ async function runOnTrigger(
   let resumeRelays: ChildRelay[] = [];
 
   if (!initial.steps.has(primitive.id)) {
-    await emitStepStartedWithValue(run, primitive.id, {
+    await emitStepStarted(run, primitive.id, {
       on: primitive.on,
       bodyRef,
     });
@@ -4428,7 +4408,7 @@ async function runMap(
   // while an item waits: stopping the process would fail its run.
   const endMapWork = beginWork();
   try {
-    await emitStepStartedWithValue(run, primitive.id, over);
+    await emitStepStarted(run, primitive.id, over);
     // v1 runs the inner steps sequentially. A parallel fan-out would
     // need per-item commit serialization against the same run log
     // beyond what the existing commit chain offers, plus a parallelism
@@ -4470,7 +4450,7 @@ async function runMap(
       );
       outputs.push(output);
     }
-    await emitStepCompletedWithValue(run, primitive.id, outputs);
+    await emitStepCompleted(run, primitive.id, outputs);
     return outputs;
   } finally {
     endMapWork();
@@ -4487,7 +4467,7 @@ async function runGate(
   const value = evaluate(primitive.when, selectorCtx);
   const selected = value ? primitive.then : primitive.else;
   const notSelected = value ? primitive.else : primitive.then;
-  await emitStepStartedWithValue(run, primitive.id, {
+  await emitStepStarted(run, primitive.id, {
     when: value,
     then: primitive.then,
     else: primitive.else,
@@ -4505,7 +4485,7 @@ async function runGate(
   const sentinel = { skipped: true, gateId: primitive.id, branch: notSelected };
   await emitSkipClosure(run, toSkip, sentinel, abort);
   const output = { branch: selected, value };
-  await emitStepCompletedWithValue(run, primitive.id, output);
+  await emitStepCompleted(run, primitive.id, output);
   return output;
 }
 
@@ -4891,52 +4871,42 @@ async function buildSuccessTerminal(
 }
 
 /**
- * Symmetric to `emitStepCompletedWithValue`: route a primitive's
- * semantic input through the substrate so the committed
- * `StepStarted.input.ref` is round-trippable through
- * `env.blobs.resolveRef`. Audit consumers can read the actual input
- * the primitive saw rather than a literal marker.
+ * A StepStarted whose input ref resolves through `env.blobs`, so audit
+ * readers and resume see the input the step ran with.
  */
-async function emitStepStartedWithValue(
+async function recordStepStarted(
   run: RunContext,
   stepId: string,
-  value: unknown,
-): Promise<void> {
+  attempt: number,
+  input: unknown,
+): Promise<EventDraft> {
   const { env } = run;
-  const { ref } = await env.blobs.recordOutput(`${stepId}.input`, 1, value);
-  await emitStepStarted(run, stepId, ref);
-}
-
-async function emitStepStarted(
-  run: RunContext,
-  stepId: string,
-  ref: string,
-): Promise<void> {
-  const { env, runId } = run;
-  const started: EventDraft = {
+  const { ref } = await env.blobs.recordOutput(
+    `${stepId}.input`,
+    attempt,
+    input,
+  );
+  return {
     kind: "StepStarted",
     at: env.clock().toISOString(),
     stepId,
-    attempt: 1,
+    attempt,
     input: { ref },
   };
-  await commitBuffered(env, runId, started);
 }
 
-async function emitStepCompleted(
+/** Commit the StepStarted of a single-attempt primitive. */
+async function emitStepStarted(
   run: RunContext,
   stepId: string,
-  ref: string,
+  input: unknown,
 ): Promise<void> {
   const { env, runId } = run;
-  const completed: EventDraft = {
-    kind: "StepCompleted",
-    at: env.clock().toISOString(),
-    stepId,
-    attempt: 1,
-    output: { ref },
-  };
-  await commitBuffered(env, runId, completed);
+  await commitBuffered(
+    env,
+    runId,
+    await recordStepStarted(run, stepId, 1, input),
+  );
 }
 
 /**
@@ -5062,22 +5032,24 @@ function commitUnroutedFailure(
 }
 
 /**
- * Commit a `StepCompleted` event whose output is a real value the
- * runtime materialized (`runMap`, `runGate`, `runChildWorkflow`,
- * `runAwaitSignal`, `runEscalation`). Routing through
- * `env.blobs.recordOutput` lets resume rehydrate the output via the
- * standard substrate path -- without this, downstream selectors that
- * target a non-`step` primitive's output crash on resume because the
- * hydration loop only resolves substrate-readable refs.
+ * Commit a single-attempt primitive's StepCompleted with its output
+ * recorded in `env.blobs`, so resume hydrates it like a step's output.
  */
-async function emitStepCompletedWithValue(
+async function emitStepCompleted(
   run: RunContext,
   stepId: string,
-  value: unknown,
+  output: unknown,
 ): Promise<void> {
-  const { env } = run;
-  const { ref } = await env.blobs.recordOutput(stepId, 1, value);
-  await emitStepCompleted(run, stepId, ref);
+  const { env, runId } = run;
+  const { ref } = await env.blobs.recordOutput(stepId, 1, output);
+  const completed: EventDraft = {
+    kind: "StepCompleted",
+    at: env.clock().toISOString(),
+    stepId,
+    attempt: 1,
+    output: { ref },
+  };
+  await commitBuffered(env, runId, completed);
 }
 
 type GateOutcome =
@@ -5896,7 +5868,7 @@ async function runAwaitSignal(
   }
 
   if (!resumed) {
-    await emitStepStartedWithValue(run, primitive.id, {
+    await emitStepStarted(run, primitive.id, {
       name: primitive.name,
       ...(primitive.timeout !== undefined
         ? { timeout: primitive.timeout }
@@ -5953,7 +5925,7 @@ async function completeAwaitSignalOutcome(
         `signal-await on ${primitive.name} timed out after ${String(primitive.timeout)}ms`,
       );
     }
-    await emitStepCompletedWithValue(run, primitive.id, result.payload);
+    await emitStepCompleted(run, primitive.id, result.payload);
     return result.payload;
   }
 
@@ -5977,7 +5949,7 @@ async function completeAwaitSignalOutcome(
   };
   await emitSkipClosure(run, toSkip, sentinel, abort);
   const output = result.timedOut ? { timedOut: true } : result.payload;
-  await emitStepCompletedWithValue(run, primitive.id, output);
+  await emitStepCompleted(run, primitive.id, output);
   return output;
 }
 
@@ -6008,7 +5980,7 @@ async function runSleep(
         `runSleep resume: step ${primitive.id} is in-flight but still has a pending timer; a fired sleep timer must be cleared from pendingTimers`,
       );
     }
-    await emitStepCompletedWithValue(run, primitive.id, null);
+    await emitStepCompleted(run, primitive.id, null);
     return null;
   }
 
@@ -6033,7 +6005,7 @@ async function runSleep(
   } else {
     const delay =
       primitive.duration ?? computeDelayToUntil(primitive.until, env);
-    await emitStepStartedWithValue(run, primitive.id, {
+    await emitStepStarted(run, primitive.id, {
       ...(primitive.duration !== undefined
         ? { duration: primitive.duration }
         : {}),
@@ -6054,7 +6026,7 @@ async function runSleep(
     await commitBuffered(env, runId, timerSet);
   }
   await waitForTimer(run, timerId, fireAtDate, abort, primitive.id);
-  await emitStepCompletedWithValue(run, primitive.id, null);
+  await emitStepCompleted(run, primitive.id, null);
   return null;
 }
 
@@ -7109,7 +7081,7 @@ async function runChildWorkflow(
       // visit emits StepStarted, then ChildSpawned, before the spawner
       // runs, so a cancel sweep can find the child.
       if (!plan.stepStarted) {
-        await emitStepStartedWithValue(run, primitive.id, {
+        await emitStepStarted(run, primitive.id, {
           definitionRef,
           input: childInput,
           ...(primitive.drainBehavior !== undefined
@@ -7341,11 +7313,11 @@ async function runEscalation(
 ): Promise<unknown> {
   const payload =
     primitive.data !== undefined ? evaluate(primitive.data, selectorCtx) : null;
-  await emitStepStartedWithValue(run, primitive.id, {
+  await emitStepStarted(run, primitive.id, {
     to: primitive.to,
     data: payload,
   });
   const output = { escalatedTo: primitive.to, payload };
-  await emitStepCompletedWithValue(run, primitive.id, output);
+  await emitStepCompleted(run, primitive.id, output);
   return output;
 }
