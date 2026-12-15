@@ -330,7 +330,7 @@ describe("DrainController shape", () => {
   });
 });
 
-describe("observation point #1: step drain listeners", () => {
+describe("step drain listeners", () => {
   test("drain ignores steps that already settled", async () => {
     const def = defineWorkflow({
       id: "drain-settled",
@@ -626,7 +626,7 @@ describe("waitForTimer", () => {
   });
 });
 
-describe("observation point #4: signal waits in parkOnSignalResult", () => {
+describe("signal waits in parkOnSignalResult", () => {
   test("drain aborts a cancel-mode step after SignalAwaited is recorded", async () => {
     const def = defineWorkflow({
       id: "await-cancel",

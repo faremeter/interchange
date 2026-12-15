@@ -28,6 +28,7 @@ import {
   unanswerableParkMessage,
 } from "./signal-park";
 
+/** On host stop, wait for the child to detach or end before unwinding. */
 export async function waitChildDetached(
   handle: SuspendableChildHandle | undefined,
 ): Promise<void> {
@@ -42,6 +43,10 @@ export async function waitChildDetached(
   }
 }
 
+/**
+ * Whether a relay ends by reading the child's next event, or holds the queue
+ * for a caller that drives several relays.
+ */
 type ChildRelayPull = "next" | "hold";
 
 export type ChildDriveResult =
@@ -49,48 +54,14 @@ export type ChildDriveResult =
   | { kind: "held" };
 
 /**
- * How this container addresses a body `awaitSignal` it relays.
- * `"name"` keeps the name FIFO (a loop that is itself the addressable
- * run). `"correlation"` mints an id on each fresh relay park so a
- * delivery for one park cannot satisfy the next.
+ * How this container addresses a body `awaitSignal` it relays. `"name"`
+ * keeps the name FIFO, for a loop that is itself the addressable run.
+ * `"correlation"` mints an id on each fresh relay park, so a delivery for one
+ * park cannot satisfy the next.
  */
 export type SignalRelayAddressing = "name" | "correlation";
 
-/**
- * Drive one body `signal-relay` await: proxy the body's author `awaitSignal`
- * gate up as a signal-relay await on the container over the SAME name, then
- * relay the resolved signal back into the body. Returns the body's next
- * event for the caller's loop to continue with.
- *
- * `bodyLeg` chooses how "the body moved on" is observed. `"next"` races
- * `child.next()` and is the leg of a live loop or onTrigger body: it is driven
- * one step at a time, so the next event is this gate moving on.
- * `"park-release"` is the leg of a childWorkflow and of every resume relay,
- * where the body can hold sibling parks at the same time, and `next` would
- * take a sibling off the queue and treat it as this park ending. That leg
- * watches the named park leave the await instead, and only then reads the
- * queue.
- *
- * BUFFER-FIFO (operator ruling): a signal is RELAYED, never dropped, on the
- * `"next"` leg. Emitting the container's `SignalAwaited` runs the reducer's
- * FIFO pairing:
- *   (a) the emit pre-consumes a signal queued before it (container reduces to
- *       in-flight) -- bind it from the log's pairing and relay, no await; or
- *   (b) the container is left awaiting -- race the signal's arrival against the
- *       body leg and against abort. Signal-first relays it directly; body-first
- *       retires the now-stale relay await (`SignalAwaitAbandoned`) unless a
- *       signal landed and was consumed during the race, in which case it is
- *       relayed idempotently. An untimed body gate has a single exit -- the
- *       signal always wins -- so this is byte-identical in shape to the
- *       approval proxy.
- *
- * The `"park-release"` leg reads the child park before it accepts a signal
- * that is already waiting. A gate that has moved on is not given that
- * signal. The parent's relay await is abandoned when it is still open, and
- * the signal already paired into the parent log is left there. A gate that
- * is still open takes that paired signal. The event is already committed,
- * so the relay does not append it again.
- */
+/** End a relay with the child's next event, or hold the queue. */
 function finishRelayPull(
   child: SuspendableChildHandle,
   pull: ChildRelayPull,
@@ -99,6 +70,16 @@ function finishRelayPull(
   return waitIdle((resume) => child.next(resume));
 }
 
+/**
+ * Drive one body `signal-relay` await: park the container on the body gate's
+ * name, then relay the signal down to the body. `bodyLeg` `"next"` races
+ * `child.next()`, for a live loop or onTrigger body driven one event at a
+ * time, and never drops a signal. `"park-release"` watches the named park,
+ * for a childWorkflow and every resume relay: their body can hold sibling
+ * parks, and `next` would take a sibling as this park ending. It hands a
+ * waiting signal only to a gate still open; a gate that left gets nothing,
+ * and the signal stays paired in the parent log.
+ */
 export async function driveContainerSignalRelay(
   run: RunContext,
   containerStepId: string,
@@ -113,11 +94,9 @@ export async function driveContainerSignalRelay(
   const { env, runId } = run;
   const state = await reloadState(env, runId);
 
-  // Name mode still assumes this container is the sole name-addressed
-  // awaiter of `name`: the name replay is container-scoped, while the
-  // reducer consumes by `state.steps` insertion order. A correlated park
-  // is not on that queue. Correlation mode addresses by id, so another
-  // step waiting on the same author name is not a conflict.
+  // A name-addressed relay must be the only name-addressed awaiter of
+  // `name`: its replay is container-scoped, while the reducer pairs in
+  // `state.steps` order. A correlated park is addressed by id instead.
   if (addressing === "name") {
     for (const [otherStepId, otherStep] of state.steps) {
       if (
@@ -135,10 +114,8 @@ export async function driveContainerSignalRelay(
     }
   }
 
-  // A fresh correlated park mints once. Resume of a park that is still
-  // open reuses the id already on that SignalAwaited and does not call
-  // this path. The body gate stays the author name; the id is only the
-  // address on this container's relay.
+  // Resume of an open park reuses its recorded id and does not come here.
+  // The body gate keeps the author name; the id addresses only this relay.
   const correlationId =
     addressing === "correlation" ? env.newId("corr") : undefined;
   const awaited: EventDraft = {
@@ -148,9 +125,8 @@ export async function driveContainerSignalRelay(
     signalName: name,
     parkKind: "signal-relay",
     ...(correlationId !== undefined ? { correlationId } : {}),
-    // The deadline is part of the relay await. A parent that resumes before
-    // it has recorded its own await reads this field and keeps a timed gate
-    // timed. An untimed relay omits it.
+    // A parent that resumes before recording its own await reads the
+    // deadline here, so a timed gate stays timed.
     ...(timeout !== undefined
       ? {
           timeoutAt: new Date(env.clock().getTime() + timeout).toISOString(),
@@ -163,12 +139,10 @@ export async function driveContainerSignalRelay(
   const afterEmit = await reloadState(env, runId);
 
   if (afterEmit.steps.get(containerStepId)?.phase === "in-flight") {
-    // (a) PRE-CONSUME: the emit consumed a signal queued before it. Bind it
-    // from the log's FIFO pairing and relay -- the body's gate is already
-    // satisfiable, so there is nothing to await. The park-release leg
-    // checks the child first: `next` can still be holding this park after
-    // the gate left the await, and delivering then takes the signal path
-    // or throws once the child channel has stopped.
+    // The emit paired a signal queued before it, so there is nothing to
+    // await. The park-release leg checks the child first: the gate may have
+    // left the await, and a delivery would then take a path it has left or
+    // throw on a stopped child channel.
     const log = await env.repoStore.read(runId);
     const bound = boundSignalForContainerAwait(
       log,
@@ -199,26 +173,13 @@ export async function driveContainerSignalRelay(
     return finishRelayPull(child, pull);
   }
 
-  // (b) The container is awaiting. If THIS container is itself a suspendable
-  // child (its env carries an `onSignalPark` sink), surface the relay await up
-  // to its parent so the parent relays a delivery down into this container's
-  // owned channel -- the same way the body's leaf gate surfaced up to here.
-  // Nesting composes: a loop inside a loop, an onTrigger section, or a
-  // `childWorkflow` proxies the park one layer at a time until it reaches the
-  // addressable run. An unset sink means this run owns that outermost channel.
-  // A loop or onTrigger body inherits this run's flag, so its untimed gate
-  // fails in `parkOnSignalResult` before it is surfaced. A `childWorkflow`
-  // forces the child's flag true. The spawn step refuses an untimed relay
-  // before calling this drive when this run's own flag is false, and this
-  // run writes no suspension for that relay. A timed gate still reaches
-  // this drive, and its timer can win the race, so the notify below carries
-  // that timeout for the next layer. A parked `childWorkflow` survives a
-  // process restart. Resume re-enters this drive for a park the parent never
-  // recorded, on the park-release leg. A relay the parent already recorded
-  // is raced from that record and does not emit a second `SignalAwaited`.
-  // Fired on the fresh drive only, after the durable relay await above. Each
-  // level re-establishes from its own durable await, so a re-established
-  // relay reports `onSignalAwaiter` instead of a second park.
+  // A container that is itself a suspendable child surfaces its relay await
+  // to its parent, one layer at a time up to the run that owns the channel;
+  // an unset `onSignalPark` means this run owns it. An untimed gate nothing
+  // upstream can answer never gets here: a loop or onTrigger body fails it in
+  // `parkOnSignalResult`, and a childWorkflow spawn step refuses it first. The
+  // notify carries a timed gate's timeout for the next layer. It fires on the
+  // fresh drive only; a re-established relay reports `onSignalAwaiter`.
   if (env.onSignalPark !== undefined) {
     env.onSignalPark({
       runId,
@@ -227,7 +188,6 @@ export async function driveContainerSignalRelay(
     });
   }
 
-  // Race the signal's arrival against the body advancing on its own.
   return raceContainerSignalRelay(
     run,
     containerStepId,
@@ -242,11 +202,9 @@ export async function driveContainerSignalRelay(
 }
 
 /**
- * The container's relay await is stale: the body left the park, or the child
- * run ended, before the signal arrived. Retire it when it is still open,
- * naming its correlation so a reader retires that park and not another.
- * A signal that landed and was consumed during the race is relayed
- * idempotently instead, and the await is not abandoned.
+ * Retire the container's relay await on `name` if it is still open, naming
+ * its correlation so a reader retires that park and not another. Returns
+ * whether it did.
  */
 export async function abandonRelayIfOpen(
   run: RunContext,
@@ -275,6 +233,10 @@ export async function abandonRelayIfOpen(
   return true;
 }
 
+/**
+ * Settle a relay await the body left before a signal arrived: retire it if
+ * still open, or relay the signal it took during the race.
+ */
 async function settleStaleSignalRelay(
   run: RunContext,
   containerStepId: string,
@@ -326,10 +288,9 @@ type ChildParkSnapshot = Awaited<
 >;
 
 /**
- * The named child gate is no longer open. Retire the parent's relay await
- * when it is still open, and do not deliver. A `SignalReceived` already in
- * the parent log stays there: unwriting it is not this layer's job, and
- * delivering it would take a path the gate has left.
+ * End a relay whose child gate is no longer open: retire the parent's await
+ * if still open, and deliver nothing. A `SignalReceived` already in the
+ * parent log stays; delivering it would take a path the gate has left.
  */
 async function closeChildRelayWithoutDelivery(
   run: RunContext,
@@ -351,14 +312,10 @@ type ChildParkRelease = Awaited<
 >;
 
 /**
- * Watched arm of a container signal-relay, for a container whose body can
- * hold sibling parks: a childWorkflow, and any container on resume. Racing
- * `next` would consume a sibling and retire this relay while the body gate is
- * still parked. Watch the named park instead. A sibling does not resolve the
- * watch. The queue is read only after this park has a decision, has left the
- * await, or the body run has ended. A correlated await takes only a signal
- * for its id. `onWaiting` runs as in `awaitSignalFor`: once both waits exist
- * and the log holds no signal for this await.
+ * The park-release leg of a container signal-relay. It watches the named
+ * park rather than racing `next`, which could take a sibling park as this
+ * one ending. A correlated await takes only a signal for its id. `onWaiting`
+ * runs as in `awaitSignalFor`.
  */
 async function raceChildSignalRelease(
   run: RunContext,
@@ -372,10 +329,8 @@ async function raceChildSignalRelease(
   onWaiting?: () => void,
 ): Promise<ChildDriveResult> {
   const { env, runId } = run;
-  // A signal already on the channel resolves before the watch's first
-  // read. Snapshot first, and do not start the wait when the gate has
-  // already moved on, so that signal stays queued instead of being recorded
-  // as relayed.
+  // A signal already on the channel would resolve the wait at once. If the
+  // gate has moved on, do not start it, so that signal stays queued.
   const before = await child.readParkRelease(name);
   if (before.kind !== "open") {
     return closeChildRelayWithoutDelivery(
@@ -405,12 +360,10 @@ async function raceChildSignalRelease(
   // handles them.
   void signalWait.catch(() => undefined);
   void releaseWait.catch(() => undefined);
-  // The channel tails from the moment `awaitNext` is called, so a signal
-  // committed before that wait is only in the log. Both waits are already
-  // started: a signal or a release during this read is still observed, and
-  // a signal that arrived earlier is taken here. That event is already
-  // committed. Relay it while the child gate is open, and do not append a
-  // second `SignalReceived`. A gate that has left the park is not given it.
+  // A signal committed before `awaitNext` is only in the log. Both waits are
+  // started, so nothing during this read is missed. A logged signal is
+  // already committed: relay it to a gate that is still open, without a
+  // second `SignalReceived`.
   let logged: { payload: unknown; signalId: string } | undefined;
   try {
     if (correlationId === undefined) {
@@ -474,10 +427,9 @@ async function raceChildSignalRelease(
   }
 
   if (outcome.tag === "signal") {
-    // Stop the watch before the delivery. The child's own SignalReceived
-    // would otherwise look like the gate timing out. Re-read before the
-    // commit: the gate can leave the await in the window after a snapshot
-    // that said it was open, and the channel has already taken the signal.
+    // Stop the watch before the delivery, or the child's own SignalReceived
+    // looks like the gate timing out. Re-read first: the gate can leave the
+    // await after the channel took the signal.
     raceAbort.abort();
     await releaseWait.catch(() => undefined);
     const again = await child.readParkRelease(name);
@@ -501,10 +453,9 @@ async function raceChildSignalRelease(
 
   raceAbort.abort();
   await signalWait.catch(() => undefined);
-  // The watch won, so this gate has left the await. A host delivery can
-  // already have paired `SignalReceived` into the parent log while
-  // `awaitNext` is still pending. Relaying that signal takes the path
-  // the gate has left, and a settled child channel throws on delivery.
+  // The gate left the await. A signal the host already paired into the
+  // parent log is not relayed: it would take a path the gate has left, and a
+  // settled child channel throws on delivery.
   return closeChildRelayWithoutDelivery(
     run,
     containerStepId,
@@ -516,16 +467,9 @@ async function raceChildSignalRelease(
 }
 
 /**
- * The awaiting arm of a container signal-relay: the container's
- * `SignalAwaited(name, "signal-relay")` at `awaitSeq` is durable and the body
- * is parked on `name`; race the signal's live arrival against the body
- * leg and against abort, then relay or retire. The fresh drive
- * ({@link driveContainerSignalRelay}, which just emitted the await) enters
- * here. A `signal-reestablish` relay on resume, whose re-spawned body re-parks
- * on `name` silently, re-drives its durable await on the park-release leg
- * directly, without a re-emit. `"next"` is the live loop and onTrigger leg and
- * returns the body's next event. `"park-release"` is the leg of every resume
- * relay and of a live childWorkflow.
+ * Race the container's durable relay await at `awaitSeq` against the body
+ * leg and abort, then relay the signal or retire the await. On the `"next"`
+ * leg it returns the body's next event.
  */
 async function raceContainerSignalRelay(
   run: RunContext,
@@ -556,8 +500,8 @@ async function raceContainerSignalRelay(
       `step ${containerStepId} signal-relay on ${name} cannot hold the queue on the next leg`,
     );
   }
-  // `awaitNext` rejects on `raceAbort`; `next()` returns a terminal when the
-  // body is cancelled, so abort is threaded through the awaitNext leg.
+  // Only the signal wait takes the abort: `next()` returns a terminal once
+  // the body is cancelled.
   throwIfHostStopped(env);
   const raceAbort = new AbortController();
   const detachRaceAbort = bridgeAborts([abort, env.hostStop], () => {
@@ -586,8 +530,7 @@ async function raceContainerSignalRelay(
   try {
     outcome = await Promise.race([pSignal, pNext]);
   } catch (cause) {
-    // awaitNext rejected: the outer abort fired (the run is tearing down).
-    // Drain the still-pending next() so it does not leak, then propagate.
+    // The signal wait rejected on abort. Settle `next()` so it does not leak.
     raceAbort.abort();
     await pSignal.catch(() => undefined);
     await pNext.catch(() => undefined);
@@ -598,18 +541,14 @@ async function raceContainerSignalRelay(
   }
 
   if (outcome.tag === "signal") {
-    // The awaited signal arrived live. Commit its SignalReceived so a
-    // channel that did not write the blob still records it. A host
-    // delivery already in the log is not appended again. Then relay it
-    // into the body and take the body's next event.
+    // Commit the SignalReceived so it is recorded even when the channel did
+    // not write it. A host delivery already in the log is not appended again.
     await relaySignalToChild(run, child, name, outcome.r);
     return (await idle.wait(pNext, [onNext])).ev;
   }
 
-  // The body produced its next event before the signal arrived: its gate timed
-  // out and it moved on, so the container's relay await is stale. Stop the
-  // outstanding awaitNext, then disambiguate whether a signal landed and was
-  // consumed during the race.
+  // The body moved on before the signal arrived: its gate timed out, so the
+  // relay await is stale.
   raceAbort.abort();
   await pSignal.catch(() => undefined);
   await settleStaleSignalRelay(run, containerStepId, child, name, awaitSeq);
@@ -617,11 +556,9 @@ async function raceContainerSignalRelay(
 }
 
 /**
- * Close a child whose drive threw while the child was still parked.
- * Abort the controller passed into the spawner, then drain `next` until
- * the child reports a terminal or the drain itself throws. Commit
- * `ChildCompleted` from that terminal, or `failed` when none arrived.
- * A child the parent log already closed is left as it is.
+ * Close a child whose drive threw while it was still parked: abort it, drain
+ * `next` to its terminal, and record `ChildCompleted` with that status, or
+ * `failed` when none arrived. A child the parent log already closed is left.
  */
 export async function closeFailedChild(
   run: RunContext,
@@ -680,17 +617,14 @@ export async function emitChildCompleted(
 }
 
 /**
- * Park the parent on a relay of a child's approval and race that wait against
- * the named park leaving the child. A sibling park stays queued. `next` would
- * treat it as this park ending, and the spawn step can await only one signal. A
- * child that ends while the parent is parked wins the race, and the caller
- * continues from that terminal without reading the queue. A release while the
- * child run is still going throws `ChildRelayRetiredError`, since parking the
- * next signal on a step that is still awaiting this one would wait on the old
- * name. It fails a spawn step; a loop or onTrigger drive retires the approval.
- * A failure of the park itself (nothing upstream can answer it) is not a body
- * event. `next` is not started on that path: the child is still parked, and the
- * failure path's later `next` takes the one wake slot.
+ * Park the parent on a relay of a child's approval, raced against the named
+ * park leaving the child. A sibling park stays queued: `next` would take it
+ * as this park ending, and the spawn step can await only one signal. A child
+ * that ends first returns its terminal. A release while the child still runs
+ * throws `ChildRelayRetiredError`, since parking the next signal on a step
+ * still awaiting this one would wait on the old name. A failure of the park
+ * itself is not a body event, so `next` is not started: the failure path's
+ * later `next` takes the one wake slot.
  */
 export async function awaitChildPark(
   run: RunContext,
@@ -792,6 +726,7 @@ export async function awaitChildPark(
   return finishRelayPull(handle, pull);
 }
 
+/** A control-plane relay whose park ended while the child run went on. */
 export class ChildRelayRetiredError extends Error {
   constructor(
     stepId: string,
@@ -806,11 +741,9 @@ export class ChildRelayRetiredError extends Error {
 }
 
 /**
- * Wait until the body's park on `name` waits again, so a signal or decision
- * this container took before the restart can go down. The park can instead
- * end without waiting again, as a nested relay does when its gate timed out
- * meanwhile; that read is returned and nothing goes down, as for a park
- * already gone before the wait.
+ * Wait until the body's park on `name` waits again, so what this container
+ * took before a restart goes down to a live wait. A park that ends instead,
+ * as a nested relay's does when its gate timed out, returns that read.
  */
 async function awaitChildRearm(
   env: Pick<WorkflowRuntimeEnv, "hostStop">,
@@ -880,6 +813,7 @@ async function childParkClosed(
   return undefined;
 }
 
+/** Drive one relay planned for a resumed container's child. */
 export async function drivePlannedChildRelay(
   run: RunContext,
   stepId: string,
