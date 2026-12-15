@@ -102,6 +102,12 @@ describe("advertiseReceivePack capability set", () => {
     expect(RECEIVE_PACK_CAPABILITIES).not.toContain("side-band-64k");
   });
 
+  // git's receive-pack always advertises delete-refs; a client that does
+  // not see it refuses a delete before it sends the request.
+  test("advertises delete-refs on receive-pack", () => {
+    expect(RECEIVE_PACK_CAPABILITIES.split(" ")).toContain("delete-refs");
+  });
+
   test("does not include thin-pack on receive-pack", () => {
     expect(RECEIVE_PACK_CAPABILITIES).not.toContain("thin-pack");
   });
