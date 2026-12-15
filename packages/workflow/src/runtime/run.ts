@@ -4216,19 +4216,12 @@ async function routeLoopOutcome(
   outcome: "converged" | "exhausted",
   abort: AbortSignal,
 ): Promise<void> {
-  const { definition } = run;
-  const normalDependents = Object.entries(definition.steps)
-    .filter(
-      ([id, p]) =>
-        id !== primitive.onExhausted &&
-        (p.after?.includes(primitive.id) ?? false),
-    )
-    .map(([id]) => id);
-  const onExhausted = [primitive.onExhausted];
-  const notSelected = outcome === "converged" ? onExhausted : normalDependents;
-  const selected = outcome === "converged" ? normalDependents : onExhausted;
-
-  const toSkip = collectBranchClosure(definition, notSelected, selected);
+  const toSkip = outcomeBranchClosure(
+    run.definition,
+    primitive.id,
+    primitive.onExhausted,
+    outcome === "exhausted",
+  );
   const sentinel = { skipped: true, loopId: primitive.id, outcome };
   await emitSkipClosure(run, toSkip, sentinel, abort);
 }
@@ -4270,16 +4263,13 @@ function onFailurePrune(
   handlerId: string,
   settled: "routed" | "completed" | "failed",
 ): { toSkip: readonly string[]; sentinel: unknown } {
-  const normalDependents = Object.entries(definition.steps)
-    .filter(
-      ([id, p]) => id !== handlerId && (p.after?.includes(unitId) ?? false),
-    )
-    .map(([id]) => id);
-  const handler = [handlerId];
-  const notSelected = settled === "routed" ? normalDependents : handler;
-  const selected = settled === "routed" ? handler : normalDependents;
   return {
-    toSkip: collectBranchClosure(definition, notSelected, selected),
+    toSkip: outcomeBranchClosure(
+      definition,
+      unitId,
+      handlerId,
+      settled === "routed",
+    ),
     sentinel: { skipped: true, onFailureStepId: unitId, settled },
   };
 }
@@ -4586,6 +4576,27 @@ function collectBranchClosure(
     }
   }
   return [...skip];
+}
+
+/**
+ * The skip closure of a unit whose outcome picks either its normal dependents
+ * or the alternate branch rooted at `alternateId`. The alternate names the
+ * unit in its own `after`, so it is not one of the normal dependents.
+ */
+function outcomeBranchClosure(
+  definition: WorkflowDefinition,
+  unitId: string,
+  alternateId: string,
+  takeAlternate: boolean,
+): readonly string[] {
+  const normalDependents = Object.entries(definition.steps)
+    .filter(
+      ([id, p]) => id !== alternateId && (p.after?.includes(unitId) ?? false),
+    )
+    .map(([id]) => id);
+  return takeAlternate
+    ? collectBranchClosure(definition, normalDependents, [alternateId])
+    : collectBranchClosure(definition, [alternateId], normalDependents);
 }
 
 /**
@@ -5967,7 +5978,6 @@ async function completeAwaitSignalOutcome(
   result: ParkResult,
   abort: AbortSignal,
 ): Promise<unknown> {
-  const { definition } = run;
   // No onTimeout: preserve the prior behavior -- a delivered signal completes
   // the gate with its payload; a fired timer fails the step.
   if (primitive.onTimeout === undefined) {
@@ -5987,16 +5997,12 @@ async function completeAwaitSignalOutcome(
   // the normal successors; a delivered signal takes the normal successors and
   // prunes the onTimeout branch. The gate completes either way -- a long-lived
   // section keeps working through a timed-out body gate instead of failing.
-  const onTimeoutTarget = primitive.onTimeout;
-  const normalDependents = Object.entries(definition.steps)
-    .filter(
-      ([id, p]) =>
-        id !== onTimeoutTarget && (p.after?.includes(primitive.id) ?? false),
-    )
-    .map(([id]) => id);
-  const notSelected = result.timedOut ? normalDependents : [onTimeoutTarget];
-  const selected = result.timedOut ? [onTimeoutTarget] : normalDependents;
-  const toSkip = collectBranchClosure(definition, notSelected, selected);
+  const toSkip = outcomeBranchClosure(
+    run.definition,
+    primitive.id,
+    primitive.onTimeout,
+    result.timedOut,
+  );
   const sentinel = {
     skipped: true,
     gateId: primitive.id,
