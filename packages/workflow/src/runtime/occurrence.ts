@@ -38,23 +38,10 @@ import {
 } from "./child-relay";
 
 /**
- * Drive one occurrence's suspendable-child body to terminal: commit
- * `ChildSpawned`, spawn the body, re-link a crash-recovered park, proxy each of
- * the body's parks up on THIS run's own park machinery over `containerStepId`
- * (approval -> `parkOnSignal`/`resume`; author `awaitSignal` -> signal-relay),
- * then buffer `ChildCompleted` for the caller's next durable write (an abort
- * teardown's `ChildCompleted` is flushed at once). Returns
- * only the terminal status; a body's step outputs live in the child log, so a
- * caller that needs them hydrates them from there and this seam stays free of
- * occurrence-divergent concerns.
- *
- * The drive is agnostic to where an occurrence's input comes from: `input` is
- * supplied by the caller, and everything occurrence-divergent stays there too --
- * the terminal-is-final vs tolerate policy and the re-arm that produces the next
- * occurrence's input. `runOnTrigger` is the caller, one occurrence per trigger
- * event. `containerStepId` is both the proxy-park step and the child's
- * `parentStepId`; a caller that proxy-parks on a step other than the child's
- * parent would need a second knob.
+ * Drive one body occurrence to its terminal status, relaying the parks the
+ * body raises through `containerStepId`. The body's outputs live in its own
+ * log. The caller supplies the input and owns the failure policy and the
+ * re-arm.
  */
 export async function driveSuspendableOccurrence(
   run: RunContext,
@@ -92,8 +79,7 @@ export async function driveSuspendableOccurrence(
     };
     await commitBuffered(env, runId, spawned);
   }
-  // Flush the spawn record durable before the child runs so a resumed
-  // parent log records the spawn ahead of any child-side work.
+  // A resumed parent log must record the spawn ahead of any child work.
   await flush(env, runId);
 
   const bodyLog =
@@ -121,9 +107,8 @@ export async function driveSuspendableOccurrence(
       : [];
 
   let terminalStatus: TerminalRunPhase;
-  // `pending` carries a body event already pulled by a signal-relay drive
-  // below (its `next()` raced the signal), so the loop consumes it rather
-  // than calling `next()` a second time and dropping it.
+  // A body event a signal-relay drive already pulled with `next()`. The loop
+  // consumes it instead of calling `next()` again and dropping it.
   let pending: ChildDriveResult | undefined;
 
   // A resumed body does not surface the parks already in its log, so each is
@@ -201,13 +186,10 @@ export async function driveSuspendableOccurrence(
         }
       }
       if (bodyEvent.kind === "park") {
-        // A body step parked on an approval. Proxy it up on the SAME
-        // correlation via THIS run's own park machinery, so the whole
-        // deployment-runId approval path (registerSuspension/hub/deliver) is
-        // reused unchanged and the approver sees the body step's real
-        // snapshot; then relay the granted decision back into the child so the
-        // body continues. A body that leaves the approval first, as a timed
-        // step does, retires the container's wait so it can relay the next.
+        // Proxy the approval up on the same correlation through this run's
+        // own park, so the approver sees the body step's snapshot, and relay
+        // the decision back. A body that leaves the approval first, as a
+        // timed step does, retires the container's wait.
         try {
           pending = await awaitChildPark(
             run,
@@ -223,11 +205,9 @@ export async function driveSuspendableOccurrence(
         }
         continue;
       }
-      // A body step parked on an author `awaitSignal` gate. Proxy it up as a
-      // signal-relay await on THIS container run over the SAME author name and
-      // relay the resolved signal back into the body. The drive returns the
-      // body's next event (its `next()` was consumed in the race), so continue
-      // the loop with it.
+      // An author `awaitSignal` gate: proxy it up as a signal-relay await on
+      // the same name. The drive returns the body's next event, which it
+      // pulled in its race.
       pending = await driveContainerSignalRelay(
         run,
         containerStepId,
@@ -247,10 +227,9 @@ export async function driveSuspendableOccurrence(
     throw cause;
   }
 
-  // A body can end under a relay of its approval, also before a crash that
-  // leaves the await open with no relay to plan. Left open, the await would make
-  // the container's next park read as a re-park of it, and no `SignalAwaited`
-  // would name what the container then waits on.
+  // A body can end under a relay of its approval, or before a crash that
+  // leaves the await open with no relay to plan. Left open, the container's
+  // next park would read as a re-park of it.
   if (!abort.aborted) {
     const open = parentSignalAwait(
       await reloadState(env, runId),
@@ -261,14 +240,11 @@ export async function driveSuspendableOccurrence(
     }
   }
 
-  // The ChildCompleted stays buffered for the caller's next durable write;
-  // an onTrigger section's re-arm park carries it in the same commit. Lost
-  // to a crash, it is recovered: resume adopts the body again from its
-  // terminal log, without running it a second time, and records the same
-  // terminal. An abort teardown is the exception and is flushed at once.
-  // Its record cannot be recovered that way: the resume's abort is not
-  // aborted, so the new record would lack `abortedTeardown`, and a
-  // `tolerate` section would re-arm rather than end. A drain can hold
+  // The ChildCompleted stays buffered for the caller's next durable write. A
+  // crash that loses it is safe: resume adopts the body from its terminal log
+  // and records the same terminal. An abort teardown is flushed at once,
+  // because a resume would record it without `abortedTeardown`, and a
+  // `tolerate` section would then re-arm instead of ending. A drain can hold
   // back the section's settlement for its full timeout.
   const recorded = await emitChildCompleted(
     run,
@@ -303,10 +279,10 @@ export function endingBodyStatus(
 }
 
 /**
- * Whether a crash-recovered container can be re-attached, judged by the same
- * planners the runtime drives. `rejected` is a planner throw (caught here so
- * a caller can release instead of letting it escape). `reenter` is a child
- * the forward drive re-adopts that is not itself a park.
+ * Whether a crash-recovered container can be re-attached, judged by the
+ * planners the runtime drives. `rejected` is a planner throw, caught so the
+ * caller can release the run. `reenter` is a child the drive re-adopts that
+ * holds no park.
  */
 export type OccurrenceReattach =
   | { readonly kind: "parked"; readonly childRunId?: string }

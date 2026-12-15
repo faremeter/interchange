@@ -83,9 +83,8 @@ export function planBodyRelays(
 }
 
 // Only a top-level onTrigger section parks on an input channel, and the live
-// drive of a child or body run refuses one. No current run writes an open
-// input park to a child log, so a resume of a child log that holds one fails
-// here and the container does not relay the park.
+// drive of a child or body run refuses one, so a child log that holds an open
+// input park fails the resume.
 function refuseInputRelays(
   container: string,
   childRunId: string,
@@ -105,10 +104,9 @@ function refuseInputRelays(
 
 /**
  * A body whose log is gone starts over and asks again for every input delivered
- * since its spawn at `sinceSeq`, except the open await at `keepSeq`. It fails
- * here rather than waiting forever for input that is not coming again: the host
- * channel writes a hand-down to the body's log, where one that beats the body's
- * `RunStarted` is rejected.
+ * since its spawn at `sinceSeq`, except the open await at `keepSeq`. Fail
+ * rather than wait for input that cannot come again: the host channel writes a
+ * hand-down to the body's log, which rejects one ahead of `RunStarted`.
  */
 function refuseHandedOnInput(
   stepId: string,
@@ -188,11 +186,11 @@ type ReservedChildPark = {
 type RelayableChildPark = Exclude<OpenChildPark, { kind: "input" }>;
 
 /**
- * What the parent still has to do for one child park, or for a relay the
- * parent is holding that the child has left. `hold` drives return when the
- * relay is parked or already satisfied; they do not read the child's queue.
- * A resumed child does not surface parks that are already in its log, so
- * reading the queue after the first of two open parks would wait forever.
+ * What the parent still has to do for one child park, or for a relay it holds
+ * that the child has left. A relay's drive returns once the relay is parked or
+ * satisfied, without reading the child's queue: a resumed child does not
+ * surface the parks already in its log, so reading the queue after the first
+ * of two open parks would wait forever.
  */
 export type ChildRelay =
   | { kind: "signal-abandon"; name: string }
@@ -264,9 +262,9 @@ function openChildParks(
       });
       continue;
     }
-    // Absent parkKind on an author name means a plain gate, not an
-    // approval. Only a reserved name is classified through the legacy
-    // default, and a signal-relay never belongs on one.
+    // An author name with no parkKind is a plain gate, not an approval. A
+    // reserved name with no parkKind defaults to an approval, and a
+    // signal-relay never belongs on one.
     const parkKind = controlParkKindOf(awaiting);
     if (parkKind === "signal-relay") {
       throw new Error(
