@@ -530,7 +530,7 @@ export type SuspendableChildPark = {
  * its durable prefix, so the teardown must keep what that recovery reads.
  */
 export type SuspendableChildSettlement =
-  | { kind: "terminal"; terminalStatus: "completed" | "failed" | "cancelled" }
+  | { kind: "terminal"; terminalStatus: TerminalRunPhase }
   | { kind: "uncommitted" };
 
 /**
@@ -559,7 +559,7 @@ export type SuspendableChildHandle = {
   ): Promise<
     | { kind: "park"; park: SuspendableChildPark }
     | { kind: "signal-park"; name: string; timeout?: number }
-    | { kind: "terminal"; terminalStatus: "completed" | "failed" | "cancelled" }
+    | { kind: "terminal"; terminalStatus: TerminalRunPhase }
   >;
   resume(correlationId: string, decision: unknown): Promise<void>;
   /**
@@ -586,7 +586,7 @@ export type SuspendableChildHandle = {
     | { kind: "released" }
     | {
         kind: "terminal";
-        terminalStatus: "completed" | "failed" | "cancelled";
+        terminalStatus: TerminalRunPhase;
       }
   >;
   /**
@@ -608,7 +608,7 @@ export type SuspendableChildHandle = {
     | { kind: "released" }
     | {
         kind: "terminal";
-        terminalStatus: "completed" | "failed" | "cancelled";
+        terminalStatus: TerminalRunPhase;
       }
   >;
   /**
