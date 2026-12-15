@@ -46,10 +46,9 @@ import {
 } from "./child-relay";
 
 /**
- * Publish a childWorkflow step failure that landed while a sibling may
- * still be parked. Those commits are buffered, and the parked sibling
- * has already passed its segment boundary, so nothing later flushes
- * them. The supervisor reads the durable log.
+ * Flush a childWorkflow step's failure. A parked sibling has already passed
+ * its flush, so nothing later would make the buffered failure durable, and
+ * the supervisor reads only the durable log.
  */
 export async function flushParkedChildWorkflowFailure(
   run: RunContext,
@@ -74,6 +73,10 @@ type ChildWorkflowResumePlan =
       terminalStatus: TerminalRunPhase;
     };
 
+/**
+ * The child run a spawn step recorded, checked to agree between the log and
+ * the state.
+ */
 function recordedChildSpawn(
   parentLog: readonly WorkflowEvent[],
   state: RunState,
@@ -136,6 +139,10 @@ function recordedChildSpawn(
   };
 }
 
+/**
+ * How a spawn step resumes: spawn fresh, reattach to its child with the
+ * relays to re-drive, or finish from the child's terminal.
+ */
 async function planChildWorkflowResume(
   env: WorkflowRuntimeEnv,
   stepId: string,
@@ -234,10 +241,8 @@ export async function runChildWorkflow(
   abort: AbortSignal,
 ): Promise<unknown> {
   const { env, runId: parentRunId, lineage } = run;
-  // Bound the spawn chain BEFORE committing StepStarted/ChildSpawned. A
-  // reject here lands a clean StepFailed on this spawn step (runPrimitiveSafe
-  // synthesizes it) and never writes a phantom child-run log. The child runs
-  // one rung deeper; the ceiling is tree-wide (threaded from this run).
+  // Check the depth before anything is committed: a refusal fails this step
+  // and writes no child log.
   const childDepth = lineage.depth + 1;
   const childStepPathPrefix = [...lineage.stepPathPrefix, primitive.id];
   assertSpawnDepthWithinLimit(
@@ -245,11 +250,8 @@ export async function runChildWorkflow(
     primitive.id,
     lineage.maxChildSpawnDepth,
   );
-  // Post-extraction the child definition is the internal `{ ref }` handle: the
-  // deploy step lifts the authored inline child to a standalone definition and
-  // the host resolves it from an in-memory closure map keyed by this ref. An
-  // inline child reaching the runtime is a deploy-step bug -- the same
-  // contract `runOnTrigger` enforces on its body.
+  // The deploy step lifts an inline child to a definition the host resolves
+  // by ref, so an inline one here is a deploy bug.
   if (!("ref" in primitive.definition)) {
     throw new Error(
       `childWorkflow ${primitive.id} reached the runtime with an inline ` +
@@ -257,10 +259,9 @@ export async function runChildWorkflow(
     );
   }
   const definitionRef = primitive.definition.ref;
-  // Plan before spawn. An approval the parent never proxied has no snapshot
+  // Plan before spawn: an approval the parent never proxied has no snapshot
   // in the log, and emitting a fresh one would throw after the child was
-  // already reattached. A child the parent already closed is finished from
-  // that record and is not spawned again.
+  // reattached. A child the parent already closed is not spawned again.
   const prior = await reloadState(env, parentRunId);
   const parentLog = [...(await env.repoStore.read(parentRunId))];
   const plan = await planChildWorkflowResume(
@@ -304,18 +305,8 @@ export async function runChildWorkflow(
         childDefinitionRef: definitionRef,
       };
       await commitBuffered(env, parentRunId, spawned);
-      // Segment boundary: the parent is about to hand off to and AWAIT a
-      // sub-run (which commits its own events -- including its terminal --
-      // to the same workflow-run repo while this await blocks). Flush the
-      // parent's buffered pre-spawn events (RunStarted .. ChildSpawned) to
-      // durable storage BEFORE the child runs so the parent's audit log
-      // records the spawn ahead of any child-side work and a concurrent
-      // cancel sweep iterating state.children finds the child to cascade
-      // against -- the exact invariant the ChildSpawned-before-spawn
-      // ordering above exists to uphold. Without this flush the parent's
-      // RunStarted would not become durable until the parent's own
-      // terminal, so its runs/<parentRunId>/ subtree would materialize
-      // AFTER its children's.
+      // Flush before the child runs, so the spawn is durable ahead of any
+      // child work and a cancel sweep over `state.children` finds the child.
       await flush(env, parentRunId);
     } else {
       childRunId = plan.childRunId;
@@ -324,12 +315,10 @@ export async function runChildWorkflow(
       plan.kind === "reattach" && plan.seed
         ? [...(await env.repoStore.read(childRunId))]
         : [];
-    // The signal handed to the spawner is a controller this drive can abort
-    // without aborting the parent run. The step abort is bridged onto it, so
-    // a parent cancel still tears the child down. A throw while the child is
-    // parked aborts that controller and drains the handle before the parent
-    // log records the child closed. Without the drain, ChildCompleted would
-    // say the child failed while its steps were still running.
+    // The child gets its own controller, so this drive can abort it without
+    // aborting the parent; the step abort is bridged onto it. A throw while
+    // the child is parked drains it before ChildCompleted records it, since a
+    // record written at once would say failed while its steps still run.
     const childAbort = new AbortController();
     const detachChildAbort = bridgeAbort(abort, () => {
       childAbort.abort();
@@ -444,26 +433,18 @@ export async function runChildWorkflow(
   }
   await emitChildCompleted(run, childRunId, child.terminalStatus, undefined);
   if (child.terminalStatus !== "completed") {
-    // A child run that ended `failed` or `cancelled` propagates to
-    // the parent step as a failure. The runtime is the layer with
-    // enough information to know the child did not succeed; pushing
-    // the decision to a downstream gate makes the gating mandatory
-    // and silent-if-forgotten. runPrimitiveSafe's catch lands the
-    // StepFailed when the throw bubbles out of this runner.
+    // A child that did not complete fails this step, so no downstream gate
+    // has to remember to check its status.
     throw new ChildWorkflowFailedError(
       `child run ${childRunId} (${definitionRef}) ended ${child.terminalStatus}`,
       child.terminalStatus,
     );
   }
   const output = { childRunId, terminalStatus: child.terminalStatus };
-  // Wrap the success terminalization so a durable-store failure while pruning
-  // the handler branch or committing StepCompleted is distinguishable from a
-  // child failure in runPrimitiveSafe -- the child already completed, so it
-  // must land a bare failure, not route or retry.
+  // The child already completed, so a store failure from here must land a
+  // bare failure, not route or retry. The prune and the StepCompleted are
+  // buffered together, so whichever flush lands one lands both.
   try {
-    // Mirror runStep's success terminal, buffered like every child
-    // completion: the prune and the StepCompleted enter the buffer together,
-    // so whichever flush lands one lands both.
     const { ref } = await env.blobs.recordOutput(primitive.id, 1, output);
     await commitBufferedFrom(
       env,
