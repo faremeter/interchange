@@ -2897,6 +2897,29 @@ async function settleStaleSignalRelay(
   }
 }
 
+/** Commit the signal a relay await took, then hand it down to the child. */
+async function relaySignalToChild(
+  run: RunContext,
+  child: SuspendableChildHandle,
+  name: string,
+  signal: { payload: unknown; signalId: string; correlationId?: string },
+): Promise<void> {
+  const { env, runId } = run;
+  const received: EventDraft = {
+    kind: "SignalReceived",
+    at: env.clock().toISOString(),
+    signalName: name,
+    signalId: signal.signalId,
+    payload: signal.payload,
+    ...(signal.correlationId !== undefined
+      ? { correlationId: signal.correlationId }
+      : {}),
+  };
+  await commitBuffered(env, runId, received);
+  await flush(env, runId);
+  await child.deliverSignal(name, signal.payload, signal.signalId);
+}
+
 type ChildParkSnapshot = Awaited<
   ReturnType<SuspendableChildHandle["readParkRelease"]>
 >;
@@ -3076,17 +3099,11 @@ async function raceChildSignalRelease(
         pull,
       );
     }
-    const received: EventDraft = {
-      kind: "SignalReceived",
-      at: env.clock().toISOString(),
-      signalName: name,
-      signalId: outcome.r.signalId,
+    await relaySignalToChild(run, child, name, {
       payload: outcome.r.payload,
+      signalId: outcome.r.signalId,
       ...(correlationId !== undefined ? { correlationId } : {}),
-    };
-    await commitBuffered(env, runId, received);
-    await flush(env, runId);
-    await child.deliverSignal(name, outcome.r.payload, outcome.r.signalId);
+    });
     return finishRelayPull(child, pull);
   }
 
@@ -3129,7 +3146,7 @@ async function raceContainerSignalRelay(
   bodyLeg: "next" | "park-release",
   pull: ChildRelayPull = "next",
 ): Promise<ChildDriveResult> {
-  const { env, runId } = run;
+  const { env } = run;
   if (bodyLeg === "park-release") {
     return raceChildSignalRelease(
       run,
@@ -3199,19 +3216,7 @@ async function raceContainerSignalRelay(
     // channel that did not write the blob still records it. A host
     // delivery already in the log is not appended again. Then relay it
     // into the body and take the body's next event.
-    const received: EventDraft = {
-      kind: "SignalReceived",
-      at: env.clock().toISOString(),
-      signalName: name,
-      signalId: outcome.r.signalId,
-      payload: outcome.r.payload,
-      ...(outcome.r.correlationId !== undefined
-        ? { correlationId: outcome.r.correlationId }
-        : {}),
-    };
-    await commitBuffered(env, runId, received);
-    await flush(env, runId);
-    await child.deliverSignal(name, outcome.r.payload, outcome.r.signalId);
+    await relaySignalToChild(run, child, name, outcome.r);
     return (await idle.wait(pNext, [onNext])).ev;
   }
 
