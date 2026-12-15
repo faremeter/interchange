@@ -71,7 +71,7 @@ import type {
   WorkflowRuntimeEnv,
 } from "./env";
 import { type DrainController, shouldAbortForDrain } from "./drain";
-import { bridgeAbort } from "./abort-bridge";
+import { bridgeAbort, bridgeAborts } from "./abort-bridge";
 import { beginWork, createIdleWait, type IdleWait, waitIdle } from "./activity";
 import {
   assertSpawnDepthWithinLimit,
@@ -334,18 +334,10 @@ function createInvocationAbort(
     return { signal: abort, dispose: () => undefined };
   }
   const controller = new AbortController();
-  const onAbort = (): void => {
-    if (!controller.signal.aborted) controller.abort();
-  };
-  const detachOuter = bridgeAbort(abort, onAbort);
-  const detachHostStop = bridgeAbort(hostStop, onAbort);
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      detachOuter();
-      detachHostStop();
-    },
-  };
+  const dispose = bridgeAborts([abort, hostStop], () => {
+    controller.abort();
+  });
+  return { signal: controller.signal, dispose };
 }
 
 async function waitChildDetached(
@@ -1863,12 +1855,9 @@ async function runAction(
   // stops once it can see the abort is the handler's own choice, and whether
   // the effect is started at all belongs to the invoker one layer down.
   const actionAbort = new AbortController();
-  const onOuter = (): void => {
-    if (!actionAbort.signal.aborted) actionAbort.abort();
-  };
-  const detachOuter = bridgeAbort(abort, onOuter);
-  const detachHostStop =
-    env.hostStop === undefined ? undefined : bridgeAbort(env.hostStop, onOuter);
+  const detachAbort = bridgeAborts([abort, env.hostStop], () => {
+    actionAbort.abort();
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   if (primitive.timeout !== undefined) {
     timer = setTimeout(() => {
@@ -1911,8 +1900,7 @@ async function runAction(
     }
     return result.output;
   } finally {
-    detachOuter();
-    detachHostStop?.();
+    detachAbort();
     if (timer !== undefined) clearTimeout(timer);
   }
 }
@@ -2976,15 +2964,9 @@ async function raceChildSignalRelease(
   }
   throwIfHostStopped(env);
   const raceAbort = new AbortController();
-  const detachRaceAbort = bridgeAbort(abort, () => {
+  const detachRaceAbort = bridgeAborts([abort, env.hostStop], () => {
     raceAbort.abort();
   });
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, () => {
-          raceAbort.abort();
-        });
   const idle = createIdleWait();
   const onSignal = idle.waker();
   const onRelease = idle.waker();
@@ -3021,7 +3003,6 @@ async function raceChildSignalRelease(
   } catch (cause) {
     raceAbort.abort();
     detachRaceAbort();
-    detachHostStop?.();
     await signalWait.catch(() => undefined);
     await releaseWait.catch(() => undefined);
     rethrowIfHostStopped(env, cause);
@@ -3032,7 +3013,6 @@ async function raceChildSignalRelease(
     // would otherwise look like the gate timing out.
     raceAbort.abort();
     detachRaceAbort();
-    detachHostStop?.();
     await signalWait.catch(() => undefined);
     await releaseWait.catch(() => undefined);
     const again = await child.readParkRelease(name);
@@ -3066,7 +3046,6 @@ async function raceChildSignalRelease(
     throw cause;
   } finally {
     detachRaceAbort();
-    detachHostStop?.();
   }
 
   if (outcome.tag === "signal") {
@@ -3156,14 +3135,9 @@ async function raceContainerSignalRelay(
   // body is cancelled, so abort is threaded through the awaitNext leg.
   throwIfHostStopped(env);
   const raceAbort = new AbortController();
-  const onOuterAbort = (): void => {
+  const detachRaceAbort = bridgeAborts([abort, env.hostStop], () => {
     raceAbort.abort();
-  };
-  const detachOuterAbort = bridgeAbort(abort, onOuterAbort);
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, onOuterAbort);
+  });
   const idle = createIdleWait();
   const onNext = idle.waker();
   const race = { idle, waker: onNext };
@@ -3195,8 +3169,7 @@ async function raceContainerSignalRelay(
     rethrowIfHostStopped(env, cause);
     throw cause;
   } finally {
-    detachOuterAbort();
-    detachHostStop?.();
+    detachRaceAbort();
   }
 
   if (outcome.tag === "signal") {
@@ -4400,11 +4373,7 @@ async function waitForTimer(
   // and before `subscribeFromSeq`. A restored child's scheduler fires a
   // due timer this way before its resumed run waits on it.
   if (!settled.pendingTimers.has(timerId)) return;
-  abort.addEventListener("abort", onOuterAbort, { once: true });
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, onOuterAbort);
+  const detachAbort = bridgeAborts([abort, env.hostStop], onOuterAbort);
   // Listen for drain transitions that land mid-wait. A drain that
   // fires after the subscription has armed must abort the local
   // controller so the `for await` ends cleanly.
@@ -4452,8 +4421,7 @@ async function waitForTimer(
     );
   } finally {
     dispose();
-    abort.removeEventListener("abort", onOuterAbort);
-    detachHostStop?.();
+    detachAbort();
     env.drain.signal.removeEventListener("abort", onDrain);
   }
 }
@@ -5405,15 +5373,9 @@ async function awaitSignalFor(
   const wakers =
     opts?.race === undefined ? [onSignal] : [onSignal, opts.race.waker];
   const wait = new AbortController();
-  const detach = bridgeAbort(abort, () => {
+  const detach = bridgeAborts([abort, env.hostStop], () => {
     wait.abort();
   });
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, () => {
-          wait.abort();
-        });
   const waiting =
     correlationId === undefined
       ? env.signalChannel.awaitNext(signalName, onSignal, wait.signal)
@@ -5439,7 +5401,6 @@ async function awaitSignalFor(
     throw cause;
   } finally {
     detach();
-    detachHostStop?.();
     wait.abort();
     await waitSettled;
   }
@@ -5779,13 +5740,10 @@ async function parkOnSignalResult(
   const timerWatchFailure: { cause?: unknown } = {};
   let timerWaitAbort: AbortController | undefined;
   let timerWatch: Promise<void> | undefined;
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, () => {
-          combinedAbort.abort();
-          timerWaitAbort?.abort();
-        });
+  const detachHostStop = bridgeAborts([env.hostStop], () => {
+    combinedAbort.abort();
+    timerWaitAbort?.abort();
+  });
   if (
     opts.timeout !== undefined &&
     timerId !== undefined &&
@@ -5864,7 +5822,7 @@ async function parkOnSignalResult(
     throw cause;
   } finally {
     detachOuterAbort();
-    detachHostStop?.();
+    detachHostStop();
     env.drain.signal.removeEventListener("abort", onDrain);
     if (timerDispose !== undefined) timerDispose();
     if (timerWaitAbort !== undefined) timerWaitAbort.abort();
@@ -6245,20 +6203,11 @@ async function awaitChildPark(
   }
   throwIfHostStopped(env);
   const parkAbort = new AbortController();
-  const detachParkAbort = bridgeAbort(abort, () => {
-    parkAbort.abort();
-  });
   const watchAbort = new AbortController();
-  const detachWatchAbort = bridgeAbort(abort, () => {
+  const detachAbort = bridgeAborts([abort, env.hostStop], () => {
+    parkAbort.abort();
     watchAbort.abort();
   });
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, () => {
-          parkAbort.abort();
-          watchAbort.abort();
-        });
   const parkRearm = await reloadState(env, parentRunId);
   const idle = createIdleWait();
   const onRelease = idle.waker();
@@ -6291,9 +6240,7 @@ async function awaitChildPark(
     rethrowIfHostStopped(env, cause);
     throw cause;
   } finally {
-    detachParkAbort();
-    detachWatchAbort();
-    detachHostStop?.();
+    detachAbort();
   }
   if (outcome.tag === "release") {
     parkAbort.abort();
@@ -6958,15 +6905,9 @@ async function awaitChildRearm(
 ): Promise<{ kind: "rearmed" } | ChildParkRelease> {
   throwIfHostStopped(env);
   const watchAbort = new AbortController();
-  const detachWatchAbort = bridgeAbort(abort, () => {
+  const detachWatchAbort = bridgeAborts([abort, env.hostStop], () => {
     watchAbort.abort();
   });
-  const detachHostStop =
-    env.hostStop === undefined
-      ? undefined
-      : bridgeAbort(env.hostStop, () => {
-          watchAbort.abort();
-        });
   const idle = createIdleWait();
   const onRearm = idle.waker();
   const onRelease = idle.waker();
@@ -6990,7 +6931,6 @@ async function awaitChildRearm(
     throw cause;
   } finally {
     detachWatchAbort();
-    detachHostStop?.();
     watchAbort.abort();
     await released.catch(() => undefined);
     // The awaiter takes no abort. It settles when the park waits again or
