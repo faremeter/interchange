@@ -101,6 +101,7 @@ import {
   type RunStarted,
   type RunState,
   type StepFailed,
+  type TerminalRunPhase,
   type WorkflowEvent,
 } from "../state-machine/index";
 
@@ -2102,12 +2103,13 @@ async function runLoop(
     const recorded = (await reloadState(env, runId)).children.get(childRunId);
     const terminalStatus = recorded?.terminalStatus ?? driven.terminalStatus;
     const abortedTeardown = recorded?.abortedTeardown === true;
-    const tolerated =
-      terminalStatus === "failed" &&
-      !abort.aborted &&
-      !abortedTeardown &&
-      policy === "tolerate";
-    if (terminalStatus !== "completed" && !tolerated) {
+    if (
+      endingBodyStatus(
+        terminalStatus,
+        policy,
+        abort.aborted || abortedTeardown,
+      ) !== undefined
+    ) {
       // A failed or cancelled iteration the policy will not continue is a
       // real failure, not an exhaustion. Throw so runPrimitiveSafe lands
       // StepFailed (or CancelPropagated when the run is cancelling) on the
@@ -2120,7 +2122,7 @@ async function runLoop(
         `loop ${primitive.id} iteration ${String(i)} ended ${terminalStatus}`,
       );
     }
-    if (tolerated) {
+    if (terminalStatus === "failed") {
       // Leave the scoped step in-flight. StepFailed would make hasFailedStep
       // fail the run after a tolerated exhaust, and StepCompleted would make
       // the replay walk treat the failure as a success.
@@ -2616,9 +2618,11 @@ async function runOnTrigger(
     // buffered above, which lands with the re-arm, still records the
     // occurrence.
     if (
-      terminalStatus === "cancelled" ||
-      (terminalStatus === "failed" &&
-        (bodyFailurePolicyOf(primitive) !== "tolerate" || abort.aborted))
+      endingBodyStatus(
+        terminalStatus,
+        bodyFailurePolicyOf(primitive),
+        abort.aborted,
+      ) !== undefined
     ) {
       // Throwing lands the parent terminal via `runPrimitiveSafe`; the run does
       // not relaunch. The ChildCompleted of a `failed` or `cancelled` body
@@ -3257,6 +3261,25 @@ function bodyFailurePolicyOf(primitive: {
   return primitive.onBodyFailure ?? "end";
 }
 
+/**
+ * The status of a body run that ends its loop or onTrigger container: a
+ * cancelled body, or a failed one that the policy does not tolerate or that
+ * an abort of the container tore down. A torn-down body cannot cancel
+ * itself, so it settles `failed`, and tolerating it would re-arm a container
+ * that is stopping.
+ */
+function endingBodyStatus(
+  terminalStatus: TerminalRunPhase | undefined,
+  policy: BodyFailurePolicy,
+  aborted: boolean,
+): "failed" | "cancelled" | undefined {
+  if (terminalStatus === "cancelled") return terminalStatus;
+  if (terminalStatus === "failed" && (policy !== "tolerate" || aborted)) {
+    return terminalStatus;
+  }
+  return undefined;
+}
+
 /** Decimal event index with no leading zero. `section__01` is not index 1. */
 const CANONICAL_EVENT_INDEX = /^(0|[1-9][0-9]*)$/;
 
@@ -3422,17 +3445,13 @@ async function finishOnTriggerResume(
   // `end` policy; a tolerated genuine failure falls through to the completed
   // block below, which re-adopts the SAME input park a completed body does --
   // never a bare new arm (which would wedge the section).
-  if (
-    child.terminalStatus === "cancelled" ||
-    (child.terminalStatus === "failed" &&
-      (bodyFailurePolicyOf(primitive) !== "tolerate" ||
-        child.abortedTeardown === true))
-  ) {
-    return {
-      kind: "terminal-is-final",
-      eventIndex,
-      terminalStatus: child.terminalStatus,
-    };
+  const endedWith = endingBodyStatus(
+    child.terminalStatus,
+    bodyFailurePolicyOf(primitive),
+    child.abortedTeardown === true,
+  );
+  if (endedWith !== undefined) {
+    return { kind: "terminal-is-final", eventIndex, terminalStatus: endedWith };
   }
   const container = state.steps.get(primitive.id);
   if (
@@ -4139,12 +4158,12 @@ export function loopIterationCursor(
   ) {
     return { kind: "tolerated" };
   }
-  const terminalStatus = child?.terminalStatus;
-  if (
-    terminalStatus === "cancelled" ||
-    (terminalStatus === "failed" &&
-      (child?.abortedTeardown === true || policy !== "tolerate"))
-  ) {
+  const terminalStatus = endingBodyStatus(
+    child?.terminalStatus,
+    policy,
+    child?.abortedTeardown === true,
+  );
+  if (terminalStatus !== undefined) {
     return { kind: "terminal", terminalStatus };
   }
   return { kind: "frontier" };
