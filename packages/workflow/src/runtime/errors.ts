@@ -1,6 +1,6 @@
-// Errors the runtime body and its host raise to each other.
+// Errors the runtime raises, and the checks that turn a host stop into one.
 
-import type { StepStateDelta } from "./env";
+import type { StepStateDelta, WorkflowRuntimeEnv } from "./env";
 
 /**
  * Thrown when `runtimeRun` is asked to resume from a durable log it
@@ -110,6 +110,60 @@ export class WorkflowHostStoppedError extends Error {
   }
 }
 
+export function isHostStopped(
+  cause: unknown,
+): cause is WorkflowHostStoppedError {
+  return cause instanceof WorkflowHostStoppedError;
+}
+
+export function throwIfHostStopped(
+  env: Pick<WorkflowRuntimeEnv, "hostStop">,
+): void {
+  if (env.hostStop?.aborted) {
+    throw new WorkflowHostStoppedError();
+  }
+}
+
+export function rethrowIfHostStopped(
+  env: Pick<WorkflowRuntimeEnv, "hostStop">,
+  cause: unknown,
+): void {
+  if (isHostStopped(cause)) throw cause;
+  if (env.hostStop?.aborted) {
+    throw new WorkflowHostStoppedError("workflow host stopped", { cause });
+  }
+}
+
 export function thrownMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * Sentinel error type the `childWorkflow` primitive throws when the
+ * spawned child run ends in a non-success terminal phase. The runtime
+ * body's safe-runner catches it and commits `StepFailed` on the
+ * parent's spawn step; downstream parent steps then see the parent
+ * step as failed rather than `completed` with a hidden
+ * `terminalStatus` payload.
+ */
+export class ChildWorkflowFailedError extends Error {
+  readonly childTerminalStatus: "failed" | "cancelled";
+  constructor(message: string, childTerminalStatus: "failed" | "cancelled") {
+    super(message);
+    this.name = "ChildWorkflowFailedError";
+    this.childTerminalStatus = childTerminalStatus;
+  }
+}
+
+// A unit's work succeeded but landing its terminal -- pruning the handler
+// branch or committing StepCompleted -- threw (e.g. a transient durable-store
+// failure). Distinct from an invocation failure so the runner catches land a
+// bare failure rather than routing to the onFailure handler or retrying: the
+// work is already done, so a route would invert a success into a fired handler
+// and a retry would re-invoke it.
+export class SuccessTerminalizationError extends Error {
+  constructor(cause: unknown) {
+    super(thrownMessage(cause), { cause });
+    this.name = "SuccessTerminalizationError";
+  }
 }
