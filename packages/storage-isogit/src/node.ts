@@ -38,7 +38,9 @@ export {
   type PackMaterializationLimits,
   HUB_REF_NAMESPACE,
   isValidRefName,
+  packHeaderStatus,
   RefNotDurableError,
+  UnreadablePackError,
 } from "./index";
 
 export const runtime = createNodeStorageRuntime();

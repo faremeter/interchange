@@ -18,6 +18,7 @@ import {
   PACK_COUNT_LIMIT,
   stagePack as stagePackOn,
   UNPACK_LIMIT,
+  UnreadablePackError,
 } from "./pack-receive";
 import { repairDamagedPacks } from "./pack-repair";
 import { normalizeRuntime, type NormalizedStorageRuntime } from "./runtime";
@@ -267,6 +268,48 @@ describe("stagePack", () => {
     ).rejects.toThrow();
     expect(await packDirEntries(targetDir)).toEqual([]);
   });
+
+  // The status is what git's receive-pack reports as `unpack <status>`
+  // for the same bytes.
+  test.each([
+    {
+      bytes: new TextEncoder().encode("not a pack at all"),
+      status: "protocol error (pack signature mismatch detected)",
+    },
+    {
+      bytes: new Uint8Array([
+        0x50,
+        0x41,
+        0x43,
+        0x4b,
+        0x00,
+        0x00,
+        0x00,
+        0x02,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x35,
+        ...new Array<number>(30).fill(0),
+      ]),
+      status: "unpack-objects abnormal exit",
+    },
+  ])(
+    "an unreadable pack rejects as $status and leaves no staging directory",
+    async ({ bytes, status }) => {
+      const targetDir = await tempDir();
+      await initAgentRepo(targetDir);
+
+      const staged = stagePack(targetDir, bytes, "unreadable");
+      await expect(staged).rejects.toBeInstanceOf(UnreadablePackError);
+      await expect(staged).rejects.toMatchObject({ status });
+      await expect(
+        fs.promises.access(stagingDirOf(targetDir, "unreadable")),
+      ).rejects.toThrow();
+      expect(await packDirEntries(targetDir)).toEqual([]);
+    },
+  );
 
   test("discard leaves no staging directory and nothing in objects/pack", async () => {
     const source = await makeSourceRepo();

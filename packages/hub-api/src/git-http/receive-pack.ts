@@ -38,6 +38,9 @@
  * refuses every delete that way, a delete of any other ref included. A
  * delete reaches no store, so a request that only deletes, which sends
  * no pack, reads none.
+ *
+ * A pack that cannot be read is reported as git's receive-pack reports
+ * it: `unpack <error>`, with `ng <ref> unpacker error` for every command.
  */
 
 import {
@@ -46,7 +49,11 @@ import {
   type RepoId,
   type RepoStore,
 } from "@intx/hub-sessions";
-import { isValidRefName } from "@intx/storage-isogit";
+import {
+  isValidRefName,
+  packHeaderStatus,
+  UnreadablePackError,
+} from "@intx/storage-isogit";
 
 import { writePktLine, writeFlush } from "./pkt-line";
 
@@ -214,6 +221,10 @@ function isFunnyRefName(ref: string): boolean {
   );
 }
 
+function isDelete(command: RefCommand): boolean {
+  return command.newSha === ZERO_OID;
+}
+
 async function runCommand(
   repoStore: RepoStore,
   principal: Principal,
@@ -224,7 +235,7 @@ async function runCommand(
   if (isFunnyRefName(command.ref)) {
     return { kind: "ng", ref: command.ref, reason: "funny refname" };
   }
-  if (command.newSha === ZERO_OID) {
+  if (isDelete(command)) {
     return { kind: "ng", ref: command.ref, reason: "deletion prohibited" };
   }
   const expectedOldSha = command.oldSha === ZERO_OID ? null : command.oldSha;
@@ -241,6 +252,46 @@ async function runCommand(
   } catch (err) {
     return translateError(err, command.ref);
   }
+}
+
+// Run each command in order. As in git, a request that only deletes reads
+// no pack, and a pack that cannot be read fails every command. A command
+// can read no pack and still answer before a later one finds the pack
+// unreadable: the store answers a push onto a ref whose tip it checked
+// from that check. Such an answer moves no ref, so every command fails as
+// in git.
+async function runCommands(
+  repoStore: RepoStore,
+  principal: Principal,
+  repoId: RepoId,
+  parsed: ParsedRequest,
+): Promise<{ statuses: RefStatus[]; unpackStatus: string }> {
+  const unreadable = (status: string) => ({
+    statuses: parsed.commands.map(
+      (command): RefStatus => ({
+        kind: "ng",
+        ref: command.ref,
+        reason: "unpacker error",
+      }),
+    ),
+    unpackStatus: status,
+  });
+  if (!parsed.commands.every(isDelete)) {
+    const headerStatus = packHeaderStatus(parsed.pack);
+    if (headerStatus !== null) return unreadable(headerStatus);
+  }
+  const statuses: RefStatus[] = [];
+  for (const command of parsed.commands) {
+    try {
+      statuses.push(
+        await runCommand(repoStore, principal, repoId, command, parsed.pack),
+      );
+    } catch (err) {
+      if (err instanceof UnreadablePackError) return unreadable(err.status);
+      throw err;
+    }
+  }
+  return { statuses, unpackStatus: "ok" };
 }
 
 async function writeReport(
@@ -267,18 +318,12 @@ export async function handleReceivePack(
 ): Promise<Response> {
   const body = new Uint8Array(await request.arrayBuffer());
   const parsed = parseRequestBody(body);
-
-  const statuses: RefStatus[] = [];
-  for (const command of parsed.commands) {
-    const status = await runCommand(
-      repoStore,
-      principal,
-      repoId,
-      command,
-      parsed.pack,
-    );
-    statuses.push(status);
-  }
+  const { statuses, unpackStatus } = await runCommands(
+    repoStore,
+    principal,
+    repoId,
+    parsed,
+  );
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -289,7 +334,7 @@ export async function handleReceivePack(
       });
       const writer = sink.getWriter();
       try {
-        await writeReport(writer, "ok", statuses);
+        await writeReport(writer, unpackStatus, statuses);
         await writer.close();
         controller.close();
       } catch (cause) {
