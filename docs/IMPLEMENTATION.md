@@ -893,7 +893,7 @@ On `drainTimeout` expiry the accumulator hands a
 supervisor's injected `commitCancel`, which signs it and commits it
 as the supervisor's own cancellation. The runtime body observes the
 commit through its existing cancel-cascade path; no special
-drain-aware cancel branch is needed in `run.ts`.
+drain-aware cancel branch is needed in the runtime body.
 
 The canonical observable sequence at the in-process layer (asserted
 in this package's tests via `subscribeKind` against a fake
@@ -918,8 +918,8 @@ Child-workflow drain coordination splits two ways:
   `DrainController`. Its controller's signal never aborts, so a step
   inside the child keeps running when the deployment drains. Drain
   consults the spawn step on the parent. A cancel of the parent run
-  still records `ChildCancelRequested` and cascades through
-  `runtime/run.ts`.
+  still records `ChildCancelRequested` and cascades through the
+  runtime body.
 - **Cross-deployment children** run under a different deployment
   with its own supervisor and its own drain accumulator. The
   parent's `ChildCancelRequested` event lands on the parent run's

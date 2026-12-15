@@ -797,8 +797,8 @@ the standby a `standbyAfter` lifecycle policy asks for.
 Where it lives today: the standby paragraph of
 `docs/workflow-lifecycle-policy.md`; `beginWork`,
 `packages/workflow/src/runtime/activity.ts`, called by `runStep` and
-`runMap`, and the doc comment of `waitForTimer`,
-`packages/workflow/src/runtime/run.ts`.
+`runMap`, `packages/workflow/src/runtime/run.ts`, and the doc comment of
+`waitForTimer`, `packages/workflow/src/runtime/timer.ts`.
 
 **35.** A step's final model text goes out as mail only when the step sets
 `replyByMail: true`. Without the option, the final text is only the step's

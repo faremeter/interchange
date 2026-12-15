@@ -22,7 +22,6 @@ import {
   type OnTriggerPrimitive,
   type Primitive,
   RUN_ID_PATTERN,
-  type SleepPrimitive,
   type StepPrimitive,
   type WorkflowDefinition,
 } from "../definition/index";
@@ -52,9 +51,7 @@ import {
   isRunFlushFailure,
   markRepoWriteFailure,
   onRunFlushFailure,
-  prepareBatch,
   reloadState,
-  runAfterDiscardingBuffer,
   whenRunDurable,
 } from "./commit-chain";
 import type {
@@ -89,7 +86,6 @@ import { inlineBodyRef } from "../inline-body-ref";
 import {
   type ConsumedMailIdentity,
   controlParkKindOf,
-  decideTerminalRunFlip,
   isTerminalRunPhase,
   isTerminalStepPhase,
   resumeFromLog,
@@ -147,6 +143,16 @@ import {
   retireOpenApproval,
   routedOutput,
 } from "./step-commit";
+import {
+  buildResultFromLog,
+  childCancelEvents,
+  emitChildCancelCascade,
+  readStepOutputs,
+  runResult,
+  settleCancelling,
+  settleThrownBody,
+} from "./run-terminal";
+import { findUnfiredTimerForStep, runSleep, waitForTimer } from "./timer";
 
 export interface RuntimeRunOptions {
   triggerPayload?: unknown;
@@ -374,146 +380,6 @@ async function waitChildDetached(
   } catch {
     // Expected once the child detaches on hostStop or settles with an error.
   }
-}
-
-async function durableState(run: RunContext): Promise<RunState> {
-  const { env, runId } = run;
-  return resumeFromLog(runId, await env.repoStore.read(runId));
-}
-
-function rethrowOriginal(cause: unknown, failure: unknown): never {
-  throw new Error(thrownMessage(cause), { cause: failure });
-}
-
-function childCancelEvents(state: RunState, at: string): EventDraft[] {
-  const events: EventDraft[] = [];
-  for (const [childRunId, child] of state.children) {
-    if (!child.cancelRequested && child.terminalStatus === undefined) {
-      events.push({ kind: "ChildCancelRequested", at, childRunId });
-    }
-  }
-  return events;
-}
-
-// Discovery skips terminal runs. Retry once in case a read failed transiently.
-// If the log is readable, a missing blob must not hide its terminal event.
-async function resultFromDurableTerminal(
-  env: WorkflowRuntimeEnv,
-  state: RunState,
-): Promise<RunResult> {
-  try {
-    return await buildResultFromLog(env, state, "strict");
-  } catch {
-    return buildResultFromLog(env, state, "omit-unreadable");
-  }
-}
-
-async function appendEvents(
-  run: RunContext,
-  events: readonly WorkflowEvent[],
-  next: RunState,
-  cause: unknown,
-  settleCancelling = true,
-): Promise<RunResult> {
-  const { env, runId } = run;
-  try {
-    await env.repoStore.appendBatch(runId, events);
-  } catch (failure) {
-    const again = await durableState(run);
-    if (isTerminalRunPhase(again.phase)) {
-      return resultFromDurableTerminal(env, again);
-    }
-    // A cancel written on the supervisor store can land while this
-    // append is in flight. The phase is then `cancelling` and nothing
-    // in the body is left to record `RunCancelled`. One attempt does.
-    // That attempt appends with `settleCancelling` false, so a second
-    // failure rejects instead of recursing for as long as the store
-    // keeps failing.
-    if (settleCancelling && again.phase === "cancelling") {
-      return appendCancellingTerminal(run, again, cause);
-    }
-    rethrowOriginal(cause, failure);
-  }
-  return resultFromDurableTerminal(env, next);
-}
-
-async function appendRunFailed(
-  run: RunContext,
-  state: RunState,
-  cause: unknown,
-): Promise<RunResult> {
-  const { env } = run;
-  const at = env.clock().toISOString();
-  const failed: EventDraft = {
-    kind: "RunFailed",
-    at,
-    error: { message: thrownMessage(cause) },
-  };
-  let built: ReturnType<typeof prepareBatch>;
-  try {
-    built = prepareBatch(state, [failed]);
-  } catch (failure) {
-    const again = await durableState(run);
-    if (isTerminalRunPhase(again.phase)) {
-      return resultFromDurableTerminal(env, again);
-    }
-    if (again.phase === "cancelling") {
-      return appendCancellingTerminal(run, again, cause);
-    }
-    rethrowOriginal(cause, failure);
-  }
-  return appendEvents(run, built.events, built.next, cause);
-}
-
-async function appendCancellingTerminal(
-  run: RunContext,
-  state: RunState,
-  cause: unknown,
-): Promise<RunResult> {
-  const { env } = run;
-  const at = env.clock().toISOString();
-  let built: ReturnType<typeof prepareBatch>;
-  try {
-    built = prepareBatch(state, [
-      ...childCancelEvents(state, at),
-      { kind: "RunCancelled", at },
-    ]);
-  } catch (failure) {
-    const again = await durableState(run);
-    if (isTerminalRunPhase(again.phase)) {
-      return resultFromDurableTerminal(env, again);
-    }
-    rethrowOriginal(cause, failure);
-  }
-  return appendEvents(run, built.events, built.next, cause, false);
-}
-
-async function settleThrownBody(
-  run: RunContext,
-  cause: unknown,
-): Promise<RunResult> {
-  const { env, runId } = run;
-  // A failed write or missing seed blobs can be retried from the durable
-  // history. Appending RunFailed would prevent that recovery.
-  if (isRepoWriteFailure(cause) || cause instanceof EphemeralResumeSeedError) {
-    throw cause;
-  }
-  return runAfterDiscardingBuffer(env, runId, async () => {
-    const state = await durableState(run);
-    if (isTerminalRunPhase(state.phase)) {
-      try {
-        return await buildResultFromLog(env, state, "strict");
-      } catch (failure) {
-        // Keep the original error if rebuilding the result also fails.
-        rethrowOriginal(cause, failure);
-      }
-    }
-    if (state.phase === "pending") throw cause;
-    if (state.phase === "cancelling") {
-      return appendCancellingTerminal(run, state, cause);
-    }
-    return appendRunFailed(run, state, cause);
-  });
 }
 
 async function executeRunBody(
@@ -984,49 +850,6 @@ async function settleRunEnd(
   }
 }
 
-function runResult(
-  state: RunState,
-  events: readonly WorkflowEvent[],
-  outputs: Record<string, unknown>,
-): RunResult {
-  return {
-    runId: state.runId,
-    terminalStatus: decideTerminalRunFlip(state.phase),
-    outputs,
-    events,
-  };
-}
-
-type OutputPolicy = "strict" | "omit-unreadable";
-
-// Skips record StepCompleted without a runner. Routed failures have no
-// StepCompleted, so resuming a handler also needs its unit's StepFailed.
-async function readStepOutputs(
-  env: WorkflowRuntimeEnv,
-  events: readonly WorkflowEvent[],
-  policy: OutputPolicy,
-): Promise<Record<string, unknown>> {
-  const outputs: Record<string, unknown> = {};
-  for (const event of events) {
-    if (event.kind !== "StepCompleted") continue;
-    try {
-      outputs[event.stepId] = await env.blobs.resolveRef(event.output.ref);
-    } catch (cause) {
-      if (policy === "strict") throw cause;
-    }
-  }
-  return outputs;
-}
-
-async function buildResultFromLog(
-  env: WorkflowRuntimeEnv,
-  state: RunState,
-  policy: OutputPolicy,
-): Promise<RunResult> {
-  const events = await env.repoStore.read(state.runId);
-  return runResult(state, events, await readStepOutputs(env, events, policy));
-}
-
 /**
  * Structural equality for two events at the same seq. The events are
  * plain JSON-serializable objects by the state-machine contract; a
@@ -1048,21 +871,6 @@ function canonicalEventJSON(value: unknown): string {
     .filter(([, v]) => v !== undefined)
     .sort(([l], [r]) => (l < r ? -1 : l > r ? 1 : 0));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalEventJSON(v)}`).join(",")}}`;
-}
-
-function settleCancelling(run: RunContext): Promise<RunState> {
-  const { env, runId } = run;
-  return commitDurableFrom(env, runId, (fresh) => {
-    const at = env.clock().toISOString();
-    return [...childCancelEvents(fresh, at), { kind: "RunCancelled", at }];
-  });
-}
-
-function emitChildCancelCascade(run: RunContext): Promise<RunState> {
-  const { env, runId } = run;
-  return commitBufferedFrom(env, runId, (fresh) =>
-    childCancelEvents(fresh, env.clock().toISOString()),
-  );
 }
 
 /**
@@ -3864,123 +3672,6 @@ async function routeLoopOutcome(
   await emitSkipClosure(run, toSkip, sentinel, abort);
 }
 
-/**
- * Event-sourced timer wait.
- *
- * Tells the scheduler to commit `TimerFired{timerId}` at `fireAt`,
- * then subscribes to the run's log tail and resolves on the matching
- * `TimerFired`. The scheduler is the single writer of `TimerFired`
- * to the log; the runtime body never commits `TimerFired` itself.
- *
- * Disposing the scheduler entry on abort cancels the pending
- * `TimerFired` commit so a stale TimerFired does not land in the log
- * after the awaiter has already settled on a sibling event (e.g. an
- * `awaitSignal` step whose signal arrived before the timeout).
- *
- * The replay base is `state.lastSeq + 1`: the scheduler may commit
- * `TimerFired` before the subscriber's `for await` reaches the first
- * iteration, so the subscription must start from the seq immediately
- * after the caller's last-observed event rather than from `"head"`,
- * which would miss a TimerFired that landed during the
- * `await env.repoStore.subscribe(...)` setup.
- *
- * The wait is idle only where the resume guard continues the step from
- * the log. A step in retry backoff is not continued, so its wait counts as
- * work and a host waits it out before it stops the process.
- */
-async function waitForTimer(
-  run: RunContext,
-  timerId: string,
-  fireAt: Date,
-  abort: AbortSignal,
-  stepId: string,
-): Promise<void> {
-  const { definition, env, runId } = run;
-  // Segment boundary: the run parks here, tailing the durable log for
-  // the scheduler-committed `TimerFired`. Flush the buffered segment
-  // (the `TimerSet` -- and, on the retry path, the preceding
-  // `StepFailed`/`AttemptScheduled`) to durable storage BEFORE
-  // computing `subscribeFromSeq` and subscribing, so the scheduler can
-  // tail the durable `TimerSet` and a crash-while-waiting leaves a
-  // resumable pre-suspension log.
-  await flush(env, runId);
-  const settled = await reloadState(env, runId);
-  const subscribeFromSeq = settled.lastSeq + 1;
-  const ac = new AbortController();
-  const idle = createIdleWait();
-  const wake = idle.waker();
-  const onOuterAbort = (): void => {
-    wake();
-    ac.abort();
-  };
-  throwIfHostStopped(env);
-  if (abort.aborted) {
-    throw new Error("aborted");
-  }
-  // Drain observation point #3: waitForTimer entry. If drain is
-  // already aborted and the step's behavior is `"cancel"`, bail
-  // immediately without arming the subscription.
-  if (shouldAbortForDrain(env.drain, stepId)) {
-    throw new Error("aborted: drain requested");
-  }
-  // The flush queues behind every commit already on the run's chain, so a
-  // `TimerFired` the scheduler committed in the meantime is in `settled`
-  // and before `subscribeFromSeq`. A restored child's scheduler fires a
-  // due timer this way before its resumed run waits on it.
-  if (!settled.pendingTimers.has(timerId)) return;
-  const detachAbort = bridgeAborts([abort, env.hostStop], onOuterAbort);
-  // Listen for drain transitions that land mid-wait. A drain that
-  // fires after the subscription has armed must abort the local
-  // controller so the `for await` ends cleanly.
-  const onDrain = (): void => {
-    if (shouldAbortForDrain(env.drain, stepId)) {
-      wake();
-      ac.abort();
-    }
-  };
-  env.drain.signal.addEventListener("abort", onDrain, { once: true });
-  const dispose = env.scheduler.scheduleIn(runId, timerId, fireAt);
-  try {
-    const waiting = (async () => {
-      for await (const { event } of env.repoStore.subscribe(runId, {
-        signal: ac.signal,
-        from: { seq: subscribeFromSeq },
-      })) {
-        if (event.kind === "TimerFired" && event.timerId === timerId) {
-          // The return closes the subscription, which ends this entry's
-          // delivery.
-          wake();
-          return true;
-        }
-      }
-      wake();
-      return false;
-    })();
-    const fired =
-      resumeResidualOf(definition, stepId, "awaiting-timer") === "continue"
-        ? await idle.wait(waiting, [wake])
-        : await waiting;
-    if (fired) return;
-    if (env.hostStop?.aborted) throw new WorkflowHostStoppedError();
-    if (abort.aborted) throw new Error("aborted");
-    if (shouldAbortForDrain(env.drain, stepId)) {
-      throw new Error("aborted: drain requested");
-    }
-    // The subscription ended without a matching TimerFired and the
-    // outer abort did not fire. The only ways to get here are an
-    // explicit consumer-side `return()` (we are the consumer; this
-    // does not happen) or the substrate closing the stream
-    // unexpectedly. Either is a substrate-level invariant violation.
-    throw new Error(
-      `waitForTimer ${timerId} on run ${runId}: subscription ended without matching TimerFired`,
-    );
-  } finally {
-    dispose();
-    detachAbort();
-    env.drain.signal.removeEventListener("abort", onDrain);
-  }
-}
-
 function computeBackoff(
   retry: { initialBackoffMs: number; maxBackoffMs?: number } | undefined,
   attempt: number,
@@ -4083,25 +3774,6 @@ async function runGate(
   const output = { branch: selected, value };
   await emitStepCompleted(run, primitive.id, output);
   return output;
-}
-
-/**
- * Find an unfired pending timer bound to `stepId` in the reduced state.
- * On a re-park resume of an awaiting-signal step with a timeout, its
- * original `TimerSet` is still pending (a fired timeout would have moved
- * the step to `in-flight`); re-arming re-adopts it rather than minting a
- * duplicate.
- */
-function findUnfiredTimerForStep(
-  state: RunState,
-  stepId: string,
-): { timerId: string; fireAt: string } | undefined {
-  for (const pending of state.pendingTimers.values()) {
-    if (pending.stepId === stepId) {
-      return { timerId: pending.timerId, fireAt: pending.fireAt };
-    }
-  }
-  return undefined;
 }
 
 async function findBoundSignalForAwait(
@@ -4775,95 +4447,6 @@ async function completeAwaitSignalOutcome(
   const output = result.timedOut ? { timedOut: true } : result.payload;
   await emitStepCompleted(run, primitive.id, output);
   return output;
-}
-
-async function runSleep(
-  run: RunContext,
-  primitive: SleepPrimitive,
-  abort: AbortSignal,
-): Promise<unknown> {
-  const { env, runId } = run;
-  // Read the log once for resume idempotency. A fresh sleep has no state
-  // entry and mints its `StepStarted`/`TimerSet`; a re-driving run re-adopts
-  // the durable timer instead (mirroring runAwaitSignal / parkOnSignalResult).
-  const state = await reloadState(env, runId);
-  const resumed = state.steps.has(primitive.id);
-
-  // Short-circuit resume: a `sleep` found `in-flight` means its `TimerFired`
-  // already landed and only its `StepCompleted` is missing -- the
-  // crash-after-TimerFired-before-StepCompleted window. `TimerFired` is the
-  // sole mover off `awaiting-timer` for a sleep (no signal, no payload), and
-  // `StepStarted`+`TimerSet` flush together at `waitForTimer`, so a durable
-  // in-flight sleep always carries a fired timer. Complete with `null`
-  // without re-parking; no outcome to reconstruct from the log.
-  if (resumed && state.steps.get(primitive.id)?.phase === "in-flight") {
-    // handleTimerFired clears the fired timer from `pendingTimers`; a lingering
-    // pending timer on an in-flight sleep would mean the reducer contract broke.
-    if (findUnfiredTimerForStep(state, primitive.id) !== undefined) {
-      throw new Error(
-        `runSleep resume: step ${primitive.id} is in-flight but still has a pending timer; a fired sleep timer must be cleared from pendingTimers`,
-      );
-    }
-    await emitStepCompleted(run, primitive.id, null);
-    return null;
-  }
-
-  let timerId: string;
-  let fireAtDate: Date;
-  if (resumed) {
-    // Re-park resume (phase `awaiting-timer`): the durable log already carries
-    // this sleep's unfired `TimerSet` in `pendingTimers` (a fired timer would
-    // have moved the step to `in-flight`, handled above). Re-adopt it rather
-    // than minting a second one: a duplicate `TimerSet` would double-count the
-    // deadline and leave two scheduler entries racing to fire, and re-minting
-    // from a recomputed delay would restart the clock and discard the sleep
-    // already elapsed before the crash.
-    const existing = findUnfiredTimerForStep(state, primitive.id);
-    if (existing === undefined) {
-      throw new Error(
-        `runSleep resume: step ${primitive.id} is awaiting-timer but has no pending timer to re-adopt`,
-      );
-    }
-    timerId = existing.timerId;
-    fireAtDate = new Date(existing.fireAt);
-  } else {
-    const delay =
-      primitive.duration ?? computeDelayToUntil(primitive.until, env);
-    await emitStepStarted(run, primitive.id, {
-      ...(primitive.duration !== undefined
-        ? { duration: primitive.duration }
-        : {}),
-      ...(primitive.until !== undefined ? { until: primitive.until } : {}),
-      ...(primitive.drainBehavior !== undefined
-        ? { drainBehavior: primitive.drainBehavior }
-        : {}),
-    });
-    timerId = env.newId("timer");
-    fireAtDate = new Date(env.clock().getTime() + delay);
-    const timerSet: EventDraft = {
-      kind: "TimerSet",
-      at: env.clock().toISOString(),
-      timerId,
-      fireAt: fireAtDate.toISOString(),
-      stepId: primitive.id,
-    };
-    await commitBuffered(env, runId, timerSet);
-  }
-  await waitForTimer(run, timerId, fireAtDate, abort, primitive.id);
-  await emitStepCompleted(run, primitive.id, null);
-  return null;
-}
-
-function computeDelayToUntil(
-  until: string | undefined,
-  env: WorkflowRuntimeEnv,
-): number {
-  if (until === undefined) {
-    throw new Error("sleep requires either `duration` or `until`");
-  }
-  const fireAt = new Date(until).getTime();
-  const now = env.clock().getTime();
-  return Math.max(0, fireAt - now);
 }
 
 /**
