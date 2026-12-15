@@ -313,6 +313,17 @@ export interface KindHandler {
    * of the authorize verdict: authorize gates access, validatePush
    * enforces content rules.
    *
+   * Every ref move calls validatePush for the new tip last, in the same
+   * lock span as the move, before `onRefUpdated`. This holds for a
+   * receive that brings no new commit too: a ref that moves to a commit
+   * the store holds already validates that commit against its own first
+   * parent. A handler may so stage state in validatePush for its
+   * `onRefUpdated` to install, as the skill kind does. A receive that
+   * leaves the ref where it is calls no `onRefUpdated`. The one
+   * exception to the lock span is `prepareReceivePack`, which validates
+   * with no lock and so accepts only the workflow-run kind, whose
+   * handler stages nothing.
+   *
    * `topLevelTreePaths` lists the names directly under the prospective
    * tree root. `readBlob` reads any blob in the prospective tree by
    * repo-root-relative POSIX path (e.g. `greet/SKILL.md`). `listDir`
@@ -414,7 +425,9 @@ export interface KindHandler {
   ) => WorkflowDispatchEvidence;
   /**
    * Fired after a successful ref update from any operation. `oldSha`
-   * is `null` when the ref did not exist before the update.
+   * is `null` when the ref did not exist before the update. The last
+   * `validatePush` call for this ref validated `newSha`, in the same
+   * lock span except for `prepareReceivePack`.
    */
   onRefUpdated: (args: {
     repoId: RepoId;

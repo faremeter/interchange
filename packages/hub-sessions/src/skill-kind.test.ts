@@ -906,3 +906,143 @@ describe("skill per-commit pack walk", () => {
     ]);
   });
 });
+
+// The skill kind stages its index in validatePush and installs it in
+// onRefUpdated, so every receive that moves a ref must validate the new
+// tip, even one whose pack brings no new commit.
+describe("skill index across ref moves", () => {
+  const tempDirs: string[] = [];
+  let signingKey: KeyPair;
+
+  beforeAll(async () => {
+    signingKey = await generateKeyPair();
+  });
+
+  afterAll(async () => {
+    for (const d of tempDirs.splice(0)) {
+      await fs.promises
+        .rm(d, { recursive: true, force: true })
+        .catch(() => undefined);
+    }
+  });
+
+  const permissiveHandler: KindHandler = {
+    kind: "skill",
+    directoryPrefix: "assets/skill",
+    validatePush(): ValidatePushResult {
+      return { ok: true };
+    },
+    onRefUpdated() {
+      /* no-op */
+    },
+  };
+
+  const DEPLOY = "refs/heads/deploy";
+  const SIDE = "refs/heads/side";
+
+  async function storeWith(handler: KindHandler, prefix: string) {
+    const dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dataDir);
+    return createRepoStore({
+      runtime: createNodeStorageRuntime(),
+      dataDir,
+      signingKey,
+      handlers: { skill: handler },
+      authorize: () => ({ allowed: true }),
+    });
+  }
+
+  // A source store that writes the commits and a target store that
+  // receives them through the skill handler.
+  async function stores() {
+    const repoId = uniqueRepoId("sk-move");
+    const source = await storeWith(permissiveHandler, "skill-move-src-");
+    const target = await storeWith(skillKindHandler, "skill-move-tgt-");
+    await source.initRepo(repoId);
+    await target.initRepo(repoId);
+    const sourceDir = source.getRepoDir(repoId);
+    const write = async (ref: string, name: string) =>
+      (
+        await source.writeTree(HUB_PRINCIPAL, repoId, ref, {
+          files: {
+            [`${name}/SKILL.md`]: skillMd({ name, description: `${name}.` }),
+          },
+          message: name,
+        })
+      ).commitSha;
+    // A pack of each tip's commit and tree, not of the tips' history.
+    const packOf = async (...tips: string[]) => {
+      const oids = new Set<string>();
+      for (const tip of tips) {
+        for (const oid of await collectReachableObjects(sourceDir, tip)) {
+          oids.add(oid);
+        }
+      }
+      const { packfile } = await git.packObjects({
+        fs,
+        dir: sourceDir,
+        oids: [...oids],
+        write: false,
+      });
+      if (packfile === undefined) {
+        throw new Error("git.packObjects returned no packfile");
+      }
+      return packfile;
+    };
+    const indexNames = (ref: string) =>
+      getSkillIndex(repoId.id, ref).map((entry) => entry.name);
+    return { repoId, target, write, packOf, indexNames };
+  }
+
+  test("a receive that moves a ref to a commit another ref holds installs that commit's index", async () => {
+    const { repoId, target, write, packOf, indexNames } = await stores();
+    const greet = await write(DEPLOY, "greet");
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(greet),
+      greet,
+      null,
+    );
+
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      SIDE,
+      await packOf(greet),
+      greet,
+      null,
+    );
+
+    expect(await target.resolveRef(HUB_PRINCIPAL, repoId, SIDE)).toBe(greet);
+    expect(indexNames(SIDE)).toEqual(["greet"]);
+  });
+
+  test("a rewind to an ancestor the ref already reached installs the ancestor's index", async () => {
+    const { repoId, target, write, packOf, indexNames } = await stores();
+    const greet = await write(DEPLOY, "greet");
+    const more = await write(DEPLOY, "more");
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(greet, more),
+      more,
+      null,
+    );
+    expect(indexNames(DEPLOY)).toEqual(["greet", "more"]);
+
+    await target.receivePack(
+      HUB_PRINCIPAL,
+      repoId,
+      DEPLOY,
+      await packOf(greet),
+      greet,
+      more,
+    );
+
+    expect(await target.resolveRef(HUB_PRINCIPAL, repoId, DEPLOY)).toBe(greet);
+    expect(indexNames(DEPLOY)).toEqual(["greet"]);
+  });
+});

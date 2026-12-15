@@ -9600,14 +9600,17 @@ describe("RepoStore prepared pack receive", () => {
 
       // The scan did not see the second write's commit. The locked
       // step adds it from the other ref's moved tip, so a receive of
-      // that commit validates nothing. It goes to a new ref, since a
-      // workflow-run ref takes only a history that builds on its tip.
+      // that commit brings no new commit: it validates only the tip it
+      // moves the ref to, and reports none of its findings. It goes to a
+      // new ref, since a workflow-run ref takes only a history that
+      // builds on its tip.
       validated.length = 0;
       const w2Pack = await historyPack(repoDir, w2);
-      await (
+      const probed = await (
         await prepare(store, scanRepoId, w2Pack, w2, "refs/heads/probe")
       ).commit();
-      expect(validated).toEqual([]);
+      expect(validated).toEqual(["w2"]);
+      expect(probed.newlyTerminalRuns).toEqual([]);
     } finally {
       readCommit.mockRestore();
       scan.release();
@@ -9825,10 +9828,11 @@ describe("RepoStore prepared pack receive", () => {
       await second.value.commit();
 
       // The second receive's set holds w2, so a receive of w2 into a new
-      // ref validates nothing.
+      // ref brings no new commit: it validates only the tip, and reports
+      // none of its findings.
       validated.length = 0;
       const w2Pack = await historyPack(repoDir, w2.commitSha);
-      await (
+      const probed = await (
         await prepare(
           store,
           failRepoId,
@@ -9837,7 +9841,8 @@ describe("RepoStore prepared pack receive", () => {
           "refs/heads/probe",
         )
       ).commit();
-      expect(validated).toEqual([]);
+      expect(validated).toEqual(["w2"]);
+      expect(probed.newlyTerminalRuns).toEqual([]);
     } finally {
       readCommit.mockRestore();
       scan.release();
