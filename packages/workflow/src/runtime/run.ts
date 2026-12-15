@@ -13,7 +13,6 @@ import {
   type AwaitSignalPrimitive,
   type BodyFailurePolicy,
   type ChildWorkflowPrimitive,
-  downstreamClosure,
   type EscalationPrimitive,
   type GatePrimitive,
   hashDefinition,
@@ -45,10 +44,8 @@ import {
   commitBuffered,
   commitBufferedFrom,
   commitFrom as commitDurableFrom,
-  commitFromWithStepState,
   dropChain,
   type EventDraft,
-  type FinishBatch,
   flushChain as flush,
   flushFailureCause,
   isRepoWriteFailure,
@@ -64,7 +61,6 @@ import type {
   RunResult,
   RuntimeWorkflowRun,
   SpawnSuspendableChild,
-  StepStateDelta,
   SuspendableChildHandle,
   WorkflowPark,
   WorkflowRuntimeEnv,
@@ -94,7 +90,6 @@ import {
   type ConsumedMailIdentity,
   controlParkKindOf,
   decideTerminalRunFlip,
-  isApprovalPark,
   isTerminalRunPhase,
   isTerminalStepPhase,
   resumeFromLog,
@@ -128,6 +123,30 @@ import {
   signalBoundToAwait,
   timerMovedGate,
 } from "./signal-binding";
+import {
+  canRouteTo,
+  collectBranchClosure,
+  emitSkipClosure,
+  outcomeBranchClosure,
+  pruneAroundRoute,
+  skipUnroutedHandlerBranches,
+} from "./branch";
+import {
+  buildFailureTerminal,
+  buildSuccessTerminal,
+  cancelPropagated,
+  commitFailure,
+  commitInvocationCompleted,
+  commitUnroutedFailure,
+  commitWithStepState,
+  emitStepCompleted,
+  emitStepStarted,
+  type InvocationCompletion,
+  type PendingStepState,
+  recordStepStarted,
+  retireOpenApproval,
+  routedOutput,
+} from "./step-commit";
 
 export interface RuntimeRunOptions {
   triggerPayload?: unknown;
@@ -963,10 +982,6 @@ async function settleRunEnd(
     if (!isTerminalRunPhase(again.phase)) throw cause;
     return again;
   }
-}
-
-function routedOutput(stepId: string, message: string) {
-  return { failed: true, stepId, error: { message } };
 }
 
 function runResult(
@@ -3850,86 +3865,6 @@ async function routeLoopOutcome(
 }
 
 /**
- * Prune around an onFailure unit whose terminal is already written, the mirror
- * of `routeLoopOutcome`. A routed failure prunes the unit's normal
- * after-dependents and spares the handler branch; a failure that did not route
- * prunes the handler branch and spares the normal dependents. A diamond-join
- * reachable from the spared side stays live (the `collectBranchClosure` guard).
- * A live outcome writes the same skips with its terminal instead
- * (`recordHandlerSkips`). This covers the resume pass, which completes a routed
- * unit's prune before it schedules anything, and a failure that did not route,
- * which is safe to prune after its terminal because the scheduler never offers
- * a handler off such a unit.
- */
-async function pruneAroundRoute(
-  run: RunContext,
-  unitId: string,
-  handlerId: string,
-  settled: "routed" | "failed",
-  abort: AbortSignal,
-): Promise<void> {
-  const { definition } = run;
-  const { toSkip, sentinel } = onFailurePrune(
-    definition,
-    unitId,
-    handlerId,
-    settled,
-  );
-  await emitSkipClosure(run, toSkip, sentinel, abort);
-}
-
-// The closure an onFailure unit's outcome prunes, and the sentinel each
-// skipped member records.
-function onFailurePrune(
-  definition: WorkflowDefinition,
-  unitId: string,
-  handlerId: string,
-  settled: "routed" | "completed" | "failed",
-): { toSkip: readonly string[]; sentinel: unknown } {
-  return {
-    toSkip: outcomeBranchClosure(
-      definition,
-      unitId,
-      handlerId,
-      settled === "routed",
-    ),
-    sentinel: { skipped: true, onFailureStepId: unitId, settled },
-  };
-}
-
-/**
- * Skip the handler branch of each onFailure unit whose failure did not route:
- * one whose work succeeded but whose terminal could not land, that the run
- * stopped, whose child was cancelled, or that failed before it started. The
- * scheduler never offers the handler off such a unit, so the run cannot finish
- * until the branch is skipped. A failure a resume would route were it lost is
- * already durable (`commitUnroutedFailure`), so a skip that cannot be written
- * does not turn it into a route. A unit whose runner is still in flight may
- * yet retry, so it waits for the runner to return.
- */
-async function skipUnroutedHandlerBranches(
-  run: RunContext,
-  state: RunState,
-  inFlight: Pick<ReadonlySet<string>, "has">,
-  abort: AbortSignal,
-): Promise<RunState> {
-  const { definition, env, runId } = run;
-  let skipped = false;
-  for (const [unitId, unit] of Object.entries(definition.steps)) {
-    const onFailure = onFailureOf(unit);
-    if (onFailure === undefined || inFlight.has(unitId)) continue;
-    if (state.steps.get(unitId)?.phase !== "failed") continue;
-    const handlerPhase = state.steps.get(onFailure)?.phase;
-    if (handlerPhase !== undefined && isTerminalStepPhase(handlerPhase)) {
-      continue;
-    }
-    skipped = true;
-    await pruneAroundRoute(run, unitId, onFailure, "failed", abort);
-  }
-  return skipped ? reloadState(env, runId) : state;
-}
-
-/**
  * Event-sourced timer wait.
  *
  * Tells the scheduler to commit `TimerFired{timerId}` at `fireAt`,
@@ -4148,569 +4083,6 @@ async function runGate(
   const output = { branch: selected, value };
   await emitStepCompleted(run, primitive.id, output);
   return output;
-}
-
-/**
- * Compute the set of steps to skip when the `notSelected` branch roots
- * are suppressed in favor of the `selected` roots.
- *
- * The skip set is the transitive downstream closure of the not-selected
- * roots, MINUS any step also reachable from the selected roots. A
- * diamond-join step that lists both a selected and a not-selected root
- * in its `after` is reachable from the selected side and must stay live.
- * Both sides are sets: a `gate` calls this with singleton roots
- * (`then`/`else`), while a `loop` calls it with `onExhausted` against the
- * set of the loop's normal dependents. Computing `reachableFromSelected`
- * as one union closure over all selected roots keeps the diamond guard a
- * plain set-membership test regardless of how many roots each side has.
- */
-function collectBranchClosure(
-  definition: WorkflowDefinition,
-  notSelected: readonly string[],
-  selected: readonly string[],
-): readonly string[] {
-  const selectedSet = new Set(selected);
-  const reachableFromSelected = downstreamClosure(definition.steps, selected);
-  const skip = new Set<string>();
-  const queue: string[] = notSelected.filter((id) => id in definition.steps);
-  while (queue.length > 0) {
-    const id = queue.shift();
-    if (id === undefined) break;
-    if (skip.has(id)) continue;
-    if (selectedSet.has(id)) continue;
-    if (reachableFromSelected.has(id)) continue;
-    skip.add(id);
-    for (const [otherId, primitive] of Object.entries(definition.steps)) {
-      const after = primitive.after;
-      if (after === undefined) continue;
-      if (
-        after.includes(id) &&
-        !skip.has(otherId) &&
-        !selectedSet.has(otherId) &&
-        !reachableFromSelected.has(otherId)
-      ) {
-        queue.push(otherId);
-      }
-    }
-  }
-  return [...skip];
-}
-
-/**
- * The skip closure of a unit whose outcome picks either its normal dependents
- * or the alternate branch rooted at `alternateId`. The alternate names the
- * unit in its own `after`, so it is not one of the normal dependents.
- */
-function outcomeBranchClosure(
-  definition: WorkflowDefinition,
-  unitId: string,
-  alternateId: string,
-  takeAlternate: boolean,
-): readonly string[] {
-  const normalDependents = Object.entries(definition.steps)
-    .filter(
-      ([id, p]) => id !== alternateId && (p.after?.includes(unitId) ?? false),
-    )
-    .map(([id]) => id);
-  return takeAlternate
-    ? collectBranchClosure(definition, normalDependents, [alternateId])
-    : collectBranchClosure(definition, [alternateId], normalDependents);
-}
-
-/**
- * Order the members of a skip closure so a member is completed before any
- * member it `after`-depends on -- leaf-first over the induced subgraph (edges
- * = `after` restricted to closure members). `collectBranchClosure` returns
- * BFS-from-roots order, which is not topological across a diamond, so this
- * recomputes the order rather than reversing that output.
- */
-function leafFirstOrder(
-  definition: WorkflowDefinition,
-  closure: readonly string[],
-): readonly string[] {
-  const members = new Set(closure);
-  const visited = new Set<string>();
-  const depsFirst: string[] = [];
-  const visit = (node: string): void => {
-    if (visited.has(node)) return;
-    visited.add(node);
-    for (const dep of definition.steps[node]?.after ?? []) {
-      if (members.has(dep)) visit(dep);
-    }
-    depsFirst.push(node);
-  };
-  for (const node of closure) visit(node);
-  // depsFirst puts a dependency before its dependents; reverse so a dependent
-  // is completed first.
-  return depsFirst.reverse();
-}
-
-/**
- * Emit the skip sentinels for a branch-prune closure, the shared body of
- * every route-to-handler prune (gate, loop, await-signal timeout, onFailure).
- * Completes the closure LEAF-FIRST: a skipped step is completed only after
- * every skipped step that depends on it. This closes a scheduling race --
- * while the container/unit is in-flight the scheduler offers none of its
- * direct dependents, but a skipped INTERMEDIATE that completed before its
- * skipped dependent was settled would unblock that dependent, and the drive
- * loop (woken by an unrelated sibling settling) could schedule it. Leaf-first
- * means a skipped step's dependents are already terminal when it completes,
- * and while a step is briefly in-flight its dependencies are not yet terminal,
- * so `areDepsResolved` never offers it -- this holds even for the resumable
- * kinds (sleep/loop/onTrigger/awaitSignal) that `nextSchedulable` offers while
- * in-flight.
- *
- * A step already in the log is left alone, whatever its phase: a skip lands in
- * one commit, so a step the prune finds in flight is running, not half
- * skipped. That check is made in the same chain commit as the write, so a step
- * two prunes share -- a join below two skipped handlers -- is skipped by
- * whichever prune reaches it first and left alone by the other. The prune
- * bails only for a run that is no longer `running` (a cancelling/terminal run,
- * whose cancel sweep settles the closure via CancelPropagated); it MUST
- * complete for a drained-but-still-running run, since a half-pruned branch
- * would leave the not-taken side live once the unit is terminal, whether the
- * caller commits that terminal right after or, as an onFailure prune does,
- * already has. A cancel that lands mid-prune makes the next
- * StepStarted throw and propagate; a skipped step's StepStarted and
- * StepCompleted land in one commit, so no step is left half-emitted.
- */
-async function emitSkipClosure(
-  run: RunContext,
-  toSkip: readonly string[],
-  sentinel: unknown,
-  abort: AbortSignal,
-): Promise<void> {
-  const { definition, env, runId } = run;
-  const snapshot = await reloadState(env, runId);
-  // Bail only when an abort coincides with the run no longer being `running`:
-  // then the cancel sweep owns settling the closure and a skip StepStarted
-  // would throw anyway. A DRAIN abort leaves the run `running`, and the prune
-  // -- DAG bookkeeping -- MUST complete, or the caller commits the unit's
-  // terminal over a half-pruned branch and the not-taken side runs. `abort`
-  // fires on drain too, so `abort.aborted` alone cannot make this call.
-  if (abort.aborted && snapshot.phase !== "running") return;
-  for (const skipId of leafFirstOrder(definition, toSkip)) {
-    // No per-iteration abort bail: if the run turns cancelling mid-prune the
-    // next StepStarted throws (the reducer requires `running`) and propagates
-    // to the cancel sweep.
-    const skip = await recordSkipSentinels(env, snapshot, skipId, sentinel);
-    if (skip === null) continue;
-    await commitBufferedFrom(env, runId, (fresh) =>
-      skipEvents(run, fresh, skip),
-    );
-  }
-}
-
-type SkipWrite = {
-  stepId: string;
-  inputRef: string;
-  outputRef: string;
-};
-
-// Record the sentinel blobs a skip of `stepId` commits, or return null when
-// `snapshot` shows the step already started.
-async function recordSkipSentinels(
-  env: WorkflowRuntimeEnv,
-  snapshot: RunState,
-  stepId: string,
-  sentinel: unknown,
-): Promise<SkipWrite | null> {
-  if (snapshot.steps.has(stepId)) return null;
-  const inputRef = (
-    await env.blobs.recordOutput(`${stepId}.input`, 1, sentinel)
-  ).ref;
-  const outputRef = (await env.blobs.recordOutput(stepId, 1, sentinel)).ref;
-  return { stepId, inputRef, outputRef };
-}
-
-// The unit that routed its failure to `handlerId`, if one has.
-function unitRoutedTo(
-  definition: WorkflowDefinition,
-  state: RunState,
-  handlerId: string,
-): string | undefined {
-  for (const [unitId, unit] of Object.entries(definition.steps)) {
-    if (
-      onFailureOf(unit) === handlerId &&
-      state.steps.get(unitId)?.phase === "routed"
-    ) {
-      return unitId;
-    }
-  }
-  return undefined;
-}
-
-// A unit routes its failure only to a handler that has not settled. A branch
-// that does not hold the unit can skip the handler before the unit fails, and
-// a failure routed there would go unhandled while the run completes, so it
-// lands unrouted and fails the run instead.
-function canRouteTo(state: RunState, handlerId: string): boolean {
-  return state.steps.get(handlerId) === undefined;
-}
-
-// The events that skip one closure member, built from the state its commit
-// sees. The step is written only while it has still not started: a prune that
-// shares the step may have skipped it since, and then it is left alone.
-// A branch that does not hold a unit can also reach the unit's handler after
-// the unit routed there. Nothing else would handle that failure, so the
-// handler fails instead of being skipped, and the run fails with it.
-function skipEvents(
-  run: RunContext,
-  fresh: RunState,
-  skip: SkipWrite,
-): EventDraft[] {
-  const { definition, env } = run;
-  if (fresh.steps.has(skip.stepId)) return [];
-  const at = env.clock().toISOString();
-  const routedUnit = unitRoutedTo(definition, fresh, skip.stepId);
-  const completion: EventDraft =
-    routedUnit === undefined
-      ? {
-          kind: "StepCompleted",
-          at,
-          stepId: skip.stepId,
-          attempt: 1,
-          output: { ref: skip.outputRef },
-        }
-      : {
-          kind: "StepFailed",
-          at,
-          stepId: skip.stepId,
-          attempt: 1,
-          error: {
-            message: `${routedUnit} routed its failure to ${skip.stepId}, but a branch skipped ${skip.stepId} before it ran, so nothing handled the failure`,
-          },
-          retriesExhausted: true,
-        };
-  return [
-    {
-      kind: "StepStarted",
-      at,
-      stepId: skip.stepId,
-      attempt: 1,
-      input: { ref: skip.inputRef },
-    },
-    completion,
-  ];
-}
-
-async function recordHandlerSkips(
-  run: RunContext,
-  unitId: string,
-  handlerId: string,
-  settled: "routed" | "completed",
-): Promise<SkipWrite[]> {
-  const { definition, env, runId } = run;
-  const snapshot = await reloadState(env, runId);
-  if (
-    snapshot.phase !== "running" ||
-    (settled === "routed" && !canRouteTo(snapshot, handlerId))
-  ) {
-    return [];
-  }
-  const { toSkip, sentinel } = onFailurePrune(
-    definition,
-    unitId,
-    handlerId,
-    settled,
-  );
-  const skips: SkipWrite[] = [];
-  for (const skipId of leafFirstOrder(definition, toSkip)) {
-    const skip = await recordSkipSentinels(env, snapshot, skipId, sentinel);
-    if (skip !== null) skips.push(skip);
-  }
-  return skips;
-}
-
-/** The event that cancels a step of a run that is cancelling. */
-function cancelPropagated(
-  env: Pick<WorkflowRuntimeEnv, "clock">,
-  stepId: string,
-): EventDraft {
-  return { kind: "CancelPropagated", at: env.clock().toISOString(), stepId };
-}
-
-/**
- * The retire of the approval `stepId` waits on, if it waits on one. A step
- * that fails while it waits leaves that approval with no one to take the
- * decision, and the run can go on without it: to a retry, to a handler, or on
- * its other branches. The failure names only the step, so the retire names
- * the approval for whoever offers it for a decision. It lands in the batch
- * that fails the step.
- */
-function retireOpenApproval(
-  env: WorkflowRuntimeEnv,
-  fresh: RunState,
-  stepId: string,
-): EventDraft[] {
-  const step = fresh.steps.get(stepId);
-  const awaiting =
-    step?.phase === "awaiting-signal" ? step.awaitingSignal : undefined;
-  if (awaiting === undefined || !isApprovalPark(awaiting)) return [];
-  return [
-    {
-      kind: "SignalAwaitAbandoned",
-      at: env.clock().toISOString(),
-      stepId,
-      signalName: awaiting.name,
-      ...(awaiting.correlationId !== undefined
-        ? { correlationId: awaiting.correlationId }
-        : {}),
-    },
-  ];
-}
-
-// Blob recording can yield to another branch's skip or to cancellation.
-// Decide the route under the commit lock, and only include its skips if the
-// handler is still available. No partially pruned route becomes observable.
-async function buildFailureTerminal(
-  run: RunContext,
-  unitId: string,
-  handlerId: string,
-  attempt: number,
-  message: string,
-): Promise<(fresh: RunState) => EventDraft[]> {
-  const { env } = run;
-  const skips = await recordHandlerSkips(run, unitId, handlerId, "routed");
-  return (fresh) => {
-    if (fresh.phase === "cancelling") return [cancelPropagated(env, unitId)];
-    const at = env.clock().toISOString();
-    const routed = canRouteTo(fresh, handlerId);
-    return [
-      ...retireOpenApproval(env, fresh, unitId),
-      ...(routed ? skips.flatMap((skip) => skipEvents(run, fresh, skip)) : []),
-      {
-        kind: "StepFailed",
-        at,
-        stepId: unitId,
-        attempt,
-        error: { message },
-        retriesExhausted: true,
-        ...(routed ? { routedTo: handlerId } : {}),
-      },
-    ];
-  };
-}
-
-/**
- * Build a unit's success terminal: its StepCompleted, preceded by the skips
- * that prune its handler branch when it carries `onFailure`. The caller
- * commits them as one batch. Written apart, another writer's flush could land
- * the skips without the completion, and resume would settle the unit as a
- * crash mid-invocation and route it to a handler already skipped, so neither
- * branch would run.
- * A run that is no longer `running` gets the completion alone, with its
- * output: its cancel sweep settles the branch, and the reducer refuses a
- * skip's StepStarted.
- */
-async function buildSuccessTerminal(
-  run: RunContext,
-  unitId: string,
-  onFailure: string | undefined,
-  attempt: number,
-  outputRef: string,
-): Promise<(fresh: RunState) => EventDraft[]> {
-  const { env } = run;
-  const skips =
-    onFailure === undefined
-      ? []
-      : await recordHandlerSkips(run, unitId, onFailure, "completed");
-  return (fresh) => {
-    const completed: EventDraft = {
-      kind: "StepCompleted",
-      at: env.clock().toISOString(),
-      stepId: unitId,
-      attempt,
-      output: { ref: outputRef },
-    };
-    if (fresh.phase !== "running") return [completed];
-    return [
-      ...skips.flatMap((skip) => skipEvents(run, fresh, skip)),
-      completed,
-    ];
-  };
-}
-
-/**
- * A StepStarted whose input ref resolves through `env.blobs`, so audit
- * readers and resume see the input the step ran with.
- */
-async function recordStepStarted(
-  run: RunContext,
-  stepId: string,
-  attempt: number,
-  input: unknown,
-): Promise<EventDraft> {
-  const { env } = run;
-  const { ref } = await env.blobs.recordOutput(
-    `${stepId}.input`,
-    attempt,
-    input,
-  );
-  return {
-    kind: "StepStarted",
-    at: env.clock().toISOString(),
-    stepId,
-    attempt,
-    input: { ref },
-  };
-}
-
-/** Commit the StepStarted of a single-attempt primitive. */
-async function emitStepStarted(
-  run: RunContext,
-  stepId: string,
-  input: unknown,
-): Promise<void> {
-  const { env, runId } = run;
-  await commitBuffered(
-    env,
-    runId,
-    await recordStepStarted(run, stepId, 1, input),
-  );
-}
-
-/**
- * The state change of a step turn that settled, held by `runStep` until the
- * one durable commit that records the turn takes it. It never enters the
- * pending buffer, where another writer's flush could carry the events that
- * record it without it.
- */
-type PendingStepState = { delta: StepStateDelta | undefined };
-
-/**
- * Commit the events `build` returns for the chain's current state together
- * with the pending state change, in one durable commit. A failure leaves the
- * change pending. After a failed store write that is harmless: the failure
- * is sticky for the run, so no later commit reaches the store, and a write
- * that landed without saying so does not land twice. A `build` that throws,
- * such as a transition the state machine refuses, leaves the change for the
- * event the caller commits instead.
- */
-async function commitWithStepState(
-  run: RunContext,
-  pending: PendingStepState,
-  build: (fresh: RunState) => readonly EventDraft[],
-  finish?: FinishBatch,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  const { env, runId } = run;
-  const delta = pending.delta;
-  if (delta === undefined) {
-    throw new Error(
-      `step-state commit for run ${runId} has no state change to commit`,
-    );
-  }
-  const state = await commitFromWithStepState(env, runId, build, delta, finish);
-  pending.delta = undefined;
-  return state;
-}
-
-// Only a durable completion can close the run in the same batch.
-type InvocationCompletion =
-  | { mode: "durable"; canCoalesceRunCompleted: () => boolean }
-  | { mode: "buffered" };
-
-// Only map items without a state change can wait for the next flush.
-// A settled turn must land with its event, even inside a map.
-async function commitInvocationCompleted(
-  run: RunContext,
-  stepId: string,
-  onFailure: string | undefined,
-  attempt: number,
-  ref: string,
-  completion: InvocationCompletion,
-  stepState?: PendingStepState,
-): Promise<void> {
-  const { definition, env, runId } = run;
-  const build = await buildSuccessTerminal(
-    run,
-    stepId,
-    onFailure,
-    attempt,
-    ref,
-  );
-  const finish: FinishBatch = (after) => {
-    if (
-      completion.mode === "buffered" ||
-      after.phase !== "running" ||
-      !completion.canCoalesceRunCompleted() ||
-      !isRunDone(definition, after) ||
-      hasFailedStep(after)
-    )
-      return undefined;
-    return { kind: "RunCompleted", at: env.clock().toISOString() };
-  };
-  if (stepState?.delta !== undefined) {
-    await commitWithStepState(run, stepState, build, finish);
-  } else if (completion.mode === "buffered") {
-    await commitBufferedFrom(env, runId, build);
-  } else {
-    await commitDurableFrom(env, runId, build, finish);
-  }
-}
-
-// Commit the batch that fails a unit. One that retires an approval lands
-// durably whatever the caller asked: the run's other steps can stay parked
-// and write nothing more, and the retire is read from the durable log. One
-// that carries a settled turn's state change lands durably with it.
-async function commitFailure(
-  run: RunContext,
-  build: (fresh: RunState) => readonly EventDraft[],
-  durable: boolean,
-  stepState?: PendingStepState,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  const { env, runId } = run;
-  let retires = false;
-  const tracked = (fresh: RunState): readonly EventDraft[] => {
-    const events = build(fresh);
-    retires = events.some((event) => event.kind === "SignalAwaitAbandoned");
-    return events;
-  };
-  if (stepState?.delta !== undefined) {
-    return commitWithStepState(run, stepState, tracked);
-  }
-  if (durable) return commitDurableFrom(env, runId, tracked);
-  const state = await commitBufferedFrom(env, runId, tracked);
-  if (retires) await flush(env, runId);
-  return state;
-}
-
-// A failure that does not route, of a unit a resume would route were it left
-// in flight, lands durably: lost to a crash, the failure would become a route.
-// Other branches can keep the run going past it, so the retire of an approval
-// the unit waits on lands with it.
-function commitUnroutedFailure(
-  run: RunContext,
-  failed: EventDraft<StepFailed>,
-  routedOnResume: boolean,
-): Promise<ReturnType<typeof resumeFromLog>> {
-  const { env } = run;
-  return commitFailure(
-    run,
-    (fresh) => [...retireOpenApproval(env, fresh, failed.stepId), failed],
-    routedOnResume,
-  );
-}
-
-/**
- * Commit a single-attempt primitive's StepCompleted with its output
- * recorded in `env.blobs`, so resume hydrates it like a step's output.
- */
-async function emitStepCompleted(
-  run: RunContext,
-  stepId: string,
-  output: unknown,
-): Promise<void> {
-  const { env, runId } = run;
-  const { ref } = await env.blobs.recordOutput(stepId, 1, output);
-  const completed: EventDraft = {
-    kind: "StepCompleted",
-    at: env.clock().toISOString(),
-    stepId,
-    attempt: 1,
-    output: { ref },
-  };
-  await commitBuffered(env, runId, completed);
 }
 
 /**
