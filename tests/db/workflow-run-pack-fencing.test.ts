@@ -594,7 +594,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
       try {
         await readyA.promise;
         await lockAllocationRow();
-        expect(await receivePack(lookups, await pushOf(line, 1))).toEqual({
+        // A resend of the line, as after a reconnect while A was in
+        // flight, names the unborn tip the sender last saw, as A did.
+        expect(
+          await receivePack(lookups, {
+            ...(await pushOf(line, 1)),
+            oldSha: null,
+          }),
+        ).toEqual({
           accepted: true,
         });
         expect(await refTip(agentRepoStore)).toBe(tipB);
@@ -806,11 +813,17 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await agentRepoStore.repoStore.initRepo(WORKFLOW_RUN_REPO);
         const lookups = createLookups(agentRepoStore);
 
+        // Each push starts before any of them lands, so each names the
+        // unborn tip the sender last saw, as a resend after a reconnect
+        // does.
         const receives = new Map<string, ReturnType<typeof receivePack>>();
         for (const index of [0, 1, 2]) {
           receives.set(
             commitAt(line, index),
-            receivePack(lookups, await pushOf(line, index)),
+            receivePack(lookups, {
+              ...(await pushOf(line, index)),
+              oldSha: null,
+            }),
           );
         }
         const verdicts: unknown[] = [];

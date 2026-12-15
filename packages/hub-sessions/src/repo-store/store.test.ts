@@ -5243,11 +5243,12 @@ describe("RepoStore", () => {
       return { ...set, lost, thirdSha, fanout, lostPath, resend };
     }
 
-    // A sibling of the second commit, prepared while the ref is at the
-    // first, so its commit moves the ref off the line that holds the
-    // second; then the second lands.
+    // A sibling of the second commit, which the store holds on another ref,
+    // and the second commit landed on the ref. `moveToSide` then moves the
+    // ref onto the sibling, off the line that holds the second, with a raw
+    // ref write that bypasses the store.
     async function sideLineThenSecond(set: Awaited<ReturnType<typeof setUp>>) {
-      const { sourceStore, sourceDir, targetStore, firstSha } = set;
+      const { sourceStore, sourceDir, targetStore, targetDir, firstSha } = set;
       await git.writeRef({
         fs,
         dir: sourceDir,
@@ -5260,10 +5261,13 @@ describe("RepoStore", () => {
         "refs/heads/side",
         { files: { "runs/r2/events/0.json": "side" }, message: "side" },
       );
-      const side = await prepareOn(
-        targetStore,
+      await targetStore.receivePack(
+        principal,
+        wfRepoId,
+        "refs/heads/side",
         await set.packOf(await collectReachableObjects(sourceDir, sideSha)),
         sideSha,
+        null,
       );
       expect(
         await (
@@ -5274,7 +5278,15 @@ describe("RepoStore", () => {
           )
         ).commit(),
       ).toMatchObject({ kind: "applied" });
-      return { side, sideSha };
+      const moveToSide = () =>
+        git.writeRef({
+          fs,
+          dir: targetDir,
+          ref: REF,
+          value: sideSha,
+          force: true,
+        });
+      return { moveToSide, sideSha };
     }
 
     test("an older commit a checked ref holds is walked whole, so its resend restores what an older store lost", async () => {
@@ -5372,7 +5384,7 @@ describe("RepoStore", () => {
     test("a resend staged to repair an older commit is refused once the ref moved to another line", async () => {
       const set = await setUp();
       const { sourceStore, sourceDir, targetStore, targetDir } = set;
-      const { side, sideSha } = await sideLineThenSecond(set);
+      const { moveToSide, sideSha } = await sideLineThenSecond(set);
       const lost = await set.oidAt("runs/r1/events/1.json");
       // The tip no longer names the second commit's blob, so the store can
       // lose it while the ref stays checked.
@@ -5409,7 +5421,7 @@ describe("RepoStore", () => {
         set.secondSha,
       );
 
-      expect(await side.commit()).toMatchObject({ kind: "applied" });
+      await moveToSide();
       await expect(repair.commit()).rejects.toBeInstanceOf(
         HeldCommitMovedOffError,
       );
@@ -5461,7 +5473,7 @@ describe("RepoStore", () => {
     test("an older commit the store holds whole is refused when the ref moves off it while it is checked", async () => {
       const set = await setUp();
       const { sourceStore, sourceDir, targetStore, secondSha } = set;
-      const { side, sideSha } = await sideLineThenSecond(set);
+      const { moveToSide, sideSha } = await sideLineThenSecond(set);
       const { commitSha: thirdSha } = await sourceStore.writeTree(
         principal,
         wfRepoId,
@@ -5480,13 +5492,14 @@ describe("RepoStore", () => {
         ).commit(),
       ).toMatchObject({ kind: "applied" });
 
-      // The side line lands while the resend walks the second commit's tree.
+      // The ref moves to the side line while the resend walks the second
+      // commit's tree.
       const readCommit = git.readCommit.bind(git);
       let armed = true;
       const spy = spyOn(git, "readCommit").mockImplementation(async (args) => {
         if (armed && args.oid === secondSha) {
           armed = false;
-          await side.commit();
+          await moveToSide();
         }
         return readCommit(args);
       });
