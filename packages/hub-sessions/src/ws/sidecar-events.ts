@@ -454,7 +454,10 @@ export type SidecarLookups = {
    * from the authenticated socket, never from the frame. The lookup must
    * revalidate that source against durable deployment/allocation ownership
    * before advancing the Git ref. `oldSha` is the tip of `ref` the sidecar
-   * last saw on the Hub, or null when it saw none. */
+   * last saw on the Hub, or null when it saw none. `refTip` is the tip of
+   * `ref`, or null when the ref has no tip. Only a rejection with one of
+   * the three ref-transaction reasons, `incorrect_old_value`,
+   * `reference_already_exists` and `reference_does_not_exist`, carries it. */
   receiveWorkflowRunPack?: (
     repoId: RepoId,
     pack: Uint8Array,
@@ -463,7 +466,8 @@ export type SidecarLookups = {
     oldSha: string | null,
     source: WorkflowRunPackSource,
   ) => Promise<
-    { accepted: true } | { accepted: false; reason: PackRejectReason }
+    | { accepted: true }
+    | { accepted: false; reason: PackRejectReason; refTip?: string | null }
   >;
 
   /** Reads the Hub's tip of each authoritative ref of the deployment's

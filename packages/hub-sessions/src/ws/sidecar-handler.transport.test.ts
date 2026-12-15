@@ -858,6 +858,64 @@ describe("SidecarRouter allocation pack transport", () => {
     });
   });
 
+  test.each([
+    ["the ref's tip", "incorrect_old_value", { refTip: "b".repeat(40) }],
+    ["a null ref tip", "reference_does_not_exist", { refTip: null }],
+    ["no ref tip", "conflict", {}],
+  ] as const)(
+    "forwards a workflow-run pack rejection with %s",
+    async (_label, reason, tip) => {
+      const router = createAllocatedRouter({
+        lookups: {
+          async receiveWorkflowRunPack() {
+            return { accepted: false, reason, ...tip };
+          },
+        },
+      });
+      const ws = await connectAllocated(router, [
+        TEST_IDENTITY.workflowRunAddress,
+      ]);
+      const repoId: RepoId = workflowRunRepoIdForAddress(
+        TEST_IDENTITY.workflowRunAddress,
+      );
+      for (const chunk of chunkPack(new Uint8Array([7]))) {
+        router.handleMessage(
+          ws,
+          JSON.stringify({
+            type: "repo.pack.push",
+            agentAddress: TEST_IDENTITY.workflowRunAddress,
+            generation: TEST_TARGET.generation,
+            repoId,
+            transferId: "transfer-ref-tip",
+            seq: chunk.seq,
+            data: chunk.data,
+          }),
+        );
+      }
+      router.handleMessage(
+        ws,
+        packUpdateDoneFrame({
+          agentAddress: TEST_IDENTITY.workflowRunAddress,
+          generation: TEST_TARGET.generation,
+          repoId,
+          transferId: "transfer-ref-tip",
+          ref: "refs/heads/events",
+          commitSha: "e".repeat(40),
+        }),
+      );
+      await tick();
+
+      expect(lastFrame(ws)).toEqual({
+        type: "repo.pack.reject",
+        agentAddress: TEST_IDENTITY.workflowRunAddress,
+        repoId,
+        transferId: "transfer-ref-tip",
+        reason,
+        ...tip,
+      });
+    },
+  );
+
   test("rejects a workflow-run pack whose receive fails", async () => {
     const router = createAllocatedRouter({
       lookups: {
