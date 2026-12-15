@@ -2098,8 +2098,9 @@ describe("createWorkflowRunPackPushingRepoStore push failures", () => {
   test.each([
     "path_violation",
     "non_fast_forward",
+    "bad_ref",
+    "invalid_new_value",
     "corrupt",
-    "sha_mismatch",
     "missing_objects",
     "a_reason_from_a_newer_hub",
   ])("a %s reject is held with no timer", async (reason) => {

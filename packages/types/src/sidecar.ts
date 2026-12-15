@@ -1097,8 +1097,8 @@ export type PackPushFrame = typeof PackPushFrame.infer;
 /**
  * Signals the end of a pack transfer the Hub sends to restore a repository
  * on the sidecar. The receiver applies the pack and updates `ref` to point at
- * `commitSha`. If the post-apply HEAD does not match `commitSha`, the
- * receiver must reject with reason "sha_mismatch".
+ * `commitSha`. When neither the pack nor the receiver holds `commitSha`, the
+ * receiver rejects with reason "missing_objects".
  */
 export const PackRestoreDoneFrame = type({
   type: "'repo.pack.done'",
@@ -1114,8 +1114,9 @@ export type PackRestoreDoneFrame = typeof PackRestoreDoneFrame.infer;
 /**
  * Signals the end of a pack transfer the sidecar sends to update a
  * workflow-run ref on the Hub. The receiver applies the pack and updates
- * `ref` to point at `commitSha`. If the post-apply HEAD does not match
- * `commitSha`, the receiver must reject with reason "sha_mismatch".
+ * `ref` to point at `commitSha`. The pack can leave out `commitSha` when the
+ * receiver holds it, as in git. When neither holds it, the receiver rejects
+ * with reason "missing_objects".
  *
  * `oldSha` is the tip of `ref` the sender last saw on the Hub, or null when
  * it saw none, as in a git ref-update command.
@@ -1140,6 +1141,13 @@ export type PackAckFrame = typeof PackAckFrame.infer;
 // filesystem), not a verdict on the pack, so the same pack may succeed once
 // the receiver recovers.
 //
+// `bad_ref` is git's answer to an update of an existing branch whose old or
+// new tip the receiver does not hold as a commit, so it cannot check that the
+// push descends from the old tip. It carries no `refTip`.
+//
+// `invalid_new_value` is git's ref-transaction answer to a new tip that is not
+// a commit. It carries no `refTip`.
+//
 // `incorrect_old_value`, `reference_already_exists` and
 // `reference_does_not_exist` are git's ref-transaction failures: the ref does
 // not hold the old tip the sender named, a create names a ref that exists,
@@ -1148,11 +1156,12 @@ export const PackRejectReason = type.enumerated(
   "path_violation",
   "conflict",
   "non_fast_forward",
+  "bad_ref",
+  "invalid_new_value",
   "incorrect_old_value",
   "reference_already_exists",
   "reference_does_not_exist",
   "corrupt",
-  "sha_mismatch",
   "missing_objects",
   "unavailable",
 );

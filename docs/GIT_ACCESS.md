@@ -227,6 +227,8 @@ A push to a ref name that git does not accept as a ref under `refs/`, such as `r
 
 The hub deletes no ref. A push that deletes a ref, such as `git push origin :main`, gets `! [remote rejected] main (deletion prohibited)`, as from a git server with `receive.denyDeletes` set, and the ref stays. Unlike git, the hub also refuses a delete outside `refs/heads/`, such as a tag. Other ref updates in the same push are applied.
 
+A push that points a branch at an object that is not a commit, such as `git push origin v1:refs/heads/x` with an annotated tag `v1`, gets `! [remote rejected] x (invalid new value provided)`, as from git, and the ref is not created. The hub does not peel the tag to its commit. Unlike git, the hub also refuses such an update outside `refs/heads/`, because every hub repository reads a tree from its ref's tip.
+
 A push whose pack the hub cannot read gets `unpack <error>` with `unpacker error` for every ref, as from git's receive-pack, and no ref moves. The error is the one git reports, such as `protocol error (pack signature mismatch detected)` or `unpack-objects abnormal exit`.
 
 ### `401` vs `403` distinction

@@ -341,6 +341,8 @@ export type {
   WriteResult,
 } from "./repo-store";
 export {
+  BadRefError,
+  InvalidNewValueError,
   createRepoDirectoryReads,
   createRepoStore,
   IncorrectOldValueError,

@@ -25,6 +25,8 @@ export type {
   WriteTreePreservingPrefixArgs,
 } from "./types";
 export {
+  BadRefError,
+  InvalidNewValueError,
   IncorrectOldValueError,
   isPlainPathSegment,
   NoBlobAtPathError,

@@ -25,8 +25,14 @@
  * `ng <ref> <reason>` vocabulary. A ref-update failure uses the string
  * git's own receive-pack reports: `reference already exists`,
  * `reference does not exist` and `incorrect old value provided` for a
- * failed compare-and-set on the ref, and `missing necessary objects`
- * for a pack that does not complete the new tip's history.
+ * failed compare-and-set on the ref, `invalid new value provided` for a
+ * new tip that is not a commit, and `missing necessary objects` for a
+ * pack that does not complete the new tip's history. The store refuses a
+ * non-fast-forward, and answers `bad ref`, only for a workflow-run
+ * repository, which git-http does not serve. Here a new tip that does not
+ * build on the ref's tip is accepted, as git accepts it by default, and an
+ * old tip the store does not hold as a commit fails the compare-and-set
+ * as `incorrect old value provided`.
  *
  * As in git's receive-pack, a command whose ref name is not a valid ref
  * under `refs/` gets `funny refname` before the store sees it. The store
@@ -45,6 +51,7 @@
 
 import {
   IncorrectOldValueError,
+  InvalidNewValueError,
   type Principal,
   type RepoId,
   type RepoStore,
@@ -158,7 +165,6 @@ type RefStatus =
 const ERROR_PREFIXES = [
   "path_violation:",
   "authorize_denied:",
-  "sha_mismatch:",
   "missing_objects:",
 ] as const;
 
@@ -188,6 +194,9 @@ function translateError(err: unknown, ref: string): RefStatus {
     }
     return { kind: "ng", ref, reason: "incorrect old value provided" };
   }
+  if (err instanceof InvalidNewValueError) {
+    return { kind: "ng", ref, reason: "invalid new value provided" };
+  }
   const classified = classifyError(err);
   if (classified === null) {
     throw err;
@@ -201,8 +210,6 @@ function translateError(err: unknown, ref: string): RefStatus {
       };
     case "authorize_denied:":
       return { kind: "ng", ref, reason: "forbidden" };
-    case "sha_mismatch:":
-      return { kind: "ng", ref, reason: "sha-mismatch" };
     case "missing_objects:":
       return { kind: "ng", ref, reason: "missing necessary objects" };
   }

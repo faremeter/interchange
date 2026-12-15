@@ -4148,8 +4148,12 @@ describe("answerMalformedRequestFrame", () => {
 });
 
 describe("classifyPackRejectReason", () => {
-  test("keeps sha_mismatch", () => {
-    expect(classifyPackRejectReason("sha_mismatch: ...")).toBe("sha_mismatch");
+  test("keeps missing_objects", () => {
+    expect(
+      classifyPackRejectReason(
+        "missing_objects: commit abc is neither in the receiver's store nor in the pack",
+      ),
+    ).toBe("missing_objects");
   });
 
   test("classifies a seed that would move existing history as conflict", () => {

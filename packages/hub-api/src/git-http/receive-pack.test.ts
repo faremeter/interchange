@@ -2,10 +2,12 @@ import { describe, test, expect, afterAll } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import git from "isomorphic-git";
 import { generateKeyPair } from "@intx/crypto";
 import {
   createRepoStore,
   IncorrectOldValueError,
+  InvalidNewValueError,
   type KindHandler,
   type Principal,
   type RepoId,
@@ -349,6 +351,28 @@ describe("handleReceivePack substrate error translations", () => {
     },
   );
 
+  test("a new tip that is not a commit translates to ng <ref> invalid new value provided", async () => {
+    const { store } = createStubStore(() => {
+      throw new InvalidNewValueError("refs/heads/main", "b".repeat(40));
+    });
+    const body = buildBody(
+      [{ oldSha: ZERO_OID, newSha: "b".repeat(40), ref: "refs/heads/main" }],
+      PACK_BYTES,
+      "report-status",
+    );
+    const response = await handleReceivePack(
+      store,
+      PRINCIPAL,
+      REPO_ID,
+      buildRequest(body),
+    );
+    expect(await readBody(response)).toBe(
+      pktText("unpack ok\n") +
+        pktText("ng refs/heads/main invalid new value provided\n") +
+        "0000",
+    );
+  });
+
   test("path_violation translates byte-correct with reason", async () => {
     const { store } = createStubStore(() => {
       throw new Error("path_violation: foo not under skill/");
@@ -403,35 +427,6 @@ describe("handleReceivePack substrate error translations", () => {
     const expected =
       pktText("unpack ok\n") +
       pktText("ng refs/heads/main forbidden\n") +
-      "0000";
-    expect(text).toBe(expected);
-  });
-
-  test("sha_mismatch translates to ng <ref> sha-mismatch", async () => {
-    const { store } = createStubStore(() => {
-      throw new Error("sha_mismatch: pack tip != claimed newSha");
-    });
-    const body = buildBody(
-      [
-        {
-          oldSha: ZERO_OID,
-          newSha: "a".repeat(40),
-          ref: "refs/heads/main",
-        },
-      ],
-      PACK_BYTES,
-      "report-status",
-    );
-    const response = await handleReceivePack(
-      store,
-      PRINCIPAL,
-      REPO_ID,
-      buildRequest(body),
-    );
-    const text = await readBody(response);
-    const expected =
-      pktText("unpack ok\n") +
-      pktText("ng refs/heads/main sha-mismatch\n") +
       "0000";
     expect(text).toBe(expected);
   });
@@ -662,6 +657,73 @@ describe("handleReceivePack deletes", () => {
     );
     expect(calls).toEqual([]);
   });
+});
+
+// git refuses to point a branch at an object that is not a commit, and
+// does not peel an annotated tag: `git push hub v1:refs/heads/x` with an
+// annotated tag `v1` gets `invalid new value provided`.
+describe("handleReceivePack new tips that are not commits", () => {
+  test.each(["blob", "tree", "tag"] as const)(
+    "a %s pushed to a new branch is an invalid new value",
+    async (kind) => {
+      const { store, commitSha } = await createStoreWithMain();
+      const dir = store.getRepoDir(REPO_ID);
+      const blob = await git.writeBlob({
+        fs,
+        dir,
+        blob: new TextEncoder().encode("not a commit"),
+      });
+      const tree = await git.writeTree({
+        fs,
+        dir,
+        tree: [{ mode: "100644", path: "a.txt", oid: blob, type: "blob" }],
+      });
+      const tag = await git.writeTag({
+        fs,
+        dir,
+        tag: {
+          object: commitSha,
+          type: "commit",
+          tag: "v1",
+          tagger: {
+            name: "tagger",
+            email: "tagger@example.com",
+            timestamp: 0,
+            timezoneOffset: 0,
+          },
+          message: "v1",
+        },
+      });
+      const oid = { blob, tree, tag }[kind];
+      const { packfile } = await git.packObjects({
+        fs,
+        dir,
+        oids: kind === "tree" ? [tree, blob] : [oid],
+      });
+      if (packfile === undefined) throw new Error("packObjects");
+      const body = buildBody(
+        [{ oldSha: ZERO_OID, newSha: oid, ref: "refs/heads/x" }],
+        packfile,
+        "report-status",
+      );
+
+      const response = await handleReceivePack(
+        store,
+        PRINCIPAL,
+        REPO_ID,
+        buildRequest(body),
+      );
+
+      expect(await readBody(response)).toBe(
+        pktText("unpack ok\n") +
+          pktText("ng refs/heads/x invalid new value provided\n") +
+          "0000",
+      );
+      expect(
+        await store.resolveRef(PRINCIPAL, REPO_ID, "refs/heads/x"),
+      ).toBeNull();
+    },
+  );
 });
 
 // git's receive-pack reports a pack it cannot read as `unpack <error>`,

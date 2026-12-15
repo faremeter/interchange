@@ -37,6 +37,8 @@ import type { AgentRepoStore } from "./agent-repo";
 import { generateId } from "@intx/hub-common";
 import {
   IncorrectOldValueError,
+  BadRefError,
+  InvalidNewValueError,
   NonFastForwardError,
   RepoRemovedDuringReceiveError,
   UnreadPackTipMovedError,
@@ -154,6 +156,17 @@ function packFailureReason(
   if (err instanceof NonFastForwardError) {
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId} as a non-fast-forward: ${err.message}`;
     return { reason: "non_fast_forward" };
+  }
+  // The store does not hold the sender's old tip, so the ref's tip is not
+  // an answer to it; the sender learns the tip from the next welcome.
+  if (err instanceof BadRefError) {
+    logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: ${err.message}`;
+    return { reason: "bad_ref" };
+  }
+  // The pushed tip is not a commit, which no retry changes.
+  if (err instanceof InvalidNewValueError) {
+    logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: ${err.message}`;
+    return { reason: "invalid_new_value" };
   }
   if (err instanceof IncorrectOldValueError) {
     logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the sender's old tip is not the ref's tip: ${err.message}`;
@@ -764,14 +777,15 @@ export function createHubSessionLookups(
         // advanced before the failure, so only a Git read can prove nothing was
         // lost. One that failed earlier provably left Git unchanged, and so
         // did a commit that found its repository removed, failed the
-        // compare-and-set on the ref's old tip, or read no pack and found
-        // the ref moved: those checks run before the ref moves. A row kept
-        // for a removed repository would make recovery report lost history
-        // on every pass.
+        // compare-and-set on the ref's old tip, found a new tip that is not
+        // a commit, or read no pack and found the ref moved: those checks
+        // run before the ref moves. A row kept for a removed repository
+        // would make recovery report lost history on every pass.
         if (
           progress.phase === "before-git" ||
           err instanceof RepoRemovedDuringReceiveError ||
           err instanceof IncorrectOldValueError ||
+          err instanceof InvalidNewValueError ||
           err instanceof UnreadPackTipMovedError
         )
           await pendingProjections.close(pendingId).catch((cause: unknown) => {
