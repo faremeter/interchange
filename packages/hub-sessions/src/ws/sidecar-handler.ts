@@ -38,6 +38,7 @@ import { RepoId } from "@intx/types/repo";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { ConnectorThreadState } from "@intx/types/context-store";
 import type { SidecarCredentials } from "../sidecar-allocation/contracts";
+import { describeUnreceivedWorkflowHistory } from "../workflow-run-restore";
 import { createSidecarEmitter } from "./sidecar-events";
 import {
   PendingTracker,
@@ -3243,12 +3244,7 @@ export function createSidecarRouter(
     } catch (cause) {
       return `the Hub cannot read workflow history: ${cause instanceof Error ? cause.message : String(cause)}`;
     }
-    for (const [ref, tip] of Object.entries(received)) {
-      const reportedTip = reported[ref];
-      if (reportedTip !== tip)
-        return `${ref} is at ${tip ?? "no commit"} on the Hub and ${reportedTip ?? "no commit"} on the worker`;
-    }
-    return null;
+    return describeUnreceivedWorkflowHistory(received, reported);
   }
 
   async function sendWorkflowControl(

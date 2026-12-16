@@ -31,6 +31,24 @@ export async function readWorkflowRunRefTips(
 }
 
 /**
+ * Describe the first ref whose tip the worker reports differently from the
+ * Hub, or return null when the Hub holds the worker's whole history. Only
+ * the Hub's refs count: they are the authoritative set, so a ref only the
+ * worker reports is ignored, and one the worker leaves out differs.
+ */
+export function describeUnreceivedWorkflowHistory(
+  hub: WorkflowRunRefTips,
+  worker: WorkflowRunRefTips,
+): string | null {
+  for (const [ref, tip] of Object.entries(hub)) {
+    const workerTip = worker[ref];
+    if (workerTip !== tip)
+      return `${ref} is at ${tip ?? "no commit"} on the Hub and ${workerTip ?? "no commit"} on the worker`;
+  }
+  return null;
+}
+
+/**
  * Seed a first deploy on its exact allocation with every workflow-run ref the
  * Hub holds for the deployment. The Hub holds none unless the deployment was
  * seeded, since its own copy only grows from the worker's pushes. Refs are
