@@ -171,7 +171,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           .update(workflowRun)
           .set({ lifecyclePolicy: { standbyAfter: "10s" } })
           .where(eq(workflowRun.id, DEPLOYMENT_ID));
-        const target = env.hub.prepareAllocationIdentity(
+        const target = await env.hub.prepareAllocationIdentity(
           DEPLOYMENT_ID,
           address,
           env.identity.primary.sidecarId,

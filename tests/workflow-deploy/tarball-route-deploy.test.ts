@@ -426,7 +426,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // the registry asset to a new commit.
     test("a cached install reuses its probe until the registry commit or pin changes", async () => {
       const anchorRunId = "run_tarball_route_cache";
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         anchorRunId,
         formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN),
       );

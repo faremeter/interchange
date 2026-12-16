@@ -140,7 +140,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await timerFireAt(env, DEPLOYMENT_ID, runId, NAP_STEP_ID),
       ).toISOString();
 
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         DEPLOYMENT_ID,
         address,
         env.identity.primary.sidecarId,

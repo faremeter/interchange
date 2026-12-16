@@ -861,11 +861,17 @@ export type HubEnv = {
     >;
   };
   setPrimaryAllocationIdentity(anchorRunId: string, address: string): void;
+  /**
+   * Bind a deployment to its own allocation on a sidecar, as production
+   * places each deployment on its own allocation, and settle once the
+   * sidecar holds the binding. A later call for the same deployment returns
+   * the binding it already has, on whichever sidecar holds it.
+   */
   prepareAllocationIdentity(
     anchorRunId: string,
     address: string,
     sidecarId?: string,
-  ): { allocationId: string; generation: number };
+  ): Promise<{ allocationId: string; generation: number }>;
   sessionService: SessionService;
   agentRepoStore: AgentRepoStore;
   agentEvents: { addr: string; sid: string; event: unknown }[];
@@ -1037,6 +1043,20 @@ export async function startHub(
     workflowRunAddress: "workflow-integration-2@example.test",
     generation: identity.secondAllocationTarget.generation,
   };
+  // The allocations deployments were placed on, per sidecar, after its fixed
+  // identity.
+  const bindingsBySidecar = new Map<
+    string,
+    (SidecarCredentialIdentity & { kind: "allocated" })[]
+  >();
+  const deploymentBindings = (sidecarId: string) => {
+    let bindings = bindingsBySidecar.get(sidecarId);
+    if (bindings === undefined) {
+      bindings = [];
+      bindingsBySidecar.set(sidecarId, bindings);
+    }
+    return bindings;
+  };
   const primarySidecarId = identity.primary.sidecarId;
   const secondSidecarId = identity.second.sidecarId;
   const router = createSidecarRouter({
@@ -1056,8 +1076,10 @@ export async function startHub(
       return null;
     },
     resolveSidecarBindings: async (sidecarId) => {
-      if (sidecarId === primarySidecarId) return [primaryIdentity];
-      if (sidecarId === secondSidecarId) return [secondaryIdentity];
+      if (sidecarId === primarySidecarId)
+        return [primaryIdentity, ...deploymentBindings(primarySidecarId)];
+      if (sidecarId === secondSidecarId)
+        return [secondaryIdentity, ...deploymentBindings(secondSidecarId)];
       return [];
     },
     validateSidecarIdentity: async () => true,
@@ -1310,36 +1332,55 @@ export async function startHub(
         workflowRunAddress: address,
       });
     },
-    prepareAllocationIdentity(anchorRunId, address, sidecarId) {
+    async prepareAllocationIdentity(anchorRunId, address, sidecarId) {
+      const held = [primarySidecarId, secondSidecarId]
+        .flatMap(deploymentBindings)
+        .find(
+          (binding) =>
+            binding.anchorRunId === anchorRunId &&
+            binding.workflowRunAddress === address,
+        );
+      if (held !== undefined) {
+        const target = {
+          allocationId: held.allocationId,
+          generation: held.generation,
+        };
+        await router.waitForAllocatedSidecar(target, 10_000);
+        return target;
+      }
       // A caller that runs two sidecars must say which one it means. The
       // fallback below infers it from whether the primary is connected, which
-      // is a fact about timing rather than intent: a primary that reconnects
-      // before this call rebinds ITS identity to `address`, so a deployment
-      // meant for the secondary lands on the primary and overwrites the
-      // binding the previous deployment is still using. Both then share one
-      // transport, which makes a send between them local.
+      // is a fact about timing rather than intent, so a deployment meant for
+      // the secondary can land on the primary.
       const selected =
-        sidecarId === undefined
-          ? router.getConnectedSidecars().includes(primarySidecarId)
-            ? primaryIdentity
-            : secondaryIdentity
-          : sidecarId === primarySidecarId
-            ? primaryIdentity
-            : sidecarId === secondSidecarId
-              ? secondaryIdentity
-              : (() => {
-                  throw new Error(
-                    `deploy-flow env: no allocation identity for sidecar ${sidecarId}; expected ${primarySidecarId} or ${secondSidecarId}`,
-                  );
-                })();
-      Object.assign(selected, {
+        sidecarId ??
+        (router.getConnectedSidecars().includes(primarySidecarId)
+          ? primarySidecarId
+          : secondSidecarId);
+      if (selected !== primarySidecarId && selected !== secondSidecarId)
+        throw new Error(
+          `deploy-flow env: no allocation identity for sidecar ${selected}; expected ${primarySidecarId} or ${secondSidecarId}`,
+        );
+      const binding: SidecarCredentialIdentity & { kind: "allocated" } = {
+        kind: "allocated",
+        sidecarId: selected,
+        allocationId: `allocation-${anchorRunId}-${randomHex(4)}`,
+        tenantId: identity.tenantId,
         anchorRunId,
         workflowRunAddress: address,
-      });
-      return {
-        allocationId: selected.allocationId,
-        generation: selected.generation,
+        generation: 1,
       };
+      // The router keeps each binding it attaches, so each deployment gets a
+      // new binding object and the list only grows.
+      deploymentBindings(selected).push(binding);
+      const target = {
+        allocationId: binding.allocationId,
+        generation: binding.generation,
+      };
+      router.fenceAllocation(target.allocationId, target.generation);
+      await router.syncSidecar(selected);
+      await router.waitForAllocatedSidecar(target, 10_000);
+      return target;
     },
     sessionService,
     agentRepoStore,
@@ -2510,7 +2551,7 @@ export async function deployWorkflowSourceForTest(
       ? ({ kind: "approve-probed" } as const)
       : opts.approvals;
 
-  const allocationTarget = env.hub.prepareAllocationIdentity(
+  const allocationTarget = await env.hub.prepareAllocationIdentity(
     opts.anchorRunId,
     agentAddress,
     opts.sidecarId,
