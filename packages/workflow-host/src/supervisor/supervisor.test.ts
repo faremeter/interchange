@@ -5842,7 +5842,7 @@ describe("createWorkflowSupervisor", () => {
     await wired.supervisor.shutdown();
   });
 
-  test("a malformed turn-2 mail is dropped and consumed, not poison-looped", async () => {
+  test("the supervisor rejects malformed mail and forwards the next message to the parked run", async () => {
     const baseDir = await makeTempDir("supervisor-poison-mail-");
     await seedStepGrants(baseDir, "step-1", [
       { resource: "thing", action: "read" },
@@ -5867,23 +5867,25 @@ describe("createWorkflowSupervisor", () => {
       },
     });
 
-    // A mail whose only leaf part carries a malformed body under a recognised
-    // content-transfer-encoding: decodeMail throws deterministically. It must
-    // be dropped and CONSUMED, not thrown-and-replayed forever.
+    // Invalid base64 fails on every replay, so consume the mail with a rejection.
     const bad = new TextEncoder().encode(
       "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n!!! not base64 !!!",
     );
     wired.mailBus.deliver(address, inboundDelivery(bad));
 
     await awaitConsumed(wired.inboxPrimitives, address, 1);
-    expect(wired.inboxPrimitives.snapshot(address).consumed.size).toBe(1);
-    expect(wired.inboxPrimitives.snapshot(address).processing.size).toBe(0);
+    const { consumed, processing } = wired.inboxPrimitives.snapshot(address);
+    expect(consumed.size).toBe(1);
+    const [entry] = consumed.values();
+    expect(entry?.rejection?.code).toBe("malformed_mail");
+    expect(entry?.rejection?.message).toContain("could not be decoded");
+    expect(processing.size).toBe(0);
     // No signal was delivered for the poison mail.
     expect(parseSignalDelivers(wired.supervisorToChild.flushed()).length).toBe(
       0,
     );
 
-    // The run survived on its correlation: a subsequent VALID mail resumes it.
+    // The rejected message must leave the same input channel open.
     const good = new TextEncoder().encode(
       "Content-Type: text/plain\r\n\r\nhello",
     );
@@ -5946,9 +5948,7 @@ describe("createWorkflowSupervisor", () => {
       },
     });
 
-    // A well-formed mail whose parts commit throws a NON-deterministic fault.
-    // Unlike a malformed mail (deterministic drop), it must NOT be consumed --
-    // it stays reclaimable in processing -- and no signal is delivered.
+    // A transient write failure leaves valid mail in processing for retry.
     const good = new TextEncoder().encode(
       "Content-Type: text/plain\r\n\r\nhello",
     );
