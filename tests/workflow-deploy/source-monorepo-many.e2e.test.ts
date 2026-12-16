@@ -39,7 +39,6 @@ import { eq } from "drizzle-orm";
 import {
   DEFAULT_ASSET_REF,
   committedReadsToSourceTree,
-  deployCodeSourcedWorkflow,
   installAndApproveWorkflowDefinition,
   type RepoId,
 } from "@intx/hub-sessions";
@@ -71,6 +70,7 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
+  deployProvisionedForTest,
   fireMailTrigger,
   seedInferenceCredentials,
   startDeployFlowEnv,
@@ -365,20 +365,20 @@ async function deployAndRun(spec: {
     { [spec.stepId]: [inferenceSource] },
     config,
   );
-  env.hub.setPrimaryAllocationIdentity(spec.anchorRunId, spec.address);
-  await deployCodeSourcedWorkflow({
-    approved: spec.approved,
-    source,
-    resolveAttachment,
-    sidecarAllocationRouter: env.hub.router,
-    allocationTarget: env.identity.primaryAllocationTarget,
-    agentAddress: spec.address,
-    config,
-    sources: { [spec.stepId]: [inferenceSource] },
-    db: h.db,
+  await deployProvisionedForTest(env, {
     tenantId: TENANT_ID,
     anchorRunId: spec.anchorRunId,
     deploymentDomain: DEPLOYMENT_DOMAIN,
+    agentAddress: spec.address,
+    source: source,
+    entry: WORKFLOW_ENTRY,
+    approved: spec.approved,
+    config: config,
+    allocationTarget: await env.hub.prepareAllocationIdentity(
+      spec.anchorRunId,
+      spec.address,
+      env.identity.primary.sidecarId,
+    ),
     credentialCipher: createNoopCredentialCipher(),
   });
 

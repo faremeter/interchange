@@ -15,12 +15,11 @@ import os from "node:os";
 import path from "node:path";
 import { dirname } from "node:path";
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 
 import {
   DEFAULT_ASSET_REF,
   committedReadsToSourceTree,
-  deployCodeSourcedWorkflow,
   installAndApproveWorkflowDefinition,
   type RepoId,
 } from "@intx/hub-sessions";
@@ -43,6 +42,7 @@ import {
 import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
+  deployProvisionedForTest,
   seedInferenceCredentials,
   startDeployFlowEnv,
   waitFor,
@@ -127,10 +127,15 @@ let env: DeployFlowEnv;
 let h: TestDb;
 let scratchDir: string;
 let sourceCommitSha: string;
-// Flip the delivered pack once the (clean) install has frozen the definition, so
-// only the DEPLOY delivery is tampered -- the install must resolve the genuine
-// closure first.
-let tamperDelivery = false;
+// Flip a byte in the object region (past the 12-byte header) so the pack's
+// trailing checksum no longer matches and its objects no longer hash to their
+// oids: indexing / checkout fails its integrity check.
+function tamperPack(pack: Uint8Array): Uint8Array {
+  const bad = new Uint8Array(pack);
+  const at = Math.floor(bad.length / 2);
+  bad[at] = (bad[at] ?? 0) ^ 0xff;
+  return bad;
+}
 
 const sourceRepoId: RepoId = { kind: "workflow", id: SOURCE_ASSET_ID };
 
@@ -153,15 +158,6 @@ const resolveAttachment = async (
     sourceRepoId,
     DEFAULT_ASSET_REF,
   );
-  if (tamperDelivery) {
-    // Flip a byte in the object region (past the 12-byte header) so the pack's
-    // trailing checksum no longer matches and its objects no longer hash to
-    // their oids: indexing / checkout fails its integrity check.
-    const bad = new Uint8Array(pack);
-    const at = Math.floor(bad.length / 2);
-    bad[at] = (bad[at] ?? 0) ^ 0xff;
-    return { pack: bad, ref, commitSha };
-  }
   return { pack, ref, commitSha };
 };
 
@@ -266,8 +262,18 @@ describe.skipIf(!harnessDbEnvAvailable())(
         );
       }
 
-      // 2) Deploy with a TAMPERED delivery.
-      tamperDelivery = true;
+      // 2) Deploy with a TAMPERED delivery: the Hub packs the frozen source
+      // for the deploy frame, and the pack it delivers is corrupted.
+      const repoStore = env.hub.agentRepoStore.repoStore;
+      const createPack = repoStore.createPack.bind(repoStore);
+      const tampering = spyOn(repoStore, "createPack").mockImplementation(
+        async (...args: Parameters<typeof repoStore.createPack>) => {
+          const packed = await createPack(...args);
+          return args[1].id === SOURCE_ASSET_ID
+            ? { ...packed, pack: tamperPack(packed.pack) }
+            : packed;
+        },
+      );
       const inferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",
@@ -290,27 +296,26 @@ describe.skipIf(!harnessDbEnvAvailable())(
           { [STEP_ID]: [inferenceSource] },
           config,
         );
-        env.hub.setPrimaryAllocationIdentity(
-          DEPLOYMENT_ID,
-          deploymentMailAddress,
-        );
-        await deployCodeSourcedWorkflow({
-          approved,
-          source,
-          resolveAttachment,
-          sidecarAllocationRouter: env.hub.router,
-          allocationTarget: env.identity.primaryAllocationTarget,
-          agentAddress: deploymentMailAddress,
-          config,
-          sources: { [STEP_ID]: [inferenceSource] },
-          db: h.db,
+        await deployProvisionedForTest(env, {
           tenantId: TENANT_ID,
           anchorRunId: DEPLOYMENT_ID,
           deploymentDomain: DEPLOYMENT_DOMAIN,
+          agentAddress: deploymentMailAddress,
+          source: source,
+          entry: WORKFLOW_ENTRY,
+          approved: approved,
+          config: config,
+          allocationTarget: await env.hub.prepareAllocationIdentity(
+            DEPLOYMENT_ID,
+            deploymentMailAddress,
+            env.identity.primary.sidecarId,
+          ),
           credentialCipher: createNoopCredentialCipher(),
         });
       } catch {
         deployRejected = true;
+      } finally {
+        tampering.mockRestore();
       }
 
       // Whether the deploy call rejected outright or acked, the tampered source
