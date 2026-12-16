@@ -15,9 +15,9 @@
 //
 // The deployment is stood up BY SOURCE-REF through `deployWorkflowSourceForTest`
 // (bundle a source entry module into a hub asset, probe + approve + freeze it
-// against the real DB, deploy the source-ref frame, insert the anchor
-// `workflow_run` row). That is the single code-sourced deploy front; the run
-// surface then triggers the resulting anchor run.
+// against the real DB, write the deployment's rows and allocation, then deploy
+// the frozen bundle as the Hub's provisioned path does). The run surface then
+// triggers the resulting anchor run.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type } from "arktype";

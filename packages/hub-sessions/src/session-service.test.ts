@@ -34,6 +34,7 @@ import {
   createSessionService,
   recoverSenderDeploy,
   SessionLaunchError,
+  type DeployPreparedCodeSourcedWorkflowParams,
 } from "./session-service";
 import {
   createAllocatedRouter,
@@ -463,8 +464,8 @@ describe("sendMultiStepDeployFrame", () => {
   });
 });
 
-describe("deployCodeSourcedWorkflow", () => {
-  // Reproduce the approve output the composed entrypoint consumes: run the real
+describe("source-ref deploy", () => {
+  // Reproduce the approve output a prepared deploy consumes: run the real
   // gate/freeze over an inert projection (as `installAndApproveWorkflowDefinition`
   // does after a probe) and pair its ok-arm with the frozen closure the pin
   // resolved to. The gate owns the frozen hash and the projection it hashed; the
@@ -536,8 +537,8 @@ describe("deployCodeSourcedWorkflow", () => {
   };
   const DEPLOYMENT_DOMAIN = "workflow.interchange";
   // The deployment's anchor run id and the run address it derives to. The
-  // coherence guard in deployCodeSourcedWorkflow asserts they match, so the
-  // successful-deploy test passes a consistent pair.
+  // deploy's coherence guard asserts they match, so the tests pass a
+  // consistent pair.
   const ANCHOR_RUN_ID = generateId("workflowRun");
   const DEPLOY_ADDRESS = formatRunAddress(ANCHOR_RUN_ID, DEPLOYMENT_DOMAIN);
   const CONFIG: HarnessConfig = {
@@ -548,16 +549,12 @@ describe("deployCodeSourcedWorkflow", () => {
   };
   const SOURCE = { kind: "registry", registry: "npm" } as const;
   const TENANT = "tnt_test";
-  // These unit tests assert FRAME logic plus the SHAPE of the anchor
-  // workflow_run row the composed entrypoint writes (status, self-ref) and
-  // the key its ack records on the run principal -- not its persistence (the
-  // real anchor-in-a-live-DB proof, including the prepare-before-deploy ordering,
-  // lives in tests/db/workflow-allocation-service.test.ts). A capturing db
-  // records the anchor insert and the success-path key record, and
-  // answers the persisted-definition
-  // guard's existence query with a matching row; the fail-path tests throw
-  // before reaching the insert.
-  let capturedAnchorRow: Record<string, unknown> | undefined;
+  // These unit tests assert FRAME logic and the session hand-off, not
+  // persistence (the real anchor-in-a-live-DB proof, including the
+  // prepare-before-deploy ordering, lives in
+  // tests/db/workflow-allocation-service.test.ts). A capturing db records
+  // anchor updates and the success-path key record, and answers the
+  // persisted-definition guard's existence query with a matching row.
   let capturedAnchorUpdate: Record<string, unknown> | undefined;
   // The key the success path records on the run principal.
   let capturedRunKey: unknown;
@@ -637,7 +634,7 @@ describe("deployCodeSourcedWorkflow", () => {
       }),
     });
   }
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only the definition existence query, the anchor insert, and the success-path public-key update are exercised
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only the definition existence query, credential resolution, and the anchor and key writes are exercised
   const CAPTURING_DB = {
     query: {
       workflowDefinition: {
@@ -674,18 +671,6 @@ describe("deployCodeSourcedWorkflow", () => {
           }),
       },
     },
-    // The anchor insert is captured; the run principal insert that joins it
-    // reports a fresh row.
-    insert: (table: unknown) => ({
-      values: (row: Record<string, unknown>) => {
-        if (table === workflowRunTable) capturedAnchorRow = row;
-        return Object.assign(Promise.resolve(), {
-          onConflictDoNothing: () => ({
-            returning: () => Promise.resolve([row]),
-          }),
-        });
-      },
-    }),
     update: () => ({
       set: (vals: Record<string, unknown>) => {
         capturedAnchorUpdate = vals;
@@ -857,6 +842,99 @@ describe("deployCodeSourcedWorkflow", () => {
         (call) => call.method === "noteSenderDeploySettled",
       ),
     };
+  }
+
+  // The public key the allocation router acks a prepared deploy with.
+  const ACKED_KEY = "a".repeat(64);
+
+  // Deploy a prepared approval onto an allocation. The router reserves the
+  // allocation through the send gate, records the deploy frame, and acks.
+  // Report the outcome, each frame the router received, and each write the
+  // allocation store made, with the recorded run key as `{ publicKey }`.
+  // `db` supplies the reads the deploy makes; the transaction double is added
+  // here.
+  async function deployPreparedFrame(opts: {
+    approved: DeployPreparedCodeSourcedWorkflowParams["approved"];
+    config?: HarnessConfig;
+    db?: object;
+    credentialCipher?: boolean;
+    loadRunCredentials?: RunCredentialsLoader;
+  }) {
+    const workflows: AgentDeployFrame["workflow"][] = [];
+    const writes: Record<string, unknown>[] = [];
+    const allocationRouter = createMockAllocationRouter();
+    allocationRouter.sendAgentDeployToAllocation = async (
+      _target,
+      _address,
+      _config,
+      workflow,
+      _signal,
+      beforeSend,
+    ) => {
+      await beforeSend?.();
+      workflows.push(workflow);
+      return { publicKey: ACKED_KEY };
+    };
+    const handle = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: async () => [
+              { id: "alloc-test", publicKey: null as string | null },
+            ],
+          }),
+        }),
+      }),
+      update: () => ({
+        set: (values: Record<string, unknown>) => {
+          writes.push(values);
+          return {
+            where: () => ({
+              returning: async () => [{ id: ANCHOR_RUN_ID }],
+            }),
+          };
+        },
+      }),
+    };
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- a transaction double over a read stub; allocation-store DB tests cover the SQL guards
+    const db = {
+      ...(opts.db ?? CAPTURING_DB),
+      transaction: async (run: (tx: typeof handle) => Promise<unknown>) =>
+        run(
+          withRunPrincipalKeys(handle, (publicKey) =>
+            writes.push({ publicKey }),
+          ),
+        ),
+    } as unknown as DB["db"];
+    const preparedRepoStore = createMockRepoStore();
+    preparedRepoStore.repoStore.resolveRef = async () => null;
+    const service = createSessionService({
+      loadRunCredentials: opts.loadRunCredentials ?? (async () => null),
+      sidecarRouter: createMockRouter(),
+      sidecarAllocationRouter: allocationRouter,
+      agentRepoStore: preparedRepoStore,
+      db,
+    });
+    const outcome = await service
+      .deployPreparedCodeSourcedWorkflow({
+        tenantId: TENANT,
+        anchorRunId: ANCHOR_RUN_ID,
+        deploymentDomain: DEPLOYMENT_DOMAIN,
+        agentAddress: DEPLOY_ADDRESS,
+        source: SOURCE,
+        approved: opts.approved,
+        config: opts.config ?? CONFIG,
+        allocationTarget: { allocationId: "alloc-test", generation: 1 },
+        reconciliation: {
+          leaseId: "lease-test",
+          signal: new AbortController().signal,
+        },
+        ...(opts.credentialCipher === false
+          ? {}
+          : { credentialCipher: createNoopCredentialCipher() }),
+      })
+      .catch((error: unknown) => error);
+    return { outcome, workflows, writes };
   }
 
   describe("deployPreparedCodeSourcedWorkflow", () => {
@@ -1624,57 +1702,6 @@ describe("deployCodeSourcedWorkflow", () => {
         hubConsumer: boolean;
         loadRunCredentials: RunCredentialsLoader;
       }) {
-        let frameCredentials: CredentialDelivery | undefined;
-        const writes: Record<string, unknown>[] = [];
-        const allocationRouter = createMockAllocationRouter();
-        allocationRouter.sendAgentDeployToAllocation = async (
-          _target,
-          _address,
-          _config,
-          workflow,
-          _signal,
-          beforeSend,
-        ) => {
-          await beforeSend?.();
-          frameCredentials = workflow?.credentials;
-          return { publicKey: "a".repeat(64) };
-        };
-        const handle = {
-          select: () => ({
-            from: () => ({
-              where: () => ({
-                for: async () => [
-                  { id: "alloc-test", publicKey: null as string | null },
-                ],
-              }),
-            }),
-          }),
-          update: () => ({
-            set: (values: Record<string, unknown>) => {
-              writes.push(values);
-              return {
-                where: () => ({
-                  returning: async () => [{ id: ANCHOR_RUN_ID }],
-                }),
-              };
-            },
-          }),
-        };
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- a transaction double over the capturing DB; allocation-store DB tests cover the SQL guards
-        const db = {
-          ...CAPTURING_DB,
-          transaction: async (run: (tx: typeof handle) => Promise<unknown>) =>
-            run(withRunPrincipalKeys(handle)),
-        } as unknown as DB["db"];
-        const preparedRepoStore = createMockRepoStore();
-        preparedRepoStore.repoStore.resolveRef = async () => null;
-        const service = createSessionService({
-          loadRunCredentials: opts.loadRunCredentials,
-          sidecarRouter: createMockRouter(),
-          sidecarAllocationRouter: allocationRouter,
-          agentRepoStore: preparedRepoStore,
-          db,
-        });
         const { approval, projection, closure } = await makeApproveOutput(
           ["effect:call"],
           {
@@ -1686,23 +1713,10 @@ describe("deployCodeSourcedWorkflow", () => {
           },
         );
         if (!approval.ok) throw new Error("expected approval");
-        const outcome = await service
-          .deployPreparedCodeSourcedWorkflow({
-            tenantId: TENANT,
-            anchorRunId: ANCHOR_RUN_ID,
-            deploymentDomain: DEPLOYMENT_DOMAIN,
-            agentAddress: DEPLOY_ADDRESS,
-            source: SOURCE,
-            approved: { approval, projection, closure },
-            config: CONFIG,
-            allocationTarget: { allocationId: "alloc-test", generation: 1 },
-            reconciliation: {
-              leaseId: "lease-test",
-              signal: new AbortController().signal,
-            },
-            credentialCipher: createNoopCredentialCipher(),
-          })
-          .catch((error: unknown) => error);
+        const { outcome, workflows, writes } = await deployPreparedFrame({
+          approved: { approval, projection, closure },
+          loadRunCredentials: opts.loadRunCredentials,
+        });
         const refs: unknown = writes.find(
           (values) => "credentialRefs" in values,
         )?.credentialRefs;
@@ -1711,7 +1725,12 @@ describe("deployCodeSourcedWorkflow", () => {
         const reserved = writes.some(
           (values) => values.initializationLeaseId === "lease-test",
         );
-        return { outcome, frameCredentials, reserved, refs };
+        return {
+          outcome,
+          frameCredentials: workflows[0]?.credentials,
+          reserved,
+          refs,
+        };
       }
 
       test("a deploy of a run that holds tokens carries each token once, outside credentialRefs", async () => {
@@ -1976,118 +1995,37 @@ describe("deployCodeSourcedWorkflow", () => {
   });
 
   test("builds a self-consistent source-ref frame that binds to the gate's frozen hash and inert projection", async () => {
-    capturedRunKey = undefined;
-    const mockRouter = createMockRouter();
-    const sentWorkflows: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2][] =
-      [];
-    mockRouter.sendAgentDeploy = ((
-      _agentAddress: string,
-      _config: AgentDeployFrame["config"],
-      workflow: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2],
-    ) => {
-      sentWorkflows.push(workflow);
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     const { approval, projection, closure, wireHash } = await makeApproveOutput(
-      ["tool:read", "tool:write"],
+      ["tool:read", "tool:write", "inference.source:anthropic:mock-model"],
     );
 
     // Approve surfaces the projection and closure the deploy frame needs.
     if (!approval.ok) throw new Error("expected approval");
     expect(approval.projection).toBe(projection);
 
-    await deployCodeSourcedWorkflow({
-      sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-      allocationTarget: { allocationId: "alloc-test", generation: 1 },
-      agentAddress: DEPLOY_ADDRESS,
-      config: CONFIG,
-      sources: SOURCES,
+    const { outcome, workflows, writes } = await deployPreparedFrame({
       approved: { approval, projection, closure },
-      source: SOURCE,
-      db: CAPTURING_DB,
-      tenantId: TENANT,
-      anchorRunId: ANCHOR_RUN_ID,
-      deploymentDomain: DEPLOYMENT_DOMAIN,
-      credentialCipher: createNoopCredentialCipher(),
     });
 
-    const sent = sentWorkflows[0];
+    expect(outcome).toMatchObject({ publicKey: ACKED_KEY });
+    const sent = workflows[0];
     if (sent === undefined) throw new Error("missing workflow projection");
-    // Frame hash == gate frozen hash: the composed entrypoint neither recomputes
-    // the hash nor re-resolves the closure, so a downstream child re-verify over
-    // the materialized closure would pass. The frame carries no inline
-    // definition; the sidecar derives it from the closure the pin materializes.
+    // Frame hash == gate frozen hash: the deploy neither recomputes the hash
+    // nor re-resolves the closure, so a downstream child re-verify over the
+    // materialized closure would pass. The frame carries no inline definition;
+    // the sidecar derives it from the closure the pin materializes.
     expect(sent.approvedWireHash).toBe(wireHash);
-    // The composed entrypoint assembles the pin from its `source` arg and the
-    // approve output's frozen closure into the frame's one co-required object.
+    // The deploy assembles the pin from its `source` arg and the approve
+    // output's frozen closure into the frame's one co-required object.
     expect(sent.sourceRef).toEqual({ source: SOURCE, closure });
 
     // This projection carries no inline onTrigger body, so the frame carries no
     // referencedDefinitions: the field appears only when there is a body to pin.
     expect(sent.referencedDefinitions).toBeUndefined();
 
-    // The anchor workflow_run row is born "deployed" (live but pre-trigger) and
-    // self-referential (anchorRunId === id); its address is the run address
-    // derived from the anchor run id. The row must exist before the frame, but
-    // the key is only known from the ack, so the key is recorded on the run
+    // The key is only known from the ack, so the deploy records it on the run
     // principal once the ack returns.
-    expect(capturedAnchorRow).toBeDefined();
-    expect(capturedAnchorRow?.status).toBe("deployed");
-    expect(capturedAnchorRow?.id).toBe(ANCHOR_RUN_ID);
-    expect(capturedAnchorRow?.anchorRunId).toBe(ANCHOR_RUN_ID);
-    expect(capturedAnchorRow?.address).toBe(DEPLOY_ADDRESS);
-    expect(capturedRunKey).toBe("ed25519-supervisor-pubkey");
-  });
-
-  test("a deploy whose acked key cannot be recorded fails as a possibly leaked launch", async () => {
-    const mockRouter = createMockRouter();
-    mockRouter.sendAgentDeploy = (() =>
-      Promise.resolve({
-        publicKey: "ed25519-supervisor-pubkey",
-      })) as TestSidecarRouter["sendAgentDeploy"];
-    // The anchor insert commits; the key record after the ack fails.
-    let transactions = 0;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the capturing double with a failing second transaction
-    const db = {
-      ...CAPTURING_DB,
-      transaction: (run: (tx: unknown) => Promise<unknown>) => {
-        transactions += 1;
-        if (transactions > 1) {
-          return Promise.reject(new Error("connection lost"));
-        }
-        return run(withRunPrincipalKeys(CAPTURING_DB));
-      },
-    } as unknown as DB["db"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
-    const { approval, projection, closure } = await makeApproveOutput([
-      "tool:read",
-    ]);
-    if (!approval.ok) throw new Error("expected approval");
-
-    const error = await deployCodeSourcedWorkflow({
-      sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-      allocationTarget: { allocationId: "alloc-test", generation: 1 },
-      agentAddress: DEPLOY_ADDRESS,
-      config: CONFIG,
-      sources: SOURCES,
-      approved: { approval, projection, closure },
-      source: SOURCE,
-      db,
-      tenantId: TENANT,
-      anchorRunId: ANCHOR_RUN_ID,
-      deploymentDomain: DEPLOYMENT_DOMAIN,
-      credentialCipher: createNoopCredentialCipher(),
-    }).catch((cause: unknown) => cause);
-
-    expect(error).toBeInstanceOf(SessionLaunchError);
-    if (!(error instanceof SessionLaunchError)) {
-      throw new Error("expected SessionLaunchError");
-    }
-    expect(error.leakedAgent).toBe(true);
-    expect(error.message).toBe("connection lost");
+    expect(writes).toContainEqual({ publicKey: ACKED_KEY });
   });
 
   test("delivers no credential for a top-level step that cannot invoke inference", async () => {
@@ -2183,7 +2121,8 @@ describe("deployCodeSourcedWorkflow", () => {
     // rather than quietly resolving the same row twice, which would leave the
     // delivered-material assertions below unable to tell the two trees apart.
     let credentialLookups = 0;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only the definition guard, the credential/tenant/provider resolution, and the anchor writes are exercised
+    // Only the definition guard and the credential/tenant/provider resolution
+    // read through this stub.
     const COUNTING_DB = {
       query: {
         workflowDefinition: {
@@ -2214,67 +2153,32 @@ describe("deployCodeSourcedWorkflow", () => {
             }),
         },
       },
-      insert: () => ({
-        values: (row: Record<string, unknown>) =>
-          Object.assign(Promise.resolve(), {
-            onConflictDoNothing: () => ({
-              returning: () => Promise.resolve([row]),
-            }),
-          }),
-      }),
-      transaction: (run: (tx: unknown) => Promise<unknown>) =>
-        run(withRunPrincipalKeys(COUNTING_DB)),
-      update: () => ({
-        set: () => ({
-          where: () => ({
-            returning: () => Promise.resolve([{ id: ANCHOR_RUN_ID }]),
-          }),
-        }),
-      }),
-    } as unknown as DB["db"];
+    };
 
-    const mockRouter = createMockRouter();
-    const sentWorkflows: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2][] =
-      [];
-    mockRouter.sendAgentDeploy = ((
-      _agentAddress: string,
-      _config: AgentDeployFrame["config"],
-      workflow: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2],
-    ) => {
-      sentWorkflows.push(workflow);
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
-    await deployCodeSourcedWorkflow({
-      sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-      allocationTarget: { allocationId: "alloc-test", generation: 1 },
-      agentAddress: DEPLOY_ADDRESS,
+    // The deploy pins the agent step to its approved source and the action
+    // step to the default placeholder.
+    const { outcome, workflows } = await deployPreparedFrame({
+      approved: { approval, projection, closure },
       config: {
         ...CONFIG,
         sources: [AGENT_SOURCE, PLACEHOLDER_SOURCE],
         defaultSource: PLACEHOLDER_SOURCE.id,
       },
-      sources: { only: [AGENT_SOURCE], gather: [PLACEHOLDER_SOURCE] },
-      approved: { approval, projection, closure },
-      source: SOURCE,
       db: COUNTING_DB,
-      tenantId: TENANT,
-      anchorRunId: ANCHOR_RUN_ID,
-      deploymentDomain: DEPLOYMENT_DOMAIN,
-      credentialCipher: createNoopCredentialCipher(),
     });
+    expect(outcome).toMatchObject({ publicKey: ACKED_KEY });
 
     // One lookup, not two: the action step's placeholder credential never
     // entered the union. A second lookup would have been refused by the stub
     // and failed the deploy before this line.
     expect(credentialLookups).toBe(1);
-    const sent = sentWorkflows[0];
+    const sent = workflows[0];
     if (sent === undefined) throw new Error("missing workflow projection");
     expect(sent.credentials?.materials).toHaveLength(1);
     expect(sent.credentials?.materials?.[0]?.credentialId).toBe("secret-agent");
     // The pin itself is untouched: every step still carries its source, which
     // the wire shape requires.
+    expect(sent.sources?.["only"]).toEqual([AGENT_SOURCE]);
     expect(sent.sources?.["gather"]).toEqual([PLACEHOLDER_SOURCE]);
   });
 
@@ -2370,7 +2274,8 @@ describe("deployCodeSourcedWorkflow", () => {
     // carrying a placeholder fails the deploy rather than resolving the same
     // row twice.
     let credentialLookups = 0;
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only the definition guard, credential/tenant/provider resolution, and the anchor writes are exercised
+    // Only the definition guard and the credential/tenant/provider resolution
+    // read through this stub.
     const COUNTING_DB = {
       query: {
         workflowDefinition: {
@@ -2401,64 +2306,28 @@ describe("deployCodeSourcedWorkflow", () => {
             }),
         },
       },
-      insert: () => ({
-        values: (row: Record<string, unknown>) =>
-          Object.assign(Promise.resolve(), {
-            onConflictDoNothing: () => ({
-              returning: () => Promise.resolve([row]),
-            }),
-          }),
-      }),
-      transaction: (run: (tx: unknown) => Promise<unknown>) =>
-        run(withRunPrincipalKeys(COUNTING_DB)),
-      update: () => ({
-        set: () => ({
-          where: () => ({
-            returning: () => Promise.resolve([{ id: ANCHOR_RUN_ID }]),
-          }),
-        }),
-      }),
-    } as unknown as DB["db"];
+    };
 
-    const mockRouter = createMockRouter();
-    const sentWorkflows: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2][] =
-      [];
-    mockRouter.sendAgentDeploy = ((
-      _agentAddress: string,
-      _config: AgentDeployFrame["config"],
-      workflow: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2],
-    ) => {
-      sentWorkflows.push(workflow);
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
-    await deployCodeSourcedWorkflow({
-      sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-      allocationTarget: { allocationId: "alloc-test", generation: 1 },
-      agentAddress: DEPLOY_ADDRESS,
+    // The deploy pins the onTrigger container to the default placeholder.
+    const { outcome, workflows } = await deployPreparedFrame({
+      approved: { approval, projection, closure },
       config: {
         ...CONFIG,
         sources: [AGENT_SOURCE, PLACEHOLDER_SOURCE],
         defaultSource: PLACEHOLDER_SOURCE.id,
       },
-      sources: { section: [PLACEHOLDER_SOURCE] },
-      approved: { approval, projection, closure },
-      source: SOURCE,
       db: COUNTING_DB,
-      tenantId: TENANT,
-      anchorRunId: ANCHOR_RUN_ID,
-      deploymentDomain: DEPLOYMENT_DOMAIN,
-      credentialCipher: createNoopCredentialCipher(),
     });
+    expect(outcome).toMatchObject({ publicKey: ACKED_KEY });
 
     // Only the body agent's credential. The onTrigger container's and the body
     // action's placeholder never entered the union, on either rail.
     expect(credentialLookups).toBe(1);
-    const sent = sentWorkflows[0];
+    const sent = workflows[0];
     if (sent === undefined) throw new Error("missing workflow projection");
     expect(sent.credentials?.materials).toHaveLength(1);
     expect(sent.credentials?.materials?.[0]?.credentialId).toBe("secret-agent");
+    expect(sent.sources?.["section"]).toEqual([PLACEHOLDER_SOURCE]);
     // The body's pins are untouched: both steps still carry a source.
     const body = sent.referencedDefinitions?.[0];
     if (body === undefined) throw new Error("missing referenced body");
@@ -2467,55 +2336,31 @@ describe("deployCodeSourcedWorkflow", () => {
   });
 
   test("refuses to deploy when the gate did not approve", async () => {
-    const mockRouter = createMockRouter();
-    let deployAttempted = false;
-    mockRouter.sendAgentDeploy = (() => {
-      deployAttempted = true;
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     const { projection, closure } = await makeApproveOutput([
       "tool:read",
       "tool:write",
     ]);
     // A gate outcome that rejected the advisory grants: no frozen hash exists,
-    // so the composed entrypoint must fail closed rather than ship a frame.
+    // so the deploy must fail closed rather than ship a frame.
     const approval = {
       ok: false as const,
       reason: "grants_not_approved" as const,
       unapprovedGrants: ["tool:escalate"],
     };
 
-    await expect(
-      deployCodeSourcedWorkflow({
-        sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-        allocationTarget: { allocationId: "alloc-test", generation: 1 },
-        agentAddress: DEPLOY_ADDRESS,
-        config: CONFIG,
-        sources: SOURCES,
-        approved: { approval, projection, closure },
-        source: SOURCE,
-        db: CAPTURING_DB,
-        tenantId: TENANT,
-        anchorRunId: ANCHOR_RUN_ID,
-        deploymentDomain: DEPLOYMENT_DOMAIN,
-      }),
-    ).rejects.toThrow(/unapproved/);
-    expect(deployAttempted).toBe(false);
+    const { outcome, workflows } = await deployPreparedFrame({
+      approved: { approval, projection, closure },
+      credentialCipher: false,
+    });
+    expect(outcome).toBeInstanceOf(Error);
+    expect(String(outcome)).toMatch(/unapproved/);
+    expect(workflows).toEqual([]);
   });
 
   test("fails closed when the definition carries credential bindings but no credentialCipher is supplied", async () => {
-    const mockRouter = createMockRouter();
-    let deployAttempted = false;
-    mockRouter.sendAgentDeploy = (() => {
-      deployAttempted = true;
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     const { approval, projection, closure } = await makeApproveOutput([
       "tool:read",
+      "inference.source:anthropic:mock-model",
     ]);
     if (!approval.ok) throw new Error("expected approval");
     // A projection carrying a credential binding: resolution must run, and with
@@ -2533,22 +2378,13 @@ describe("deployCodeSourcedWorkflow", () => {
       ],
     };
 
-    await expect(
-      deployCodeSourcedWorkflow({
-        sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-        allocationTarget: { allocationId: "alloc-test", generation: 1 },
-        agentAddress: DEPLOY_ADDRESS,
-        config: CONFIG,
-        sources: SOURCES,
-        approved: { approval, projection: withBinding, closure },
-        source: SOURCE,
-        db: CAPTURING_DB,
-        tenantId: TENANT,
-        anchorRunId: ANCHOR_RUN_ID,
-        deploymentDomain: DEPLOYMENT_DOMAIN,
-      }),
-    ).rejects.toThrow(/no credentialCipher was supplied/);
-    expect(deployAttempted).toBe(false);
+    const { outcome, workflows } = await deployPreparedFrame({
+      approved: { approval, projection: withBinding, closure },
+      credentialCipher: false,
+    });
+    expect(outcome).toBeInstanceOf(Error);
+    expect(String(outcome)).toMatch(/no credentialCipher was supplied/);
+    expect(workflows).toEqual([]);
   });
 
   // An approve output whose definition carries a single inline onTrigger section
@@ -2748,19 +2584,6 @@ describe("deployCodeSourcedWorkflow", () => {
   }
 
   test("pins and carries per-step inference sources for an inline onTrigger body", async () => {
-    const mockRouter = createMockRouter();
-    const sentWorkflows: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2][] =
-      [];
-    mockRouter.sendAgentDeploy = ((
-      _agentAddress: string,
-      _config: AgentDeployFrame["config"],
-      workflow: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2],
-    ) => {
-      sentWorkflows.push(workflow);
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     // Approve the body agent's declared inference source so the pin resolves it.
     const { approval, projection, closure } = await makeBodyApproveOutput([
       "inference.source:anthropic:mock-model",
@@ -2769,22 +2592,12 @@ describe("deployCodeSourcedWorkflow", () => {
     ]);
     if (!approval.ok) throw new Error("expected approval");
 
-    await deployCodeSourcedWorkflow({
-      sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-      allocationTarget: { allocationId: "alloc-test", generation: 1 },
-      agentAddress: DEPLOY_ADDRESS,
-      config: CONFIG,
-      sources: SOURCES,
+    const { outcome, workflows } = await deployPreparedFrame({
       approved: { approval, projection, closure },
-      source: SOURCE,
-      db: CAPTURING_DB,
-      tenantId: TENANT,
-      anchorRunId: ANCHOR_RUN_ID,
-      deploymentDomain: DEPLOYMENT_DOMAIN,
-      credentialCipher: createNoopCredentialCipher(),
     });
+    expect(outcome).toMatchObject({ publicKey: ACKED_KEY });
 
-    const sent = sentWorkflows[0];
+    const sent = workflows[0];
     if (sent === undefined) throw new Error("missing workflow projection");
     const refs = sent.referencedDefinitions;
     if (refs === undefined) {
@@ -2806,14 +2619,6 @@ describe("deployCodeSourcedWorkflow", () => {
   });
 
   test("fails closed when a body step's inference source is not operator-approved", async () => {
-    const mockRouter = createMockRouter();
-    let deployAttempted = false;
-    mockRouter.sendAgentDeploy = (() => {
-      deployAttempted = true;
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     // Approve everything EXCEPT the body agent's inference source. The frozen
     // projection and closure are otherwise valid, but the per-body pin must
     // refuse to resolve a (provider, model) the operator never approved -- and
@@ -2824,38 +2629,16 @@ describe("deployCodeSourcedWorkflow", () => {
     ]);
     if (!approval.ok) throw new Error("expected approval");
 
-    await expect(
-      deployCodeSourcedWorkflow({
-        sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-        allocationTarget: { allocationId: "alloc-test", generation: 1 },
-        agentAddress: DEPLOY_ADDRESS,
-        config: CONFIG,
-        sources: SOURCES,
-        approved: { approval, projection, closure },
-        source: SOURCE,
-        db: CAPTURING_DB,
-        tenantId: TENANT,
-        anchorRunId: ANCHOR_RUN_ID,
-        deploymentDomain: DEPLOYMENT_DOMAIN,
-      }),
-    ).rejects.toThrow(/no approved inference source/);
-    expect(deployAttempted).toBe(false);
+    const { outcome, workflows } = await deployPreparedFrame({
+      approved: { approval, projection, closure },
+      credentialCipher: false,
+    });
+    expect(outcome).toBeInstanceOf(Error);
+    expect(String(outcome)).toMatch(/no approved inference source/);
+    expect(workflows).toEqual([]);
   });
 
   test("pins a loop nested inside an onTrigger body, recursing into its body", async () => {
-    const mockRouter = createMockRouter();
-    const sentWorkflows: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2][] =
-      [];
-    mockRouter.sendAgentDeploy = ((
-      _agentAddress: string,
-      _config: AgentDeployFrame["config"],
-      workflow: Parameters<TestSidecarRouter["sendAgentDeploy"]>[2],
-    ) => {
-      sentWorkflows.push(workflow);
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     const { approval, projection, closure } = await makeLoopInBodyApproveOutput(
       [
         "inference.source:anthropic:mock-model",
@@ -2865,22 +2648,12 @@ describe("deployCodeSourcedWorkflow", () => {
     );
     if (!approval.ok) throw new Error("expected approval");
 
-    await deployCodeSourcedWorkflow({
-      sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-      allocationTarget: { allocationId: "alloc-test", generation: 1 },
-      agentAddress: DEPLOY_ADDRESS,
-      config: CONFIG,
-      sources: SOURCES,
+    const { outcome, workflows } = await deployPreparedFrame({
       approved: { approval, projection, closure },
-      source: SOURCE,
-      db: CAPTURING_DB,
-      tenantId: TENANT,
-      anchorRunId: ANCHOR_RUN_ID,
-      deploymentDomain: DEPLOYMENT_DOMAIN,
-      credentialCipher: createNoopCredentialCipher(),
     });
+    expect(outcome).toMatchObject({ publicKey: ACKED_KEY });
 
-    const sent = sentWorkflows[0];
+    const sent = workflows[0];
     if (sent === undefined) throw new Error("missing workflow projection");
     const refs = sent.referencedDefinitions;
     if (refs === undefined) {
@@ -2900,14 +2673,6 @@ describe("deployCodeSourcedWorkflow", () => {
   });
 
   test("approval-gates a body agent that declares no source instead of placeholding it", async () => {
-    const mockRouter = createMockRouter();
-    let deployAttempted = false;
-    mockRouter.sendAgentDeploy = (() => {
-      deployAttempted = true;
-      return Promise.resolve({ publicKey: "ed25519-supervisor-pubkey" });
-    }) as TestSidecarRouter["sendAgentDeploy"];
-
-    const { deployCodeSourcedWorkflow } = await import("./session-service");
     // Approve director + mail but NOT the deploy default's inference source. An
     // agent that declares no preference still resolves the default at runtime, so
     // the pin must approval-check it and fail closed -- it must NOT pin the
@@ -2919,21 +2684,12 @@ describe("deployCodeSourcedWorkflow", () => {
       ]);
     if (!approval.ok) throw new Error("expected approval");
 
-    await expect(
-      deployCodeSourcedWorkflow({
-        sidecarAllocationRouter: createMockAllocationRouter(mockRouter),
-        allocationTarget: { allocationId: "alloc-test", generation: 1 },
-        agentAddress: DEPLOY_ADDRESS,
-        config: CONFIG,
-        sources: SOURCES,
-        approved: { approval, projection, closure },
-        source: SOURCE,
-        db: CAPTURING_DB,
-        tenantId: TENANT,
-        anchorRunId: ANCHOR_RUN_ID,
-        deploymentDomain: DEPLOYMENT_DOMAIN,
-      }),
-    ).rejects.toThrow(/no approved inference source/);
-    expect(deployAttempted).toBe(false);
+    const { outcome, workflows } = await deployPreparedFrame({
+      approved: { approval, projection, closure },
+      credentialCipher: false,
+    });
+    expect(outcome).toBeInstanceOf(Error);
+    expect(String(outcome)).toMatch(/no approved inference source/);
+    expect(workflows).toEqual([]);
   });
 });

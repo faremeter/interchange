@@ -886,7 +886,6 @@ export type HubEnv = {
       ReturnType<typeof createSidecarRouter>["sendProbeToAllocation"]
     >;
   };
-  setPrimaryAllocationIdentity(anchorRunId: string, address: string): void;
   /**
    * Bind a deployment to its own allocation on a sidecar, as production
    * places each deployment on its own allocation, and settle once the
@@ -1350,15 +1349,6 @@ export async function startHub(
     probeRouter: {
       sendProbe: (args) =>
         router.sendProbeToAllocation(identity.primaryAllocationTarget, args),
-    },
-    setPrimaryAllocationIdentity(anchorRunId, address) {
-      // The fixture's manually spawned process models one provisioner-owned
-      // allocation. Update the allocation identity before probing/deploying so
-      // every routed operation remains bound to the deployment under test.
-      Object.assign(primaryIdentity, {
-        anchorRunId,
-        workflowRunAddress: address,
-      });
     },
     allocationSidecar(allocationId) {
       const binding = [primarySidecarId, secondSidecarId]

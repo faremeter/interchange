@@ -534,11 +534,12 @@ export type BuildCredentialDeliveryResult =
  * carry any grant. Credential-use authorization is enforced by a separate grant
  * layer.
  *
- * The workflow-deploy path (`deployCodeSourcedWorkflow`) is the only caller
- * today, using `delivery`. Returning a discriminated result rather than an HTTP
- * response keeps it safe to call off the request path: a configuration failure
- * is `ok: false`, and a transient DB read fault THROWS so the caller surfaces it
- * rather than silently dropping a still-valid credential.
+ * The source-ref workflow deploy (`prepareSourceRefDeploy` in hub-sessions) is
+ * the only caller today, using `delivery`. Returning a discriminated result
+ * rather than an HTTP response keeps it safe to call off the request path: a
+ * configuration failure is `ok: false`, and a transient DB read fault THROWS
+ * so the caller surfaces it rather than silently dropping a still-valid
+ * credential.
  */
 export async function buildCredentialDelivery(args: {
   db: DB["db"];
