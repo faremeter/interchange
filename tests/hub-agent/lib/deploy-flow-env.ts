@@ -58,6 +58,7 @@ import {
   createAgentRepoStore,
   createSessionService,
   createSidecarRouter,
+  createWorkflowDispatchRuntime,
   createWorkflowRunReader,
   deployCodeSourcedWorkflow,
   dequeueToProcessing,
@@ -76,6 +77,7 @@ import {
   type SidecarLookups,
   type SessionService,
   type WorkflowRunEvent,
+  type WorkflowDispatchRuntime,
   type WorkflowRunHubPrincipal,
   type WsHandle,
 } from "@intx/hub-sessions";
@@ -104,6 +106,7 @@ import type { ApprovalSet } from "@intx/workflow-deploy";
 import type { WorkflowDefinition } from "@intx/workflow";
 import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 import {
+  createSidecarAllocationStore,
   resolveFrameSenderKey,
   resolveSenderKey,
   resolveSenderPrincipal,
@@ -1708,6 +1711,11 @@ export type DeployFlowEnv = {
   sidecarDiagnostics: () => string;
   /** The file's test DB, which the env's deploys write through. */
   db: TestDb["db"];
+  /**
+   * The Hub's durable workflow dispatch, running until teardown. A test that
+   * builds its own Hub app passes it to `createApp`.
+   */
+  workflowDispatch: WorkflowDispatchRuntime;
   /** Per-deployment handles populated by `deployWorkflowSourceForTest`. */
   deployments: Map<string, DeploymentHandle>;
   /**
@@ -1904,10 +1912,20 @@ export async function startDeployFlowEnv(
       : {}),
   });
 
+  const workflowDispatch = createWorkflowDispatchRuntime({
+    db: opts.db,
+    repoStore: hub.agentRepoStore.repoStore,
+    allocationStore: createSidecarAllocationStore(opts.db, {
+      getSidecarInventory: hub.router.getSidecarInventory,
+    }),
+    router: hub.router,
+    events: hub.router.events,
+  });
+  workflowDispatch.start();
   // A throw from here on reaches a caller that holds no env and so cannot
   // tear it down, so this layer stops whatever had started before it
   // rethrows.
-  const started: StartedOnHub = { sidecars: [] };
+  const started: StartedOnHub = { sidecars: [], workflowDispatch };
   try {
     return await startDeployFlowEnvOnHub({
       opts,
@@ -1938,6 +1956,7 @@ export type SidecarRole = "primary" | "second";
 type StartedSidecar = { handle: SidecarHandle; role: SidecarRole };
 
 type StartedOnHub = {
+  workflowDispatch: WorkflowDispatchRuntime;
   inference?: MockInference;
   /** Every sidecar the env spawned, in spawn order. */
   sidecars: StartedSidecar[];
@@ -1988,6 +2007,7 @@ async function releaseEnv(
     await attempt(() => terminateSidecarSubprocess(handle));
   }
   const sidecarsStopped = failures.length === failuresBeforeSidecars;
+  await attempt(() => started.workflowDispatch.close());
   await attempt(() => stopServerBounded(hub.server));
   const { inference } = started;
   if (inference !== undefined) {
@@ -2238,6 +2258,7 @@ async function startDeployFlowEnvOnHub(args: {
     sidecar,
     sidecarDiagnostics,
     db: opts.db,
+    workflowDispatch: started.workflowDispatch,
     deployments,
     registerDeployment,
     startSidecar,

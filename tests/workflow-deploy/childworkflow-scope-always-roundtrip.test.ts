@@ -377,6 +377,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         authHandler: () => new Response("", { status: 404 }),
         db: h.db,
         sidecarRouter: env.hub.router,
+        workflowDispatch: env.workflowDispatch,
         sessionService: env.hub.sessionService,
         eventCollectors: createMockEventCollectors(
           "childWorkflow scope-always",
