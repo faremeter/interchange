@@ -4768,6 +4768,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await deploying;
     expect(await router.control(retainCommand(address))).toEqual({
       retention: "refused",
+      refTips: {},
     });
     expect(
       (
@@ -4803,6 +4804,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await deployed;
     expect(await router.control(retainCommand(first))).toEqual({
       retention: "kept",
+      refTips: {},
     });
     expect(
       (
@@ -4822,6 +4824,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     await next;
     expect(await router.control(retainCommand(second))).toEqual({
       retention: "refused",
+      refTips: {},
     });
     await expect(
       router.deploy(singleStepFrame(third, "wf-kept")),
@@ -4837,6 +4840,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     // A retry cannot change an already reported refusal when a slot opens.
     expect(await router.control(retainCommand(second))).toEqual({
       retention: "refused",
+      refTips: {},
     });
     const restartedSpawner = makeReadyDrivingSpawner(15010);
     const { router: restarted } = await buildMultistepFixture({
@@ -4849,10 +4853,74 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     expect(restartedSpawner.spawnCount()).toBe(0);
     expect(await restarted.control(retainCommand(second))).toEqual({
       retention: "refused",
+      refTips: {},
     });
   });
 
-  test("retention of live, kept, and restored copies does not depend on post-terminal history", async () => {
+  test.each(["kept", "refused"] as const)(
+    "a %s retention reports the stopped copy's tips",
+    async (retention) => {
+      const dataDir = await createTempBaseDir("sidecar-retain-tips-");
+      const spawner = makeReadyDrivingSpawner(15950);
+      const head = "run_retain_tips@example.com";
+      const reads: unknown[] = [];
+      const { router } = await buildMultistepFixture({
+        spawner: spawner.spawner,
+        multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+        maxRetainedDeployments: retention === "kept" ? 1 : 0,
+        reportDeploymentRefTips: async (incarnation) => {
+          reads.push(incarnation);
+          return STOPPED_TIPS;
+        },
+      });
+      const deploying = router.deploy(singleStepFrame(head, "wf-tips"));
+      await spawner.driveReadyFor(0);
+      await deploying;
+      expect(await router.control(retainCommand(head))).toEqual({
+        retention,
+        refTips: STOPPED_TIPS,
+      });
+      expect(reads).toEqual([{ agentAddress: head, generation: 1 }]);
+    },
+  );
+
+  test("a retain whose copy is removed while its tips are read is not confirmed", async () => {
+    const dataDir = await createTempBaseDir("sidecar-retain-removed-");
+    const spawner = makeReadyDrivingSpawner(15960);
+    const head = "run_retain_removed@example.com";
+    const tips = Promise.withResolvers<typeof STOPPED_TIPS>();
+    let reads = 0;
+    const { router } = await buildMultistepFixture({
+      spawner: spawner.spawner,
+      multistepSubstrateEnv: { SIDECAR_DATA_DIR: dataDir },
+      reportDeploymentRefTips: () => {
+        reads++;
+        return tips.promise;
+      },
+    });
+    const deploying = router.deploy(singleStepFrame(head, "wf-removed"));
+    await spawner.driveReadyFor(0);
+    await deploying;
+    const undeploy = router.undeploy;
+    if (undeploy === undefined) throw new Error("router.undeploy is undefined");
+
+    const retaining = router.control(retainCommand(head));
+    await waitUntil(() => reads === 1);
+    const removing = undeploy({
+      type: "agent.undeploy",
+      requestId: "remove-while-retaining",
+      agentAddress: head,
+      generation: 1,
+      reason: "test",
+    });
+    tips.resolve(STOPPED_TIPS);
+    await expect(retaining).rejects.toThrow(
+      "Deployment retention was not confirmed",
+    );
+    await removing;
+  });
+
+  test("retention of live, kept, and restored copies answers without tips it cannot read", async () => {
     const dataDir = await createTempBaseDir("sidecar-retain-history-");
     const spawner = makeReadyDrivingSpawner(15900);
     const head = "run_retain_history@example.com";
@@ -4886,7 +4954,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     expect(await restarted.control(retainCommand(head))).toEqual({
       retention: "kept",
     });
-    expect(reads).toBe(0);
+    expect(reads).toBe(3);
   });
 
   test("concurrent retain requests cannot take the same final kept slot", async () => {
@@ -5161,10 +5229,12 @@ describe("createSidecarDeployRouter multi-step branch", () => {
     ).rejects.toThrow("no active deployment slot");
     expect(await router.control(retainCommand(second))).toEqual({
       retention: "kept",
+      refTips: {},
     });
     await fs.writeFile(recordFile, record);
     expect(await router.control(retainCommand(head))).toEqual({
       retention: "refused",
+      refTips: {},
     });
   });
 
@@ -5477,6 +5547,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       });
       expect(await router.control(retainCommand(active))).toEqual({
         retention: "refused",
+        refTips: {},
       });
     } finally {
       spy.mockRestore();
@@ -5550,6 +5621,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         await fs.writeFile(recordFile, record);
         expect(await router.control(retainCommand(second))).toEqual({
           retention: "refused",
+          refTips: {},
         });
       } finally {
         spy.mockRestore();
@@ -5569,6 +5641,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
         await deployed;
         expect(await router.control(retainCommand(third))).toEqual({
           retention: "kept",
+          refTips: {},
         });
         expect(
           router.incarnations().some(({ address }) => address === first),
@@ -5577,6 +5650,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       }
       expect(await router.control(retainCommand(first))).toEqual({
         retention: "kept",
+        refTips: {},
       });
       expect(
         (
@@ -6015,6 +6089,7 @@ describe("createSidecarDeployRouter multi-step branch", () => {
       if (undeploy === undefined)
         throw new Error("router.undeploy is undefined");
       routerB.reportStoppedDeployments();
+      let retained: Promise<unknown> | undefined;
       try {
         expect(reads).toEqual([removed, kept]);
         if (outcome === "undeploy") {
@@ -6050,15 +6125,23 @@ describe("createSidecarDeployRouter multi-step branch", () => {
             spy.mockRestore();
           }
         } else {
-          expect(await routerB.control(retainCommand(removed))).toEqual({
-            retention: outcome,
-          });
+          // The retention is decided before its answer reads the tips, which
+          // wait on the same promise as the stopped reports.
+          retained = routerB.control(retainCommand(removed));
+          await waitUntil(() => reads.length === 3);
+          expect(reads).toEqual([removed, kept, removed]);
         }
       } finally {
         // Both reports await this promise in inventory order. The second report
         // signals that the first report's publication callback has also run.
         tips.resolve(STOPPED_TIPS);
         await lastReported.promise;
+      }
+      if (retained !== undefined) {
+        expect(await retained).toEqual({
+          retention: outcome,
+          refTips: STOPPED_TIPS,
+        });
       }
       expect(reports).toEqual(
         (outcome === "retention failed" ? [removed, kept] : [kept]).map(

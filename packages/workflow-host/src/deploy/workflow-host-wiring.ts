@@ -1157,6 +1157,21 @@ export function createSidecarDeployRouter(
     frame: WorkflowControlFrame,
   ): Promise<WorkflowControlOutcome> {
     if (frame.action === "retain") {
+      // Unlike a stop, a retain still answers when its tips cannot be read,
+      // without them: the answer frees the copy's active capacity on the Hub,
+      // which a failed read must not hold back.
+      const refTips = await deps
+        .reportDeploymentRefTips({
+          agentAddress: frame.agentAddress,
+          generation: frame.generation,
+        })
+        .catch((cause: unknown): undefined => {
+          const message =
+            cause instanceof Error ? cause.message : String(cause);
+          logger.error`Could not read the history tips of ${frame.agentAddress}; answering its retention without them: ${message}`;
+          return undefined;
+        });
+      // Checked after the read, which an undeploy or a redeploy can overtake.
       const hosted = deployments.get(frame.agentAddress);
       const retention = hosted?.retention;
       if (
@@ -1166,9 +1181,9 @@ export function createSidecarDeployRouter(
       ) {
         throw new Error("Deployment retention was not confirmed");
       }
-      // Retain applies to a terminal run: the Hub has closed history admission.
-      // The acknowledgement proves this copy's durable capacity decision.
-      return { retention };
+      // The acknowledgement proves this copy's durable capacity decision, and
+      // its tips let the Hub compare the stopped copy's history with its own.
+      return { retention, ...(refTips !== undefined ? { refTips } : {}) };
     }
     return frame.action === "stop"
       ? {

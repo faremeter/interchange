@@ -925,10 +925,10 @@ export const WorkflowControlAckFrame = type({
   "error?": type("string").atMostLength(MAX_DEPLOYMENT_ERROR_LENGTH),
   "retention?": DeploymentRetention,
   /**
-   * The ref tips of a stopped worker or one in standby, read after its child
-   * exited. The Hub confirms a live stop or a standby request only once it
-   * holds the same tips. Retain follows the existing terminal-history cutoff
-   * instead of importing later commits.
+   * The ref tips of a stopped, retained, or standby worker, read after its
+   * child exited. The Hub confirms a live stop or a standby request only once
+   * it holds the same tips. A retain answer carries them when the worker
+   * could read them.
    */
   "refTips?": WorkflowRunRefTips,
   /**
