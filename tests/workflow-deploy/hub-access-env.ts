@@ -109,6 +109,18 @@ export type HubAccessEnv = {
    */
   selfRunsPath: string;
   received: ReceivedRequest[];
+  /**
+   * The consumers whose run tokens were delivered to a principal's run. The
+   * Hub removes a run's tokens once the run ends, so the table cannot show
+   * them after a run completes.
+   */
+  tokenConsumers(principalId: string): string[];
+  /** The run tokens delivered to a principal's run, in no set order. */
+  deliveredTokens(principalId: string): string[];
+  /** The principal and consumer of a run token delivered in this env. */
+  deliveredToken(
+    token: string,
+  ): { principalId: string; consumer: string } | undefined;
   /** A request from the caller's session, not from a run. */
   asCaller(path: string, init?: RequestInit): Promise<Response>;
   /** Seed the tenant, another tenant and the caller, and grant the caller. */
@@ -216,12 +228,25 @@ export async function startHubAccessEnv(args: {
       return response;
     },
   });
+  const runTokenStore = createRunTokenStore({ db: h.db, cipher });
+  const delivered = new Map<
+    string,
+    { principalId: string; consumer: string }
+  >();
   const env = await startDeployFlowEnv({
     ...args.envOpts,
     db: h.db,
     loadRunCredentials: createRunCredentialsLoader({
       db: h.db,
-      runTokenStore: createRunTokenStore({ db: h.db, cipher }),
+      runTokenStore: {
+        ...runTokenStore,
+        async loadDelivery(principalId) {
+          const tokens = await runTokenStore.loadDelivery(principalId);
+          for (const { consumer, token } of tokens)
+            delivered.set(token, { principalId, consumer });
+          return tokens;
+        },
+      },
       hubApiOrigin: hub.url.origin,
     }),
   });
@@ -289,6 +314,16 @@ export async function startHubAccessEnv(args: {
     callerPrincipalId,
     selfRunsPath: "/api/tenants/self/workflows/runs",
     received,
+    tokenConsumers: (principalId) =>
+      [...delivered.values()]
+        .filter((token) => token.principalId === principalId)
+        .map((token) => token.consumer)
+        .sort(),
+    deliveredTokens: (principalId) =>
+      [...delivered.entries()]
+        .filter(([, token]) => token.principalId === principalId)
+        .map(([value]) => value),
+    deliveredToken: (token) => delivered.get(token),
     asCaller,
     grantCaller,
 

@@ -3,7 +3,6 @@
 
 import {
   WorkflowControlHistoryPendingError,
-  createWorkflowHistoryReceiveTracker,
   createWorkflowLifecycleService,
   createWorkflowRunReader,
 } from "@intx/hub-sessions";
@@ -97,8 +96,8 @@ export async function startStandbySweep(
     db,
     retentionRouter: router,
     runReader: createWorkflowRunReader(env.hub.agentRepoStore.repoStore),
-    historyReceives: createWorkflowHistoryReceiveTracker(),
-    dispatchProjection: { recover: async () => undefined },
+    historyReceives: env.hub.historyReceives,
+    dispatchProjection: env.workflowDispatch.projection,
     standbyRouter: {
       putAllocationInStandby: (...args) => {
         send("standby");

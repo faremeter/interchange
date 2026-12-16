@@ -26,6 +26,7 @@ import { deriveRunPrincipalId, RUN_TOKEN_PREFIX } from "@intx/hub-common";
 import type { GrantRequirement } from "@intx/types";
 import { harnessDbEnvAvailable } from "@intx/test-harness/db-harness";
 
+import { waitFor } from "../hub-agent/lib/deploy-flow-env";
 import {
   HUB_CALLER_HANDLER,
   hubAccessWorkflowEntry,
@@ -140,22 +141,16 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const tokenA = bearerA.slice("Bearer ".length);
       expect(JSON.stringify(a.events)).not.toContain(tokenA);
 
-      // Production deactivates a run principal when its run ends. The fixture
-      // hub does not project the run's terminal event, so A's principal is
-      // still active here and still holds its token; the principals route
-      // deactivates it instead.
+      // The Hub deactivates a run principal when it receives the run's end,
+      // which removes the principal's tokens, so A's bearer stops working.
       const tokensOfA = () =>
         t.h.db
           .select({ id: runToken.id })
           .from(runToken)
           .where(eq(runToken.principalId, principalA));
-      expect(await tokensOfA()).toHaveLength(1);
-      const deactivate = await t.asCaller(
-        `/api/tenants/${TENANT_ID}/principals/${principalA}`,
-        { method: "PATCH", body: JSON.stringify({ status: "deactivated" }) },
-      );
-      expect(deactivate.status).toBe(200);
-      expect(await tokensOfA()).toEqual([]);
+      await waitFor(async () => (await tokensOfA()).length === 0, {
+        diagnostics: t.env.sidecarDiagnostics,
+      });
       const replay = await fetch(`${t.hubOrigin}${runs}/${RUN_A}`, {
         headers: { authorization: bearerA },
       });

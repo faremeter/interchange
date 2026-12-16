@@ -10,11 +10,8 @@
 // to the token row of the action that sent it.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
 
 import { actionConsumer } from "@intx/authz";
-import { sha256 } from "@intx/crypto";
-import { runToken } from "@intx/db/schema";
 import { deriveRunPrincipalId, RUN_TOKEN_PREFIX } from "@intx/hub-common";
 import { loopBodyRunId } from "@intx/workflow";
 import { harnessDbEnvAvailable } from "@intx/test-harness/db-harness";
@@ -97,14 +94,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
         events: { status: 200, message: null },
       });
 
-      // The top-level run's principal holds one token per body action.
+      // The top-level run's principal held one token per body action.
       const principalId = await deriveRunPrincipalId(TENANT_ID, RUN_ID);
-      const tokens = await t.h.db
-        .select({ consumer: runToken.consumer })
-        .from(runToken)
-        .where(eq(runToken.principalId, principalId))
-        .orderBy(runToken.consumer);
-      expect(tokens.map((row) => row.consumer)).toEqual([
+      expect(t.tokenConsumers(principalId)).toEqual([
         actionConsumer(CHILD_HUB_HANDLER),
         actionConsumer(LOOP_HUB_HANDLER),
       ]);
@@ -113,18 +105,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const consumerOf = async (authorization: string | null) => {
         const bearer = authorization ?? "";
         expect(bearer.startsWith(`Bearer ${RUN_TOKEN_PREFIX}`)).toBe(true);
-        const [row] = await t.h.db
-          .select({
-            consumer: runToken.consumer,
-            principalId: runToken.principalId,
-          })
-          .from(runToken)
-          .where(
-            eq(
-              runToken.tokenHashSha256,
-              await sha256(bearer.slice("Bearer ".length)),
-            ),
-          );
+        const row = t.deliveredToken(bearer.slice("Bearer ".length));
         expect(row?.principalId).toBe(principalId);
         return row?.consumer;
       };

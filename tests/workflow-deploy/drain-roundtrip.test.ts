@@ -56,7 +56,6 @@ import {
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 import {
-  createWorkflowHistoryReceiveTracker,
   createWorkflowLifecycleService,
   createWorkflowRunReader,
   WorkflowControlHistoryPendingError,
@@ -665,8 +664,8 @@ test.skipIf(!harnessDbEnvAvailable())(
       db: h.db,
       retentionRouter: env.hub.router,
       runReader: createWorkflowRunReader(env.hub.agentRepoStore.repoStore),
-      historyReceives: createWorkflowHistoryReceiveTracker(),
-      dispatchProjection: { recover: async () => undefined },
+      historyReceives: env.hub.historyReceives,
+      dispatchProjection: env.workflowDispatch.projection,
       sendControl: (control, command, timeoutMs) =>
         env.hub.router.sendWorkflowControl(control, command, timeoutMs),
       standbyRouter: env.hub.router,
@@ -723,16 +722,19 @@ test.skipIf(!harnessDbEnvAvailable())(
         ? body.standby.state
         : undefined;
     };
-    // The state once the sweep has carried out the pending request. This run
-    // is the only one the sweep has work for, so a pass that selects a run
-    // sends its command, and sends it again once that settles unanswered: the
-    // sidecar's first answer can wait on history the child is still pushing.
+    // The state once the sweep has carried out the pending request. A pass
+    // that selects this run sends its command, and sends it again once that
+    // settles unanswered: the sidecar's first answer can wait on history the
+    // child is still pushing. The sweep also has work for the runs that
+    // earlier tests ended, so a pass may select another run, whose work
+    // settles no standby command.
     const settled = async (): Promise<unknown> => {
       for (;;) {
         const state = await standbyState();
         if (state !== "entering" && state !== "waking") return state;
         commandSettled = Promise.withResolvers<undefined>();
-        if (await lifecycle.reconcileNext()) await commandSettled.promise;
+        if (await lifecycle.reconcileNext())
+          await Promise.race([commandSettled.promise, Bun.sleep(1_000)]);
         // The sweep selects nothing while it pauses between passes.
         else nowMs += 1_000;
       }

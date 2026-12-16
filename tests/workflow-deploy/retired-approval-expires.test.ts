@@ -9,9 +9,8 @@
 // retires its approval itself.
 //
 // Harness justification: SPAWN-REAL: real hub routes, real sidecar subprocess,
-// real workflow-process child, mock inference. The mock hub applies packs
-// without writing rows, so the test settles approvals from each pack's wait
-// changes with the store function production's pack receive calls.
+// real workflow-process child, mock inference. The hub's production pack
+// receive settles each approval from the pack's wait changes.
 
 import path from "node:path";
 
@@ -20,10 +19,7 @@ import { eq } from "drizzle-orm";
 
 import { approval, tenant as tenantTable } from "@intx/db/schema";
 import { createApp, createRunGrantsLoader } from "@intx/hub-api";
-import {
-  applyApprovalWaitChanges,
-  createAssetService,
-} from "@intx/hub-sessions";
+import { createAssetService } from "@intx/hub-sessions";
 import { signalName } from "@intx/types";
 import type {
   HarnessConfig,
@@ -172,7 +168,7 @@ afterAll(async () => {
   if (h !== undefined) await h.close();
 });
 
-function startEnv(deploymentId: string): Promise<DeployFlowEnv> {
+function startEnv(): Promise<DeployFlowEnv> {
   return startDeployFlowEnv({
     db: h.db,
     // Each agent calls the ask-granted tool until its result is in history,
@@ -183,10 +179,6 @@ function startEnv(deploymentId: string): Promise<DeployFlowEnv> {
       resultPrefix: "done: ",
     },
     registerSignalCorrelation: createRegisterSignalCorrelation(h.db),
-    settleApprovalWaits: (changes) =>
-      h.db.transaction((tx) =>
-        applyApprovalWaitChanges(tx, deploymentId, changes, new Date()),
-      ),
     loadRunGrants: createRunGrantsLoader({ db: h.db }),
   });
 }
@@ -198,7 +190,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       "expires, leaves the list of pending approvals, and refuses a decision (%s)",
       async (mode) => {
         const deploymentId = DEPLOYMENTS[mode];
-        const env = await startEnv(deploymentId);
+        const env = await startEnv();
         try {
           const address = formatRunAddress(deploymentId, DOMAIN);
           const source: InferenceSource = {
