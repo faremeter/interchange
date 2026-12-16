@@ -777,6 +777,7 @@ function createMockWorkflowDispatchService(
     reconcileNext: async () => notImpl("reconcileNext"),
     reconcileUntilIdle: async () => notImpl("reconcileUntilIdle"),
     wake: () => undefined,
+    close: async () => undefined,
   };
 }
 

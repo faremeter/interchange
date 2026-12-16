@@ -28,10 +28,12 @@ export function createReconciliationScheduler({
   let stopped = true;
   let active = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const settledWaiters: (() => void)[] = [];
 
   function finish(worked: boolean): void {
     active -= 1;
     if (worked) wake();
+    if (active === 0) for (const resolve of settledWaiters.splice(0)) resolve();
   }
 
   function wake(): void {
@@ -65,6 +67,11 @@ export function createReconciliationScheduler({
     stop(): void {
       stopped = true;
       clearTimeout(timer);
+    },
+    /** Resolves once no pass is running; after `stop`, none starts again. */
+    settled(): Promise<void> {
+      if (active === 0) return Promise.resolve();
+      return new Promise((resolve) => settledWaiters.push(resolve));
     },
     wake,
   };

@@ -64,6 +64,12 @@ export type WorkflowDispatchService = {
   reconcileNext(): Promise<boolean>;
   reconcileUntilIdle(maxIterations?: number): Promise<number>;
   wake(): void;
+  /**
+   * Stop claiming dispatches and wait for every drain, delivery and
+   * acknowledgement the service started, including a delivery that passed
+   * its deadline.
+   */
+  close(): Promise<void>;
 };
 
 export type WorkflowDispatchServiceDeps = {
@@ -140,6 +146,15 @@ export function createWorkflowDispatchService({
   let drainPromise: Promise<void> | null = null;
   let admittedDispatches = 0;
   const activeDispatches = new Set<string>();
+  let closed = false;
+  const unfinished = new Set<Promise<unknown>>();
+
+  function track<T>(work: Promise<T>): Promise<T> {
+    unfinished.add(work);
+    const forget = () => unfinished.delete(work);
+    void work.then(forget, forget);
+    return work;
+  }
 
   function retryAt(attempt: number): Date {
     return new Date(now().getTime() + retryDelayMs(attempt));
@@ -162,7 +177,7 @@ export function createWorkflowDispatchService({
   }
 
   async function reconcileNext(): Promise<boolean> {
-    if (admittedDispatches >= maxConcurrentDispatches) return false;
+    if (closed || admittedDispatches >= maxConcurrentDispatches) return false;
     admittedDispatches += 1;
     let delivery: Promise<void> | undefined;
     let activeDispatchId: string | undefined;
@@ -189,7 +204,7 @@ export function createWorkflowDispatchService({
           "Workflow dispatch",
           Math.ceil(remaining),
           (signal) => {
-            delivery = deliver(dispatch, leaseId, signal);
+            delivery = track(deliver(dispatch, leaseId, signal));
             return delivery;
           },
         );
@@ -317,7 +332,7 @@ export function createWorkflowDispatchService({
   }
 
   function wake(): void {
-    if (drainPromise !== null) return;
+    if (closed || drainPromise !== null) return;
     drainPromise = Promise.resolve()
       .then(async () => {
         await reconcileUntilIdle();
@@ -328,6 +343,7 @@ export function createWorkflowDispatchService({
       .finally(() => {
         drainPromise = null;
       });
+    void track(drainPromise);
   }
 
   return {
@@ -344,10 +360,12 @@ export function createWorkflowDispatchService({
     },
 
     async acknowledge(args) {
-      await dispatchStore.acknowledge({
-        ...args,
-        now: now(),
-      });
+      await track(
+        dispatchStore.acknowledge({
+          ...args,
+          now: now(),
+        }),
+      );
     },
 
     async settle(anchorRunId, deliveryKey) {
@@ -363,6 +381,10 @@ export function createWorkflowDispatchService({
     reconcileNext,
     reconcileUntilIdle,
     wake,
+    async close() {
+      closed = true;
+      while (unfinished.size > 0) await Promise.allSettled([...unfinished]);
+    },
   };
 }
 
@@ -379,9 +401,12 @@ export type AttachWorkflowDispatchAcknowledgementsDeps = {
 export function attachWorkflowDispatchAcknowledgements({
   events,
   dispatchService,
-}: AttachWorkflowDispatchAcknowledgementsDeps): void {
-  events.on("mail.inbound.acknowledged", ({ deliveryKey, allocated }) => {
-    if (allocated === undefined) return;
-    return dispatchService.acknowledge({ ...allocated, deliveryKey });
-  });
+}: AttachWorkflowDispatchAcknowledgementsDeps): () => void {
+  return events.on(
+    "mail.inbound.acknowledged",
+    ({ deliveryKey, allocated }) => {
+      if (allocated === undefined) return;
+      return dispatchService.acknowledge({ ...allocated, deliveryKey });
+    },
+  );
 }

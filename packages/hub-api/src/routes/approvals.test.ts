@@ -385,6 +385,7 @@ function createMockWorkflowDispatchService(
     wake: () => {
       wakeCalls.push("wake");
     },
+    close: async () => undefined,
   };
 }
 

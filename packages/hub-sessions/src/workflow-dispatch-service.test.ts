@@ -383,6 +383,57 @@ describe("createWorkflowDispatchService", () => {
     ]);
   });
 
+  test("close waits for a delivery past its deadline and claims nothing after", async () => {
+    const claimed = Promise.withResolvers<boolean>();
+    const releaseSend = Promise.withResolvers<boolean>();
+    let claims = 0;
+    let sendEnded = false;
+    const service = createWorkflowDispatchService({
+      dispatchStore: fakeDispatchStore({
+        claimNextPending: async () => {
+          claims += 1;
+          return claims === 1 ? dispatch() : null;
+        },
+      }),
+      allocationStore: fakeAllocationStore({
+        findByAnchorRunId: async () => allocation(),
+      }),
+      router: {
+        sendSignalDeliverToAllocation: async () => {
+          throw new Error("must not route mail as signal");
+        },
+        sendWorkflowRunDispatchToAllocation: async () => {
+          claimed.resolve(true);
+          await releaseSend.promise;
+          sendEnded = true;
+        },
+      },
+      resolveAnchorAddress: async () => "run_abc@acme.localhost",
+      leaseDurationMs: 20,
+      createLeaseId: () => "lease-1",
+      now: () => NOW,
+    });
+
+    service.wake();
+    await claimed.promise;
+    // The drain ends at the deadline while the send still runs.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    let closed = false;
+    const closing = service.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closed).toBe(false);
+    releaseSend.resolve(true);
+    await closing;
+    expect(sendEnded).toBe(true);
+
+    const claimsAtClose = claims;
+    service.wake();
+    expect(await service.reconcileNext()).toBe(false);
+    expect(claims).toBe(claimsAtClose);
+  });
+
   test("an expired delivery remains excluded across drains until its database read settles", async () => {
     const stuck = dispatch({
       id: "dispatch-stuck",

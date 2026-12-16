@@ -93,4 +93,30 @@ describe("reconciliation scheduling", () => {
       scheduler.stop();
     }
   });
+
+  test("settles only after a stopped scheduler's running pass ends", async () => {
+    const started = Promise.withResolvers<boolean>();
+    const held = Promise.withResolvers<boolean>();
+    const scheduler = createReconciliationScheduler({
+      name: "settle test",
+      concurrency: 1,
+      reconcileNext() {
+        started.resolve(true);
+        return held.promise;
+      },
+    });
+    scheduler.start();
+    await started.promise;
+    scheduler.stop();
+    let settled = false;
+    const settling = scheduler.settled().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    held.resolve(true);
+    await settling;
+    expect(settled).toBe(true);
+    await scheduler.settled();
+  });
 });
