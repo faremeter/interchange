@@ -280,6 +280,10 @@ When the supervisor rejects malformed mail, it records `malformed_mail`
 on the consumed entry so the Hub can distinguish rejection from delivery.
 A parked run keeps waiting for the next valid message.
 
+If the supervisor cannot prepare or deliver the run's grants or
+credentials, it records `workflow_dispatch_failed` on the consumed entry.
+The supervisor log holds the detailed cause.
+
 A dispatch can fail after it moved its mail from `inbox/` to
 `processing/`. The dispatch loop then settles that mail itself, with the
 child still running:
