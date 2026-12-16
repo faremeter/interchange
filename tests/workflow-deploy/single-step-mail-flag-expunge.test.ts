@@ -139,6 +139,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceScriptedTurns: [
       // turn 0: block until mail 2 arrives, so it is committed as uid 2 before
       // the expunge runs -- an unflagged message the sweep must leave alone.
@@ -290,7 +291,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

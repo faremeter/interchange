@@ -416,6 +416,7 @@ async function runUnified(opts: {
   db: TestDb["db"];
 }): Promise<number[]> {
   const env: DeployFlowEnv = await startDeployFlowEnv({
+    db: opts.db,
     inferenceEchoUserMessage: true,
     sidecarEnv: { SIDECAR_LATENCY_BENCH_FILE: opts.timingFile },
   });
@@ -461,7 +462,6 @@ async function runUnified(opts: {
     // registration.
     const handle = await deployWorkflowSourceForTest(env, {
       entryModule,
-      db: opts.db,
       tenantId: TENANT_ID,
       definitionAssetId: DEFINITION_ASSET_ID,
       anchorRunId: DEPLOYMENT_ID,

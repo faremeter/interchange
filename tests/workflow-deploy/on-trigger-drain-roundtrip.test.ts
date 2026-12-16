@@ -104,7 +104,7 @@ beforeAll(async () => {
     });
   }
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -163,7 +163,6 @@ async function deployDrainSection(opts: {
   }
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId: opts.anchorRunId,

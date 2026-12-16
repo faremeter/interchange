@@ -166,7 +166,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   if (!harnessDbEnvAvailable()) return;
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterEach(async () => {
@@ -733,7 +733,6 @@ async function deployEdgeWorkflow(
 
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

@@ -23,6 +23,11 @@ import {
   terminateSidecarSubprocess,
   waitFor,
 } from "../hub-agent/lib/deploy-flow-env";
+import {
+  createTestDb,
+  harnessDbEnvAvailable,
+  type TestDb,
+} from "@intx/test-harness/db-harness";
 
 const PARENT_SCRIPT = path.resolve(
   import.meta.dir,
@@ -48,8 +53,16 @@ function nextDial(): Promise<void> {
 
 let refusingHubPort: number;
 const tempDirs: string[] = [];
+// The test DB the deploy-flow env needs, for the tests that start one.
+let h: TestDb | undefined;
 
-beforeAll(() => {
+function requireDb(): TestDb["db"] {
+  if (h === undefined) throw new Error("test DB did not start");
+  return h.db;
+}
+
+beforeAll(async () => {
+  if (harnessDbEnvAvailable()) h = await createTestDb();
   refusingHub = Bun.serve({
     port: 0,
     fetch: () => {
@@ -64,6 +77,7 @@ beforeAll(() => {
 });
 
 afterAll(async () => {
+  await h?.close();
   await refusingHub.stop(true);
   for (const dir of tempDirs.splice(0)) {
     await fs.promises.rm(dir, { recursive: true, force: true });
@@ -113,7 +127,7 @@ function listListeningSockets(): string[] {
 // Runs a setup that must fail, and checks that it leaves no listener, temp
 // dir or child process behind.
 async function expectSetupFailureLeavesNothing(
-  opts: StartDeployFlowEnvOpts,
+  opts: Omit<StartDeployFlowEnvOpts, "db">,
   error: RegExp,
 ): Promise<void> {
   // Every temp dir the fixture makes lands under this root, so an empty
@@ -138,7 +152,9 @@ async function expectSetupFailureLeavesNothing(
   const savedTmpdir = process.env["TMPDIR"];
   process.env["TMPDIR"] = tempRoot;
   try {
-    await expect(startDeployFlowEnv(opts)).rejects.toThrow(error);
+    await expect(
+      startDeployFlowEnv({ ...opts, db: requireDb() }),
+    ).rejects.toThrow(error);
   } finally {
     if (savedTmpdir === undefined) {
       delete process.env["TMPDIR"];
@@ -215,146 +231,166 @@ describe("deploy-flow fixture sidecar lifetime", () => {
     }
   });
 
-  test("a failed setup stops its servers and removes its temp dirs", async () => {
-    // The sidecar rejects this value at boot and exits.
-    await expectSetupFailureLeavesNothing(
-      { sidecarEnv: { SIDECAR_RECONNECT_DELAY_MS: "not-a-number" } },
-      /sidecar exited .* before it connected/,
-    );
-  });
+  test.skipIf(!harnessDbEnvAvailable())(
+    "a failed setup stops its servers and removes its temp dirs",
+    async () => {
+      // The sidecar rejects this value at boot and exits.
+      await expectSetupFailureLeavesNothing(
+        { sidecarEnv: { SIDECAR_RECONNECT_DELAY_MS: "not-a-number" } },
+        /sidecar exited .* before it connected/,
+      );
+    },
+  );
 
-  test("a setup whose sidecar the hub refuses stops that sidecar", async () => {
-    // A refused sidecar stays alive and redials, so the cleanup checks
-    // below show that a failed setup stops a live sidecar.
-    await expectSetupFailureLeavesNothing(
-      { sidecarEnv: { SIDECAR_TOKEN: "refused-token" } },
-      /hub refused the sidecar's token before it connected/,
-    );
-  });
+  test.skipIf(!harnessDbEnvAvailable())(
+    "a setup whose sidecar the hub refuses stops that sidecar",
+    async () => {
+      // A refused sidecar stays alive and redials, so the cleanup checks
+      // below show that a failed setup stops a live sidecar.
+      await expectSetupFailureLeavesNothing(
+        { sidecarEnv: { SIDECAR_TOKEN: "refused-token" } },
+        /hub refused the sidecar's token before it connected/,
+      );
+    },
+  );
 
-  test("teardown stops every sidecar the env started", async () => {
-    const env = await startDeployFlowEnv();
-    let tornDown = false;
-    try {
-      const secondDataDir = await fs.promises.mkdtemp(
-        path.join(os.tmpdir(), "second-sidecar-"),
-      );
-      tempDirs.push(secondDataDir);
-      const second = await env.startSidecar({
-        role: "second",
-        dataDir: secondDataDir,
-      });
-      expect(second.dataDir).toBe(secondDataDir);
-      await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
-        /still running/,
-      );
+  test.skipIf(!harnessDbEnvAvailable())(
+    "teardown stops every sidecar the env started",
+    async () => {
+      const env = await startDeployFlowEnv({ db: requireDb() });
+      let tornDown = false;
+      try {
+        const secondDataDir = await fs.promises.mkdtemp(
+          path.join(os.tmpdir(), "second-sidecar-"),
+        );
+        tempDirs.push(secondDataDir);
+        const second = await env.startSidecar({
+          role: "second",
+          dataDir: secondDataDir,
+        });
+        expect(second.dataDir).toBe(secondDataDir);
+        await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
+          /still running/,
+        );
 
-      // A restart: the test kills the second sidecar itself and starts a
-      // replacement on its data dir, and teardown then terminates the killed
-      // process a second time. The replacement is started twice at once, and
-      // the start that finds the other still spawning is refused.
-      await terminateSidecarSubprocess(second);
-      const starts = await Promise.allSettled([
-        env.startSidecar({ role: "second", dataDir: secondDataDir }),
-        env.startSidecar({ role: "second", dataDir: secondDataDir }),
-      ]);
-      const [replacement, ...extra] = starts.flatMap((result) =>
-        result.status === "fulfilled" ? [result.value] : [],
-      );
-      expect(extra).toEqual([]);
-      const refusals = starts.flatMap((result) =>
-        result.status === "rejected" ? [String(result.reason)] : [],
-      );
-      expect(refusals).toHaveLength(1);
-      expect(refusals[0]).toMatch(/still starting/);
-      if (replacement === undefined) {
-        throw new Error("no replacement sidecar started");
+        // A restart: the test kills the second sidecar itself and starts a
+        // replacement on its data dir, and teardown then terminates the killed
+        // process a second time. The replacement is started twice at once, and
+        // the start that finds the other still spawning is refused.
+        await terminateSidecarSubprocess(second);
+        const starts = await Promise.allSettled([
+          env.startSidecar({ role: "second", dataDir: secondDataDir }),
+          env.startSidecar({ role: "second", dataDir: secondDataDir }),
+        ]);
+        const [replacement, ...extra] = starts.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : [],
+        );
+        expect(extra).toEqual([]);
+        const refusals = starts.flatMap((result) =>
+          result.status === "rejected" ? [String(result.reason)] : [],
+        );
+        expect(refusals).toHaveLength(1);
+        expect(refusals[0]).toMatch(/still starting/);
+        if (replacement === undefined) {
+          throw new Error("no replacement sidecar started");
+        }
+        expect(hasExited(env.sidecar)).toBe(false);
+
+        await env.teardown();
+        tornDown = true;
+        expect(hasExited(env.sidecar)).toBe(true);
+        expect(hasExited(replacement)).toBe(true);
+        await expect(env.startSidecar()).rejects.toThrow(/after teardown/);
+      } finally {
+        if (!tornDown) await env.teardown();
       }
-      expect(hasExited(env.sidecar)).toBe(false);
+    },
+  );
 
-      await env.teardown();
-      tornDown = true;
-      expect(hasExited(env.sidecar)).toBe(true);
-      expect(hasExited(replacement)).toBe(true);
-      await expect(env.startSidecar()).rejects.toThrow(/after teardown/);
-    } finally {
-      if (!tornDown) await env.teardown();
-    }
-  });
-
-  test("teardown stops a sidecar whose start is still in flight", async () => {
-    const childrenBefore = new Set(listProcessSubtree(process.pid));
-    const env = await startDeployFlowEnv();
-    // `startSidecar` records the spawn, and `teardown` sets its flag, before
-    // either first awaits, so teardown always starts while the spawn is in
-    // flight.
-    const start = env.startSidecar({ role: "second" });
-    // A plain handler, attached before teardown so the rejection always has
-    // one. `expect(start).rejects` would wait for the start here, before
-    // teardown begins.
-    const outcome = start.then(
-      () => "started",
-      (err: unknown) => String(err),
-    );
-    await env.teardown();
-    // This rejection comes only after the spawn returned, so the second
-    // sidecar did start, and the check below covers it.
-    expect(await outcome).toMatch(/teardown started during a sidecar spawn/);
-
-    // Filtered on liveness so the `ps` the walk itself spawns, which has
-    // exited by now, does not count.
-    const leftover = listProcessSubtree(process.pid).filter(
-      (pid) => !childrenBefore.has(pid) && pidAlive(pid),
-    );
-    expect(leftover).toEqual([]);
-  });
-
-  test("a start refuses a sidecarEnv that overrides what it selects", async () => {
-    const pinnedDataDir = await fs.promises.mkdtemp(
-      path.join(os.tmpdir(), "pinned-sidecar-"),
-    );
-    tempDirs.push(pinnedDataDir);
-    const env = await startDeployFlowEnv({
-      sidecarEnv: { SIDECAR_DATA_DIR: pinnedDataDir },
-    });
-    try {
-      // Both are refused before the one-per-role check, so the running
-      // primary does not decide the result.
-      await expect(
-        env.startSidecar({ dataDir: env.sidecar.dataDir }),
-      ).rejects.toThrow(/sidecarEnv sets SIDECAR_DATA_DIR/);
-      await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
-        /sidecarEnv sets SIDECAR_DATA_DIR/,
+  test.skipIf(!harnessDbEnvAvailable())(
+    "teardown stops a sidecar whose start is still in flight",
+    async () => {
+      const childrenBefore = new Set(listProcessSubtree(process.pid));
+      const env = await startDeployFlowEnv({ db: requireDb() });
+      // `startSidecar` records the spawn, and `teardown` sets its flag, before
+      // either first awaits, so teardown always starts while the spawn is in
+      // flight.
+      const start = env.startSidecar({ role: "second" });
+      // A plain handler, attached before teardown so the rejection always has
+      // one. `expect(start).rejects` would wait for the start here, before
+      // teardown begins.
+      const outcome = start.then(
+        () => "started",
+        (err: unknown) => String(err),
       );
-    } finally {
       await env.teardown();
-    }
-  });
+      // This rejection comes only after the spawn returned, so the second
+      // sidecar did start, and the check below covers it.
+      expect(await outcome).toMatch(/teardown started during a sidecar spawn/);
 
-  test("a second-role start refuses a sidecarEnv that pins credentials", async () => {
-    // The setup still connects with both pins, because the hub finds the
-    // sidecar id from the token. The token is not pinned: the env makes its
-    // own, so any pinned token is refused at setup.
-    //
-    // The sidecar parses its credential key as 32 bytes of hex, so the pin
-    // takes a fixture-made key.
-    const env = await startDeployFlowEnv({
-      sidecarEnv: {
-        SIDECAR_ID: "pinned-sidecar",
-        SIDECAR_CREDENTIAL_ENCRYPTION_KEY:
-          createFixtureIdentity().primary.credentialKey,
-      },
-    });
-    try {
-      await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
-        /sidecarEnv sets SIDECAR_ID, SIDECAR_CREDENTIAL_ENCRYPTION_KEY, which this second sidecar start/,
+      // Filtered on liveness so the `ps` the walk itself spawns, which has
+      // exited by now, does not count.
+      const leftover = listProcessSubtree(process.pid).filter(
+        (pid) => !childrenBefore.has(pid) && pidAlive(pid),
       );
-      // The pins apply to every primary start in the same way, so a primary
-      // restart is not refused. The start resolving is the check.
-      await terminateSidecarSubprocess(env.sidecar);
-      await env.startSidecar({ dataDir: env.sidecar.dataDir });
-    } finally {
-      await env.teardown();
-    }
-  });
+      expect(leftover).toEqual([]);
+    },
+  );
+
+  test.skipIf(!harnessDbEnvAvailable())(
+    "a start refuses a sidecarEnv that overrides what it selects",
+    async () => {
+      const pinnedDataDir = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), "pinned-sidecar-"),
+      );
+      tempDirs.push(pinnedDataDir);
+      const env = await startDeployFlowEnv({
+        db: requireDb(),
+        sidecarEnv: { SIDECAR_DATA_DIR: pinnedDataDir },
+      });
+      try {
+        // Both are refused before the one-per-role check, so the running
+        // primary does not decide the result.
+        await expect(
+          env.startSidecar({ dataDir: env.sidecar.dataDir }),
+        ).rejects.toThrow(/sidecarEnv sets SIDECAR_DATA_DIR/);
+        await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
+          /sidecarEnv sets SIDECAR_DATA_DIR/,
+        );
+      } finally {
+        await env.teardown();
+      }
+    },
+  );
+
+  test.skipIf(!harnessDbEnvAvailable())(
+    "a second-role start refuses a sidecarEnv that pins credentials",
+    async () => {
+      // The setup still connects with both pins, because the hub finds the
+      // sidecar id from the token. The token is not pinned: the env makes its
+      // own, so any pinned token is refused at setup.
+      //
+      // The sidecar parses its credential key as 32 bytes of hex, so the pin
+      // takes a fixture-made key.
+      const env = await startDeployFlowEnv({
+        db: requireDb(),
+        sidecarEnv: {
+          SIDECAR_ID: "pinned-sidecar",
+          SIDECAR_CREDENTIAL_ENCRYPTION_KEY:
+            createFixtureIdentity().primary.credentialKey,
+        },
+      });
+      try {
+        await expect(env.startSidecar({ role: "second" })).rejects.toThrow(
+          /sidecarEnv sets SIDECAR_ID, SIDECAR_CREDENTIAL_ENCRYPTION_KEY, which this second sidecar start/,
+        );
+        // The pins apply to every primary start in the same way, so a primary
+        // restart is not refused. The start resolving is the check.
+        await terminateSidecarSubprocess(env.sidecar);
+        await env.startSidecar({ dataDir: env.sidecar.dataDir });
+      } finally {
+        await env.teardown();
+      }
+    },
+  );
 });

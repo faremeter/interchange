@@ -224,6 +224,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         toolUseIdPrefix: "toolu_cw_scope_",
       });
       env = await startDeployFlowEnv({
+        db: h.db,
         registerSignalCorrelation: createRegisterSignalCorrelation(h.db),
         loadRunGrants: createRunGrantsLoader({ db: h.db }),
       });
@@ -353,7 +354,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
             },
           ],
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

@@ -218,7 +218,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     beforeAll(async () => {
       signingKey = await generateKeyPair();
       h = await createTestDb();
-      env = await startDeployFlowEnv();
+      env = await startDeployFlowEnv({ db: h.db });
     });
 
     afterAll(async () => {
@@ -337,7 +337,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         // The entry exports the `writer` handler; point interchange.actions at
         // it so the child host resolves the action at establish.
         actions: "./workflow.mjs",
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

@@ -86,7 +86,7 @@ beforeAll(async () => {
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
 
-  env = await startDeployFlowEnv({ inferenceEchoUserMessage: true });
+  env = await startDeployFlowEnv({ db: h.db, inferenceEchoUserMessage: true });
 });
 
 afterAll(async () => {
@@ -202,7 +202,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           workflowId: `wf_${DEPLOYMENT_ID}`,
           bodyWorkflowId: `wf_${DEPLOYMENT_ID}_body`,
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

@@ -319,6 +319,7 @@ async function runUnifiedD2(opts: {
     sidecarEnv["SIDECAR_REPACK_EVERY_MESSAGES"] = String(opts.repackEvery);
   }
   const env: DeployFlowEnv = await startDeployFlowEnv({
+    db: opts.db,
     inferenceEchoUserMessage: true,
     sidecarEnv,
   });
@@ -368,7 +369,6 @@ async function runUnifiedD2(opts: {
     // registration.
     const handle = await deployWorkflowSourceForTest(env, {
       entryModule,
-      db: opts.db,
       tenantId: TENANT_ID,
       definitionAssetId: DEFINITION_ASSET_ID,
       anchorRunId: DEPLOYMENT_ID,

@@ -201,9 +201,9 @@ function requireDb(): TestDb {
 }
 
 async function startEnv(
-  opts: StartDeployFlowEnvOpts = {},
+  opts: Omit<StartDeployFlowEnvOpts, "db"> = {},
 ): Promise<DeployFlowEnv> {
-  const env = await startDeployFlowEnv(opts);
+  const env = await startDeployFlowEnv({ ...opts, db: requireDb().db });
   cleanups.push(() => env.teardown());
   return env;
 }
@@ -280,7 +280,6 @@ async function startCredentialRun(
     }),
     actions: "./workflow.mjs",
     loops: "./workflow.mjs",
-    db: requireDb().db,
     tenantId: TENANT_ID,
     definitionAssetId: await seedDefinitionAsset(name),
     anchorRunId,
@@ -446,7 +445,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           workflowId: `wf_sleep_restart_${name}`,
           napMs: SLEEP_DURATION_MS,
         }),
-        db: requireDb().db,
         tenantId: TENANT_ID,
         definitionAssetId: await seedDefinitionAsset(name),
         anchorRunId,

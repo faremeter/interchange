@@ -209,7 +209,6 @@ async function deployEnforcementWorkflow(opts: {
   });
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId: opts.definitionAssetId,
     anchorRunId: opts.anchorRunId,
@@ -239,7 +238,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       h = await createTestDb();
       // Echo inference so an admitted single-step run produces a reply and
       // terminates on its own once its grants barrier is satisfied.
-      env = await startDeployFlowEnv({ inferenceEchoUserMessage: true });
+      env = await startDeployFlowEnv({
+        db: h.db,
+        inferenceEchoUserMessage: true,
+      });
     });
 
     afterAll(async () => {

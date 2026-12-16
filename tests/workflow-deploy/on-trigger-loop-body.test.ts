@@ -87,7 +87,7 @@ beforeAll(async () => {
     });
   }
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -154,7 +154,6 @@ async function deployAndAssertBodyCompletes(opts: {
     // The entry exports the loop fns, so point interchange.loops at the same
     // bundled entry.
     loops: "./workflow.mjs",
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId: opts.assetId,
     anchorRunId: opts.deploymentId,

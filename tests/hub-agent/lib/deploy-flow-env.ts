@@ -10,7 +10,7 @@
 //   let env: DeployFlowEnv;
 //
 //   beforeAll(async () => {
-//     env = await startDeployFlowEnv();
+//     env = await startDeployFlowEnv({ db: h.db });
 //   });
 //
 //   afterAll(async () => {
@@ -1665,6 +1665,8 @@ export type DeployFlowEnv = {
    * this function -- including `waitForReconnect`, which wires it itself.
    */
   sidecarDiagnostics: () => string;
+  /** The file's test DB, which the env's deploys write through. */
+  db: TestDb["db"];
   /** Per-deployment handles populated by `deployWorkflowSourceForTest`. */
   deployments: Map<string, DeploymentHandle>;
   /**
@@ -1700,6 +1702,8 @@ export type DeployFlowEnv = {
 };
 
 export type StartDeployFlowEnvOpts = {
+  /** The file's test DB, which the env's deploys write through. */
+  db: TestDb["db"];
   /**
    * Extra env vars written last into the sidecar subprocess env. Wins
    * over every fixture-owned key, including `HUB_WS_URL`,
@@ -1821,7 +1825,7 @@ export type StartDeployFlowEnvOpts = {
 //
 // Returns once the sidecar has registered with the hub.
 export async function startDeployFlowEnv(
-  opts: StartDeployFlowEnvOpts = {},
+  opts: StartDeployFlowEnvOpts,
 ): Promise<DeployFlowEnv> {
   // Every harness wait registered from here on belongs to this env; see the
   // in-flight wait registry above for why the mark is needed at all.
@@ -2192,6 +2196,7 @@ async function startDeployFlowEnvOnHub(args: {
     inference,
     sidecar,
     sidecarDiagnostics,
+    db: opts.db,
     deployments,
     registerDeployment,
     startSidecar,
@@ -2275,11 +2280,6 @@ export type DeployWorkflowSourceForTestOpts = {
    */
   extraSourceFiles?: Record<string, string>;
 
-  /**
-   * The real test DB. REQUIRED: the install/approve freeze and the anchor
-   * `workflow_run` insert both write through it.
-   */
-  db: TestDb["db"];
   /** The definition's OWN tenant. */
   tenantId: string;
   /** The `workflow`-kind definition asset the frozen definition projects over. */
@@ -2524,7 +2524,7 @@ export async function deployWorkflowSourceForTest(
       sendProbe: (args) =>
         env.hub.router.sendProbeToAllocation(allocationTarget, args),
     },
-    db: opts.db,
+    db: env.db,
     reads,
     registryName: "npmjs",
     registryConfig: { url: "https://registry.test" },
@@ -2553,7 +2553,7 @@ export async function deployWorkflowSourceForTest(
   // id. Seed a tenant-owned credential per referenced credentialId so the deploy
   // resolves them into the unified material cell (the mock inference server
   // ignores the secret value). Idempotent across a test's repeated deploys.
-  await seedInferenceCredentials(opts.db, opts.tenantId, sources, opts.config);
+  await seedInferenceCredentials(env.db, opts.tenantId, sources, opts.config);
 
   const deployResult = await deployCodeSourcedWorkflow({
     approved,
@@ -2564,7 +2564,7 @@ export async function deployWorkflowSourceForTest(
     agentAddress,
     config: opts.config,
     sources,
-    db: opts.db,
+    db: env.db,
     tenantId: opts.tenantId,
     anchorRunId: opts.anchorRunId,
     deploymentDomain,
@@ -2574,7 +2574,7 @@ export async function deployWorkflowSourceForTest(
     credentialCipher: opts.credentialCipher ?? createNoopCredentialCipher(),
   });
   if (opts.sourceAuthorityPrincipalId !== undefined) {
-    await seedWorkflowRunLaunchSpec(opts.db, {
+    await seedWorkflowRunLaunchSpec(env.db, {
       anchorRunId: opts.anchorRunId,
       sourceAuthorityPrincipalId: opts.sourceAuthorityPrincipalId,
       grantSnapshot: approved.grantSnapshot,

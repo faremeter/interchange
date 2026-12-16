@@ -80,7 +80,7 @@ beforeAll(async () => {
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -141,7 +141,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       try {
         await deployWorkflowSourceForTest(env, {
           entryModule,
-          db: h.db,
           tenantId: TENANT_ID,
           definitionAssetId: DEFINITION_ASSET_ID,
           anchorRunId: DEPLOYMENT_ID,

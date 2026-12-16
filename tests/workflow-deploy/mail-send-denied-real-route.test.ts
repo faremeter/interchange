@@ -143,6 +143,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // relay checks that reply with the production authorizer, so only the
       // send grant the trigger commits can let it through.
       env = await startDeployFlowEnv({
+        db: h.db,
         inferenceEchoUserMessage: true,
         authorizeMailSend: createMailSendAuthorizer({
           db: h.db,
@@ -253,7 +254,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

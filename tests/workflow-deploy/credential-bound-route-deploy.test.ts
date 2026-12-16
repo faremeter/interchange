@@ -334,7 +334,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         ),
       });
 
-      env = await startDeployFlowEnv({});
+      env = await startDeployFlowEnv({ db: h.db });
 
       // The route resolves credentials off the session service's
       // construction-time db, so it must be bound to real Postgres -- the

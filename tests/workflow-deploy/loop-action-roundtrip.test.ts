@@ -76,7 +76,7 @@ beforeAll(async () => {
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -118,7 +118,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         // The entry exports the workflow, the loop fns, and the action handler.
         loops: "./workflow.mjs",
         actions: "./workflow.mjs",
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

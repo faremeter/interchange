@@ -119,6 +119,7 @@ beforeAll(async () => {
   // Each turn replies with plain text and calls no tool, so each body run
   // completes and the section parks on input after every event.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceScriptedTurns: [{ text: TURN_REPLY }],
   });
 });
@@ -174,7 +175,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           workflowId: `wf_${DEPLOYMENT_ID}`,
           bodyWorkflowId: `wf_${DEPLOYMENT_ID}_body`,
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

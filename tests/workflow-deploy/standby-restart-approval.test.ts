@@ -109,6 +109,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     // The model calls the ask-granted tool until its result is in history,
     // so the run parks on the approval and completes once it is approved.
     inferenceApprovalToolCall: {
@@ -164,7 +165,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           address,
           agentId: "agent-standby-restart-approval",
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

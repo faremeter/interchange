@@ -218,7 +218,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         kind: "user",
       });
 
-      env = await startDeployFlowEnv();
+      env = await startDeployFlowEnv({ db: h.db });
 
       // Seed the monorepo source: a private workspace root plus two members, one
       // the workflow (`@wf/app`) and one its `workspace:*` dependency (`@wf/lib`).

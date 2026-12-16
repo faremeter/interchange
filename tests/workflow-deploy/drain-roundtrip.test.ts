@@ -153,7 +153,7 @@ beforeAll(async () => {
     });
   }
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -220,7 +220,6 @@ describe.skipIf(!harnessDbEnvAvailable())("drain round-trip", () => {
 
     const handle = await deployWorkflowSourceForTest(env, {
       entryModule,
-      db: h.db,
       tenantId: TENANT_ID,
       definitionAssetId,
       anchorRunId: DEPLOYMENT_ID,
@@ -381,7 +380,6 @@ describe.skipIf(!harnessDbEnvAvailable())("drain round-trip", () => {
     }
     const handle = await deployWorkflowSourceForTest(env, {
       entryModule,
-      db: h.db,
       tenantId: TENANT_ID,
       definitionAssetId,
       anchorRunId: waitDeploymentId,
@@ -500,7 +498,6 @@ async function deployParkedOnSignal(args: {
       systemPrompt1: "Wait for the signal.",
       workflowId: args.workflowId,
     }),
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId: args.definitionAssetId,
     anchorRunId: args.anchorRunId,

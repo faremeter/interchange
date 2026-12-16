@@ -97,7 +97,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   if (!harnessDbEnvAvailable()) return;
-  env = await startDeployFlowEnv({});
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterEach(async () => {
@@ -136,7 +136,6 @@ async function deploy(anchorRunId: string): Promise<string> {
       agentId: `agent-${anchorRunId}`,
       workflowId: `wf_${anchorRunId}`,
     }),
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

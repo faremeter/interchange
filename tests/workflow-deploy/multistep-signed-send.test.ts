@@ -126,6 +126,7 @@ beforeAll(async () => {
   // local, registered recipient once the deployment identity is on the
   // transport -- so the signed send delivers without a remote leg.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: deploymentMailAddress, body: SENTINEL_FILENAME },
@@ -181,7 +182,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

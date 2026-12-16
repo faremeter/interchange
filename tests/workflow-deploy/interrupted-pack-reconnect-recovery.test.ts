@@ -131,6 +131,7 @@ afterAll(async () => {
 beforeEach(async () => {
   if (!harnessDbEnvAvailable()) return;
   env = await startDeployFlowEnv({
+    db: h.db,
     // This scenario IS the mid-pack disconnect race: the recovery machinery
     // (push cancel -> reconnect -> re-drive) assumes the disconnect is fully
     // processed before the reconnect opens. The production 3s delay is part of
@@ -194,7 +195,6 @@ async function deploySingleStepWorkflow(
 
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

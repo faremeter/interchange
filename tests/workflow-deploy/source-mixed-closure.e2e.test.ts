@@ -262,6 +262,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // Point the sidecar's registry map at the in-process registry so it can
       // fetch the external dep's tarball at probe + deploy.
       env = await startDeployFlowEnv({
+        db: h.db,
         sidecarEnv: {
           SIDECAR_TOOL_REGISTRIES: JSON.stringify([
             { name: REGISTRY_NAME, url: registryUrl },

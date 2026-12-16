@@ -110,6 +110,7 @@ beforeAll(async () => {
   // Drive the mock inference server to call the inline tool on the first turn,
   // then reply with a text turn once the tool_result lands.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: SENTINEL_CONTENT, body: SENTINEL_FILENAME },
@@ -174,7 +175,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

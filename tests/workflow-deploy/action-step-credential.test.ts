@@ -148,7 +148,7 @@ beforeAll(async () => {
     secret: SECRET,
   });
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -276,7 +276,6 @@ async function deploy(opts: {
     }),
     actions: "./workflow.mjs",
     loops: "./workflow.mjs",
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

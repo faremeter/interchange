@@ -98,6 +98,7 @@ beforeAll(async () => {
   // every run. The "fs" variant writes a file under the step workdir with no
   // env requirement, so the call runs for real in the child.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: "child tool ran", body: "child-invoked.txt" },
@@ -178,7 +179,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
             },
           ],
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: PARENT_DEPLOYMENT_ID,

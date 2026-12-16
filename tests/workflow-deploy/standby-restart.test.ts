@@ -83,6 +83,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     // The grants the trigger gives the run. With a loader wired, as in
     // production, each reconnect sends the run its grants again.
     loadRunGrants: async () => [],
@@ -128,7 +129,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           agentId2: "agent-step2",
           workflowId: `wf_${DEPLOYMENT_ID}`,
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

@@ -112,7 +112,7 @@ export async function startBodyActionRestartEnv(opts: {
       creatorPrincipalId: callerPrincipalId,
     });
 
-    const startedEnv = await startDeployFlowEnv();
+    const startedEnv = await startDeployFlowEnv({ db: h.db });
     env = startedEnv;
 
     const mailAddress = formatRunAddress(deploymentId, DEPLOYMENT_DOMAIN);
@@ -140,7 +140,6 @@ export async function startBodyActionRestartEnv(opts: {
       }),
       actions: "./workflow.mjs",
       loops: "./workflow.mjs",
-      db: h.db,
       tenantId,
       definitionAssetId,
       anchorRunId: deploymentId,

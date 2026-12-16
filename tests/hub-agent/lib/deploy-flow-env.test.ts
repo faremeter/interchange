@@ -88,6 +88,8 @@ async function startSmokeEnv(): Promise<{
       stderr: [],
     } as unknown as DeployFlowEnv["sidecar"],
     sidecarDiagnostics: () => "",
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the substrate-only helpers under test deploy nothing, so they never use the DB
+    db: {} as DeployFlowEnv["db"],
     deployments,
     registerDeployment,
     // The helpers under test never start a sidecar.

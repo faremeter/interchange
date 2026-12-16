@@ -128,6 +128,7 @@ beforeAll(async () => {
   // exposes it. The "fs" variant writes a file under the step workdir with no
   // env requirement, so the call runs for real inside the body child.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: "on-trigger body tool ran", body: TOOL_OUTPUT_FILE },
@@ -213,7 +214,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

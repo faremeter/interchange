@@ -117,6 +117,7 @@ beforeAll(async () => {
   // The script is chosen by how many tool results a request's history holds,
   // so each body run gets its own `mail_search` turn and then a closing turn.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceScriptedTurns: [
       { toolUse: { name: "mail_search", input: {} } },
       { text: CLOSING_TEXT },
@@ -175,7 +176,6 @@ async function runMailBody(opts: {
 
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId: opts.definitionAssetId,
     anchorRunId: opts.deploymentId,
