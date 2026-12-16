@@ -26,6 +26,7 @@ import {
   createWorkflowPendingProjectionStore,
   createWorkflowRunDispatchStore,
   createWorkflowRunStore,
+  WORKFLOW_HISTORY_WAIT_MS,
 } from "@intx/db";
 import {
   approval,
@@ -446,6 +447,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           holdsAllocatedBinding: () => true,
           getAllocationRetention: () => "kept",
           retainAllocation: async () => "kept",
+          stopTerminalAllocation: async () => undefined,
         },
         db: h.db,
         historyReceives: createWorkflowHistoryReceiveTracker(),
@@ -503,6 +505,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(
         (await lifecycle.getStatus(TENANT, DEPLOYMENT))?.capacityReleaseAt,
       ).toBe(releaseAt);
+      // The deployment's terminal control closes the history the end
+      // started to drain, and capacity is released at its deadline.
+      await h.db
+        .update(sidecarAllocation)
+        .set({ historyClosedGeneration: sql`${sidecarAllocation.generation}` })
+        .where(eq(sidecarAllocation.anchorRunId, DEPLOYMENT));
       current = new Date(releaseAt);
       await lifecycle.reconcileNext();
       expect(
@@ -1184,6 +1192,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             holdsAllocatedBinding: () => true,
             getAllocationRetention: () => "kept",
             retainAllocation: async () => "kept",
+            stopTerminalAllocation: async () => undefined,
           },
           db: h.db,
           historyReceives: createWorkflowHistoryReceiveTracker(),
@@ -1445,6 +1454,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             holdsAllocatedBinding: () => true,
             getAllocationRetention: () => "kept",
             retainAllocation: async () => "kept",
+            stopTerminalAllocation: async () => undefined,
           },
           db: h.db,
           historyReceives: createWorkflowHistoryReceiveTracker(),
@@ -1927,6 +1937,69 @@ describe.skipIf(!harnessDbEnvAvailable())(
         expect(
           await createWorkflowPendingProjectionStore(h.db).hasAny(DEPLOYMENT),
         ).toBe(false);
+      });
+
+      test("an ended deployment's dispatches stay unresolved while its history drains", async () => {
+        const mail = await enqueueMail("mail-draining", "a@example.test");
+        const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
+          dataDir: await makeTempDir("dispatch-draining-"),
+          signingKey,
+        });
+        const { pack, tip } = await buildPack([
+          { runId: DEPLOYMENT, terminalType: "RunCompleted" },
+        ]);
+        expect(await receiveWith(h.db, pack, tip, repoStore)).toEqual({
+          accepted: true,
+        });
+        const projection = createWorkflowDispatchProjection({
+          db: h.db,
+          repoStore: repoStore.repoStore,
+        });
+        // The pass leaves the deployment out, and a direct projection, as
+        // recovery runs it, finds its history not final either.
+        await projection.reconcileNext();
+        await projection.reconcileNext();
+        await projection.project(DEPLOYMENT);
+        expect((await dispatches().findById(mail.id))?.status).toBe("pending");
+
+        await h.db
+          .update(sidecarAllocation)
+          .set({
+            historyClosedGeneration: sql`${sidecarAllocation.generation}`,
+          })
+          .where(eq(sidecarAllocation.anchorRunId, DEPLOYMENT));
+        await projection.reconcileNext();
+        await projection.reconcileNext();
+        expect(await dispatches().findById(mail.id)).toMatchObject({
+          status: "failed",
+          failureCode: "workflow_run_terminal",
+        });
+      });
+
+      test("an ended deployment's dispatches fail once its history drained past the wait", async () => {
+        const mail = await enqueueMail("mail-drained", "a@example.test");
+        const repoStore = createAgentRepoStore({
+          runtime: createNodeStorageRuntime(),
+          dataDir: await makeTempDir("dispatch-drained-"),
+          signingKey,
+        });
+        const { pack, tip } = await buildPack([
+          { runId: DEPLOYMENT, terminalType: "RunCompleted" },
+        ]);
+        expect(await receiveWith(h.db, pack, tip, repoStore)).toEqual({
+          accepted: true,
+        });
+        const projection = createWorkflowDispatchProjection({
+          db: h.db,
+          repoStore: repoStore.repoStore,
+          now: () => new Date(Date.now() + WORKFLOW_HISTORY_WAIT_MS + 1_000),
+        });
+        await projection.project(DEPLOYMENT);
+        expect(await dispatches().findById(mail.id)).toMatchObject({
+          status: "failed",
+          failureCode: "workflow_run_terminal",
+        });
       });
 
       test("mail queued while a receive moves the ref is out of reach of that push's evidence, and settles from Git once queued", async () => {
@@ -2824,6 +2897,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             holdsAllocatedBinding: () => true,
             getAllocationRetention: () => "kept",
             retainAllocation: async () => "kept",
+            stopTerminalAllocation: async () => undefined,
           },
           db: h.db,
           historyReceives: createWorkflowHistoryReceiveTracker(),
@@ -3260,6 +3334,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           holdsAllocatedBinding: () => true,
           getAllocationRetention: () => "kept",
           retainAllocation: async () => "kept",
+          stopTerminalAllocation: async () => undefined,
         },
         db: h.db,
         historyReceives: createWorkflowHistoryReceiveTracker(),

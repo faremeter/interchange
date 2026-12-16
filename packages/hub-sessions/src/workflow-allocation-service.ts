@@ -13,6 +13,7 @@ import {
   resolveSourcesByOfferingIds,
   SidecarInventoryUnavailableError,
   SidecarReuseRejectedError,
+  WORKFLOW_HISTORY_WAIT_MS,
   type DB,
   type DBExecutor,
   type SidecarAllocation,
@@ -87,9 +88,8 @@ import {
   type SidecarReconciliationContext,
 } from "./sidecar-allocation/operation";
 
-// How long the Hub waits for history a deployment that stopped on its own
-// committed before it fails the deployment without it, and how often it looks.
-const STOPPED_HISTORY_WAIT_MS = 60_000;
+// How often the Hub looks for history a deployment that stopped on its own
+// committed, while it waits for it.
 const STOPPED_HISTORY_POLL_MS = 1_000;
 
 const logger = getLogger(["hub-sessions", "workflow-allocation"]);
@@ -1088,7 +1088,7 @@ export function createWorkflowAllocationService({
         await allocationRouter.stoppedDeploymentHistory(allocationTarget);
       if (history === undefined || history.unreceived === null)
         throw new SidecarDeploymentStoppedError(stopped);
-      const giveUpAt = history.reportedAt.getTime() + STOPPED_HISTORY_WAIT_MS;
+      const giveUpAt = history.reportedAt.getTime() + WORKFLOW_HISTORY_WAIT_MS;
       if (now().getTime() < giveUpAt) {
         throw new SidecarDeploymentHistoryPendingError(
           history.unreceived,

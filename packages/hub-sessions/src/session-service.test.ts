@@ -194,6 +194,9 @@ function createMockAllocationRouter(
     async retainAllocation() {
       throw new Error("session tests do not retain allocation capacity");
     },
+    async stopTerminalAllocation() {
+      throw new Error("session tests do not stop ended deployments");
+    },
     async undeployAllocation() {
       throw new Error("session tests do not release allocation capacity");
     },
@@ -736,6 +739,9 @@ describe("deployCodeSourcedWorkflow", () => {
       connectDeadline: null,
       maxDisconnectedMs: 900_000,
       firstDeployFailedAt: null,
+      historyDrainingGeneration: null,
+      historyDrainingSince: null,
+      historyClosedGeneration: null,
       failureCode: null,
       failureMessage: null,
       createdAt: new Date(),

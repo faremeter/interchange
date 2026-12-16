@@ -9,6 +9,8 @@ import {
   test,
 } from "bun:test";
 import { eq, inArray, sql } from "drizzle-orm";
+
+import { createLogCapture } from "@intx/log/testing";
 import { drizzle } from "drizzle-orm/postgres-js";
 
 import {
@@ -33,6 +35,7 @@ import {
   SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
   SIDECAR_CLEANUP_OPERATOR_RELEASED_FAILURE_CODE,
   withExecutableWorkflowRun,
+  WORKFLOW_HISTORY_WAIT_MS,
 } from "@intx/db";
 import * as dbSchema from "@intx/db/schema";
 import {
@@ -122,6 +125,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           holdsAllocatedBinding: () => true,
           getAllocationRetention: () => "kept",
           retainAllocation: async () => "kept",
+          stopTerminalAllocation: async () => undefined,
           ...options.retentionRouter,
         },
         historyReceives:
@@ -153,13 +157,29 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
     }
 
+    // The release of a copy whose history drain nothing closed is visible
+    // only as a warning.
+    const logs = createLogCapture();
+    const unclosedRelease = `Releasing ${runId} without comparing`;
+    const unclosedReleases = () =>
+      logs
+        .records()
+        .filter(
+          (record) =>
+            record.level === "warning" &&
+            record.message.includes(unclosedRelease),
+        );
+
     beforeAll(async () => {
+      logs.install();
       h = await createTestDb();
     });
     afterAll(async () => {
       await h.close();
+      logs.restore();
     });
     beforeEach(async () => {
+      logs.reset();
       await h.reset();
       current = new Date(createdAt.getTime() + 1_000);
       events = [];
@@ -224,6 +244,15 @@ describe.skipIf(!harnessDbEnvAvailable())(
     // deploy does. A key is unique, so each deployment gets its own.
     async function recordRunKey(id: string): Promise<void> {
       await seedRunPrincipalKey(h.db, tenantId, id, `key-${id}`);
+    }
+
+    // The deployment's terminal control, once the Hub confirms it, closes a
+    // history that drains after an end the Hub took from that history.
+    async function closeHistory(): Promise<void> {
+      await h.db
+        .update(sidecarAllocation)
+        .set({ historyClosedGeneration: sql`${sidecarAllocation.generation}` })
+        .where(eq(sidecarAllocation.id, allocationId));
     }
 
     // A receive whose run-status projection failed leaves this row behind.
@@ -1607,6 +1636,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
     test("repairs a missed terminal projection, deactivates its principal, and calls the bound provisioner", async () => {
       complete("RunCompleted");
       await leavePending();
+      await service().reconcileNext();
+      await closeHistory();
       await Promise.all([service().reconcileNext(), service().reconcileNext()]);
       const state = await service().getStatus(tenantId, runId);
       expect(state?.status).toBe("completed");
@@ -1704,11 +1735,130 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await service().releaseCapacity(tenantId, runId)).toBe("pending");
       expect(await service().releaseCapacity(tenantId, runId)).toBe("pending");
       await service().reconcileNext();
+      await closeHistory();
       await service().reconcileNext();
       expect(
         (await createSidecarAllocationStore(h.db).findById(allocationId))
           ?.generation,
       ).toBe(2);
+    });
+
+    test("a release waits while the history the anchor's end left drains, until the wait ends", async () => {
+      complete("RunFailed");
+      await leavePending();
+      expect(await service().releaseCapacity(tenantId, runId)).toBe("pending");
+      await service().reconcileNext();
+      const draining = await h.db.query.sidecarAllocation.findFirst({
+        where: eq(sidecarAllocation.id, allocationId),
+      });
+      expect(draining).toMatchObject({
+        status: "allocated",
+        generation: 1,
+        historyDrainingGeneration: 1,
+        historyClosedGeneration: null,
+      });
+      current = new Date(current.getTime() + WORKFLOW_HISTORY_WAIT_MS - 1);
+      await service().reconcileNext();
+      expect(
+        (await createSidecarAllocationStore(h.db).findById(allocationId))
+          ?.generation,
+      ).toBe(1);
+      expect(unclosedReleases()).toEqual([]);
+      current = new Date(current.getTime() + 1);
+      await service().reconcileNext();
+      expect(
+        (await createSidecarAllocationStore(h.db).findById(allocationId))
+          ?.generation,
+      ).toBe(2);
+      expect(unclosedReleases()).toHaveLength(1);
+    });
+
+    test("a copy whose release is due is stopped so its history closes before the release", async () => {
+      await recordRunKey(runId);
+      complete("RunCompleted");
+      await leavePending();
+      const stops: number[] = [];
+      const lifecycle = service({
+        retentionRouter: {
+          getRetentionCandidates: () => [
+            { allocationId, generation: 1, sidecarId: "sidecar" },
+          ],
+          getAllocationRetention: () => undefined,
+          retainAllocation: async () => {
+            throw new Error("a copy whose release is due is not retained");
+          },
+          // The confirmed terminal stop: the worker's tips match the Hub's,
+          // so the Hub closes the history.
+          stopTerminalAllocation: async (target) => {
+            stops.push(target.generation);
+            await closeHistory();
+          },
+        },
+      });
+      const endedAt = current;
+      await lifecycle.reconcileNext();
+      expect(
+        (await createSidecarAllocationStore(h.db).findById(allocationId))
+          ?.generation,
+      ).toBe(1);
+      current = new Date(current.getTime() + 1_000);
+      await lifecycle.reconcileNext();
+      expect(stops).toEqual([1]);
+      current = new Date(current.getTime() + 1_000);
+      await lifecycle.reconcileNext();
+      expect(
+        (await createSidecarAllocationStore(h.db).findById(allocationId))
+          ?.generation,
+      ).toBe(2);
+      expect(current.getTime() - endedAt.getTime()).toBeLessThan(
+        WORKFLOW_HISTORY_WAIT_MS,
+      );
+      // The stop closed the history, so the release compared it.
+      expect(unclosedReleases()).toEqual([]);
+    });
+
+    test("a copy that refused retention is stopped so its history closes before the release", async () => {
+      await recordRunKey(runId);
+      await h.db
+        .update(workflowRun)
+        .set({
+          status: "completed",
+          endedAt: current,
+          lifecyclePolicy: { capacityRetention: { completed: "1d" } },
+        })
+        .where(eq(workflowRun.id, runId));
+      await h.db
+        .update(sidecarAllocation)
+        .set({ historyDrainingGeneration: 1, historyDrainingSince: current })
+        .where(eq(sidecarAllocation.id, allocationId));
+      const stops: number[] = [];
+      const lifecycle = service({
+        retentionRouter: {
+          getRetentionCandidates: () => [
+            { allocationId, generation: 1, sidecarId: "sidecar" },
+          ],
+          holdsAllocatedBinding: () => true,
+          getAllocationRetention: () => "refused",
+          retainAllocation: async () => "refused",
+          // The confirmed terminal stop: the worker's tips match the Hub's,
+          // so the Hub closes the history.
+          stopTerminalAllocation: async (target) => {
+            stops.push(target.generation);
+            await closeHistory();
+          },
+        },
+      });
+      await lifecycle.reconcileNext();
+      expect(stops).toEqual([1]);
+      // The sweep starts its next pass once its interval has passed.
+      current = new Date(current.getTime() + 1_000);
+      await lifecycle.reconcileNext();
+      expect(
+        (await lifecycle.getStatus(tenantId, runId))?.allocation,
+      ).toMatchObject({
+        status: "releasing",
+        failureCode: "sidecar_retention_limit_exceeded",
+      });
     });
 
     test("rejects live runs and does not expose another tenant or a child run", async () => {
@@ -2997,6 +3147,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
           await leavePending();
         },
       }).reconcileNext();
+      await service().reconcileNext();
+      await closeHistory();
       await service().reconcileNext();
       expect(actions).toEqual(["cancel"]);
       expect((await service().getStatus(tenantId, runId))?.status).toBe(

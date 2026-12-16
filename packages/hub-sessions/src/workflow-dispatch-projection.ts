@@ -19,6 +19,7 @@ import {
   type DB,
   type DBExecutor,
   type WorkflowRunDispatchStore,
+  workflowHistoryDraining,
 } from "@intx/db";
 import {
   isLiveWorkflowRunStatus,
@@ -249,6 +250,7 @@ export function createWorkflowDispatchProjection({
   repoStore,
   maxConcurrentProjections = DEFAULT_WORKFLOW_PROJECTION_CONCURRENCY,
   maxVisitBatch = DEFAULT_VISIT_BATCH,
+  now: clock = () => new Date(),
 }: {
   db: DB["db"];
   repoStore: Pick<RepoStore, "openCommittedReads">;
@@ -259,6 +261,8 @@ export function createWorkflowDispatchProjection({
    * under the database's limit on bound parameters.
    */
   maxVisitBatch?: number;
+  /** The clock a deployment's history drain began and ends by. */
+  now?: () => Date;
 }) {
   if (
     !Number.isSafeInteger(maxConcurrentProjections) ||
@@ -413,10 +417,11 @@ export function createWorkflowDispatchProjection({
       );
   }
 
-  // Pack receipt opens a pending row before Git can move and requires a live
-  // anchor row and allocated worker under the allocation lock. After either
-  // gate closes and no receive is pending, pinned refs that are still current
-  // are the deployment's final history.
+  // Pack receipt opens a pending row before Git can move and, under the
+  // allocation lock, requires an allocated worker and a live anchor row or a
+  // history that still drains after the anchor's end. After those gates close
+  // and no receive is pending, pinned refs that are still current are the
+  // deployment's final history.
   async function isHistoryFinal(
     anchorRunId: string,
     repoId: { kind: "workflow-run"; id: string },
@@ -426,6 +431,8 @@ export function createWorkflowDispatchProjection({
       .select({
         status: workflowRun.status,
         allocationStatus: sidecarAllocation.status,
+        // Null when the deployment has no allocation row.
+        draining: sql<boolean | null>`${workflowHistoryDraining(clock())}`,
       })
       .from(workflowRun)
       .leftJoin(
@@ -440,6 +447,7 @@ export function createWorkflowDispatchProjection({
     if (
       current === undefined ||
       (isLiveWorkflowRunStatus(current.status) && !allocationClosed) ||
+      current.draining === true ||
       (await pendingProjections.hasAny(anchorRunId))
     )
       return false;
@@ -519,7 +527,22 @@ export function createWorkflowDispatchProjection({
         sql`${unresolvedDispatch()} and (${sql.join(
           [
             sql`(${workflowRunDispatch.status} = 'abandoned' and ${workflowRunDispatch.nextAttemptAt} is not null)`,
-            notInArray(workflowRun.status, [...liveWorkflowRunStatuses]),
+            // An ended deployment whose history still drains is not final
+            // yet, so visiting it would only find that again.
+            and(
+              notInArray(workflowRun.status, [...liveWorkflowRunStatuses]),
+              notExists(
+                db
+                  .select({ id: sidecarAllocation.id })
+                  .from(sidecarAllocation)
+                  .where(
+                    and(
+                      eq(sidecarAllocation.anchorRunId, workflowRun.id),
+                      workflowHistoryDraining(clock()),
+                    ),
+                  ),
+              ),
+            ),
             ...(visitIds.length === 0
               ? []
               : [inArray(workflowRun.id, visitIds)]),

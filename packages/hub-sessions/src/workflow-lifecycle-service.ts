@@ -20,6 +20,8 @@ import {
   expireApprovals,
   expireDeploymentApprovals,
   createSidecarAllocationStore,
+  WORKFLOW_HISTORY_WAIT_MS,
+  workflowHistoryDrain,
   createWorkflowPendingProjectionStore,
   createWorkflowRunStore,
   createWorkflowRunDispatchStore,
@@ -206,6 +208,7 @@ export type WorkflowLifecycleServiceDeps = {
   retentionRouter: Pick<
     SidecarAllocationRouter,
     | "retainAllocation"
+    | "stopTerminalAllocation"
     | "getAllocationRetention"
     | "getRetentionCandidates"
     | "holdsAllocatedBinding"
@@ -2194,6 +2197,10 @@ export function createWorkflowLifecycleService({
         id: sidecarAllocation.id,
         sidecarId: sidecarAllocation.sidecarId,
         generation: sidecarAllocation.generation,
+        historyDrainingGeneration: sidecarAllocation.historyDrainingGeneration,
+        historyDrainingSince: sidecarAllocation.historyDrainingSince,
+        historyClosedGeneration: sidecarAllocation.historyClosedGeneration,
+        allocationStatus: sidecarAllocation.status,
         status: workflowRun.status,
         endedAt: workflowRun.endedAt,
         capacityReleaseAt: workflowRun.capacityReleaseAt,
@@ -2226,7 +2233,21 @@ export function createWorkflowLifecycleService({
     const releaseAt = workflowCapacityReleaseAt(allocation);
     // Overflow and policy expiry retain the existing accepted-history release
     // policy. A kept decision alone does not prove the Hub received final history.
-    if (retention === "refused" || (releaseAt !== null && releaseAt <= now()))
+    // A copy whose release is due, or that refused retention, is not
+    // retained; while its history still drains, it is stopped instead, so it
+    // reports its tips and the Hub can close the history before it releases
+    // the copy.
+    const releasing =
+      retention === "refused" || (releaseAt !== null && releaseAt <= now());
+    const control = !releasing
+      ? "retain"
+      : workflowHistoryDrain(
+            { ...allocation, status: allocation.allocationStatus },
+            now(),
+          ) === "open"
+        ? "stop"
+        : undefined;
+    if (control === undefined)
       return retention === undefined ? undefined : { ...target, retention };
     const previous = retentionBackoff.get(target.allocationId);
     const backoff =
@@ -2242,7 +2263,8 @@ export function createWorkflowLifecycleService({
         allocation.sidecarId,
         (retentionsPerSidecar.get(allocation.sidecarId) ?? 0) + 1,
       );
-      void requestRetention(
+      void requestTerminalControl(
+        control,
         target,
         allocation.sidecarId,
         runId,
@@ -2252,14 +2274,21 @@ export function createWorkflowLifecycleService({
     return retention === undefined ? undefined : { ...target, retention };
   }
 
-  async function requestRetention(
+  async function requestTerminalControl(
+    control: "retain" | "stop",
     target: AllocatedSidecarTarget,
     sidecarId: string,
     runId: string,
     previousFailures: number,
   ): Promise<void> {
     try {
-      await retentionRouter.retainAllocation(target, STOP_CONTROL_TIMEOUT_MS);
+      if (control === "retain")
+        await retentionRouter.retainAllocation(target, STOP_CONTROL_TIMEOUT_MS);
+      else
+        await retentionRouter.stopTerminalAllocation(
+          target,
+          STOP_CONTROL_TIMEOUT_MS,
+        );
       retentionBackoff.delete(target.allocationId);
     } catch (cause) {
       const failures = previousFailures + 1;
@@ -2273,12 +2302,12 @@ export function createWorkflowLifecycleService({
             RECOVERY_BACKOFF_MIN_MS * 2 ** Math.min(failures - 1, 6),
           ),
       });
-      logger.warn`Retention remains unconfirmed for ${runId}: ${cause instanceof Error ? cause.message : String(cause)}`;
+      logger.warn`${control === "retain" ? "Retention" : "The terminal stop"} remains unconfirmed for ${runId}: ${cause instanceof Error ? cause.message : String(cause)}`;
     } finally {
       retentionsInFlight.delete(target.allocationId);
       const count = retentionsPerSidecar.get(sidecarId);
       if (count === undefined || count < 1) {
-        logger.error`Missing in-flight retention count for sidecar ${sidecarId} after retaining ${runId}`;
+        logger.error`Missing in-flight retention count for sidecar ${sidecarId} after the terminal ${control} of ${runId}`;
       } else if (count === 1) {
         retentionsPerSidecar.delete(sidecarId);
       } else {
@@ -2401,6 +2430,15 @@ export function createWorkflowLifecycleService({
         )
           return null;
         if (run.status === "deployed" || run.status === "running") return null;
+        // A release fences the copy, so it waits while the history drains:
+        // until the terminal control closes it, or for as long as the Hub
+        // waits for a copy's last history.
+        const drain = workflowHistoryDrain(allocation, now());
+        const historyDrains = drain === "open";
+        const warnIfUnclosed = () => {
+          if (drain === "expired")
+            logger.warn`Releasing ${runId} without comparing its copy's history with the Hub's: nothing closed it within ${String(WORKFLOW_HISTORY_WAIT_MS)} ms of the end`;
+        };
         const refusal =
           retained?.retention === "refused" &&
           retained.allocationId === allocation.id &&
@@ -2413,8 +2451,10 @@ export function createWorkflowLifecycleService({
             : undefined;
         if (
           refusal !== undefined &&
+          !historyDrains &&
           !(await pendingProjections.hasAny(runId, tx))
         ) {
+          warnIfUnclosed();
           await release({
             allocationId: allocation.id,
             expectedStatus: allocation.status,
@@ -2431,7 +2471,8 @@ export function createWorkflowLifecycleService({
             .update(workflowRun)
             .set({ capacityReleaseAt: releaseAt })
             .where(eq(workflowRun.id, runId));
-        if (releaseAt > now()) return null;
+        if (releaseAt > now() || historyDrains) return null;
+        warnIfUnclosed();
         await release({
           allocationId: allocation.id,
           expectedStatus: allocation.status,

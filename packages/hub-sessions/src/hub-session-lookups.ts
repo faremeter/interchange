@@ -9,6 +9,7 @@
 import { eq, and, asc, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { DB, DBExecutor } from "@intx/db";
 import {
+  closeWorkflowHistory,
   createApprovalStore,
   runPrincipalActiveKeySql,
   createSignalCorrelationStore,
@@ -16,7 +17,9 @@ import {
   createWorkflowRunDispatchStore,
   createWorkflowRunStore,
   expireApprovals,
+  isWorkflowHistoryDraining,
   listUndecidedCorrelations,
+  workflowHistoryDrain,
   reopenApprovals,
   type UndecidedCorrelation,
 } from "@intx/db";
@@ -47,6 +50,7 @@ import {
 } from "./repo-store";
 import type {
   SidecarLookups,
+  WorkflowRunHistoryClose,
   WorkflowRunPackSource,
 } from "./ws/sidecar-events";
 import {
@@ -58,7 +62,10 @@ import {
   WORKFLOW_RUN_CLAIM_CHECK_REF,
   WORKFLOW_RUN_REF,
 } from "./workflow-run-layout";
-import { readWorkflowRunRefTips } from "./workflow-run-restore";
+import {
+  describeUnreceivedWorkflowHistory,
+  readWorkflowRunRefTips,
+} from "./workflow-run-restore";
 import { projectTerminalRun } from "./workflow-run-terminal-projection";
 
 const logger = getLogger(["hub", "lookups"]);
@@ -131,6 +138,21 @@ function sourceOwnsAllocation(
     allocation.status === "allocated" &&
     allocation.generation === source.generation &&
     allocation.ensureAcceptedGeneration === source.generation
+  );
+}
+
+// Whether a receive may take history from the owner of `allocation`: while
+// the anchor run is live, or while the history drains after an end the Hub
+// accepted from it. The unlocked pre-check and the locked recheck both use
+// it, as they do `sourceOwnsAllocation`.
+function admitsHistory(
+  anchorStatus: string,
+  allocation: typeof sidecarAllocation.$inferSelect | undefined,
+  now: Date,
+): boolean {
+  return (
+    isLiveWorkflowRunStatus(anchorStatus) ||
+    (allocation !== undefined && isWorkflowHistoryDraining(allocation, now))
   );
 }
 
@@ -259,11 +281,12 @@ export function createHubSessionLookups(
       );
     },
 
-    async isWorkflowRunHistoryFinal(source) {
-      return db.transaction(async (tx) => {
+    async closeWorkflowRunHistory(source, workerTips) {
+      return db.transaction(async (tx): Promise<WorkflowRunHistoryClose> => {
         // Match receive admission: a receive moves Git only while it holds
         // the allocation lock, so this lock waits for any receive that is
-        // moving Git. A terminal anchor rejects every later receive at its
+        // moving Git, and the tips read under it are the ones a closed
+        // history keeps. A closed history rejects every later receive at its
         // locked recheck, including one that is still validating now.
         const [allocation] = await tx
           .select()
@@ -278,7 +301,13 @@ export function createHubSessionLookups(
             ),
           )
           .for("update");
-        if (allocation === undefined) return false;
+        if (allocation === undefined)
+          return {
+            closed: false,
+            reason: "the deployment's allocation changed",
+          };
+        if (allocation.historyClosedGeneration === source.generation)
+          return { closed: true };
         const [anchor] = await tx
           .select({ status: workflowRun.status })
           .from(workflowRun)
@@ -290,9 +319,42 @@ export function createHubSessionLookups(
             ),
           );
         if (anchor === undefined || isLiveWorkflowRunStatus(anchor.status))
-          return false;
+          return {
+            closed: false,
+            reason: "the Hub has not recorded the end of the run",
+          };
         const pending = await pendingProjections.list(source.anchorRunId, tx);
-        return !pending.some(({ id }) => historyReceives.isInFlight(id));
+        if (pending.some(({ id }) => historyReceives.isInFlight(id)))
+          return {
+            closed: false,
+            reason: "a receive of the deployment's history is in flight",
+          };
+        // An end the Hub decided closed the history when it was recorded.
+        const drain = workflowHistoryDrain(allocation, new Date());
+        if (drain === "none") return { closed: true };
+        let unreceived: string | null;
+        if (workerTips === undefined) {
+          unreceived = "the worker did not report its ref tips";
+        } else {
+          try {
+            unreceived = describeUnreceivedWorkflowHistory(
+              await readWorkflowRunRefTips(
+                agentRepoStore.repoStore,
+                source.agentAddress,
+                { durable: true },
+              ),
+              workerTips,
+            );
+          } catch (cause) {
+            unreceived = `the Hub cannot read workflow history: ${cause instanceof Error ? cause.message : String(cause)}`;
+          }
+        }
+        if (unreceived !== null) {
+          if (drain === "open") return { closed: false, reason: unreceived };
+          logger.error`Closing the history of ${source.anchorRunId} without the rest of its worker's history: ${unreceived}`;
+        }
+        await closeWorkflowHistory(tx, allocation.id, source.generation);
+        return { closed: true };
       });
     },
 
@@ -572,12 +634,12 @@ export function createHubSessionLookups(
             tenantId: workflowRun.tenantId,
             definitionId: workflowRun.definitionId,
             createdAt: workflowRun.createdAt,
+            status: workflowRun.status,
           })
           .from(workflowRun)
           .where(
             and(
               eq(workflowRun.address, source.agentAddress),
-              inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
               isNotNull(workflowRun.definitionId),
             ),
           )
@@ -594,7 +656,7 @@ export function createHubSessionLookups(
         anchor.anchorRunId !== anchor.id ||
         anchor.address === null
       ) {
-        logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: source address has no live deployment anchor`;
+        logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: source address has no deployment anchor`;
         return { accepted: false, reason: "path_violation" as const };
       }
       const anchorAddress = anchor.address;
@@ -614,6 +676,10 @@ export function createHubSessionLookups(
       }
       if (!sourceOwnsAllocation(unlockedAllocation, source, anchor.id)) {
         logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: source connection does not own the deployment's current allocation`;
+        return { accepted: false, reason: "path_violation" as const };
+      }
+      if (!admitsHistory(anchor.status, unlockedAllocation, new Date())) {
+        logger.warn`Workflow-run pack rejected for ${workflowRunRepoId}: the deployment's history is closed`;
         return { accepted: false, reason: "path_violation" as const };
       }
       // The repository must exist before the row does. Recovery reads a
@@ -690,21 +756,20 @@ export function createHubSessionLookups(
           }
           // Recheck under the lock: the lifecycle service records a run's
           // outcome while holding this row, and history accepted after that
-          // would contradict the recorded outcome.
-          const [live] = await tx
-            .select({ id: workflowRun.id })
+          // would contradict the recorded outcome. A history that drains
+          // after an end it recorded itself has no such outcome to contradict.
+          const [current] = await tx
+            .select({ status: workflowRun.status })
             .from(workflowRun)
-            .where(
-              and(
-                eq(workflowRun.id, anchor.id),
-                inArray(workflowRun.status, [...liveWorkflowRunStatuses]),
-              ),
-            )
+            .where(eq(workflowRun.id, anchor.id))
             .limit(1);
-          if (live === undefined) {
+          if (
+            current === undefined ||
+            !admitsHistory(current.status, allocation, new Date())
+          ) {
             await pendingProjections.close(pendingId, tx);
             return {
-              rejected: `workflow run ${anchor.id} is no longer live`,
+              rejected: `the history of workflow run ${anchor.id} is closed`,
             } as const;
           }
 

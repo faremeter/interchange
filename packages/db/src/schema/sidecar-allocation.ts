@@ -71,6 +71,13 @@ export const sidecarAllocation = pgTable(
     // When the deployment's first deploy first failed before its deploy frame
     // was sent; the Hub stops retrying it a while after.
     firstDeployFailedAt: timestamp("first_deploy_failed_at"),
+    // The generation whose copy the deployment's history drains from after
+    // the Hub accepted the anchor run's end from that history, and when the
+    // drain began. The Hub takes packs from that copy until the history
+    // closes at the same generation.
+    historyDrainingGeneration: integer("history_draining_generation"),
+    historyDrainingSince: timestamp("history_draining_since"),
+    historyClosedGeneration: integer("history_closed_generation"),
     failureCode: text("failure_code"),
     failureMessage: text("failure_message"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -105,6 +112,10 @@ export const sidecarAllocation = pgTable(
     check(
       "sidecar_allocation_accepted_generation_check",
       sql`${t.ensureAcceptedGeneration} is null or ${t.ensureAcceptedGeneration} <= ${t.generation}`,
+    ),
+    check(
+      "sidecar_allocation_history_drain_check",
+      sql`(${t.historyDrainingGeneration} is null) = (${t.historyDrainingSince} is null)`,
     ),
     check(
       "sidecar_allocation_initialization_check",

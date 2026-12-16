@@ -28,6 +28,14 @@ export {
   validateLifecyclePolicyEdit,
 } from "./workflow-lifecycle-policy";
 export {
+  beginWorkflowHistoryDrain,
+  closeWorkflowHistory,
+  isWorkflowHistoryDraining,
+  WORKFLOW_HISTORY_WAIT_MS,
+  workflowHistoryDrain,
+  workflowHistoryDraining,
+} from "./workflow-history-drain";
+export {
   createPrincipalStore,
   deactivateRunPrincipals,
   insertRunPrincipal,
