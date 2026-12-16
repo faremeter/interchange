@@ -251,9 +251,8 @@ export function createMailDispatcher(deps: {
    * input. The supervisor writes here directly: the child's control loop
    * cannot do a synchronous proxied write without deadlock.
    *
-   * A bad input returns `{ ok: false }` so the caller drops the mail, since a
-   * replay would fail the same way. A substrate write failure throws so the
-   * mail stays reclaimable.
+   * Return a rejection for malformed mail because replay would fail again.
+   * A substrate write failure throws so the mail stays reclaimable.
    */
   async function prepareMail(
     envelope: ClaimCheckEnvelope,
@@ -471,8 +470,8 @@ export function createMailDispatcher(deps: {
     if (!prepared.ok) {
       // Consume rather than throw, or replay would redeliver the poison
       // mail forever. The run stays parked for the next valid mail.
-      logger.error`signal.deliver for run ${runId}: dropping malformed inbound mail ${messageId}: ${prepared.rejection.message}`;
-      return consumeUnlessStopped(child);
+      logger.error`signal.deliver for run ${runId}: rejecting malformed inbound mail ${messageId}: ${prepared.rejection.message}`;
+      return consumeUnlessStopped(child, prepared.rejection);
     }
     if (!(await deliveryAllowed(child))) return STOPPED;
     // Mail can be owed a way back while this dispatch waited on the
