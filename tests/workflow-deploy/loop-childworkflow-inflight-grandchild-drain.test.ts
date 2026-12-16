@@ -99,7 +99,7 @@ beforeAll(async () => {
     });
   }
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -163,7 +163,6 @@ async function runGrandchildDrainTest(opts: {
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
     loops: "./workflow.mjs",
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

@@ -174,6 +174,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: PROBE_DEFINITION_NAME,
       input: { path: PROBE_PATH, sentinel: PROBE_SENTINEL },
@@ -315,7 +316,6 @@ async function deployProbeSource(opts: {
 
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

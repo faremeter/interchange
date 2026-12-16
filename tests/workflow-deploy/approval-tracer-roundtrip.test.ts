@@ -404,6 +404,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     beforeAll(async () => {
       h = await createTestDb();
       env = await startDeployFlowEnv({
+        db: h.db,
         // Persistent tool-call mock: re-issue the call until its result is in
         // history, then reply reflecting the result. This loops under the old
         // broken resume rail and completes under the fixed re-dispatch rail.
@@ -498,7 +499,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

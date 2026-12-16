@@ -101,6 +101,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     // Pin the production reconnect backoff so the drop below is recovered
     // through the real delayed-reconnect cycle rather than the fixture's
     // shortened test delay.
@@ -163,7 +164,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

@@ -137,6 +137,7 @@ beforeAll(async () => {
   // call until the history carries its result and replies once it lands; for an
   // allowed (non-suspending) tool that is one tool_use followed by the reply.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceApprovalToolCall: {
       toolName: "mail_search",
       input: {},
@@ -203,7 +204,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // full mail toolset without enumerating each grant here.
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

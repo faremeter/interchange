@@ -350,6 +350,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
 
       env = await startDeployFlowEnv({
+        db: h.db,
         sidecarEnv: {
           SIDECAR_TOOL_REGISTRIES: JSON.stringify([
             { name: REGISTRY_NAME, url: registryUrl },

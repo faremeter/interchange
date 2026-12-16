@@ -186,7 +186,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         kind: "user",
       });
 
-      env = await startDeployFlowEnv({});
+      env = await startDeployFlowEnv({ db: h.db });
 
       await env.hub.agentRepoStore.repoStore.initRepo(sourceRepoId);
       const writeResult = await env.hub.agentRepoStore.repoStore.writeTree(

@@ -101,6 +101,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: SENTINEL_CONTENT, body: SENTINEL_FILENAME },
@@ -158,7 +159,6 @@ describe.skipIf(!harnessDbEnvAvailable())("single-step ask-marked tool", () => {
 
     const handle = await deployWorkflowSourceForTest(env, {
       entryModule,
-      db: h.db,
       tenantId: TENANT_ID,
       definitionAssetId: DEFINITION_ASSET_ID,
       anchorRunId: DEPLOYMENT_ID,

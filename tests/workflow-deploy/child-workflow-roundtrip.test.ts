@@ -271,7 +271,7 @@ beforeAll(async () => {
     });
   }
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -324,7 +324,6 @@ async function deployParent(opts: {
 
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule: childWorkflowEntry(opts.fixture),
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId: opts.definitionAssetId,
     anchorRunId: opts.anchorRunId,
@@ -823,7 +822,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           childAddress: childMailAddress,
           itemCount: MAP_NESTED_ITEM_COUNT,
         }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: MAP_NESTED_DEFINITION_ASSET_ID,
         anchorRunId: MAP_NESTED_PARENT_DEPLOYMENT_ID,

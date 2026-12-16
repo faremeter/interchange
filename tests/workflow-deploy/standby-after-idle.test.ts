@@ -82,7 +82,7 @@ beforeAll(async () => {
     name: "standby-after-idle-wf",
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -159,7 +159,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       try {
         const handle = await deployWorkflowSourceForTest(env, {
           entryModule: entry(address),
-          db: h.db,
           tenantId: TENANT_ID,
           definitionAssetId: DEFINITION_ASSET_ID,
           anchorRunId: DEPLOYMENT_ID,

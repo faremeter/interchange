@@ -200,7 +200,7 @@ describe.skipIf(!harnessDbEnvAvailable())("asset-sourced workflow e2e", () => {
 
     // The sidecar needs no registry env: an asset-sourced deploy delivers the
     // asset inline on the frame and the sidecar checks it out.
-    env = await startDeployFlowEnv({});
+    env = await startDeployFlowEnv({ db: h.db });
 
     // Seed the package-registry source asset: write the workflow tarball under
     // `tarballs/` in a hub `package-registry` git repo. This is the byte source

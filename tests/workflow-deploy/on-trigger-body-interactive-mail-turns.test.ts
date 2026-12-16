@@ -175,6 +175,7 @@ beforeAll(async () => {
   // the number of tool_results in the request history; this agent calls no
   // tool, so the count stays 0 and each turn resolves to this single text turn.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceScriptedTurns: [{ text: TURN_REPLY }],
   });
 });
@@ -307,7 +308,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

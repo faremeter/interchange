@@ -203,6 +203,7 @@ beforeAll(async () => {
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceScriptedTurns: [{ text: TURN_REPLY }],
   });
 });
@@ -315,7 +316,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       };
       await deployWorkflowSourceForTest(env, {
         entryModule: holdCloseEntry({ address, holdPath, markerPath }),
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

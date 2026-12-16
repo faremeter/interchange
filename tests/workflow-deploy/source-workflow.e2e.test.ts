@@ -180,7 +180,7 @@ describe.skipIf(!harnessDbEnvAvailable())("source-sourced workflow e2e", () => {
 
     // No registry env: a source deploy delivers the asset inline on the frame
     // and the sidecar checks the subtree out of the indexed pack.
-    env = await startDeployFlowEnv();
+    env = await startDeployFlowEnv({ db: h.db });
 
     // Seed the source asset: write the workflow package as RAW SOURCE at the
     // repo root (package.json declaring interchange.workflow + the bundled

@@ -247,6 +247,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // Each step starts a fresh conversation, so this drives the tool once per
       // step.
       env = await startDeployFlowEnv({
+        db: h.db,
         inferenceToolCall: { toolName: TOOL_NAME, input: {} },
         inferenceToolCallEachRun: true,
       });

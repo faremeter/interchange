@@ -512,7 +512,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         creatorPrincipalId: CALLER_PRINCIPAL_ID,
       });
 
-      env = await startDeployFlowEnv({});
+      env = await startDeployFlowEnv({ db: h.db });
 
       // Seed the monorepo: a private workspaces root plus four members -- two
       // distinct-surface workflows and two identical-surface collapse workflows.

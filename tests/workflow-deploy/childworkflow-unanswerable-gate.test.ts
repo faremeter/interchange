@@ -162,6 +162,7 @@ beforeAll(async () => {
   });
 
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceApprovalToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: "someone@example.com", body: "hello" },
@@ -260,7 +261,6 @@ async function deployGateWorkflow(opts: {
       ...(opts.timedGate ? { timedGate: true } : {}),
       ...(opts.askTool === true ? { askTool: true } : {}),
     }),
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,

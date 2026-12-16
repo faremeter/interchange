@@ -262,7 +262,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         principalId: CALLER_PRINCIPAL_ID,
       });
 
-      env = await startDeployFlowEnv({});
+      env = await startDeployFlowEnv({ db: h.db });
 
       // The route reads the session service's construction-time db, so it
       // must be bound to real Postgres. Reuse the harness's real

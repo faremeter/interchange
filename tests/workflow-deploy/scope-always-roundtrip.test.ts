@@ -187,6 +187,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         toolUseIdPrefix: "toolu_scope_",
       });
       env = await startDeployFlowEnv({
+        db: h.db,
         // Wire the real DB co-write so the parked run's register frame writes
         // real approval/correlation rows the approve route resolves.
         registerSignalCorrelation: createRegisterSignalCorrelation(h.db),
@@ -317,7 +318,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

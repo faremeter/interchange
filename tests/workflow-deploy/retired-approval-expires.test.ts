@@ -174,6 +174,7 @@ afterAll(async () => {
 
 function startEnv(deploymentId: string): Promise<DeployFlowEnv> {
   return startDeployFlowEnv({
+    db: h.db,
     // Each agent calls the ask-granted tool until its result is in history,
     // so each step parks on an approval.
     inferenceApprovalToolCall: {
@@ -215,7 +216,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           };
           const handle = await deployWorkflowSourceForTest(env, {
             entryModule: entry(address, mode !== "step"),
-            db: h.db,
             tenantId: TENANT_ID,
             definitionAssetId: ASSET_ID,
             anchorRunId: deploymentId,

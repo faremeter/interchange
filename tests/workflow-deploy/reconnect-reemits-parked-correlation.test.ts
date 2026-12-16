@@ -387,6 +387,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     beforeAll(async () => {
       h = await createTestDb();
       env = await startDeployFlowEnv({
+        db: h.db,
         // Persistent tool-call mock: re-issue the ask-granted call until its
         // result is in history, then reply. The run parks on the first call --
         // exactly the durable state Trigger B re-emits on reconnect -- and only
@@ -492,7 +493,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

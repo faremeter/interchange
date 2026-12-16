@@ -124,6 +124,7 @@ beforeAll(async () => {
   // rather than only the first. The "fs" variant writes a file under the step
   // workdir with no env requirement, so the call runs for real in the body.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceToolCall: {
       toolName: MAIL_TOOL_NAME,
       input: { to: "inner loop body tool ran", body: TOOL_OUTPUT_FILENAME },
@@ -212,7 +213,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         // The entry module exports both `workflow` and the loop fns, so point
         // interchange.loops at the same bundled entry.
         loops: "./workflow.mjs",
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

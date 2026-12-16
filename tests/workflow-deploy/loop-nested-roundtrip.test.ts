@@ -79,7 +79,7 @@ beforeAll(async () => {
     creatorPrincipalId: CALLER_PRINCIPAL_ID,
   });
 
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
 });
 
 afterAll(async () => {
@@ -139,7 +139,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         // The entry module exports `workflow` and the loop fns, so point
         // interchange.loops at the same bundled entry.
         loops: "./workflow.mjs",
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

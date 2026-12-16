@@ -132,7 +132,6 @@ async function deployMarkingWorkflow(
         : {}),
     }),
     actions: "./workflow.mjs",
-    db: h.db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId: params.runId,
@@ -174,7 +173,7 @@ beforeAll(async () => {
     kind: "user",
   });
   markerDir = await fs.mkdtemp(path.join(os.tmpdir(), "sidecar-runs-no-code-"));
-  env = await startDeployFlowEnv();
+  env = await startDeployFlowEnv({ db: h.db });
   cleanups.push(() => env.teardown());
 });
 
@@ -263,7 +262,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     test("a restarted sidecar restores a deployment without evaluating its code", async () => {
       // Its own env, because the crash kills the env's sidecar.
-      const restoreEnv = await startDeployFlowEnv();
+      const restoreEnv = await startDeployFlowEnv({ db: h.db });
       cleanups.push(() => restoreEnv.teardown());
       const marker = path.join(markerDir, "restore.pids");
       const address = await deployMarkingWorkflow(restoreEnv, {

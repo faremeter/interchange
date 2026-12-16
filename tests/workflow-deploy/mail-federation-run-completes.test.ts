@@ -180,6 +180,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         grantStoreFor: createGrantStore,
       });
       env = await startDeployFlowEnv({
+        db: h.db,
         // The sender's mock inference calls the mail tool with the RECEIVER
         // as `to`; the receiver has no such tool, so its request falls
         // through to echo and its run completes.
@@ -306,7 +307,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       await deployWorkflowSourceForTest(env, {
         entryModule: receiverEntry,
-        db: h.db,
         tenantId: RECEIVER_TENANT_ID,
         definitionAssetId: RECEIVER_ASSET_ID,
         anchorRunId: RECEIVER_ID,
@@ -372,7 +372,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       await deployWorkflowSourceForTest(env, {
         entryModule: senderEntry,
-        db: h.db,
         tenantId: SENDER_TENANT_ID,
         definitionAssetId: SENDER_ASSET_ID,
         anchorRunId: SENDER_ID,

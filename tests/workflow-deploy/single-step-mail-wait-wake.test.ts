@@ -124,6 +124,7 @@ beforeAll(async () => {
   // a tool_result when it RESOLVES, the child issues exactly one inference,
   // then blocks in the wait until mail 2 arrives.
   env = await startDeployFlowEnv({
+    db: h.db,
     inferenceApprovalToolCall: {
       toolName: "mail_wait",
       input: { query: { from: WAKE_FROM }, timeout: 60 },
@@ -176,7 +177,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule,
-        db: h.db,
         tenantId: TENANT_ID,
         definitionAssetId: DEFINITION_ASSET_ID,
         anchorRunId: DEPLOYMENT_ID,

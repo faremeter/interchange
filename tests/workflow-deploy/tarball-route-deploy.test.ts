@@ -232,7 +232,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         principalId: CALLER_PRINCIPAL_ID,
       });
 
-      env = await startDeployFlowEnv({});
+      env = await startDeployFlowEnv({ db: h.db });
 
       // The tarball goes through the repo store's write path, so the
       // package-registry push validator admits it the way an upload would.

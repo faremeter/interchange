@@ -230,7 +230,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         name: CREDENTIAL_NAME,
       });
 
-      env = await startDeployFlowEnv({});
+      env = await startDeployFlowEnv({ db: h.db });
 
       await env.hub.agentRepoStore.repoStore.initRepo(sourceRepoId);
       const writeResult = await env.hub.agentRepoStore.repoStore.writeTree(

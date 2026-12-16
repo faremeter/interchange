@@ -187,7 +187,7 @@ export async function startHubAccessEnv(args: {
   tenantId: string;
   callerUserId: string;
   callerPrincipalId: string;
-  envOpts?: Omit<StartDeployFlowEnvOpts, "loadRunCredentials">;
+  envOpts?: Omit<StartDeployFlowEnvOpts, "loadRunCredentials" | "db">;
 }): Promise<HubAccessEnv> {
   const { tenantId, callerUserId, callerPrincipalId } = args;
   // One cipher seals the run tokens and unseals them for the app and the
@@ -220,6 +220,7 @@ export async function startHubAccessEnv(args: {
   });
   const env = await startDeployFlowEnv({
     ...args.envOpts,
+    db: h.db,
     loadRunCredentials: createRunCredentialsLoader({
       db: h.db,
       runTokenStore: createRunTokenStore({ db: h.db, cipher }),
@@ -346,7 +347,6 @@ export async function startHubAccessEnv(args: {
         ...(deployArgs.agentStepId !== undefined
           ? { sources: { [deployArgs.agentStepId]: [source] } }
           : {}),
-        db: h.db,
         tenantId,
         definitionAssetId,
         anchorRunId,

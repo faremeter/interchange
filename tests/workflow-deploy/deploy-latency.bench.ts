@@ -43,7 +43,6 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import {
   createTestDb,
   harnessDbEnvAvailable,
-  type TestDb,
 } from "@intx/test-harness/db-harness";
 import {
   seedAsset,
@@ -163,7 +162,6 @@ function fmt(ms: number): string {
  */
 async function measureOneDeploy(
   env: DeployFlowEnv,
-  db: TestDb["db"],
   anchorRunId: string,
   definitionAssetId: string,
 ): Promise<number> {
@@ -195,7 +193,6 @@ async function measureOneDeploy(
   const t0 = performance.now();
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule,
-    db,
     tenantId: TENANT_ID,
     definitionAssetId,
     anchorRunId,
@@ -263,6 +260,7 @@ async function main(): Promise<void> {
   });
 
   const env: DeployFlowEnv = await startDeployFlowEnv({
+    db: h.db,
     inferenceEchoUserMessage: true,
   });
 
@@ -281,7 +279,6 @@ async function main(): Promise<void> {
       });
       const elapsed = await measureOneDeploy(
         env,
-        h.db,
         anchorRunId,
         definitionAssetId,
       );

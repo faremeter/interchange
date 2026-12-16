@@ -397,6 +397,7 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
     // both the probe and the source-ref deploy materialize the closure from
     // there rather than public npm.
     env = await startDeployFlowEnv({
+      db: h.db,
       sidecarEnv: {
         SIDECAR_TOOL_REGISTRIES: JSON.stringify([
           { name: REGISTRY_NAME, url: registryBase },
