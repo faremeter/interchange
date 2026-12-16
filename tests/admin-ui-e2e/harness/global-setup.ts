@@ -633,6 +633,9 @@ async function globalSetup(): Promise<() => Promise<void>> {
     );
 
     process.env["E2E_BASE_URL"] = `http://${HOST}:${previewPort}`;
+    // The hub's own URL, for specs that act as an API or git client rather
+    // than through the browser's same-origin proxy.
+    process.env["E2E_HUB_URL"] = hubURL;
     // The local provisioner keeps one data directory per running sidecar
     // under here, which lets a spec observe how many processes host its work.
     process.env["E2E_HUB_DATA_DIR"] = hubDataDir;

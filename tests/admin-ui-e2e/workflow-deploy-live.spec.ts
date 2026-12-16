@@ -92,8 +92,13 @@ test("deploys a seeded workflow source through the picker to a real sidecar", as
     page.getByRole("heading", { name: "Your tenants" }),
   ).toBeVisible();
 
-  // The seeded workflow has no deployments yet.
-  expect(await readDeployments(page, baseURL, tenantId)).toHaveLength(0);
+  // The seeded workflow has no deployments yet. Other specs deploy their own
+  // workflows into the same tenant, so only this one's count.
+  expect(
+    (await readDeployments(page, baseURL, tenantId)).filter(
+      (d) => d.definitionAssetId === assetId,
+    ),
+  ).toHaveLength(0);
 
   // Navigate to the seeded workflow's detail page and drive the real picker.
   await page.goto(`${baseURL}/tenants/${tenantId}/workflows/${assetId}`);
