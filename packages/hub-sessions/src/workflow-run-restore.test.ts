@@ -16,6 +16,7 @@ import {
 import { WriteNotDurableError } from "./repo-store/types";
 import type { SidecarAllocationRouter } from "./ws/sidecar-contracts";
 import {
+  describeUnreceivedWorkflowHistory,
   readWorkflowRunRefTips,
   restoreWorkflowRunToAllocation,
 } from "./workflow-run-restore";
@@ -226,4 +227,58 @@ test("restore ships a tip a write could not flush only once its own read flushes
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+const MAIN = "refs/heads/main";
+const EVENTS = "refs/heads/events";
+
+test("equal tips leave no history unreceived", () => {
+  expect(
+    describeUnreceivedWorkflowHistory(
+      { [MAIN]: "a", [EVENTS]: null },
+      { [MAIN]: "a", [EVENTS]: null },
+    ),
+  ).toBeNull();
+});
+
+test("a tip the worker reports differently names both tips", () => {
+  expect(
+    describeUnreceivedWorkflowHistory({ [MAIN]: "a" }, { [MAIN]: "b" }),
+  ).toBe(`${MAIN} is at a on the Hub and b on the worker`);
+});
+
+test("a ref the Hub has no commit on differs from the worker's commit", () => {
+  expect(
+    describeUnreceivedWorkflowHistory({ [MAIN]: null }, { [MAIN]: "b" }),
+  ).toBe(`${MAIN} is at no commit on the Hub and b on the worker`);
+});
+
+test("a ref the worker leaves out differs from the Hub's tip", () => {
+  expect(describeUnreceivedWorkflowHistory({ [MAIN]: "a" }, {})).toBe(
+    `${MAIN} is at a on the Hub and no commit on the worker`,
+  );
+});
+
+test("a ref only the worker reports is ignored", () => {
+  expect(
+    describeUnreceivedWorkflowHistory(
+      { [MAIN]: "a" },
+      { [MAIN]: "a", "refs/heads/other": "c" },
+    ),
+  ).toBeNull();
+});
+
+test("the first differing ref in the Hub's order is described", () => {
+  expect(
+    describeUnreceivedWorkflowHistory(
+      { [MAIN]: "a", [EVENTS]: "e" },
+      { [MAIN]: "b", [EVENTS]: "f" },
+    ),
+  ).toBe(`${MAIN} is at a on the Hub and b on the worker`);
+});
+
+test("a ref the worker leaves out differs even where the Hub has no commit", () => {
+  expect(describeUnreceivedWorkflowHistory({ [MAIN]: null }, {})).toBe(
+    `${MAIN} is at no commit on the Hub and no commit on the worker`,
+  );
 });
