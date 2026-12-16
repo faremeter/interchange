@@ -19,13 +19,11 @@ export {
   createSessionService,
   recoverSenderDeploy,
   SessionLaunchError,
-  deployCodeSourcedWorkflow,
   type SessionService,
   type DeployWorkflowDefinitionResult,
   type DeployPreparedCodeSourcedWorkflowParams,
   type InstallAndApproveWorkflowSourceParams,
   type PreparedWorkflowDeployer,
-  type DeployCodeSourcedWorkflowArgs,
 } from "./session-service";
 export {
   installAndApproveWorkflowDefinition,

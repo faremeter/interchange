@@ -1,6 +1,6 @@
 // Credential-bound source-workflow end-to-end: a code-sourced workflow whose
 // frozen definition declares a `credentialBindings` entry. On deploy,
-// `deployCodeSourcedWorkflow` resolves the binding against the tenant-owned
+// `deployPreparedCodeSourcedWorkflow` resolves the binding against the tenant-owned
 // credential seeded in the DB, decrypts it through the credential cipher, and
 // carries the delivery on the frame; the run reaching completion proves the
 // binding resolved and was delivered.

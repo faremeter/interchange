@@ -5,7 +5,7 @@
 //
 // This is the asset analog of the registry walking skeleton: it drives the same
 // two production entrypoints (installAndApproveWorkflowDefinition,
-// deployCodeSourcedWorkflow) but sources the definition's bytes from a hub asset
+// deployPreparedCodeSourcedWorkflow) but sources the definition's bytes from a hub asset
 // instead of an npm registry, so the hub delivers the asset inline on the probe
 // and deploy frames and the sidecar checks it out into its durable
 // per-deployment source store rather than fetching tarballs over HTTP. The

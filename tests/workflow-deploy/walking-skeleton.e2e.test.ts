@@ -13,7 +13,7 @@
 //     against the operator's ApprovalSet, and freeze the recomputed wire hash
 //     onto the definition version row.
 //
-//   deployCodeSourcedWorkflow(...)            — carry the gate's frozen wire
+//   deployPreparedCodeSourcedWorkflow(...)    — carry the gate's frozen wire
 //     hash + inert projection + frozen closure verbatim into a source-ref
 //     agent.deploy frame. The sidecar re-materializes the pinned closure
 //     (HTTP fetch + SRI verify), re-evaluates the entry, projects live->inert,

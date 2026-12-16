@@ -1,24 +1,17 @@
-import { and, eq, not } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { getLogger } from "@intx/log";
 import {
   buildCredentialDelivery,
   createSidecarAllocationStore,
   createWorkflowDefinitionArtifactStore,
-  deactivateRunPrincipals,
-  insertRunPrincipal,
   loadRunPrincipalActiveKey,
-  recordRunPrincipalKey,
-  runPrincipalHasActiveKey,
   resolveInferenceMaterials,
   type DB,
   type SidecarAllocation,
 } from "@intx/db";
-import { deriveRunPrincipalId } from "@intx/hub-common";
 import {
-  principal as principalTable,
   workflowDefinition as workflowDefinitionTable,
-  workflowRun as workflowRunTable,
   type WorkflowRunCredentialRefs,
 } from "@intx/db/schema";
 import type {
@@ -279,7 +272,7 @@ export type SourceRefDeployFrameArgs = DeployFrameCommonArgs & {
   /**
    * The projection's inline onTrigger section bodies, each already in inert wire
    * form with its per-step inference sources pinned and its own wire hash --
-   * built by `deployCodeSourcedWorkflow` from the frozen projection. The sidecar
+   * built by `prepareSourceRefDeploy` from the frozen projection. The sidecar
    * seals each body's sources into the run record and re-verifies against its
    * wire hash. Absent when the projection has no inline onTrigger body.
    */
@@ -344,7 +337,7 @@ export async function sendMultiStepDeployFrame(
 }
 
 /**
- * Arguments for `deployCodeSourcedWorkflow`. The `approved` bundle is the
+ * Arguments for `prepareSourceRefDeploy`. The `approved` bundle is the
  * `installAndApproveWorkflowDefinition` output verbatim -- the frozen hash,
  * inert projection, and closure travel together inside it so no caller can pair
  * a hash with a mismatched projection or closure. The remaining fields are the
@@ -352,15 +345,15 @@ export async function sendMultiStepDeployFrame(
  * `sources`, the deploy `config`, the target `agentAddress`, and the `source`
  * ref that names where the definition's bytes are published.
  */
-type DeployCodeSourcedCommonArgs = DeployFrameCommonArgs & {
+type SourceRefDeployCommonArgs = DeployFrameCommonArgs & {
   approved: DeployableApproval;
   /**
    * The hub DB handle, the definition's OWN tenant, the deployment's anchor run
-   * id, and the mail domain its run address lives under. REQUIRED: this function
-   * writes the deployment's anchor `workflow_run` row, and run-grant
-   * materialization keys off it. `tenantId` is the definition's own tenant
-   * (tenant-owned credential resolution walks up from it); do not pass a
-   * request/config tenant that may differ. `anchorRunId` is caller-supplied: the
+   * id, and the mail domain its run address lives under. The handle reads the
+   * persisted definition and resolves credential material, and the allocation
+   * store writes the initialization through it. `tenantId` is the
+   * definition's own tenant (tenant-owned credential resolution walks up from
+   * it); do not pass a request/config tenant that may differ. `anchorRunId` is caller-supplied: the
    * deployment mail address is frozen into the approved package bytes at
    * authoring time, so the run id it derives from is fixed before this runs and
    * cannot be minted here. `deploymentDomain` pairs with `anchorRunId` to
@@ -382,31 +375,31 @@ type DeployCodeSourcedCommonArgs = DeployFrameCommonArgs & {
 
 /** Deploy a definition published to an npm registry: the sidecar fetches its
  * tarballs over HTTP, so no source asset is delivered. */
-export type DeployCodeSourcedRegistryArgs = DeployCodeSourcedCommonArgs & {
+type SourceRefDeployRegistryArgs = SourceRefDeployCommonArgs & {
   source: WorkflowDefinitionRegistrySource;
 };
 
 /** Deploy a definition sourced from a hub `package-registry` asset: the caller
  * mints `resolveAttachment` so this glue delivers the asset packs the sidecar
  * checks out, without importing the asset service. */
-export type DeployCodeSourcedAssetArgs = DeployCodeSourcedCommonArgs & {
+type SourceRefDeployAssetArgs = SourceRefDeployCommonArgs & {
   source: WorkflowDefinitionAssetSource;
   resolveAttachment: ResolveAssetAttachmentFn;
 };
 
-export type DeployCodeSourcedWorkflowArgs =
-  | DeployCodeSourcedRegistryArgs
-  | DeployCodeSourcedAssetArgs;
+type SourceRefDeployArgs =
+  | SourceRefDeployRegistryArgs
+  | SourceRefDeployAssetArgs;
 
 function isAssetDeployArgs(
-  args: DeployCodeSourcedWorkflowArgs,
-): args is DeployCodeSourcedAssetArgs {
+  args: SourceRefDeployArgs,
+): args is SourceRefDeployAssetArgs {
   return args.source.kind === "asset";
 }
 
 /**
- * The single public composition entrypoint for a code-sourced (npm) deploy. It
- * consumes the approve output and builds the source-ref deploy frame internally,
+ * Prepare a code-sourced deploy of a frozen approval. It consumes the approve
+ * output and builds the source-ref deploy frame internally,
  * so the security-load-bearing hand-off -- frozen wire hash, inert projection,
  * frozen closure -- is assembled in one place from one cohesive object rather
  * than reassembled by each caller. The frozen approval's hash and projection
@@ -433,42 +426,34 @@ function isAssetDeployArgs(
  *
  * This does the READ-ONLY preparation ONLY: it runs the guards, resolves
  * credential material, pins the body sources, and builds the asset mounts, then
- * returns the frozen definition id and the assembled send args. It emits NO
- * frame and writes NO row, so it has no side effect to unwind. The ordinary path
- * (`deployCodeSourcedWorkflow`) sequences prepare -> INSERT anchor -> emit so
- * the anchor is visible before the frame spawns the child; `emitSourceRefDeployFrame`
- * composes prepare -> emit for the prepared provisioned path, whose anchor row
- * already exists from prepare time. It returns the frozen definition id so each
- * caller writes the same content-addressed identity the gate persisted.
+ * returns the assembled send args. It emits NO frame and writes NO row, so it
+ * has no side effect to unwind. `emitSourceRefDeployFrame` composes prepare ->
+ * emit for the prepared provisioned path, whose anchor row already exists from
+ * prepare time.
  */
-async function prepareSourceRefDeploy(
-  args: DeployCodeSourcedWorkflowArgs,
-): Promise<{
-  definitionId: string;
+async function prepareSourceRefDeploy(args: SourceRefDeployArgs): Promise<{
   sendArgs: SendMultiStepDeployFrameArgs;
   hubConsumers: readonly string[];
 }> {
   const { approval, projection, closure } = args.approved;
   if (!approval.ok) {
     throw new Error(
-      `deployCodeSourcedWorkflow: refusing to deploy an unapproved workflow (${describeProbeGateRefusal(approval)})`,
+      `prepareSourceRefDeploy: refusing to deploy an unapproved workflow (${describeProbeGateRefusal(approval)})`,
     );
   }
 
-  // Fail-closed persisted-definition guard. The anchor row this writes carries
-  // an FK to `workflow_definition`, so a phantom `definitionId` would otherwise
-  // reach the INSERT and fail with a raw constraint violation. A mis-wired
-  // caller -- or a test double that skips the approve step's DB writer -- could
-  // pass an approval whose definition was never persisted; verify it exists and
-  // fail with a domain error before deploying, rather than deploying and then
-  // failing the anchor insert into a deployed-but-unanchored state.
+  // Fail-closed persisted-definition guard. A mis-wired caller -- or a test
+  // double that skips the approve step's DB writer -- could pass an approval
+  // whose definition was never persisted. Verify that it exists and fail with a
+  // domain error before the frame goes out, rather than starting a child for a
+  // definition the hub has no record of.
   const persistedDefinition = await args.db.query.workflowDefinition.findFirst({
     where: eq(workflowDefinitionTable.id, approval.definitionId),
     columns: { id: true },
   });
   if (persistedDefinition === undefined) {
     throw new Error(
-      `deployCodeSourcedWorkflow: approval.definitionId ${approval.definitionId} does not reference a persisted workflow_definition row`,
+      `prepareSourceRefDeploy: approval.definitionId ${approval.definitionId} does not reference a persisted workflow_definition row`,
     );
   }
 
@@ -479,15 +464,14 @@ async function prepareSourceRefDeploy(
   // (anchorRunId, agentAddress) pair would let run-grant materialization find
   // the anchor by `address` while `formatRunAddress` of `anchorRunId` names a
   // different run -- a silent grant-identity split. Fail closed here, before the
-  // frame is sent or any row is persisted, rather than deploying an incoherent
-  // pair.
+  // frame is sent, rather than deploying an incoherent pair.
   const derivedAddress = formatRunAddress(
     args.anchorRunId,
     args.deploymentDomain,
   );
   if (derivedAddress !== args.agentAddress) {
     throw new Error(
-      `deployCodeSourcedWorkflow: anchorRunId ${args.anchorRunId} derives address ${derivedAddress} but agentAddress is ${args.agentAddress}`,
+      `prepareSourceRefDeploy: anchorRunId ${args.anchorRunId} derives address ${derivedAddress} but agentAddress is ${args.agentAddress}`,
     );
   }
 
@@ -503,7 +487,7 @@ async function prepareSourceRefDeploy(
   if (bindings.length > 0) {
     if (args.credentialCipher === undefined) {
       throw new Error(
-        "deployCodeSourcedWorkflow: definition carries credential bindings but " +
+        "prepareSourceRefDeploy: definition carries credential bindings but " +
           "no credentialCipher was supplied; cannot resolve credential material",
       );
     }
@@ -517,7 +501,7 @@ async function prepareSourceRefDeploy(
     });
     if (!delivery.ok) {
       throw new Error(
-        `deployCodeSourcedWorkflow: credential binding resolution failed: ${delivery.reason.message}`,
+        `prepareSourceRefDeploy: credential binding resolution failed: ${delivery.reason.message}`,
       );
     }
     credentials = delivery.delivery;
@@ -563,10 +547,9 @@ async function prepareSourceRefDeploy(
   // re-delivers it on every reconnect, on behalf of a step that never makes a
   // call.
   // The inference rails are resolved HERE from the DB under the tenant-ownership
-  // authority, so this deploy is self-contained: a direct deploy (a test) that
-  // seeds the credentials in the DB -- rather than pre-supplying material -- still
-  // fills the cell, and a spawned body finds its secret rather than failing closed
-  // at resolve time. Precedence on a shared credentialId is binding material
+  // authority, so this deploy is self-contained: no caller pre-supplies
+  // material, and a spawned body finds its secret rather than failing closed at
+  // resolve time. Precedence on a shared credentialId is binding material
   // first (grant-scoped), then the inference material
   // (tenant-ownership-scoped): the first material for an id wins. Inference
   // sources carry NO binding descriptor -- they reference their credential by
@@ -596,19 +579,19 @@ async function prepareSourceRefDeploy(
   addAgentBearingCredentials(
     projection,
     args.sources,
-    "deployCodeSourcedWorkflow: ",
+    "prepareSourceRefDeploy: ",
   );
   for (const body of referencedDefinitions) {
     addAgentBearingCredentials(
       body.definition,
       body.sources,
-      `deployCodeSourcedWorkflow body ${body.definition.id}: `,
+      `prepareSourceRefDeploy body ${body.definition.id}: `,
     );
   }
   if (inferenceCredentialIds.size > 0) {
     if (args.credentialCipher === undefined) {
       throw new Error(
-        "deployCodeSourcedWorkflow: pinned inference sources reference credentials " +
+        "prepareSourceRefDeploy: pinned inference sources reference credentials " +
           "but no credentialCipher was supplied to resolve them",
       );
     }
@@ -661,25 +644,11 @@ async function prepareSourceRefDeploy(
   };
 
   return {
-    definitionId: approval.definitionId,
     sendArgs,
     hubConsumers: collectHubConsumers(projection),
   };
 }
 
-/**
- * Prepare then emit the source-ref deploy frame, for the prepared provisioned
- * path whose anchor `workflow_run` row already exists (inserted at prepare
- * time). It emits the frame but does NOT record the deployment: the caller
- * (`deployPreparedCodeSourcedWorkflow`) records the acked key on the run
- * principal under the allocation-ownership lock. A tagged `DeployFrameFailure`
- * is converted to the `SessionLaunchError` disposition the allocation
- * reconciler consumes, while
- * untagged preparation errors remain safe same-generation retries. The ordinary
- * path does NOT use this wrapper -- it must interleave the anchor INSERT between
- * prepare and emit, so it drives `prepareSourceRefDeploy` and
- * `sendMultiStepDeployFrame` directly.
- */
 // The non-secret projection of a delivery and the hub consumers, persisted on
 // the anchor run so the reconnect resync can re-resolve current materials and
 // the first trigger can mint the hub tokens. Secrets never land here. A
@@ -697,8 +666,18 @@ function credentialRefsFor(
   };
 }
 
+/**
+ * Prepare then emit the source-ref deploy frame, for the prepared provisioned
+ * path whose anchor `workflow_run` row already exists (inserted at prepare
+ * time). It emits the frame but does NOT record the deployment: the caller
+ * (`deployPreparedCodeSourcedWorkflow`) records the acked key on the run
+ * principal under the allocation-ownership lock. A tagged `DeployFrameFailure`
+ * is converted to the `SessionLaunchError` disposition the allocation
+ * reconciler consumes, while untagged preparation errors remain safe
+ * same-generation retries.
+ */
 async function emitSourceRefDeployFrame(
-  args: DeployCodeSourcedWorkflowArgs & {
+  args: SourceRefDeployArgs & {
     allocationTarget?: AllocatedSidecarTarget;
     sidecarAllocationRouter?: SidecarAllocationRouter;
     loadRunCredentials: RunCredentialsLoader;
@@ -707,7 +686,6 @@ async function emitSourceRefDeployFrame(
   reconciliation: SidecarReconciliationContext,
 ): Promise<{
   publicKey: string;
-  definitionId: string;
   credentialRefs: WorkflowRunCredentialRefs;
   // The id and version of each credential-row material the frame carried,
   // and the cipher to re-resolve them, for the post-completion re-check.
@@ -720,8 +698,7 @@ async function emitSourceRefDeployFrame(
 }> {
   const { signal, leaseId } = reconciliation;
   signal.throwIfAborted();
-  const { definitionId, sendArgs, hubConsumers } =
-    await prepareSourceRefDeploy(args);
+  const { sendArgs, hubConsumers } = await prepareSourceRefDeploy(args);
   // Prepare resolves material only with a cipher. The check runs here, before
   // the frame, because the re-check runs after the deploy commits, where a
   // failure would report a running deployment as failed.
@@ -794,7 +771,6 @@ async function emitSourceRefDeployFrame(
     );
     return {
       publicKey: result.publicKey,
-      definitionId,
       credentialRefs: credentialRefsFor(sendArgs.credentials, hubConsumers),
       ...(deliveredCredentials !== undefined ? { deliveredCredentials } : {}),
     };
@@ -836,209 +812,6 @@ async function emitSourceRefDeployFrame(
     }
     throw new SessionLaunchError(cause, cause.frameSent);
   }
-}
-
-/**
- * A direct allocation-bound composition entrypoint for tests and low-level
- * callers: prepare, INSERT the deployment's anchor `workflow_run` row, THEN emit
- * the source-ref frame. The anchor row is the deployment's first-class record
- * that owns its routing address; its run principal holds its public key.
- * Run-grant materialization keys off this row (address + live status), so
- * WITHOUT it no per-run grants (tool, capability, OR credential) ever
- * materialize for a source-ref deployment. Born
- * "deployed" (live but pre-trigger) with no key yet: the first trigger's
- * materialization flips it to "running" via `anchorWithPrincipal`'s guarded
- * update, which a row born "running" would skip. Its `anchorRunId` equals its
- * own id, so the anchor references itself. The deployer read grant is deferred
- * to the production route, which carries the authenticated deployer principal.
- *
- * ORDERING IS LOAD-BEARING. The anchor row must be committed and visible to the
- * pack-receipt connection BEFORE the frame reaches the wire: the frame spawns
- * the child, whose first events pack races the ack back, and
- * `receiveWorkflowRunPack` fails closed on a missing live anchor. Emitting first
- * (the previous order) rejected that first pack and never bootstrapped the log.
- * This works because `args.db` is the autocommit handle (`DB["db"]`, which the
- * type forbids from being a transaction) and the INSERT is NOT wrapped in a
- * transaction with the emit -- so the row is durably visible the instant the
- * INSERT statement returns. Do NOT relax `db` to a transaction executor or wrap
- * anchor+emit in one transaction to make them atomic: that reopens the race.
- *
- * On emit failure the anchor row is rolled back or fenced by the `frameSent`
- * evidence from the transport. `leakedAgent: false` (safe to fully roll back) is
- * the STRONG claim and is made only on positive proof the frame never reached
- * the wire (`isDeployFrameFailure && frameSent === false`); every other failure
- * -- a sent-but-unacked frame OR any untagged error -- is treated as
- * possibly-live: the anchor is fenced `deployed` -> `failed` and the error is
- * `leakedAgent: true`. An explicit pre-start rejection also fails the anchor,
- * but preserves the rejection instead of claiming the worker may be live.
- *
- * The prepared provisioned path does NOT use this composition: its anchor row
- * already exists from prepare time, so it drives `emitSourceRefDeployFrame` and
- * an UPDATE-under-allocation-lock instead.
- */
-export async function deployCodeSourcedWorkflow(
-  args: DeployCodeSourcedWorkflowArgs,
-): Promise<{ publicKey: string }> {
-  const { definitionId, sendArgs, hubConsumers } =
-    await prepareSourceRefDeploy(args);
-
-  // INSERT the anchor and its run principal before the frame. A collision or
-  // DB error here spawned nothing (no frame went out), so it is a clean,
-  // non-leaking failure.
-  try {
-    const runPrincipalId = await deriveRunPrincipalId(
-      args.tenantId,
-      args.anchorRunId,
-    );
-    await args.db.transaction(async (tx) => {
-      const createdAt = new Date();
-      await tx.insert(workflowRunTable).values({
-        id: args.anchorRunId,
-        tenantId: args.tenantId,
-        anchorRunId: args.anchorRunId,
-        definitionId,
-        address: args.agentAddress,
-        status: "deployed",
-        createdAt,
-        // Persist the non-secret shape of the delivery so the reconnect resync
-        // can re-resolve current materials for these ids. Secrets never land
-        // here.
-        credentialRefs: credentialRefsFor(sendArgs.credentials, hubConsumers),
-      });
-      const runPrincipalCreated = await insertRunPrincipal(tx, {
-        id: runPrincipalId,
-        tenantId: args.tenantId,
-        runId: args.anchorRunId,
-        createdAt,
-      });
-      if (!runPrincipalCreated) {
-        throw new Error(
-          `Deployment ${args.anchorRunId} already has a run principal`,
-        );
-      }
-    });
-  } catch (cause) {
-    throw new SessionLaunchError(cause, false);
-  }
-
-  let publicKey: string;
-  try {
-    const result = await sendMultiStepDeployFrame(sendArgs);
-    publicKey = result.publicKey;
-  } catch (cause) {
-    if (isDeployFrameFailure(cause) && cause.frameSent === false) {
-      // Positive proof the frame never reached the wire: nothing spawned, so
-      // fully roll the anchor back. The guard (`deployed`, no key) is a
-      // tripwire on the `frameSent: false` contract -- a 0-row delete means the
-      // row advanced or vanished, so the contract lied and a child may be live;
-      // surface that loudly and refuse to claim it is safe to roll back. The
-      // run principal goes with the anchor.
-      const deleted = await args.db.transaction(async (tx) => {
-        const rows = await tx
-          .delete(workflowRunTable)
-          .where(
-            and(
-              eq(workflowRunTable.id, args.anchorRunId),
-              eq(workflowRunTable.anchorRunId, args.anchorRunId),
-              eq(workflowRunTable.tenantId, args.tenantId),
-              eq(workflowRunTable.status, "deployed"),
-              not(
-                runPrincipalHasActiveKey(
-                  workflowRunTable.tenantId,
-                  workflowRunTable.id,
-                ),
-              ),
-            ),
-          )
-          .returning({ id: workflowRunTable.id });
-        if (rows.length > 0) {
-          await tx
-            .delete(principalTable)
-            .where(
-              and(
-                eq(principalTable.tenantId, args.tenantId),
-                eq(principalTable.kind, "workflow"),
-                eq(principalTable.refId, args.anchorRunId),
-              ),
-            );
-        }
-        return rows;
-      });
-      if (deleted.length === 0) {
-        logger.error`anchor-before-frame rollback found no deployed row without a key for ${args.anchorRunId} after a frameSent:false failure; the never-sent contract was violated and a child may be live`;
-        throw new SessionLaunchError(cause, true);
-      }
-      throw new SessionLaunchError(cause, false);
-    }
-    // Preserve a rejected deployment's anchor as a recorded failure. Otherwise
-    // a sent-but-unacked frame or unexpected error leaves it possibly live. Fence the
-    // anchor `deployed` -> `failed` (guarded so a self-flip to "running" by a
-    // trigger that already landed is left alone). Do NOT delete: a live child
-    // needs the anchor to bootstrap. The failed run's principal is deactivated
-    // with it.
-    const flipped = await args.db.transaction(async (tx) => {
-      const rows = await tx
-        .update(workflowRunTable)
-        .set({ status: "failed" })
-        .where(
-          and(
-            eq(workflowRunTable.id, args.anchorRunId),
-            eq(workflowRunTable.anchorRunId, args.anchorRunId),
-            eq(workflowRunTable.tenantId, args.tenantId),
-            eq(workflowRunTable.status, "deployed"),
-            not(
-              runPrincipalHasActiveKey(
-                workflowRunTable.tenantId,
-                workflowRunTable.id,
-              ),
-            ),
-          ),
-        )
-        .returning({ id: workflowRunTable.id });
-      await deactivateRunPrincipals(
-        tx,
-        args.tenantId,
-        rows.map((row) => row.id),
-        new Date(),
-      );
-      return rows;
-    });
-    if (flipped.length === 0) {
-      // The anchor already advanced past deployed -- a trigger flipped it to
-      // "running", so the deploy actually succeeded and the run is progressing
-      // despite the ack failure. Leave it; the leaked-agent disposition still
-      // holds because the frame was (or may have been) sent.
-      logger.warn`anchor-before-frame: anchor ${args.anchorRunId} already advanced past deployed on an unacked/failed emit; the agent is live and the run is progressing despite the ack failure`;
-    } else if (cause instanceof DeploymentRejectedError) {
-      logger.error`Deployment ${args.anchorRunId} was rejected before starting: ${cause.code}: ${cause.message}`;
-      throw cause;
-    } else {
-      logger.warn`anchor-before-frame: fenced anchor ${args.anchorRunId} deployed->failed on an unacked/failed emit; the agent may be leaked but the run is dead`;
-    }
-    throw new SessionLaunchError(cause, true);
-  }
-
-  // Emit succeeded: record the acked key on the run principal. No status guard
-  // -- the key is a fact regardless of whether the pack-ack race already
-  // flipped the row to "running", and skipping it there would strand a live
-  // run with no key. A missing anchor is an anomaly (nothing should remove a
-  // deployed anchor on the success path), but the deploy succeeded, so log it
-  // rather than failing a live run. Any other failure to record the key leaves
-  // a live agent whose key the hub does not hold, so it fails as a launch that
-  // may have leaked its agent.
-  let stamped: boolean;
-  try {
-    stamped = await args.db.transaction((tx) =>
-      recordRunPrincipalKey(tx, args.tenantId, args.anchorRunId, publicKey),
-    );
-  } catch (err) {
-    throw new SessionLaunchError(err, true);
-  }
-  if (!stamped) {
-    logger.error`anchor-before-frame: anchor ${args.anchorRunId} vanished before its public key could be stamped on a successful deploy`;
-  }
-
-  return { publicKey };
 }
 
 /** Resolve deferred sender mail after claiming the previous initializer's lease. */
