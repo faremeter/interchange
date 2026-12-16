@@ -27,7 +27,6 @@ import { tenant as tenantTable } from "@intx/db/schema";
 import { generateId } from "@intx/hub-common";
 import {
   DEFAULT_ASSET_REF,
-  deployCodeSourcedWorkflow,
   installAndApproveWorkflowDefinition,
   type RepoId,
 } from "@intx/hub-sessions";
@@ -53,6 +52,7 @@ import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 
 import { bundleWorkflowEntry } from "../hub-agent/lib/bundle-workflow-entry";
 import {
+  deployProvisionedForTest,
   fireMailTrigger,
   injectSignal,
   killWorkflowHostChild,
@@ -360,20 +360,20 @@ describe.skipIf(!harnessDbEnvAvailable())(
         third: [inferenceSource],
       };
       await seedInferenceCredentials(h.db, TENANT_ID, sources, config);
-      env.hub.setPrimaryAllocationIdentity(DEPLOYMENT_ID, mailAddress);
-      await deployCodeSourcedWorkflow({
-        approved,
-        source,
-        resolveAttachment,
-        sidecarAllocationRouter: env.hub.router,
-        allocationTarget: env.identity.primaryAllocationTarget,
-        agentAddress: mailAddress,
-        config,
-        sources,
-        db: h.db,
+      await deployProvisionedForTest(env, {
         tenantId: TENANT_ID,
         anchorRunId: DEPLOYMENT_ID,
         deploymentDomain: DEPLOYMENT_DOMAIN,
+        agentAddress: mailAddress,
+        source: source,
+        entry: WORKFLOW_ENTRY,
+        approved: approved,
+        config: config,
+        allocationTarget: await env.hub.prepareAllocationIdentity(
+          DEPLOYMENT_ID,
+          mailAddress,
+          env.identity.primary.sidecarId,
+        ),
         credentialCipher: createNoopCredentialCipher(),
       });
       const workflowRunRepoId: RepoId =

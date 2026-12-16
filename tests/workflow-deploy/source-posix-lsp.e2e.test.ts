@@ -46,7 +46,6 @@ import * as tar from "tar";
 import {
   DEFAULT_ASSET_REF,
   committedReadsToSourceTree,
-  deployCodeSourcedWorkflow,
   installAndApproveWorkflowDefinition,
   type RepoId,
 } from "@intx/hub-sessions";
@@ -74,6 +73,7 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
+  deployProvisionedForTest,
   fireMailTrigger,
   readWorkflowRunEvents,
   seedInferenceCredentials,
@@ -515,23 +515,20 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { [STEP_ID]: [inferenceSource] },
         config,
       );
-      env.hub.setPrimaryAllocationIdentity(
-        DEPLOYMENT_ID,
-        deploymentMailAddress,
-      );
-      await deployCodeSourcedWorkflow({
-        approved,
-        source,
-        resolveAttachment,
-        sidecarAllocationRouter: env.hub.router,
-        allocationTarget: env.identity.primaryAllocationTarget,
-        agentAddress: deploymentMailAddress,
-        config,
-        sources: { [STEP_ID]: [inferenceSource] },
-        db: h.db,
+      await deployProvisionedForTest(env, {
         tenantId: TENANT_ID,
         anchorRunId: DEPLOYMENT_ID,
         deploymentDomain: DEPLOYMENT_DOMAIN,
+        agentAddress: deploymentMailAddress,
+        source: source,
+        entry: WORKFLOW_ENTRY,
+        approved: approved,
+        config: config,
+        allocationTarget: await env.hub.prepareAllocationIdentity(
+          DEPLOYMENT_ID,
+          deploymentMailAddress,
+          env.identity.primary.sidecarId,
+        ),
         credentialCipher: createNoopCredentialCipher(),
       });
 

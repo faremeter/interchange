@@ -49,7 +49,6 @@ import { and, eq } from "drizzle-orm";
 import * as tar from "tar";
 
 import {
-  deployCodeSourcedWorkflow,
   installAndApproveWorkflowDefinition,
   type RepoId,
 } from "@intx/hub-sessions";
@@ -83,6 +82,7 @@ import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
+  deployProvisionedForTest,
   fireMailTrigger,
   listRunIds,
   readWorkflowRunEvents,
@@ -537,19 +537,20 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
       { [STEP_ID]: [inferenceSource] },
       config,
     );
-    env.hub.setPrimaryAllocationIdentity(DEPLOYMENT_ID, deploymentMailAddress);
-    const deployResult = await deployCodeSourcedWorkflow({
-      approved,
-      source,
-      sidecarAllocationRouter: env.hub.router,
-      allocationTarget: env.identity.primaryAllocationTarget,
-      agentAddress: deploymentMailAddress,
-      config,
-      sources: { [STEP_ID]: [inferenceSource] },
-      db: h.db,
+    const deployResult = await deployProvisionedForTest(env, {
       tenantId: TENANT_ID,
       anchorRunId: DEPLOYMENT_ID,
       deploymentDomain: DEPLOYMENT_DOMAIN,
+      agentAddress: deploymentMailAddress,
+      source: source,
+      entry: WORKFLOW_ENTRY,
+      approved: approved,
+      config: config,
+      allocationTarget: await env.hub.prepareAllocationIdentity(
+        DEPLOYMENT_ID,
+        deploymentMailAddress,
+        env.identity.primary.sidecarId,
+      ),
       credentialCipher: createNoopCredentialCipher(),
     });
     expect(deployResult.publicKey.length).toBeGreaterThan(0);
@@ -723,22 +724,20 @@ describe.skipIf(!harnessDbEnvAvailable())("walking skeleton e2e", () => {
       { [BODY_SECTION_ID]: [inferenceSource] },
       config,
     );
-    env.hub.setPrimaryAllocationIdentity(
-      BODY_DEPLOYMENT_ID,
-      bodyDeploymentMailAddress,
-    );
-    const deployResult = await deployCodeSourcedWorkflow({
-      approved,
-      source,
-      sidecarAllocationRouter: env.hub.router,
-      allocationTarget: env.identity.primaryAllocationTarget,
-      agentAddress: bodyDeploymentMailAddress,
-      config,
-      sources: { [BODY_SECTION_ID]: [inferenceSource] },
-      db: h.db,
+    const deployResult = await deployProvisionedForTest(env, {
       tenantId: TENANT_ID,
       anchorRunId: BODY_DEPLOYMENT_ID,
       deploymentDomain: DEPLOYMENT_DOMAIN,
+      agentAddress: bodyDeploymentMailAddress,
+      source: source,
+      entry: WORKFLOW_ENTRY,
+      approved: approved,
+      config: config,
+      allocationTarget: await env.hub.prepareAllocationIdentity(
+        BODY_DEPLOYMENT_ID,
+        bodyDeploymentMailAddress,
+        env.identity.primary.sidecarId,
+      ),
       credentialCipher: createNoopCredentialCipher(),
     });
     expect(deployResult.publicKey.length).toBeGreaterThan(0);
