@@ -466,16 +466,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(d1ConsumedKeys).not.toContain(droppedKey);
 
       // ----- (c) SAME UNSIGNED shape -> ADMITTED on D2 (admits `missing`) -----
-      // Deploy D2 only now, after D1's push-producing scenario (a) has
-      // completed. The env models a SINGLE provisioner allocation identity per
-      // sidecar, and each deploy rebinds the connected sidecar's `conn.identity`
-      // to its own anchor IN PLACE (see `prepareAllocationIdentity` in
-      // deploy-flow-env). While the identity is bound to D2, the hub ownership
-      // check rejects a workflow-run pack whose `anchorRunId` is D1
-      // (`path_violation`). D1 pushes its only pack in scenario (a) and never
-      // pushes again -- scenario (b) is a drop with no run -- so binding the
-      // identity to D2 here is safe: D1 is done pushing, and D2's push in this
-      // scenario lands while the identity is bound to D2.
+      // D2 goes on its own allocation, so D1's history stays admitted.
       const d2 = await deployEnforcementWorkflow({
         anchorRunId: D2_DEPLOYMENT_ID,
         definitionAssetId: D2_DEFINITION_ASSET_ID,

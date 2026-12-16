@@ -555,7 +555,7 @@ test.skipIf(!harnessDbEnvAvailable())(
     await mkdir(path.dirname(inspectionFile), { recursive: true });
     await writeFile(inspectionFile, "retain for inspection");
     await env.hub.router.sendWorkflowControl(
-      env.hub.prepareAllocationIdentity(CONTROL_DEPLOYMENT_ID, address),
+      await env.hub.prepareAllocationIdentity(CONTROL_DEPLOYMENT_ID, address),
       {
         action: "cancel",
         agentAddress: address,
@@ -598,8 +598,7 @@ test.skipIf(!harnessDbEnvAvailable())(
 
 // A wait on an author signal sends the supervisor no park notice, so the
 // trigger's dispatch never sees this run park; the standby attempt goes through
-// anyway once the child has taken the trigger. It runs before the stop test,
-// whose stop fences the allocation identity every deployment here shares.
+// anyway once the child has taken the trigger.
 test.skipIf(!harnessDbEnvAvailable())(
   "the Hub can wake a child parked on a signal, and queued mail waits for the signal",
   async () => {
@@ -608,7 +607,7 @@ test.skipIf(!harnessDbEnvAvailable())(
       definitionAssetId: "ast_standby_roundtrip",
       workflowId: "standby-workflow",
     });
-    const target = env.hub.prepareAllocationIdentity(
+    const target = await env.hub.prepareAllocationIdentity(
       STANDBY_DEPLOYMENT_ID,
       address,
     );
@@ -665,7 +664,10 @@ test.skipIf(!harnessDbEnvAvailable())(
       definitionAssetId: "ast_standby_route_roundtrip",
       workflowId: "standby-route-workflow",
     });
-    const target = env.hub.prepareAllocationIdentity(anchorRunId, address);
+    const target = await env.hub.prepareAllocationIdentity(
+      anchorRunId,
+      address,
+    );
     await seedAllocation(anchorRunId, target);
     let commandSettled = Promise.withResolvers<undefined>();
     // The sweep pauses between passes on this clock, which the test moves.
@@ -776,7 +778,10 @@ test.skipIf(!harnessDbEnvAvailable())(
       definitionAssetId: "ast_standby_queued_roundtrip",
       workflowId: "standby-queued-workflow",
     });
-    const target = env.hub.prepareAllocationIdentity(anchorRunId, address);
+    const target = await env.hub.prepareAllocationIdentity(
+      anchorRunId,
+      address,
+    );
     await sendMailAndWaitForReceipt(env, address, {
       messageId: `<${anchorRunId}-waiting@integration.interchange>`,
     });
@@ -796,7 +801,7 @@ test.skipIf(!harnessDbEnvAvailable())(
       definitionAssetId: "ast_stop_roundtrip",
       workflowId: "stop-workflow",
     });
-    const target = env.hub.prepareAllocationIdentity(
+    const target = await env.hub.prepareAllocationIdentity(
       STOP_DEPLOYMENT_ID,
       address,
     );

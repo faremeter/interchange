@@ -175,7 +175,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       if (typeof childRunId !== "string")
         throw new Error("the spawn named no child run");
 
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         DEPLOYMENT_ID,
         address,
         env.identity.primary.sidecarId,

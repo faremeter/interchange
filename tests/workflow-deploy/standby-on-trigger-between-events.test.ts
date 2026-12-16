@@ -183,7 +183,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const event0 = sectionBodyRunId(containerRunId, SECTION_ID, 0);
       const event1 = sectionBodyRunId(containerRunId, SECTION_ID, 1);
 
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         DEPLOYMENT_ID,
         address,
         env.identity.primary.sidecarId,

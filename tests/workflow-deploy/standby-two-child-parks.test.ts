@@ -176,7 +176,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const relays = async () =>
         relayed(await readWorkflowRunEvents(env, DEPLOYMENT_ID, parentRunId));
 
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         DEPLOYMENT_ID,
         address,
         env.identity.primary.sidecarId,

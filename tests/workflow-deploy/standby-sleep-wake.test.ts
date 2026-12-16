@@ -144,7 +144,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       await waitForTimerSet(env, DEPLOYMENT_ID, runId, "hold");
 
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         DEPLOYMENT_ID,
         address,
         env.identity.primary.sidecarId,

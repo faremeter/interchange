@@ -149,7 +149,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const { lifecycle, settled } = await startStandbySweep(env, h.db, {
         tenantId: TENANT_ID,
         deploymentId: DEPLOYMENT_ID,
-        target: env.hub.prepareAllocationIdentity(
+        target: await env.hub.prepareAllocationIdentity(
           DEPLOYMENT_ID,
           address,
           env.identity.primary.sidecarId,

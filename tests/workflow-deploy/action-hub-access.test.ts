@@ -91,8 +91,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await t.grantCaller(`principal:${principalA}`, "manage");
       const runs = t.selfRunsPath;
 
-      // The fixture hub routes the packs of the newest deployment only, so
-      // each run finishes before the next deployment goes out.
+      // B runs to its end before A deploys, so the calls A makes follow
+      // B's in the record of requests.
       const b = await deployAndRun({
         anchorRunId: RUN_B,
         calls: { ownRun: `${runs}/${RUN_B}` },

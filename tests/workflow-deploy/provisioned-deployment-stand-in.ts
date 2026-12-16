@@ -46,7 +46,7 @@ export function createProvisionedDeploymentStandIn(opts: {
         args.anchorRunId,
         args.deploymentDomain,
       );
-      const allocationTarget = opts.env.hub.prepareAllocationIdentity(
+      const allocationTarget = await opts.env.hub.prepareAllocationIdentity(
         args.anchorRunId,
         agentAddress,
       );

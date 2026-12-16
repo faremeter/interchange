@@ -107,8 +107,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         origin: "system",
       });
 
-      // The fixture hub routes the packs of the newest deployment only, so A
-      // runs before B deploys.
       await deploy(RUN_A, {
         resource: "workflow-run:self",
         action: "read",

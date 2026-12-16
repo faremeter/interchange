@@ -169,7 +169,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       );
       if (runId === undefined) throw new Error("no run reached the gate");
 
-      const target = env.hub.prepareAllocationIdentity(
+      const target = await env.hub.prepareAllocationIdentity(
         DEPLOYMENT_ID,
         address,
         env.identity.primary.sidecarId,
