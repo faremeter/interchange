@@ -199,6 +199,7 @@ async function deployThroughRoute(
     authHandler: () => new Response("", { status: 404 }),
     db: h.db,
     sidecarRouter: env.hub.router,
+    workflowDispatch: env.workflowDispatch,
     sessionService,
     workflowAllocationService,
     eventCollectors: createMockEventCollectors(),

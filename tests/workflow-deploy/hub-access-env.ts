@@ -233,6 +233,7 @@ export async function startHubAccessEnv(args: {
     db: h.db,
     credentialCipher: cipher,
     sidecarRouter: env.hub.router,
+    workflowDispatch: env.workflowDispatch,
     sessionService: env.hub.sessionService,
     eventCollectors: createMockEventCollectors(),
     assetService: createAssetService({

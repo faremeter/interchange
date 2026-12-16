@@ -710,6 +710,7 @@ test.skipIf(!harnessDbEnvAvailable())(
       db: h.db,
       grantStore: createInMemoryGrantStore(operatorGrants),
       sidecarRouter: env.hub.router,
+      workflowDispatch: env.workflowDispatch,
       sessionService: unusedSessionService(),
       eventCollectors: unusedEventCollectors(),
       assetService: null,

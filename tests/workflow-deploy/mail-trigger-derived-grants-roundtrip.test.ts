@@ -362,6 +362,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         db: h.db,
         grantStore,
         sidecarRouter: env.hub.router,
+        workflowDispatch: env.workflowDispatch,
         sessionService: createMockSessionService(),
         eventCollectors: createMockEventCollectors(),
         assetService,

@@ -115,6 +115,16 @@ export type TestDb = {
   close: () => Promise<void>;
 };
 
+const RESET_DEADLOCK_ATTEMPTS = 5;
+
+// Postgres reports a deadlock with SQLSTATE 40P01. The driver error is the
+// cause of the query error drizzle throws.
+function isDeadlock(err: unknown): boolean {
+  for (let e: unknown = err; e instanceof Error; e = e.cause)
+    if ("code" in e && e.code === "40P01") return true;
+  return false;
+}
+
 export async function createTestDb(): Promise<TestDb> {
   const config = loadHarnessDbConfig();
   const schema = randomSchemaName();
@@ -136,10 +146,20 @@ export async function createTestDb(): Promise<TestDb> {
       }
       targets.push(`${quoteIdent(schema)}.${quoteIdent(name)}`);
     }
-    if (targets.length > 0) {
-      await db.execute(
-        sql.raw(`TRUNCATE ${targets.join(", ")} RESTART IDENTITY CASCADE`),
-      );
+    if (targets.length === 0) return;
+    const truncate = sql.raw(
+      `TRUNCATE ${targets.join(", ")} RESTART IDENTITY CASCADE`,
+    );
+    // A test resets while the services it started still read these tables,
+    // and the TRUNCATE can deadlock with one of those reads. Postgres rolls
+    // the TRUNCATE back whole, so it is retried.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await db.execute(truncate);
+        return;
+      } catch (err) {
+        if (attempt >= RESET_DEADLOCK_ATTEMPTS || !isDeadlock(err)) throw err;
+      }
     }
   };
 
