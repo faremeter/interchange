@@ -1585,17 +1585,11 @@ export function createSidecarRouter(
       };
       const stopping = stopOnly.has(incarnation.address);
       const request = stopping
-        ? sendWorkflowControlOnConnection(
+        ? stopTerminalOnConnection(
             attachment,
             target,
-            {
-              runId: binding.anchorRunId,
-              agentAddress: binding.workflowRunAddress,
-              action: "stop",
-              reason: "The deployment's retention period ended",
-            },
             requestTimeoutMs,
-            { terminal: true },
+            "The deployment's retention period ended",
           )
         : retainOnConnection(attachment, target, requestTimeoutMs);
       void request.catch((cause: unknown) => {
@@ -3062,11 +3056,12 @@ export function createSidecarRouter(
         entry.meta.action === "retain" ||
         isStandby
       ) {
-        // A live stop or a standby request waits for the worker's tips.
-        // Terminal controls follow the admission cutoff instead: later history
-        // cannot change an ended run. A stop and a retention wait for earlier
-        // accepted writes before fencing further packs; a worker in standby
-        // keeps its routes.
+        // A live stop or a standby request waits for the worker's tips. A
+        // terminal control closes the ended run's history, which drains until
+        // the worker's tips match the Hub's when the Hub took the end from
+        // that history. A stop and a retention wait for earlier accepted
+        // writes before fencing further packs; a worker in standby keeps its
+        // routes.
         let unreceived: string | null = null;
         let unreceivedCause: unknown;
         if (
@@ -3074,19 +3069,20 @@ export function createSidecarRouter(
           entry.meta.generation
         ) {
           if (entry.meta.terminal) {
-            unreceived = "the Hub has not finalized the terminal run's history";
-            if (lookups.isWorkflowRunHistoryFinal !== undefined) {
+            unreceived = "the Hub has not closed the terminal run's history";
+            if (lookups.closeWorkflowRunHistory !== undefined) {
               try {
-                if (
-                  await lookups.isWorkflowRunHistoryFinal({
+                const close = await lookups.closeWorkflowRunHistory(
+                  {
                     kind: "allocated",
                     allocationId: entry.meta.allocationId,
                     anchorRunId: entry.meta.runId,
                     agentAddress: entry.meta.agentAddress,
                     generation: entry.meta.generation,
-                  })
-                )
-                  unreceived = null;
+                  },
+                  frame.refTips,
+                );
+                unreceived = close.closed ? null : close.reason;
               } catch (cause) {
                 unreceived = `the Hub cannot confirm final history: ${cause instanceof Error ? cause.message : String(cause)}`;
                 unreceivedCause = cause;
@@ -3412,6 +3408,45 @@ export function createSidecarRouter(
       });
     }
     return answer;
+  }
+
+  async function stopTerminalAllocation(
+    target: AllocatedSidecarTarget,
+    timeoutMs: number,
+  ): Promise<void> {
+    const attachment = await getAllocatedAttachment(
+      target,
+      "retention-transition",
+    );
+    await stopTerminalOnConnection(
+      attachment,
+      target,
+      timeoutMs,
+      "The deployment's capacity release is due",
+    );
+  }
+
+  async function stopTerminalOnConnection(
+    attachment: AllocatedAttachment,
+    target: AllocatedSidecarTarget,
+    timeoutMs: number,
+    reason: string,
+  ): Promise<void> {
+    if (stoppedAllocations.get(target.allocationId) === target.generation)
+      return;
+    const binding = attachment.identity;
+    await sendWorkflowControlOnConnection(
+      attachment,
+      target,
+      {
+        runId: binding.anchorRunId,
+        agentAddress: binding.workflowRunAddress,
+        action: "stop",
+        reason,
+      },
+      timeoutMs,
+      { terminal: true },
+    );
   }
 
   async function retainAllocation(
@@ -3931,6 +3966,7 @@ export function createSidecarRouter(
     wakeAllocation,
     getIdleStandbyCandidates,
     retainAllocation,
+    stopTerminalAllocation,
     getAllocationRetention,
     getRetentionCandidates,
     getSidecarInventory,

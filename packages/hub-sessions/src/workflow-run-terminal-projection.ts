@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 
 import {
+  beginWorkflowHistoryDrain,
   deactivateRunPrincipals,
   expireDeploymentApprovals,
   expireRunApprovals,
@@ -112,8 +113,13 @@ export async function projectTerminalRun(
   // status.
   await deactivateRunPrincipals(tx, anchor.tenantId, [runId], now);
   // The anchor's end stops every run of the deployment from taking a
-  // decision, and no later pack settles the runs it left live.
-  if (runId === anchor.id) await expireDeploymentApprovals(tx, anchor.id, now);
-  else await expireRunApprovals(tx, anchor.id, [runId], now);
+  // decision. It came from the deployment's own history, so the copy that
+  // wrote it can still push what it writes after it, such as the receipt of
+  // the mail the run handled, until the history closes; a later pack can
+  // also settle a run the anchor's end left live.
+  if (runId === anchor.id) {
+    await expireDeploymentApprovals(tx, anchor.id, now);
+    await beginWorkflowHistoryDrain(tx, anchor.id, now);
+  } else await expireRunApprovals(tx, anchor.id, [runId], now);
   return "projected";
 }

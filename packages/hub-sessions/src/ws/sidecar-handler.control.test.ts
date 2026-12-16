@@ -503,7 +503,7 @@ describe("SidecarRouter allocation control protocols", () => {
     const lookupFailure = new Error("Database unavailable");
     const router = createAllocatedRouter({
       lookups: {
-        isWorkflowRunHistoryFinal: async () => {
+        closeWorkflowRunHistory: async () => {
           throw lookupFailure;
         },
       },
@@ -541,7 +541,10 @@ describe("SidecarRouter allocation control protocols", () => {
     let received = 0;
     const router = createAllocatedRouter({
       lookups: {
-        isWorkflowRunHistoryFinal: async () => !receiving,
+        closeWorkflowRunHistory: async () =>
+          receiving
+            ? { closed: false, reason: "the test keeps the history open" }
+            : { closed: true },
         receiveWorkflowRunPack: async () => {
           received++;
           return { accepted: true };
@@ -597,14 +600,18 @@ describe("SidecarRouter allocation control protocols", () => {
       let received = 0;
       let finalityReads = 0;
       let durableTipReads = 0;
+      let closedWith: unknown;
       const router = createAllocatedRouter({
         requestTimeoutMs: CONTROL_TIMEOUT_MS,
         validateSidecarIdentity: async (_identity, use) =>
           use !== "reclaim" && use !== "retention",
         lookups: {
-          isWorkflowRunHistoryFinal: async () => {
+          closeWorkflowRunHistory: async (_source, workerTips) => {
             finalityReads++;
-            return final;
+            closedWith = workerTips;
+            return final
+              ? { closed: true }
+              : { closed: false, reason: "the test keeps the history open" };
           },
           // `welcome` reads the tips too, but not durably.
           readWorkflowRunRefTips: async (_address, { durable }) => {
@@ -628,16 +635,17 @@ describe("SidecarRouter allocation control protocols", () => {
           framesOfType(ws, "workflow.control")[0],
         );
         expect(frame.action).toBe("stop");
+        // The close step, which this stub stands for, compares the worker's
+        // tips with the Hub's; the handler only hands them over.
+        const workerTips = final
+          ? { ...TEST_REF_TIPS, "refs/heads/main": "b".repeat(40) }
+          : TEST_REF_TIPS;
         router.handleMessage(
           ws,
           JSON.stringify({
             type: "workflow.control.ack",
             requestId: frame.requestId,
-            // Matching tips cannot skip pending accepted history; divergent
-            // post-terminal tips cannot prevent confirmation once it settles.
-            refTips: final
-              ? { ...TEST_REF_TIPS, "refs/heads/main": "b".repeat(40) }
-              : TEST_REF_TIPS,
+            refTips: workerTips,
           }),
         );
         await router.syncSidecar(TEST_IDENTITY.sidecarId);
@@ -645,6 +653,7 @@ describe("SidecarRouter allocation control protocols", () => {
         await router.syncSidecar(TEST_IDENTITY.sidecarId);
         expect(received).toBe(final ? 0 : 1);
         expect(finalityReads).toBe(1);
+        expect(closedWith).toEqual(workerTips);
         expect(durableTipReads).toBe(0);
         expect(
           framesOfType(ws, final ? "repo.pack.reject" : "repo.pack.ack"),
@@ -738,9 +747,9 @@ describe("SidecarRouter allocation control protocols", () => {
     const router = createAllocatedRouter({
       lookups: {
         readWorkflowRunRefTips: async () => hubRefTips,
-        isWorkflowRunHistoryFinal: async () => {
+        closeWorkflowRunHistory: async () => {
           finalityReads++;
-          return true;
+          return { closed: true };
         },
         async receiveWorkflowRunPack() {
           received += 1;

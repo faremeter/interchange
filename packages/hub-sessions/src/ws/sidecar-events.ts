@@ -478,8 +478,20 @@ export type SidecarLookups = {
     agentAddress: string,
     opts: { readonly durable: boolean },
   ) => Promise<WorkflowRunRefTips>;
-  /** The terminal anchor's admission cutoff is closed and the receives that can still move Git have ended. */
-  isWorkflowRunHistoryFinal?: (
+  /**
+   * Closes the history of a deployment whose anchor run ended, so the Hub
+   * takes no more packs from `source`, once the receives that can still move
+   * Git have ended. A history that drains after an end the Hub accepted from
+   * it closes when the worker's tips match the Hub's, or without them after
+   * `WORKFLOW_HISTORY_WAIT_MS`; one whose end the Hub decided is already
+   * closed. Not closed, it says why.
+   */
+  closeWorkflowRunHistory?: (
     source: WorkflowRunPackSource,
-  ) => Promise<boolean>;
+    workerTips: WorkflowRunRefTips | undefined,
+  ) => Promise<WorkflowRunHistoryClose>;
 };
+
+export type WorkflowRunHistoryClose =
+  | { readonly closed: true }
+  | { readonly closed: false; readonly reason: string };

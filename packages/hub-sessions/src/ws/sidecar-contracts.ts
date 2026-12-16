@@ -242,6 +242,15 @@ export type SidecarAllocationRouter = {
     target: AllocatedSidecarTarget,
     timeoutMs: number,
   ): Promise<DeploymentRetention>;
+  /**
+   * Stop the copy of a deployment that ended, as a terminal control, so it
+   * reports its tips and the Hub can close the deployment's history before it
+   * releases the copy. Settles once the Hub confirmed the stop.
+   */
+  stopTerminalAllocation(
+    target: AllocatedSidecarTarget,
+    timeoutMs: number,
+  ): Promise<void>;
   getAllocationRetention(
     target: AllocatedSidecarTarget,
   ): DeploymentRetention | undefined;

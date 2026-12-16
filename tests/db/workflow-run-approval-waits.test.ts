@@ -277,6 +277,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           holdsAllocatedBinding: () => true,
           getAllocationRetention: () => "kept",
           retainAllocation: async () => "kept",
+          stopTerminalAllocation: async () => undefined,
         },
         db: h.db,
         historyReceives: createWorkflowHistoryReceiveTracker(),

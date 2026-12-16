@@ -81,7 +81,7 @@ function createSharedRouter(
     ...config,
     lookups: {
       readWorkflowRunRefTips: async () => ({}),
-      isWorkflowRunHistoryFinal: async () => true,
+      closeWorkflowRunHistory: async () => ({ closed: true }),
       ...config.lookups,
     },
   });
@@ -417,7 +417,10 @@ describe("SidecarRouter retention accounting", () => {
     let final = false;
     const { router } = createSharedRouter([first], {
       lookups: {
-        isWorkflowRunHistoryFinal: async () => final,
+        closeWorkflowRunHistory: async () =>
+          final
+            ? { closed: true }
+            : { closed: false, reason: "the test keeps the history open" },
       },
     });
     const ws = await reconnect(router, [kept]);
@@ -467,7 +470,12 @@ describe("SidecarRouter retention accounting", () => {
 
   test("retain stays pending while earlier history receives have not settled", async () => {
     const { router } = createSharedRouter([first], {
-      lookups: { isWorkflowRunHistoryFinal: async () => false },
+      lookups: {
+        closeWorkflowRunHistory: async () => ({
+          closed: false,
+          reason: "the test keeps the history open",
+        }),
+      },
     });
     const ws = await reconnect(router, [first.workflowRunAddress]);
     const { pending, frame } = await retain(router, ws);
@@ -501,10 +509,10 @@ describe("SidecarRouter retention accounting", () => {
         };
       },
       lookups: {
-        isWorkflowRunHistoryFinal: async () => {
+        closeWorkflowRunHistory: async () => {
           reading.resolve(undefined);
           await finish.promise;
-          return true;
+          return { closed: true };
         },
       },
     });

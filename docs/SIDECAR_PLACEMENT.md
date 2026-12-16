@@ -299,15 +299,24 @@ retry and restart even if a kept slot becomes available later.
 An uncertain marker write keeps its reservations; failed deletion keeps the
 copy counted until removal is durable. Unconfirmed retention writes do not free
 active capacity. Recovery of history already accepted by the Hub is retried
-under the release policy; retention does not import later sidecar commits.
+under the release policy; retention does not import commits a copy makes after
+its history closed.
 
-Retain confirms the durable copy after the run is terminal. The Hub's
-terminal-history cutoff still applies: it waits for earlier receives to settle,
-then treats the history already accepted as final. Later sidecar commits remain
-local and are not imported into an ended run. Stopping a terminal copy that
-reconnects after retention expires uses the same cutoff. A live workflow stop
-still waits for the worker's reported history before recording the terminal
-outcome.
+Retain confirms the durable copy after the run is terminal. When the Hub took
+the anchor run's end from the copy's own history, that history drains for up to
+60 seconds: the Hub keeps taking the copy's packs, such as the receipt of the
+mail the run handled and the fold of the run's events. The terminal retain or
+stop closes the drain early. It waits for earlier receives to settle, then
+compares the tips the copy reports with the Hub's, and closes once they match.
+A copy whose release is already due is stopped rather than retained, so it
+still reports its tips. Once the drain closes or its 60 seconds pass, the Hub
+treats the history it accepted as final, fails the deployment's remaining
+dispatches, and may release the copy; a release after a drain that nothing
+closed is logged. When the Hub decided the end itself, the history closed with
+the end, and later sidecar commits remain local. Stopping a terminal copy that
+reconnects after retention expires closes its history the same way. A live
+workflow stop still waits for the worker's reported history before recording
+the terminal outcome.
 
 Kept copies with confirmed finality are skipped until release or accepted-history
 recovery is due. Failed retain requests back off from five seconds to five

@@ -928,7 +928,8 @@ export const WorkflowControlAckFrame = type({
    * The ref tips of a stopped, retained, or standby worker, read after its
    * child exited. The Hub confirms a live stop or a standby request only once
    * it holds the same tips. A retain answer carries them when the worker
-   * could read them.
+   * could read them. A terminal retain or stop closes a history that still
+   * drains only when they match the Hub's tips.
    */
   "refTips?": WorkflowRunRefTips,
   /**

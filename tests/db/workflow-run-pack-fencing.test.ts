@@ -21,11 +21,15 @@ import {
   workflowPendingProjection,
   workflowRun,
 } from "@intx/db/schema";
+import { WORKFLOW_HISTORY_WAIT_MS } from "@intx/db";
 import {
   createWorkflowHistoryReceiveTracker,
   createAgentRepoStore,
   createHubSessionLookups,
+  encodeCombinedEventLog,
   IncorrectOldValueError,
+  WORKFLOW_RUN_EVENTS_FILE,
+  WORKFLOW_RUN_RUNS_PREFIX,
   RepoRemovedDuringReceiveError,
   CheckedTipMovedError,
   type AgentRepoStore,
@@ -771,7 +775,214 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await pendingRows()).toEqual([]);
     });
 
-    test("history is final while a receive validates, and the receive is then rejected", async () => {
+    // A line that ends the anchor run, then folds its events, as the sidecar
+    // does once the run has ended: the fold always reaches the Hub after the
+    // pack that ended the anchor. The Hub has accepted the end, so the
+    // deployment's history drains.
+    async function endAnchorThenFold() {
+      const agentRepoStore = await createRepoStore();
+      const lookups = createLookups(agentRepoStore);
+      const srcDir = await makeTempDir("workflow-run-pack-fence-src-");
+      const line = await buildWorkflowRunLine(srcDir, RUN_EVENTS_REF, [
+        [{ runId: ANCHOR_RUN_ID }],
+        [{ runId: ANCHOR_RUN_ID, terminalType: "RunCompleted" }],
+      ]);
+      const terminal = commitAt(line, 1);
+
+      const eventsDir = `${WORKFLOW_RUN_RUNS_PREFIX}/${ANCHOR_RUN_ID}/events`;
+      const eventFiles = ["0.json", "1.json"].map(
+        (name) => `${eventsDir}/${name}`,
+      );
+      const blobs = await Promise.all(
+        eventFiles.map((rel) => fs.promises.readFile(path.join(srcDir, rel))),
+      );
+      const combined = `${WORKFLOW_RUN_RUNS_PREFIX}/${ANCHOR_RUN_ID}/${WORKFLOW_RUN_EVENTS_FILE}`;
+      await fs.promises.writeFile(
+        path.join(srcDir, combined),
+        encodeCombinedEventLog(blobs),
+      );
+      await git.add({ fs, dir: srcDir, filepath: combined });
+      for (const rel of eventFiles) {
+        await git.remove({ fs, dir: srcDir, filepath: rel });
+        await fs.promises.rm(path.join(srcDir, rel));
+      }
+      const fold = await git.commit({
+        fs,
+        dir: srcDir,
+        message: `compact run ${ANCHOR_RUN_ID} events`,
+        author: {
+          name: "probe",
+          email: "probe@example.com",
+          timestamp: 0,
+          timezoneOffset: 0,
+        },
+        parent: [terminal],
+        ref: RUN_EVENTS_REF,
+      });
+
+      expect(
+        await receivePack(lookups, {
+          pack: await line.packAt(terminal),
+          ref: RUN_EVENTS_REF,
+          commitSha: terminal,
+          oldSha: null,
+        }),
+      ).toEqual({ accepted: true });
+      const foldPush = {
+        pack: await line.packAt(fold),
+        ref: RUN_EVENTS_REF,
+        commitSha: fold,
+        oldSha: terminal,
+      };
+      return { agentRepoStore, lookups, terminal, fold, foldPush };
+    }
+
+    const allocatedSource = {
+      kind: "allocated",
+      agentAddress: ANCHOR_ADDRESS,
+      allocationId: ALLOCATION_ID,
+      anchorRunId: ANCHOR_RUN_ID,
+      generation: 1,
+    } as const;
+
+    async function drainingRow() {
+      const [row] = await h.db
+        .select({
+          generation: sidecarAllocation.historyDrainingGeneration,
+          closed: sidecarAllocation.historyClosedGeneration,
+        })
+        .from(sidecarAllocation)
+        .where(eq(sidecarAllocation.id, ALLOCATION_ID));
+      return row;
+    }
+
+    async function drainBegan(msAgo: number): Promise<void> {
+      await h.db
+        .update(sidecarAllocation)
+        .set({ historyDrainingSince: new Date(Date.now() - msAgo) })
+        .where(eq(sidecarAllocation.id, ALLOCATION_ID));
+    }
+
+    test("a fold pushed after the pack that ended the anchor run is accepted", async () => {
+      const { agentRepoStore, lookups, fold, foldPush } =
+        await endAnchorThenFold();
+      const [anchor] = await h.db
+        .select({ status: workflowRun.status })
+        .from(workflowRun)
+        .where(eq(workflowRun.id, ANCHOR_RUN_ID));
+      expect(anchor?.status).toBe("completed");
+      expect(await drainingRow()).toEqual({ generation: 1, closed: null });
+
+      expect(await receivePack(lookups, foldPush)).toEqual({ accepted: true });
+      expect(await refTip(agentRepoStore)).toBe(fold);
+    });
+
+    test("a source of another generation is refused while the history drains", async () => {
+      const { lookups, foldPush } = await endAnchorThenFold();
+      expect(
+        await receivePack(lookups, { ...foldPush, generation: 2 }),
+      ).toEqual({ accepted: false, reason: "path_violation" });
+    });
+
+    test("a worker whose tips match the Hub's closes the history, and a later pack is refused", async () => {
+      const { lookups, terminal, foldPush } = await endAnchorThenFold();
+      expect(
+        await lookups.closeWorkflowRunHistory(allocatedSource, {
+          [RUN_EVENTS_REF]: terminal,
+          [WORKFLOW_RUN_REF]: null,
+        }),
+      ).toEqual({ closed: true });
+      expect(await drainingRow()).toEqual({ generation: 1, closed: 1 });
+      expect(await receivePack(lookups, foldPush)).toEqual({
+        accepted: false,
+        reason: "path_violation",
+      });
+    });
+
+    test("the history stays open while the worker's tips differ, and closes once they match", async () => {
+      const { lookups, fold, foldPush } = await endAnchorThenFold();
+      const workerTips = { [RUN_EVENTS_REF]: fold, [WORKFLOW_RUN_REF]: null };
+      expect(
+        await lookups.closeWorkflowRunHistory(allocatedSource, workerTips),
+      ).toEqual({
+        closed: false,
+        reason: expect.stringContaining(`${RUN_EVENTS_REF} is at`),
+      });
+      expect(await receivePack(lookups, foldPush)).toEqual({ accepted: true });
+      expect(
+        await lookups.closeWorkflowRunHistory(allocatedSource, workerTips),
+      ).toEqual({ closed: true });
+    });
+
+    test.each([
+      ["tips that differ", "differ"],
+      ["no tips", "missing"],
+    ] as const)(
+      "a worker that reports %s closes the history only after the wait",
+      async (_name, tips) => {
+        const { lookups, fold } = await endAnchorThenFold();
+        const workerTips =
+          tips === "missing"
+            ? undefined
+            : { [RUN_EVENTS_REF]: fold, [WORKFLOW_RUN_REF]: null };
+        await drainBegan(WORKFLOW_HISTORY_WAIT_MS - 5_000);
+        expect(
+          (await lookups.closeWorkflowRunHistory(allocatedSource, workerTips))
+            .closed,
+        ).toBe(false);
+        await drainBegan(WORKFLOW_HISTORY_WAIT_MS + 1_000);
+        expect(
+          await lookups.closeWorkflowRunHistory(allocatedSource, workerTips),
+        ).toEqual({ closed: true });
+        expect(await drainingRow()).toEqual({ generation: 1, closed: 1 });
+      },
+    );
+
+    test("a history nothing closed takes no pack once the wait has passed, though the copy stays allocated", async () => {
+      const { lookups, foldPush } = await endAnchorThenFold();
+      await drainBegan(WORKFLOW_HISTORY_WAIT_MS + 1_000);
+      expect(await receivePack(lookups, foldPush)).toEqual({
+        accepted: false,
+        reason: "path_violation",
+      });
+      const [allocation] = await h.db
+        .select({ status: sidecarAllocation.status })
+        .from(sidecarAllocation)
+        .where(eq(sidecarAllocation.id, ALLOCATION_ID));
+      expect(allocation?.status).toBe("allocated");
+    });
+
+    test("a drain cannot begin without its start time", async () => {
+      const refused = await h.db
+        .update(sidecarAllocation)
+        .set({ historyDrainingGeneration: 1 })
+        .where(eq(sidecarAllocation.id, ALLOCATION_ID))
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      if (!(refused instanceof Error))
+        throw new Error("the update without a start time was accepted");
+      expect(String(refused.cause ?? refused)).toContain(
+        "sidecar_allocation_history_drain_check",
+      );
+    });
+
+    test("a closed history stays closed for a Hub that restarted", async () => {
+      const { agentRepoStore, terminal } = await endAnchorThenFold();
+      await createLookups(agentRepoStore).closeWorkflowRunHistory(
+        allocatedSource,
+        { [RUN_EVENTS_REF]: terminal, [WORKFLOW_RUN_REF]: null },
+      );
+      expect(
+        await createLookups(agentRepoStore).closeWorkflowRunHistory(
+          allocatedSource,
+          undefined,
+        ),
+      ).toEqual({ closed: true });
+    });
+
+    test("a history the Hub closed while a receive validates rejects the receive", async () => {
       const line = await runLine([[{ runId: "run-a" }]]);
       const tip = commitAt(line, 0);
       const gate = Promise.withResolvers<boolean>();
@@ -785,32 +996,34 @@ describe.skipIf(!harnessDbEnvAvailable())(
         ),
       );
       const lookups = createLookups(agentRepoStore);
-      const isFinal = lookups.isWorkflowRunHistoryFinal;
-      if (isFinal === undefined)
-        throw new Error("no isWorkflowRunHistoryFinal");
+      const close = lookups.closeWorkflowRunHistory;
 
       const receive = receivePack(lookups, await pushOf(line, 0));
-      let final: boolean;
+      let closing: Awaited<ReturnType<typeof close>>;
       try {
         await ready.promise;
         await h.db
           .update(workflowRun)
           .set({ status: "cancelled", endedAt: new Date() })
           .where(eq(workflowRun.id, ANCHOR_RUN_ID));
-        final = await isFinal({
-          kind: "allocated",
-          agentAddress: ANCHOR_ADDRESS,
-          allocationId: ALLOCATION_ID,
-          anchorRunId: ANCHOR_RUN_ID,
-          generation: 1,
-        });
+        closing = await close(
+          {
+            kind: "allocated",
+            agentAddress: ANCHOR_ADDRESS,
+            allocationId: ALLOCATION_ID,
+            anchorRunId: ANCHOR_RUN_ID,
+            generation: 1,
+          },
+          undefined,
+        );
       } finally {
         gate.resolve(true);
       }
 
-      // The validating receive is not in flight yet, so history reads as
-      // final. Its locked recheck then sees the terminal anchor.
-      expect(final).toBe(true);
+      // The Hub ended the run itself, so its history closed with the end. The
+      // validating receive is not in flight yet, and its locked recheck then
+      // finds the history closed.
+      expect(closing).toEqual({ closed: true });
       expect(await receive).toEqual({
         accepted: false,
         reason: "path_violation",
