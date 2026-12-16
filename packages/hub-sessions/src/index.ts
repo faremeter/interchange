@@ -158,7 +158,9 @@ export {
 } from "./reconciliation-scheduler";
 export {
   createWorkflowAllocationService,
+  persistWorkflowDeployment,
   WorkflowProvisioningError,
+  type ApprovedWorkflowDefinition,
   type PrepareProvisionedWorkflowDeploymentArgs,
   type PreparedProvisionedWorkflowDeployment,
   type WorkflowAllocationService,

@@ -18,6 +18,7 @@ import {
   type DBExecutor,
   type SidecarAllocation,
   type WorkflowProbe,
+  type WorkflowRunLaunchSpecStore,
 } from "@intx/db";
 import { grant, workflowRun } from "@intx/db/schema";
 import { eq } from "drizzle-orm";
@@ -127,6 +128,11 @@ export type PrepareProvisionedWorkflowDeploymentArgs = {
    * top-level agent step of the approved definition.
    */
   readonly stepState?: StepStateImport;
+};
+
+/** A definition the Hub installed and whose approval passed. */
+export type ApprovedWorkflowDefinition = InstallAndApproveResult & {
+  approval: Extract<InstallAndApproveResult["approval"], { ok: true }>;
 };
 
 export type PreparedProvisionedWorkflowDeployment = {
@@ -268,6 +274,98 @@ function createProvisionedHarnessConfig(args: {
     sources: args.sources,
     defaultSource: args.defaultSource,
   };
+}
+
+/**
+ * Write the rows a deployment holds before its allocation: the anchor run,
+ * its run principal, the creator's read grant and the frozen launch spec.
+ * Returns how long its sidecar may stay disconnected, for the allocation.
+ */
+export async function persistWorkflowDeployment(
+  tx: DBExecutor,
+  args: {
+    request: Omit<
+      PrepareProvisionedWorkflowDeploymentArgs,
+      "pin" | "definitionAssetId" | "stepState"
+    >;
+    approved: ApprovedWorkflowDefinition;
+    deploymentAddress: string;
+    defaultLifecyclePolicy: WorkflowLifecycleDefaults;
+    launchSpecStore: WorkflowRunLaunchSpecStore;
+    createdAt: Date;
+  },
+): Promise<{ maxDisconnectedMs: number }> {
+  const { request, approved, createdAt } = args;
+  const frozenApprovalBundle: FrozenApprovalBundle = {
+    source: request.source,
+    entry: request.entry,
+    projection: approved.projection,
+    closure: approved.closure,
+    approvedWireHash: approved.approval.approvedWireHash,
+    ...(approved.assetCommitSha !== undefined
+      ? { assetCommitSha: approved.assetCommitSha }
+      : {}),
+    approvedGrants: [
+      ...approvalItemsFromSet(approved.approval.approvedSurface),
+    ],
+  };
+  const lifecycle = await resolveDeploymentLifecyclePolicy(
+    tx,
+    request.tenantId,
+    approved.approval.definitionId,
+    args.defaultLifecyclePolicy,
+  );
+  await tx.insert(workflowRun).values({
+    id: request.anchorRunId,
+    tenantId: request.tenantId,
+    anchorRunId: request.anchorRunId,
+    definitionId: approved.approval.definitionId,
+    address: args.deploymentAddress,
+    status: "deployed",
+    lifecyclePolicy: lifecycle,
+    expiresAt: lifecycleDeadline(createdAt, lifecycle.maxLifetime),
+    createdAt,
+  });
+  // The deployment's run principal exists from deploy. It holds no hub
+  // key, and the first trigger links it to the anchor.
+  const runPrincipalCreated = await insertRunPrincipal(tx, {
+    id: await deriveRunPrincipalId(request.tenantId, request.anchorRunId),
+    tenantId: request.tenantId,
+    runId: request.anchorRunId,
+    createdAt,
+  });
+  if (!runPrincipalCreated) {
+    throw new Error(
+      `Deployment ${request.anchorRunId} already has a run principal`,
+    );
+  }
+  await tx.insert(grant).values({
+    id: generateId("grant"),
+    tenantId: request.tenantId,
+    principalId: request.sourceAuthorityPrincipalId,
+    resource: `workflow-run:${request.anchorRunId}`,
+    action: "read",
+    effect: "allow",
+    origin: "creator",
+    createdAt,
+    updatedAt: createdAt,
+  });
+  await args.launchSpecStore.create(
+    {
+      anchorRunId: request.anchorRunId,
+      sessionId: request.sessionId,
+      deploymentDomain: request.deploymentDomain,
+      sourceAuthorityPrincipalId: request.sourceAuthorityPrincipalId,
+      frozenApprovalBundle,
+      grantSnapshot: approved.grantSnapshot,
+      definitionArtifactId: approved.artifactId ?? null,
+      sourceOfferingIds: [...request.sourceOfferingIds],
+      defaultSourceOfferingId: request.defaultSourceOfferingId,
+      createdAt,
+    },
+    tx,
+  );
+  return { maxDisconnectedMs: lifecycleDurationMs(lifecycle.maxDisconnected) };
 }
 
 export function createWorkflowAllocationService({
@@ -439,9 +537,7 @@ export function createWorkflowAllocationService({
 
   async function createDeployment(args: {
     request: PrepareProvisionedWorkflowDeploymentArgs;
-    approved: InstallAndApproveResult & {
-      approval: Extract<InstallAndApproveResult["approval"], { ok: true }>;
-    };
+    approved: ApprovedWorkflowDefinition;
     provisioner: SidecarProvisioner;
     /** Probe capacity to turn into the deployment's allocation, if any. */
     adoptedProbe: WorkflowProbe | null;
@@ -459,79 +555,17 @@ export function createWorkflowAllocationService({
       request.anchorRunId,
       request.deploymentDomain,
     );
-    const frozenApprovalBundle: FrozenApprovalBundle = {
-      source: request.source,
-      entry: request.entry,
-      projection: approved.projection,
-      closure: approved.closure,
-      approvedWireHash: approved.approval.approvedWireHash,
-      ...(approved.assetCommitSha !== undefined
-        ? { assetCommitSha: approved.assetCommitSha }
-        : {}),
-      approvedGrants: [
-        ...approvalItemsFromSet(approved.approval.approvedSurface),
-      ],
-    };
 
     const persistDeployment = async (tx: DBExecutor) => {
       const createdAt = now();
-      const lifecycle = await resolveDeploymentLifecyclePolicy(
-        tx,
-        request.tenantId,
-        approved.approval.definitionId,
+      const { maxDisconnectedMs } = await persistWorkflowDeployment(tx, {
+        request,
+        approved,
+        deploymentAddress,
         defaultLifecyclePolicy,
-      );
-      await tx.insert(workflowRun).values({
-        id: request.anchorRunId,
-        tenantId: request.tenantId,
-        anchorRunId: request.anchorRunId,
-        definitionId: approved.approval.definitionId,
-        address: deploymentAddress,
-        status: "deployed",
-        lifecyclePolicy: lifecycle,
-        expiresAt: lifecycleDeadline(createdAt, lifecycle.maxLifetime),
+        launchSpecStore,
         createdAt,
       });
-      // The deployment's run principal exists from deploy. It holds no hub
-      // key, and the first trigger links it to the anchor.
-      const runPrincipalCreated = await insertRunPrincipal(tx, {
-        id: await deriveRunPrincipalId(request.tenantId, request.anchorRunId),
-        tenantId: request.tenantId,
-        runId: request.anchorRunId,
-        createdAt,
-      });
-      if (!runPrincipalCreated) {
-        throw new Error(
-          `Deployment ${request.anchorRunId} already has a run principal`,
-        );
-      }
-      const maxDisconnectedMs = lifecycleDurationMs(lifecycle.maxDisconnected);
-      await tx.insert(grant).values({
-        id: generateId("grant"),
-        tenantId: request.tenantId,
-        principalId: request.sourceAuthorityPrincipalId,
-        resource: `workflow-run:${request.anchorRunId}`,
-        action: "read",
-        effect: "allow",
-        origin: "creator",
-        createdAt,
-        updatedAt: createdAt,
-      });
-      await launchSpecStore.create(
-        {
-          anchorRunId: request.anchorRunId,
-          sessionId: request.sessionId,
-          deploymentDomain: request.deploymentDomain,
-          sourceAuthorityPrincipalId: request.sourceAuthorityPrincipalId,
-          frozenApprovalBundle,
-          grantSnapshot: approved.grantSnapshot,
-          definitionArtifactId: approved.artifactId ?? null,
-          sourceOfferingIds: [...request.sourceOfferingIds],
-          defaultSourceOfferingId: request.defaultSourceOfferingId,
-          createdAt,
-        },
-        tx,
-      );
       if (adoptedProbe !== null) {
         if (probeSidecarId === null) {
           throw new Error(`Workflow probe ${adoptedProbe.id} lost its sidecar`);
