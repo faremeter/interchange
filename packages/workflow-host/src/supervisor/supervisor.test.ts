@@ -5268,7 +5268,7 @@ describe("createWorkflowSupervisor", () => {
     ["no grants file", () => Promise.resolve(null)],
   ];
   test.each(barrierFailures)(
-    "long-lived: a grants barrier with %s consumes the message without firing the trigger",
+    "a grants barrier with %s rejects the message without firing the trigger",
     async (_case, onRunStart) => {
       const baseDir = await makeTempDir("supervisor-long-lived-barrier-");
 
@@ -5288,7 +5288,14 @@ describe("createWorkflowSupervisor", () => {
       // reporting anything: nothing here has to drive the mock child.
       const address = "run_deployment-x@example.com";
       await awaitConsumed(wired.inboxPrimitives, address, 1);
-      expect(wired.inboxPrimitives.snapshot(address).consumed.size).toBe(1);
+      const { consumed } = wired.inboxPrimitives.snapshot(address);
+      expect(consumed.size).toBe(1);
+      const [entry] = consumed.values();
+      expect(entry?.rejection).toEqual({
+        code: "workflow_dispatch_failed",
+        message:
+          "The supervisor could not prepare or deliver the run's grants or credentials",
+      });
 
       const runIds = parseTriggerFireRunIds(wired.supervisorToChild.flushed());
       expect(runIds).toEqual([]);

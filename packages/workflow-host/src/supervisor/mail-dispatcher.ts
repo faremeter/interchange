@@ -439,7 +439,11 @@ export function createMailDispatcher(deps: {
       // cleaned up by pumpUpstreamControl, but synthetic ones are not).
       child.runs.delete(runId);
       takenInputs.delete(runId);
-      return consumeUnlessStopped(child);
+      return consumeUnlessStopped(child, {
+        code: "workflow_dispatch_failed",
+        message:
+          "The supervisor could not prepare or deliver the run's grants or credentials",
+      });
     }
     await barrierWatch.release();
     while (!child.cohortAbort.signal.aborted) {
