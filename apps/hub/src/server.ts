@@ -4,7 +4,6 @@ import {
   createPrincipalKeyStore,
   createRunTokenStore,
   createSidecarAllocationStore,
-  createWorkflowRunDispatchStore,
   createWorkflowRunLaunchSpecStore,
   resolveFrameSenderKey,
   resolveSenderKey,
@@ -33,7 +32,6 @@ import {
 } from "@intx/hub-api";
 import {
   attachSidecarProvisioners,
-  attachWorkflowDispatchAcknowledgements,
   createAgentRepoStore,
   createAssetService,
   createDeploymentCapabilityPolicyResolver,
@@ -47,11 +45,9 @@ import {
   createSidecarRouter,
   createSidecarCredentialResolver,
   createWorkflowAllocationService,
-  createWorkflowDispatchService,
   createReconciliationScheduler,
+  createWorkflowDispatchRuntime,
   createWorkflowLifecycleService,
-  createWorkflowDispatchProjection,
-  DEFAULT_WORKFLOW_PROJECTION_CONCURRENCY,
   createWorkflowRunReader,
   createParkedRunClassifier,
   createWorkflowHistoryReceiveTracker,
@@ -493,31 +489,22 @@ export async function createHubServer({
       return spec?.frozenApprovalBundle.projection ?? null;
     },
   });
-  const dispatchProjection = createWorkflowDispatchProjection({
+  const workflowDispatch = createWorkflowDispatchRuntime({
     db,
     repoStore: agentRepoStore.repoStore,
+    allocationStore: sidecarAllocationStore,
+    router: sidecarRouter,
+    events: sidecarRouter.events,
   });
   const workflowLifecycleService = createWorkflowLifecycleService({
     db,
     retentionRouter: sidecarRouter,
     runReader: workflowRunReader,
     historyReceives: workflowHistoryReceives,
-    dispatchProjection,
+    dispatchProjection: workflowDispatch.projection,
     sendControl: (target, command, timeoutMs) =>
       sidecarRouter.sendWorkflowControl(target, command, timeoutMs),
     standbyRouter: sidecarRouter,
-  });
-  const workflowDispatchService = createWorkflowDispatchService({
-    dispatchStore: createWorkflowRunDispatchStore(db),
-    allocationStore: sidecarAllocationStore,
-    router: sidecarRouter,
-    resolveAnchorAddress: async (anchorRunId) => {
-      const row = await db.query.workflowRun.findFirst({
-        where: (run, { eq }) => eq(run.id, anchorRunId),
-        columns: { address: true },
-      });
-      return row?.address ?? null;
-    },
   });
   const sidecarAllocationReconciler = createSidecarAllocationReconciler({
     allocationStore: sidecarAllocationStore,
@@ -539,7 +526,7 @@ export async function createHubServer({
         reconciliation,
       );
       reconciliation.signal.throwIfAborted();
-      await workflowDispatchService.requeueForReadyAllocation(
+      await workflowDispatch.service.requeueForReadyAllocation(
         allocation.anchorRunId,
       );
     },
@@ -586,10 +573,6 @@ export async function createHubServer({
   sidecarRouter.events.on("deployment.standby", (report) =>
     workflowLifecycleService.noteDeploymentInStandby(report),
   );
-  attachWorkflowDispatchAcknowledgements({
-    events: sidecarRouter.events,
-    dispatchService: workflowDispatchService,
-  });
 
   const allocationScheduler = createReconciliationScheduler({
     name: "Sidecar allocation",
@@ -608,26 +591,6 @@ export async function createHubServer({
   const lifecycleScheduler = createReconciliationScheduler({
     name: "Workflow lifecycle",
     reconcileNext: () => workflowLifecycleService.reconcileNext(),
-  });
-  const dispatchScheduler = createReconciliationScheduler({
-    name: "Workflow dispatch",
-    concurrency: 1,
-    reconcileNext: async () => {
-      // Drain directly instead of poking the guarded wake(): a stuck drain
-      // must not block unrelated dispatches. Claims are lease-guarded and
-      // skip locked rows, so concurrent drains route around each other while
-      // enqueue notifications still enter through wake().
-      await workflowDispatchService.reconcileUntilIdle();
-      return false;
-    },
-  });
-  const dispatchProjectionScheduler = createReconciliationScheduler({
-    name: "Workflow dispatch projection",
-    concurrency: DEFAULT_WORKFLOW_PROJECTION_CONCURRENCY,
-    reconcileNext: async () => {
-      await dispatchProjection.reconcileNext();
-      return false;
-    },
   });
   const connectionRepairScheduler = createReconciliationScheduler({
     name: "Sidecar connection repair",
@@ -659,8 +622,7 @@ export async function createHubServer({
   lapsedDeployerScheduler.start();
   probeCleanupScheduler.start();
   lifecycleScheduler.start();
-  dispatchProjectionScheduler.start();
-  dispatchScheduler.start();
+  workflowDispatch.start();
   connectionRepairScheduler.start();
 
   const app = createApp({
@@ -674,8 +636,8 @@ export async function createHubServer({
     sessionService,
     workflowAllocationService,
     workflowDispatch: {
-      service: workflowDispatchService,
-      projection: dispatchProjection,
+      service: workflowDispatch.service,
+      projection: workflowDispatch.projection,
     },
     workflowLifecycleService,
     eventCollectors,

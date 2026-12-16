@@ -157,6 +157,11 @@ export {
   type ReconciliationSchedulerOptions,
 } from "./reconciliation-scheduler";
 export {
+  createWorkflowDispatchRuntime,
+  type WorkflowDispatchRuntime,
+  type WorkflowDispatchRuntimeDeps,
+} from "./workflow-dispatch-runtime";
+export {
   createWorkflowAllocationService,
   persistWorkflowDeployment,
   WorkflowProvisioningError,
