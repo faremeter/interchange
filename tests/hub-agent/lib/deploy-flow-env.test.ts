@@ -16,6 +16,11 @@ import {
 } from "bun:test";
 
 import { deriveDeliveryKey } from "@intx/types/message-id";
+import {
+  createTestDb,
+  harnessDbEnvAvailable,
+  type TestDb,
+} from "@intx/test-harness/db-harness";
 import { DEFAULT_SIDECAR_CAPACITY } from "@intx/types/sidecar";
 
 import {
@@ -60,7 +65,7 @@ async function startSmokeEnv(): Promise<{
     tempDirs.push(dir);
   };
   const identity = createFixtureIdentity();
-  const hub = await startHub(registerTempDir, identity);
+  const hub = await startHub(registerTempDir, identity, requireDb());
   const deployments = new Map<string, DeploymentHandle>();
   const registerDeployment = (handle: DeploymentHandle): void => {
     if (deployments.has(handle.anchorRunId)) {
@@ -88,10 +93,10 @@ async function startSmokeEnv(): Promise<{
       stderr: [],
     } as unknown as DeployFlowEnv["sidecar"],
     sidecarDiagnostics: () => "",
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the substrate-only helpers under test deploy nothing, so they never use the DB
-    db: {} as DeployFlowEnv["db"],
+    db: requireDb(),
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the substrate-only helpers under test dispatch nothing
     workflowDispatch: {} as DeployFlowEnv["workflowDispatch"],
+    assertHistoryReceived: async () => undefined,
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the substrate-only helpers under test deploy nothing
     preparedDeployer: {} as DeployFlowEnv["preparedDeployer"],
     deployments,
@@ -113,8 +118,17 @@ async function startSmokeEnv(): Promise<{
 }
 
 let env: DeployFlowEnv;
+// The test DB the hub's pack receive writes through.
+let h: TestDb | undefined;
+
+function requireDb(): TestDb["db"] {
+  if (h === undefined) throw new Error("test DB did not start");
+  return h.db;
+}
 
 beforeAll(async () => {
+  if (!harnessDbEnvAvailable()) return;
+  h = await createTestDb();
   ({ env } = await startSmokeEnv());
   env.registerDeployment({
     anchorRunId: DEPLOYMENT_ID,
@@ -130,7 +144,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (h === undefined) return;
   await env.teardown();
+  await h.close();
 });
 
 describe("createFixtureIdentity", () => {
@@ -163,80 +179,83 @@ describe("createFixtureIdentity", () => {
   });
 });
 
-describe("deploy-flow-env helpers smoke tests", () => {
-  test("readWorkflowRunEvents returns an empty array before any commit lands", async () => {
-    const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, "run-1");
-    expect(events).toEqual([]);
-  });
-
-  test("injectSignal routes the wire frame through the hub router to the deployment sidecar", async () => {
-    // The helper now drives the production hub -> sidecar ->
-    // supervisor -> workflow-process pipeline rather than writing a
-    // SignalReceived blob directly to the hub substrate. Routing the
-    // signal through the child preserves the workflow-run repo's
-    // single-writer invariant on the sidecar side -- without it, a
-    // host-side substrate write would race against the next pack push
-    // from the child, and the hub would refuse one of the two. The
-    // smoke env has no sidecar registered against the deployment
-    // address, so the helper surfaces the routing error verbatim.
-    await expect(
-      injectSignal(env, DEPLOYMENT_ID, "run-2", "operator.ack", { ok: true }),
-    ).rejects.toThrow(/No sidecar connected/);
-
-    const after = await readWorkflowRunEvents(env, DEPLOYMENT_ID, "run-2");
-    expect(after).toEqual([]);
-  });
-
-  test("waitForWorkflowRunComplete throws on timeout when no terminal event lands", async () => {
-    await expect(
-      waitForWorkflowRunComplete(env, DEPLOYMENT_ID, "run-3", {
-        timeoutMs: 100,
-      }),
-    ).rejects.toThrow(/timed out/);
-  });
-
-  test("simulateProcessingCrash composes enqueueInbox + dequeueToProcessing", async () => {
-    const address = "run_smoke-test@integration.interchange";
-    const messageId = "<smoke-crash-1@integration.interchange>";
-    const sender = "user@integration.interchange";
-    const receivedAt = 1_700_000_000_000;
-    await simulateProcessingCrash(
-      env,
-      DEPLOYMENT_ID,
-      address,
-      messageId,
-      sender,
-      receivedAt,
-    );
-
-    // Surface the resulting tree via the substrate's getRepoDir +
-    // isomorphic-git so the test is decoupled from the kind handler's
-    // private path-construction helpers.
-    const repoDir = env.hub.agentRepoStore.repoStore.getRepoDir({
-      kind: "workflow-run",
-      id: DEPLOYMENT_ID,
+describe.skipIf(!harnessDbEnvAvailable())(
+  "deploy-flow-env helpers smoke tests",
+  () => {
+    test("readWorkflowRunEvents returns an empty array before any commit lands", async () => {
+      const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, "run-1");
+      expect(events).toEqual([]);
     });
-    const git = await import("isomorphic-git");
-    // The claim-check primitives target the workflow-run kind
-    // handler's canonical claim-check ref (`refs/heads/events`); the
-    // smoke test peeks at the resulting tree on that ref to assert
-    // the processing entry landed.
-    const oid = await git.default.resolveRef({
-      fs,
-      dir: repoDir,
-      ref: "refs/heads/events",
+
+    test("injectSignal routes the wire frame through the hub router to the deployment sidecar", async () => {
+      // The helper now drives the production hub -> sidecar ->
+      // supervisor -> workflow-process pipeline rather than writing a
+      // SignalReceived blob directly to the hub substrate. Routing the
+      // signal through the child preserves the workflow-run repo's
+      // single-writer invariant on the sidecar side -- without it, a
+      // host-side substrate write would race against the next pack push
+      // from the child, and the hub would refuse one of the two. The
+      // smoke env has no sidecar registered against the deployment
+      // address, so the helper surfaces the routing error verbatim.
+      await expect(
+        injectSignal(env, DEPLOYMENT_ID, "run-2", "operator.ack", { ok: true }),
+      ).rejects.toThrow(/No sidecar connected/);
+
+      const after = await readWorkflowRunEvents(env, DEPLOYMENT_ID, "run-2");
+      expect(after).toEqual([]);
     });
-    const tree = await git.default.readTree({
-      fs,
-      dir: repoDir,
-      oid,
-      filepath: `addresses/${encodeURIComponent(address)}/processing`,
+
+    test("waitForWorkflowRunComplete throws on timeout when no terminal event lands", async () => {
+      await expect(
+        waitForWorkflowRunComplete(env, DEPLOYMENT_ID, "run-3", {
+          timeoutMs: 100,
+        }),
+      ).rejects.toThrow(/timed out/);
     });
-    const filenames = tree.tree.map((e) => e.path);
-    const deliveryKey = await deriveDeliveryKey(sender, messageId);
-    expect(filenames).toContain(`${String(receivedAt)}-${deliveryKey}.json`);
-  });
-});
+
+    test("simulateProcessingCrash composes enqueueInbox + dequeueToProcessing", async () => {
+      const address = "run_smoke-test@integration.interchange";
+      const messageId = "<smoke-crash-1@integration.interchange>";
+      const sender = "user@integration.interchange";
+      const receivedAt = 1_700_000_000_000;
+      await simulateProcessingCrash(
+        env,
+        DEPLOYMENT_ID,
+        address,
+        messageId,
+        sender,
+        receivedAt,
+      );
+
+      // Surface the resulting tree via the substrate's getRepoDir +
+      // isomorphic-git so the test is decoupled from the kind handler's
+      // private path-construction helpers.
+      const repoDir = env.hub.agentRepoStore.repoStore.getRepoDir({
+        kind: "workflow-run",
+        id: DEPLOYMENT_ID,
+      });
+      const git = await import("isomorphic-git");
+      // The claim-check primitives target the workflow-run kind
+      // handler's canonical claim-check ref (`refs/heads/events`); the
+      // smoke test peeks at the resulting tree on that ref to assert
+      // the processing entry landed.
+      const oid = await git.default.resolveRef({
+        fs,
+        dir: repoDir,
+        ref: "refs/heads/events",
+      });
+      const tree = await git.default.readTree({
+        fs,
+        dir: repoDir,
+        oid,
+        filepath: `addresses/${encodeURIComponent(address)}/processing`,
+      });
+      const filenames = tree.tree.map((e) => e.path);
+      const deliveryKey = await deriveDeliveryKey(sender, messageId);
+      expect(filenames).toContain(`${String(receivedAt)}-${deliveryKey}.json`);
+    });
+  },
+);
 
 // The in-flight wait registry is what `startDeployFlowEnv`'s `teardown()`
 // gates its sidecar-diagnostics dump on, so these tests are what make that
@@ -248,7 +267,7 @@ describe("deploy-flow-env helpers smoke tests", () => {
 // assertion, which is the state the runner's per-test budget leaves behind:
 // bun abandons the test body's promise, and nothing aborts the poll loop the
 // body was suspended in, so the helper never reaches its `finally`.
-describe("in-flight wait registry", () => {
+describe.skipIf(!harnessDbEnvAvailable())("in-flight wait registry", () => {
   test("reports a wait that is still in flight, naming the helper", async () => {
     const mark = currentWaitMark();
     let ready = false;
@@ -363,187 +382,190 @@ describe("in-flight wait registry", () => {
 // `teardown()` calls `stopOutstandingWaits(waitMark)` and then dismantles the
 // env, so these tests drive the same call in the same order and assert what
 // the abandoned wait does on the far side of it.
-describe("stopping in-flight waits at teardown", () => {
-  test("stops a wait left in flight, naming it in the error", async () => {
-    const mark = currentWaitMark();
-    // Never set true, which is the state a wedged test leaves. Read through
-    // an object so the name survives into the label: the transpiler folds a
-    // `const false` into its value, taking the name out of the source the
-    // label is rendered from.
-    const gate = { ready: false };
-    const inFlight = waitFor(() => gate.ready);
+describe.skipIf(!harnessDbEnvAvailable())(
+  "stopping in-flight waits at teardown",
+  () => {
+    test("stops a wait left in flight, naming it in the error", async () => {
+      const mark = currentWaitMark();
+      // Never set true, which is the state a wedged test leaves. Read through
+      // an object so the name survives into the label: the transpiler folds a
+      // `const false` into its value, taking the name out of the source the
+      // label is rendered from.
+      const gate = { ready: false };
+      const inFlight = waitFor(() => gate.ready);
 
-    const report = stopOutstandingWaits(mark);
+      const report = stopOutstandingWaits(mark);
 
-    // The report is what diagnosed the real wedge, so the call that stops the
-    // waits is also the call that renders them.
-    expect(report).toContain("waitFor");
-    expect(report).toContain("gate.ready");
-    await expect(inFlight).rejects.toThrow(
-      /torn down while waitFor\(.*gate.ready.*\) was still in flight/,
-    );
-    // The stopped wait ran its `finally` on the way out, like every other
-    // exit from a helper.
-    expect(renderOutstandingWaitReport(mark)).toBeNull();
-  });
-
-  // The failure this exists for: a run whose budget lapsed inside
-  // `waitForWorkflowRunComplete` kept polling through teardown, and the read
-  // it made after `deployments.clear()` reported that the test had forgotten
-  // to register its deployment. The wait is stopped ahead of that read, so
-  // the error names the teardown rather than an innocent-looking omission.
-  test("stops a run wait before it reads a deployment teardown cleared", async () => {
-    const anchorRunId = "run_stopped-wait";
-    const registered = env.deployments.get(DEPLOYMENT_ID);
-    if (registered === undefined) {
-      throw new Error(`smoke env: ${DEPLOYMENT_ID} is not registered`);
-    }
-    env.registerDeployment({ ...registered, anchorRunId });
-
-    const mark = currentWaitMark();
-    const inFlight = waitForWorkflowRunComplete(env, anchorRunId, "run-5");
-
-    const report = stopOutstandingWaits(mark);
-    env.deployments.delete(anchorRunId);
-
-    expect(report).toContain(
-      `waitForWorkflowRunComplete(${anchorRunId}/run-5)`,
-    );
-    await expect(inFlight).rejects.toThrow(
-      new RegExp(
-        `torn down while waitForWorkflowRunComplete\\(${anchorRunId}/run-5\\) was still in flight`,
-      ),
-    );
-  });
-
-  // A quiescence wait is the case where running on would be worse than a
-  // misleading error: teardown kills the sidecar, which is exactly the
-  // "no pack for quietMs" condition the wait exits on, so an unstopped one
-  // would report the pipeline drained when nothing drained it.
-  test("stops a quiescence wait instead of letting teardown satisfy it", async () => {
-    const mark = currentWaitMark();
-    // An hour of quiet no run reaches, so the stop below is the only thing
-    // that can end this wait. It is the helper's own parameter, not a bound
-    // on the test: a slower machine makes nothing here fail.
-    const quietMs = 3_600_000;
-    const inFlight = settleWorkflowRunPacks(env, { quietMs });
-
-    stopOutstandingWaits(mark);
-
-    await expect(inFlight).rejects.toThrow(
-      new RegExp(
-        `torn down while settleWorkflowRunPacks\\(quietMs=${String(quietMs)}\\) was still in flight`,
-      ),
-    );
-  });
-
-  // A loop that consults neither the seam `retrying` hands it nor one of the
-  // registered helpers is a loop the stop cannot reach. What it can do is
-  // refuse the result: a loop that finishes after teardown read its answer out
-  // of an env that no longer exists.
-  test("refuses the result of a retry loop that finished after the stop", async () => {
-    const mark = currentWaitMark();
-    let release = (): void => undefined;
-    const released = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const inFlight = env.retrying("finishes after teardown", async () => {
-      await released;
-      return "done";
+      // The report is what diagnosed the real wedge, so the call that stops the
+      // waits is also the call that renders them.
+      expect(report).toContain("waitFor");
+      expect(report).toContain("gate.ready");
+      await expect(inFlight).rejects.toThrow(
+        /torn down while waitFor\(.*gate.ready.*\) was still in flight/,
+      );
+      // The stopped wait ran its `finally` on the way out, like every other
+      // exit from a helper.
+      expect(renderOutstandingWaitReport(mark)).toBeNull();
     });
 
-    stopOutstandingWaits(mark);
-    release();
+    // The failure this exists for: a run whose budget lapsed inside
+    // `waitForWorkflowRunComplete` kept polling through teardown, and the read
+    // it made after `deployments.clear()` reported that the test had forgotten
+    // to register its deployment. The wait is stopped ahead of that read, so
+    // the error names the teardown rather than an innocent-looking omission.
+    test("stops a run wait before it reads a deployment teardown cleared", async () => {
+      const anchorRunId = "run_stopped-wait";
+      const registered = env.deployments.get(DEPLOYMENT_ID);
+      if (registered === undefined) {
+        throw new Error(`smoke env: ${DEPLOYMENT_ID} is not registered`);
+      }
+      env.registerDeployment({ ...registered, anchorRunId });
 
-    await expect(inFlight).rejects.toThrow(
-      /torn down while retrying\(finishes after teardown\) was still in flight/,
-    );
-  });
+      const mark = currentWaitMark();
+      const inFlight = waitForWorkflowRunComplete(env, anchorRunId, "run-5");
 
-  // The failure this exists for: a retry loop that polls on its own, through
-  // no registered helper, kept iterating past the stop, and the read it made
-  // after `deployments.clear()` reported that the test had forgotten to
-  // register its deployment -- naming a cause that has nothing to do with the
-  // failure. `checkTornDown` at the top of the loop body is the seam that ends
-  // it, ahead of that read.
-  test("stops a retry loop that checks the seam at the top of its body", async () => {
-    // Stand-in for the env's `deployments`, cleared right after the stop
-    // because that is the order `startDeployFlowEnv`'s `teardown()` uses.
-    const deployments = new Map<string, string>([["run_x", "handle"]]);
-    let iterations = 0;
+      const report = stopOutstandingWaits(mark);
+      env.deployments.delete(anchorRunId);
 
-    const mark = currentWaitMark();
-    const inFlight = env.retrying(
-      "re-fire until a run appears",
-      async (checkTornDown) => {
-        for (;;) {
-          checkTornDown();
-          iterations += 1;
-          if (!deployments.has("run_x")) {
-            throw new Error(
-              "deploy-flow env: no deployment registered for run_x; " +
-                "call deployWorkflowSourceForTest or registerDeployment first",
-            );
+      expect(report).toContain(
+        `waitForWorkflowRunComplete(${anchorRunId}/run-5)`,
+      );
+      await expect(inFlight).rejects.toThrow(
+        new RegExp(
+          `torn down while waitForWorkflowRunComplete\\(${anchorRunId}/run-5\\) was still in flight`,
+        ),
+      );
+    });
+
+    // A quiescence wait is the case where running on would be worse than a
+    // misleading error: teardown kills the sidecar, which is exactly the
+    // "no pack for quietMs" condition the wait exits on, so an unstopped one
+    // would report the pipeline drained when nothing drained it.
+    test("stops a quiescence wait instead of letting teardown satisfy it", async () => {
+      const mark = currentWaitMark();
+      // An hour of quiet no run reaches, so the stop below is the only thing
+      // that can end this wait. It is the helper's own parameter, not a bound
+      // on the test: a slower machine makes nothing here fail.
+      const quietMs = 3_600_000;
+      const inFlight = settleWorkflowRunPacks(env, { quietMs });
+
+      stopOutstandingWaits(mark);
+
+      await expect(inFlight).rejects.toThrow(
+        new RegExp(
+          `torn down while settleWorkflowRunPacks\\(quietMs=${String(quietMs)}\\) was still in flight`,
+        ),
+      );
+    });
+
+    // A loop that consults neither the seam `retrying` hands it nor one of the
+    // registered helpers is a loop the stop cannot reach. What it can do is
+    // refuse the result: a loop that finishes after teardown read its answer out
+    // of an env that no longer exists.
+    test("refuses the result of a retry loop that finished after the stop", async () => {
+      const mark = currentWaitMark();
+      let release = (): void => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const inFlight = env.retrying("finishes after teardown", async () => {
+        await released;
+        return "done";
+      });
+
+      stopOutstandingWaits(mark);
+      release();
+
+      await expect(inFlight).rejects.toThrow(
+        /torn down while retrying\(finishes after teardown\) was still in flight/,
+      );
+    });
+
+    // The failure this exists for: a retry loop that polls on its own, through
+    // no registered helper, kept iterating past the stop, and the read it made
+    // after `deployments.clear()` reported that the test had forgotten to
+    // register its deployment -- naming a cause that has nothing to do with the
+    // failure. `checkTornDown` at the top of the loop body is the seam that ends
+    // it, ahead of that read.
+    test("stops a retry loop that checks the seam at the top of its body", async () => {
+      // Stand-in for the env's `deployments`, cleared right after the stop
+      // because that is the order `startDeployFlowEnv`'s `teardown()` uses.
+      const deployments = new Map<string, string>([["run_x", "handle"]]);
+      let iterations = 0;
+
+      const mark = currentWaitMark();
+      const inFlight = env.retrying(
+        "re-fire until a run appears",
+        async (checkTornDown) => {
+          for (;;) {
+            checkTornDown();
+            iterations += 1;
+            if (!deployments.has("run_x")) {
+              throw new Error(
+                "deploy-flow env: no deployment registered for run_x; " +
+                  "call deployWorkflowSourceForTest or registerDeployment first",
+              );
+            }
+            await new Promise((r) => setTimeout(r, 20));
           }
-          await new Promise((r) => setTimeout(r, 20));
-        }
-      },
-    );
+        },
+      );
 
-    const report = stopOutstandingWaits(mark);
-    expect(report).toContain("retrying(re-fire until a run appears)");
-    const iterationsAtStop = iterations;
+      const report = stopOutstandingWaits(mark);
+      expect(report).toContain("retrying(re-fire until a run appears)");
+      const iterationsAtStop = iterations;
 
-    // teardown's very next statement.
-    deployments.clear();
+      // teardown's very next statement.
+      deployments.clear();
 
-    await expect(inFlight).rejects.toThrow(
-      /torn down while retrying\(re-fire until a run appears\) was still in flight/,
-    );
-    // The loop performed no further pass: the seam threw ahead of the read
-    // that would have reported the cleared map as a missing registration.
-    expect(iterations).toBe(iterationsAtStop);
-  });
+      await expect(inFlight).rejects.toThrow(
+        /torn down while retrying\(re-fire until a run appears\) was still in flight/,
+      );
+      // The loop performed no further pass: the seam threw ahead of the read
+      // that would have reported the cleared map as a missing registration.
+      expect(iterations).toBe(iterationsAtStop);
+    });
 
-  // The contrast case: a retry loop whose inner poll IS one of the registered
-  // helpers is reached through that helper, and needs no seam of its own.
-  test("stops a retry loop that polls through a registered helper", async () => {
-    const gate = { ready: false };
-    const mark = currentWaitMark();
-    const inFlight = env.retrying("polls through waitFor", () =>
-      waitFor(() => gate.ready),
-    );
+    // The contrast case: a retry loop whose inner poll IS one of the registered
+    // helpers is reached through that helper, and needs no seam of its own.
+    test("stops a retry loop that polls through a registered helper", async () => {
+      const gate = { ready: false };
+      const mark = currentWaitMark();
+      const inFlight = env.retrying("polls through waitFor", () =>
+        waitFor(() => gate.ready),
+      );
 
-    stopOutstandingWaits(mark);
+      stopOutstandingWaits(mark);
 
-    await expect(inFlight).rejects.toThrow(/torn down while waitFor/);
-    expect(renderOutstandingWaitReport(mark)).toBeNull();
-  });
+      await expect(inFlight).rejects.toThrow(/torn down while waitFor/);
+      expect(renderOutstandingWaitReport(mark)).toBeNull();
+    });
 
-  test("reports nothing and stops nothing when every wait has returned", async () => {
-    const mark = currentWaitMark();
-    await waitFor(() => true);
+    test("reports nothing and stops nothing when every wait has returned", async () => {
+      const mark = currentWaitMark();
+      await waitFor(() => true);
 
-    expect(stopOutstandingWaits(mark)).toBeNull();
+      expect(stopOutstandingWaits(mark)).toBeNull();
 
-    // A wait that returned is deregistered, so the stop cannot reach it --
-    // and it leaves nothing behind that a later wait inherits.
-    await waitFor(() => true);
-    await env.retrying("after the stop", () => Promise.resolve("done"));
-  });
+      // A wait that returned is deregistered, so the stop cannot reach it --
+      // and it leaves nothing behind that a later wait inherits.
+      await waitFor(() => true);
+      await env.retrying("after the stop", () => Promise.resolve("done"));
+    });
 
-  test("leaves a wait registered before the mark running", async () => {
-    let ready = false;
-    const inFlight = waitFor(() => ready);
+    test("leaves a wait registered before the mark running", async () => {
+      let ready = false;
+      const inFlight = waitFor(() => ready);
 
-    // The same fence the report uses: a wedged wait from an earlier env in
-    // this worker is not this env's to stop.
-    stopOutstandingWaits(currentWaitMark());
+      // The same fence the report uses: a wedged wait from an earlier env in
+      // this worker is not this env's to stop.
+      stopOutstandingWaits(currentWaitMark());
 
-    ready = true;
-    await inFlight;
-  });
-});
+      ready = true;
+      await inFlight;
+    });
+  },
+);
 
 // The link between a reconnect test's `sidecarEnv` and the delay the spawned
 // sidecar's hub link actually uses. The fixture shortens the backoff by
@@ -688,85 +710,88 @@ describe("assertPinnedSidecarEnvReached", () => {
 // later hub: the worst case, where only authentication stands in the way.
 // The hub checks a hello against its own identity alone, so the stopped
 // env's identity needs no hub of its own here.
-describe("a stopped env's sidecar credentials", () => {
-  const tempDirs: string[] = [];
-  let laterHub: HubEnv | undefined;
-  let socket: WebSocket | undefined;
+describe.skipIf(!harnessDbEnvAvailable())(
+  "a stopped env's sidecar credentials",
+  () => {
+    const tempDirs: string[] = [];
+    let laterHub: HubEnv | undefined;
+    let socket: WebSocket | undefined;
 
-  afterEach(async () => {
-    socket?.close();
-    socket = undefined;
-    if (laterHub !== undefined) await laterHub.server.stop(true);
-    laterHub = undefined;
-    for (const dir of tempDirs.splice(0)) {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  async function startEnvHub(identity: FixtureIdentity): Promise<HubEnv> {
-    return startHub((dir) => tempDirs.push(dir), identity);
-  }
-
-  // Send the hello a sidecar holding `credentials` sends, and report whether
-  // the hub welcomed it or closed the socket after the hello. The hub answers
-  // a hello with one or the other; a socket that ends before the hello went
-  // out reports that instead.
-  async function sayHello(
-    hub: HubEnv,
-    credentials: SidecarCredentials,
-  ): Promise<"welcome" | "closed" | "ended before hello"> {
-    const ws = new WebSocket(`ws://localhost:${String(hub.server.port)}/ws`);
-    socket = ws;
-    let helloSent = false;
-    return new Promise((resolve) => {
-      const ended = (): void => {
-        resolve(helloSent ? "closed" : "ended before hello");
-      };
-      ws.addEventListener("open", () => {
-        helloSent = true;
-        ws.send(
-          JSON.stringify({
-            type: "hello",
-            sidecarId: credentials.sidecarId,
-            token: credentials.token,
-            capacity: DEFAULT_SIDECAR_CAPACITY,
-            incarnations: [],
-          }),
-        );
-      });
-      ws.addEventListener("message", (event) => {
-        const frame: unknown = JSON.parse(String(event.data));
-        if (
-          typeof frame === "object" &&
-          frame !== null &&
-          "type" in frame &&
-          frame.type === "welcome"
-        ) {
-          resolve("welcome");
-        }
-      });
-      ws.addEventListener("close", ended);
-      ws.addEventListener("error", ended);
+    afterEach(async () => {
+      socket?.close();
+      socket = undefined;
+      if (laterHub !== undefined) await laterHub.server.stop(true);
+      laterHub = undefined;
+      for (const dir of tempDirs.splice(0)) {
+        await fs.promises.rm(dir, { recursive: true, force: true });
+      }
     });
-  }
 
-  test("a later env's hub refuses them", async () => {
-    const stopped = createFixtureIdentity();
-    laterHub = await startEnvHub(createFixtureIdentity());
-    expect(await sayHello(laterHub, stopped.primary)).toBe("closed");
-    expect(await sayHello(laterHub, stopped.second)).toBe("closed");
-    expect(laterHub.router.getConnectedSidecars()).toEqual([]);
-  });
+    async function startEnvHub(identity: FixtureIdentity): Promise<HubEnv> {
+      return startHub((dir) => tempDirs.push(dir), identity, requireDb());
+    }
 
-  // The control for the test above: the same hello with the later env's own
-  // credentials is welcomed, so a close there means the hub refused the
-  // credentials and not the frame.
-  test("a later env's hub welcomes its own", async () => {
-    const identity = createFixtureIdentity();
-    laterHub = await startEnvHub(identity);
-    expect(await sayHello(laterHub, identity.primary)).toBe("welcome");
-    expect(laterHub.router.getConnectedSidecars()).toEqual([
-      identity.primary.sidecarId,
-    ]);
-  });
-});
+    // Send the hello a sidecar holding `credentials` sends, and report whether
+    // the hub welcomed it or closed the socket after the hello. The hub answers
+    // a hello with one or the other; a socket that ends before the hello went
+    // out reports that instead.
+    async function sayHello(
+      hub: HubEnv,
+      credentials: SidecarCredentials,
+    ): Promise<"welcome" | "closed" | "ended before hello"> {
+      const ws = new WebSocket(`ws://localhost:${String(hub.server.port)}/ws`);
+      socket = ws;
+      let helloSent = false;
+      return new Promise((resolve) => {
+        const ended = (): void => {
+          resolve(helloSent ? "closed" : "ended before hello");
+        };
+        ws.addEventListener("open", () => {
+          helloSent = true;
+          ws.send(
+            JSON.stringify({
+              type: "hello",
+              sidecarId: credentials.sidecarId,
+              token: credentials.token,
+              capacity: DEFAULT_SIDECAR_CAPACITY,
+              incarnations: [],
+            }),
+          );
+        });
+        ws.addEventListener("message", (event) => {
+          const frame: unknown = JSON.parse(String(event.data));
+          if (
+            typeof frame === "object" &&
+            frame !== null &&
+            "type" in frame &&
+            frame.type === "welcome"
+          ) {
+            resolve("welcome");
+          }
+        });
+        ws.addEventListener("close", ended);
+        ws.addEventListener("error", ended);
+      });
+    }
+
+    test("a later env's hub refuses them", async () => {
+      const stopped = createFixtureIdentity();
+      laterHub = await startEnvHub(createFixtureIdentity());
+      expect(await sayHello(laterHub, stopped.primary)).toBe("closed");
+      expect(await sayHello(laterHub, stopped.second)).toBe("closed");
+      expect(laterHub.router.getConnectedSidecars()).toEqual([]);
+    });
+
+    // The control for the test above: the same hello with the later env's own
+    // credentials is welcomed, so a close there means the hub refused the
+    // credentials and not the frame.
+    test("a later env's hub welcomes its own", async () => {
+      const identity = createFixtureIdentity();
+      laterHub = await startEnvHub(identity);
+      expect(await sayHello(laterHub, identity.primary)).toBe("welcome");
+      expect(laterHub.router.getConnectedSidecars()).toEqual([
+        identity.primary.sidecarId,
+      ]);
+    });
+  },
+);

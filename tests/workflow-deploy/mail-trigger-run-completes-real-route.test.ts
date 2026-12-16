@@ -180,6 +180,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     afterEach(async () => {
+      await env.assertHistoryReceived();
       await h.reset();
     });
 

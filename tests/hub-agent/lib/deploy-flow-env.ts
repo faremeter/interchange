@@ -52,22 +52,21 @@ import {
   type MessageHeaders,
 } from "@intx/mime";
 import {
-  BadRefError,
-  InvalidNewValueError,
   committedReadsToSourceTree,
   createAgentRepoStore,
+  createHubSessionLookups,
   createSessionService,
   createSidecarRouter,
+  createWorkflowHistoryReceiveTracker,
+  describeUnreceivedWorkflowHistory,
   createWorkflowDispatchRuntime,
   createWorkflowRunReader,
   dequeueToProcessing,
   enqueueInbox,
-  IncorrectOldValueError,
   installAndApproveWorkflowDefinition,
   DEFAULT_ASSET_REF,
   readWorkflowRunRefTips,
   type AgentRepoStore,
-  type ApprovalWaitChange,
   type InstallAndApproveResult,
   type NewlyTerminalRun,
   type PackCommitResult,
@@ -138,6 +137,7 @@ import { formatRunAddress } from "@intx/types/agent-address";
 
 import { bundleWorkflowEntry } from "./bundle-workflow-entry";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
+import { createWorkflowRunLocalRepoStore } from "@intx/hub-sessions/substrate";
 
 /** What a sidecar presents to the hub, plus the key it seals data with. */
 export type SidecarCredentials = {
@@ -851,25 +851,32 @@ async function commitWorkflowRunPack(
   return prepared.commit();
 }
 
-// The Hub's answer to a push whose old tip is not the ref's tip, as the
-// Hub's workflow-run receive maps the error, so a lost-ack resend through
-// the mock gets the ref's tip to adopt.
-function refusedOldTip(err: IncorrectOldValueError) {
-  return {
-    accepted: false,
-    reason:
-      err.expected === null
-        ? "reference_already_exists"
-        : err.observed === null
-          ? "reference_does_not_exist"
-          : "incorrect_old_value",
-    refTip: err.observed,
-  } as const;
+function unreceivedHistoryError(unreceived: readonly string[]): Error {
+  return new Error(
+    `deploy-flow env: the Hub does not hold the history its sidecars committed:\n${unreceived.join("\n")}`,
+  );
 }
+
+// How long teardown waits, for all deployments together, for the Hub's tips
+// to meet the sidecars'.
+const HISTORY_SETTLE_MS = 10_000;
+
+// The refusals a sender settles by adopting the Hub's tip.
+const OLD_TIP_REFUSALS: ReadonlySet<string> = new Set([
+  "incorrect_old_value",
+  "reference_already_exists",
+  "reference_does_not_exist",
+]);
 
 export type HubEnv = {
   server: ReturnType<typeof Bun.serve>;
   router: ReturnType<typeof createSidecarRouter>;
+  /**
+   * The receives the Hub's pack ingestion has in flight. A lifecycle service
+   * a test builds shares it, as production's does, so recovery never claims
+   * a projection a receive can still move.
+   */
+  historyReceives: ReturnType<typeof createWorkflowHistoryReceiveTracker>;
   probeRouter: {
     sendProbe(
       args: Parameters<
@@ -983,9 +990,9 @@ export type HubEnv = {
 export async function startHub(
   registerTempDir: (dir: string) => void,
   identity: FixtureIdentity,
+  db: TestDb["db"],
   opts: {
     registerSignalCorrelation?: SidecarLookups["registerSignalCorrelation"];
-    settleApprovalWaits?: StartDeployFlowEnvOpts["settleApprovalWaits"];
     materializeMailTriggeredRunGrants?: SidecarLookups["materializeMailTriggeredRunGrants"];
     loadRunCredentials?: SidecarLookups["loadRunCredentials"];
     loadRunGrants?: SidecarLookups["loadRunGrants"];
@@ -1044,6 +1051,13 @@ export async function startHub(
     runtime: createNodeStorageRuntime(),
     dataDir: hubDataDir,
     signingKey: hubSigningKey,
+  });
+  // The production Hub's receive and history close, over this env's DB.
+  const historyReceives = createWorkflowHistoryReceiveTracker();
+  const hubLookups = createHubSessionLookups({
+    db,
+    agentRepoStore,
+    historyReceives,
   });
 
   const primaryIdentity: SidecarCredentialIdentity = {
@@ -1105,7 +1119,14 @@ export async function startHub(
     },
     validateSidecarIdentity: async () => true,
     lookups: {
-      async receiveWorkflowRunPack(repoId, pack, ref, commitSha, oldSha) {
+      async receiveWorkflowRunPack(
+        repoId,
+        pack,
+        ref,
+        commitSha,
+        oldSha,
+        source,
+      ) {
         if (repoId.kind !== "workflow-run") {
           throw new Error(
             `deploy-flow test mock received unsupported workflow-run repo kind ${JSON.stringify(repoId.kind)}`,
@@ -1120,59 +1141,44 @@ export async function startHub(
           });
           return { accepted: false, reason: rejectReason };
         }
-        // Arm-once mid-pack interrupt: apply the pack durably (so the hub
-        // has the commit), then drop every live link BEFORE returning the
-        // ack. `handleClose` rejects the sidecar's pending transfer, so the
-        // sidecar's push rejects and latches "Connection lost" even though
-        // the hub durably holds the commit -- the interrupted-pack failure
-        // mode. Restricted to the run-events ref so the claim-check ref
-        // (refs/heads/events) keeps flowing.
-        if (interrupt.armed && ref === "refs/heads/main") {
-          interrupt.armed = false;
-          interrupt.interruptedRef = ref;
-          interrupt.interruptedCommitSha = commitSha;
-          await commitWorkflowRunPack(
-            agentRepoStore,
-            repoId,
-            pack,
-            ref,
-            commitSha,
-            oldSha,
-          );
-          workflowRunPackReceipts.count += 1;
-          dropAllHandles();
-          return { accepted: true };
-        }
-        try {
-          const committed = await commitWorkflowRunPack(
-            agentRepoStore,
-            repoId,
-            pack,
-            ref,
-            commitSha,
-            oldSha,
-          );
-          await opts.settleApprovalWaits?.(committed.approvalWaitChanges);
-        } catch (err) {
-          if (err instanceof IncorrectOldValueError) return refusedOldTip(err);
-          if (err instanceof BadRefError) {
-            return { accepted: false, reason: "bad_ref" as const };
-          }
-          if (err instanceof InvalidNewValueError) {
-            return { accepted: false, reason: "invalid_new_value" as const };
-          }
-          const message = err instanceof Error ? err.message : String(err);
-          workflowRunPackReceiveFailures.push({
-            agentAddress: repoId.id,
-            error: `workflow-run pack: ${message}`,
-          });
-          return { accepted: false, reason: "corrupt" as const };
+        const received = await hubLookups.receiveWorkflowRunPack(
+          repoId,
+          pack,
+          ref,
+          commitSha,
+          oldSha,
+          source,
+        );
+        if (!received.accepted) {
+          // A refusal over the sender's old tip is the push protocol's own
+          // race, which the sender settles by adopting the Hub's tip. Every
+          // other refusal loses history the deployment committed.
+          if (!OLD_TIP_REFUSALS.has(received.reason))
+            workflowRunPackReceiveFailures.push({
+              agentAddress: repoId.id,
+              error: `workflow-run pack refused: ${received.reason}`,
+            });
+          return received;
         }
         // Record the accepted receipt so the settle helper can watch for a
         // quiet window with no in-flight pack push before dropping the link.
         workflowRunPackReceipts.count += 1;
-        return { accepted: true };
+        // Arm-once mid-pack interrupt: the Hub holds the commit, then every
+        // live link drops BEFORE the ack. `handleClose` rejects the sidecar's
+        // pending transfer, so the sidecar's push rejects and latches
+        // "Connection lost" even though the hub durably holds the commit --
+        // the interrupted-pack failure mode. Restricted to the run-events ref
+        // so the claim-check ref (refs/heads/events) keeps flowing.
+        if (interrupt.armed && ref === "refs/heads/main") {
+          interrupt.armed = false;
+          interrupt.interruptedRef = ref;
+          interrupt.interruptedCommitSha = commitSha;
+          dropAllHandles();
+        }
+        return received;
       },
+      closeWorkflowRunHistory: (source, workerTips) =>
+        hubLookups.closeWorkflowRunHistory(source, workerTips),
       // Capture delivered outbound mail the sidecar forwards for
       // persistence. Recording the signing sender, recipients, and the raw
       // signed MIME the wire layer decoded lets a test read the delivered
@@ -1340,6 +1346,7 @@ export async function startHub(
   return {
     server,
     router,
+    historyReceives,
     probeRouter: {
       sendProbe: (args) =>
         router.sendProbeToAllocation(identity.primaryAllocationTarget, args),
@@ -1745,6 +1752,14 @@ export type DeployFlowEnv = {
    */
   workflowDispatch: WorkflowDispatchRuntime;
   /**
+   * Wait until the Hub holds the history every deployment's sidecar
+   * committed, and throw when the Hub refused a pack or still lacks some.
+   * Teardown runs it too. A test that removes the Hub's rows mid-file, as a
+   * database reset does, runs it first, so a run's last pushes land before
+   * the rows go.
+   */
+  assertHistoryReceived(): Promise<void>;
+  /**
    * The Hub's deploy of a prepared deployment, which writes through `db` as
    * the production session service does.
    */
@@ -1845,15 +1860,6 @@ export type StartDeployFlowEnvOpts = {
    */
   registerSignalCorrelation?: SidecarLookups["registerSignalCorrelation"];
   /**
-   * Receives the approval wait changes of each workflow-run pack the mock hub
-   * applies. Production's pack receive settles approval rows from them; the
-   * mock hub writes no rows, so a test that asserts on approval rows supplies
-   * that step here, backed by a real DB. A throw fails the receive.
-   */
-  settleApprovalWaits?: (
-    changes: readonly ApprovalWaitChange[],
-  ) => Promise<void>;
-  /**
    * Materializer for a mail-triggered run's grants, wired into the mock
    * hub's sidecar router as the `materializeMailTriggeredRunGrants` lookup.
    * When a `mail.outbound` frame names a workflow-derived recipient, the
@@ -1914,12 +1920,9 @@ export async function startDeployFlowEnv(
   };
 
   const identity = createFixtureIdentity();
-  const hub = await startHub(registerTempDir, identity, {
+  const hub = await startHub(registerTempDir, identity, opts.db, {
     ...(opts.registerSignalCorrelation !== undefined
       ? { registerSignalCorrelation: opts.registerSignalCorrelation }
-      : {}),
-    ...(opts.settleApprovalWaits !== undefined
-      ? { settleApprovalWaits: opts.settleApprovalWaits }
       : {}),
     ...(opts.materializeMailTriggeredRunGrants !== undefined
       ? {
@@ -2242,6 +2245,60 @@ async function startDeployFlowEnvOnHub(args: {
     deployments.set(handle.anchorRunId, handle);
   };
 
+  // Every pack the Hub refused, other than the old-tip race the sender
+  // settles, and every deployment whose history a sidecar holds past the
+  // Hub's tips. A sidecar pushes after each commit, so the tips get a while
+  // to meet.
+  const unreceivedHistory = async (): Promise<string[]> => {
+    const signingKey = await generateKeyPair();
+    const sidecarStores = started.sidecars.map(({ handle }) =>
+      createWorkflowRunLocalRepoStore({
+        runtime: createNodeStorageRuntime(),
+        dataDir: handle.dataDir,
+        signingKey,
+      }),
+    );
+    const behind = async (address: string): Promise<string | null> => {
+      const hubTips = await readWorkflowRunRefTips(
+        hub.agentRepoStore.repoStore,
+        address,
+        { durable: true },
+      );
+      for (const store of sidecarStores) {
+        const workerTips = await readWorkflowRunRefTips(store, address, {
+          durable: false,
+        });
+        // A sidecar that never held the deployment, or removed it on
+        // undeploy, has no tips to compare.
+        if (Object.values(workerTips).every((tip) => tip === null)) continue;
+        const unreceived = describeUnreceivedWorkflowHistory(
+          hubTips,
+          workerTips,
+        );
+        if (unreceived !== null) return unreceived;
+      }
+      return null;
+    };
+    const problems = hub.workflowRunPackReceiveFailures.map(
+      (failure) => `${failure.agentAddress}: ${failure.error}`,
+    );
+    const deadline = Date.now() + HISTORY_SETTLE_MS;
+    for (const { mailAddress } of deployments.values()) {
+      let unreceived = await behind(mailAddress);
+      while (unreceived !== null && Date.now() < deadline) {
+        await Bun.sleep(100);
+        unreceived = await behind(mailAddress);
+      }
+      if (unreceived !== null) problems.push(`${mailAddress}: ${unreceived}`);
+    }
+    return problems;
+  };
+
+  const assertHistoryReceived = async (): Promise<void> => {
+    const unreceived = await unreceivedHistory();
+    if (unreceived.length > 0) throw unreceivedHistoryError(unreceived);
+  };
+
   const teardown = async (): Promise<void> => {
     // No sidecar starts from here on, and a start already in flight is
     // recorded before the sidecar stops below run.
@@ -2273,8 +2330,17 @@ async function startDeployFlowEnvOnHub(args: {
         `\n${outstanding}\n${diagnostics.length > 0 ? `${diagnostics}\n` : ""}`,
       );
     }
+    // A failed check must not keep the env from stopping.
+    const unreceived =
+      outstanding === null
+        ? await unreceivedHistory().catch((err: unknown) => [
+            `the history check failed: ${describeError(err)}`,
+          ])
+        : [];
     deployments.clear();
     const failures = await releaseEnv(hub, started, tempDirs);
+    if (unreceived.length > 0)
+      failures.push(unreceivedHistoryError(unreceived));
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(
@@ -2292,6 +2358,7 @@ async function startDeployFlowEnvOnHub(args: {
     sidecarDiagnostics,
     db: opts.db,
     workflowDispatch: started.workflowDispatch,
+    assertHistoryReceived,
     preparedDeployer: createSessionService({
       loadRunCredentials: opts.loadRunCredentials ?? (async () => null),
       sidecarRouter: hub.router,

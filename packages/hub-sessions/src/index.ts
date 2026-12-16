@@ -301,6 +301,7 @@ export {
   type StepStateReader,
 } from "./step-state";
 export {
+  describeUnreceivedWorkflowHistory,
   readWorkflowRunRefTips,
   restoreWorkflowRunToAllocation,
 } from "./workflow-run-restore";

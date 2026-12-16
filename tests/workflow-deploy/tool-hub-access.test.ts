@@ -9,10 +9,8 @@
 // `action-hub-access.test.ts`, which also covers the refusals.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
 
 import { toolConsumer } from "@intx/authz";
-import { runToken } from "@intx/db/schema";
 import { deriveRunPrincipalId, RUN_TOKEN_PREFIX } from "@intx/hub-common";
 import { harnessDbEnvAvailable } from "@intx/test-harness/db-harness";
 
@@ -71,13 +69,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       await t.runOnce(RUN_ID);
 
-      // The run principal holds one token, for the probe's consumer.
+      // The run principal held one token, for the probe's consumer.
       const principalId = await deriveRunPrincipalId(TENANT_ID, RUN_ID);
-      const tokens = await t.h.db
-        .select({ consumer: runToken.consumer })
-        .from(runToken)
-        .where(eq(runToken.principalId, principalId));
-      expect(tokens).toEqual([{ consumer: toolConsumer(BUNDLE_ID) }]);
+      expect(t.tokenConsumers(principalId)).toEqual([toolConsumer(BUNDLE_ID)]);
 
       expect(t.received).toHaveLength(1);
       const [call] = t.received;

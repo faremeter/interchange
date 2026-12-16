@@ -119,6 +119,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         ).map((row) => row.id);
       const mintedBefore = await runTokenIds();
       expect(mintedBefore).toHaveLength(1);
+      const deliveredBefore = t.deliveredTokens(principalId);
+      expect(deliveredBefore).toHaveLength(1);
 
       const dataDir = await crashSidecar(env, address);
       expect(t.received).toEqual([]);
@@ -152,7 +154,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(
         call?.authorization?.startsWith(`Bearer ${RUN_TOKEN_PREFIX}`),
       ).toBe(true);
-      expect(await runTokenIds()).toEqual(mintedBefore);
+      // The restart delivered no other token, and the run presented the one
+      // it held before the crash.
+      expect(t.deliveredTokens(principalId)).toEqual(deliveredBefore);
+      expect(call?.authorization).toBe(`Bearer ${deliveredBefore[0] ?? ""}`);
     }, 180_000);
   },
 );
