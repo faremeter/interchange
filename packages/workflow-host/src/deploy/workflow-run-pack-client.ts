@@ -812,7 +812,8 @@ export type WorkflowRunPackPushingRepoStore = RepoStore & {
   /**
    * Drop the push state of a deployment the sidecar no longer hosts. A
    * sidecar shared by many deployments runs long, and nothing else removes
-   * it. A push still in flight settles against the dropped state.
+   * it. A push still in flight settles against the dropped state, and a tips
+   * report still reading when the forget runs schedules no push after it.
    */
   forgetDeployment: (deploymentId: string, agentAddress: string) => void;
 };
@@ -862,6 +863,11 @@ export function createWorkflowRunPackPushingRepoStore(
   // Addresses whose cursors a `welcome` set since their block, so the next
   // `notifyAddressRoutable` or stop report pushes each of their branches.
   const adoptedAddresses = new Set<string>();
+  // The tips reports reading each address. Reports that overlap share one
+  // entry, which the last of them removes, and `forgetDeployment` removes it
+  // too, so a report that no longer finds its entry knows the deployment was
+  // forgotten during its reads.
+  const tipReads = new Map<string, { readers: number }>();
   // Bumped whenever something other than a push's own ack moves an
   // address's cursors, so a push can tell that the pack it built is stale.
   const cursorEpochs = new Map<string, number>();
@@ -1088,6 +1094,7 @@ export function createWorkflowRunPackPushingRepoStore(
     blockedAddresses.delete(agentAddress);
     adoptedAddresses.delete(agentAddress);
     cursorEpochs.delete(agentAddress);
+    tipReads.delete(agentAddress);
     packClient.forget({ kind: "workflow-run", id: deploymentId });
   }
 
@@ -1129,23 +1136,37 @@ export function createWorkflowRunPackPushingRepoStore(
       kind: "supervisor",
       anchorRunId: repoId.id,
     };
+    let reading = tipReads.get(agentAddress);
+    if (reading === undefined) {
+      reading = { readers: 0 };
+      tipReads.set(agentAddress, reading);
+    }
+    reading.readers += 1;
     const pushes =
       adoptedAddresses.delete(agentAddress) ||
       !blockedAddresses.has(agentAddress);
     if (pushes) blockedAddresses.delete(agentAddress);
     const tips: WorkflowRunRefTips = {};
-    for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
-      // The Hub stops a worker whose tips match its own, so a tip a crash
-      // could take back must not be reported.
-      const tip = await underlying.resolveRef(principal, repoId, ref, {
-        durable: true,
-      });
-      tips[ref] = tip;
-      if (pushes && tip !== null) {
-        const slot = slots.get(slotKey(repoId, ref));
-        if (slot !== undefined) endWait(slot);
-        schedulePush(incarnation, repoId, ref);
+    try {
+      for (const ref of WORKFLOW_RUN_RESTORE_REFS) {
+        // The Hub stops a worker whose tips match its own, so a tip a crash
+        // could take back must not be reported.
+        const tip = await underlying.resolveRef(principal, repoId, ref, {
+          durable: true,
+        });
+        tips[ref] = tip;
+        // The tips still go back to the caller, which decides whether they
+        // answer anything, but a forgotten deployment gets no push state back.
+        if (pushes && tip !== null && tipReads.get(agentAddress) === reading) {
+          const slot = slots.get(slotKey(repoId, ref));
+          if (slot !== undefined) endWait(slot);
+          schedulePush(incarnation, repoId, ref);
+        }
       }
+    } finally {
+      reading.readers -= 1;
+      if (reading.readers === 0 && tipReads.get(agentAddress) === reading)
+        tipReads.delete(agentAddress);
     }
     return tips;
   }

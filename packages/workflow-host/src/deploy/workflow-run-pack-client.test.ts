@@ -1527,6 +1527,185 @@ describe("createWorkflowRunPackPushingRepoStore", () => {
     ]);
   });
 
+  describe("a deployment forgotten while its tips are read", () => {
+    const agentAddress = "run_forgotten_read@example.com";
+    const repoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
+
+    // A store whose durable read of each ref in `held` waits for its own
+    // release, so a test can forget the deployment during that read.
+    function setUp(held: readonly string[]) {
+      const { store } = createRecordingUnderlyingRepoStore(
+        { "refs/heads/main": "main-tip", "refs/heads/events": "events-tip" },
+        { "refs/heads/main": "main-tip", "refs/heads/events": "events-tip" },
+      );
+      const reading = new Map(
+        held.map((ref) => [ref, Promise.withResolvers<undefined>()]),
+      );
+      const released = new Map(
+        held.map((ref) => [ref, Promise.withResolvers<undefined>()]),
+      );
+      const pushed: { generation: number; ref: string }[] = [];
+      const registry = createDeploymentAddressRegistry();
+      const facade = createWorkflowRunPackPushingRepoStore({
+        isConnectionLost,
+        scheduleRetry: neverRetry,
+        underlying: new Proxy(store, {
+          get: (target, prop, receiver) =>
+            prop === "resolveRef"
+              ? async (...args: Parameters<typeof store.resolveRef>) => {
+                  const ref = args[2];
+                  reading.get(ref)?.resolve(undefined);
+                  await released.get(ref)?.promise;
+                  return store.resolveRef(...args);
+                }
+              : Reflect.get(target, prop, receiver),
+        }),
+        packClient: {
+          forget: () => undefined,
+          async push({ generation, ref }) {
+            pushed.push({ generation, ref });
+          },
+        },
+        registry,
+      });
+      const reads = (ref: string) => {
+        const read = reading.get(ref);
+        if (read === undefined) throw new Error(`${ref} is not held`);
+        return read.promise;
+      };
+      const release = (ref: string) => released.get(ref)?.resolve(undefined);
+      return { facade, registry, pushed, reads, release };
+    }
+
+    test("schedules no push and still returns the tips", async () => {
+      const { facade, pushed, reads, release } = setUp(["refs/heads/main"]);
+      const report = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      await reads("refs/heads/main");
+      facade.forgetDeployment(repoId.id, agentAddress);
+      release("refs/heads/main");
+
+      expect(await report).toEqual({
+        "refs/heads/main": "main-tip",
+        "refs/heads/events": "events-tip",
+      });
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+      expect(pushed).toEqual([]);
+    });
+
+    test("stops after the ref it read before the forget", async () => {
+      const { facade, pushed, reads, release } = setUp(["refs/heads/events"]);
+      const report = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      await reads("refs/heads/events");
+      facade.forgetDeployment(repoId.id, agentAddress);
+      release("refs/heads/events");
+      await report;
+
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+      expect(pushed).toEqual([{ generation: 1, ref: "refs/heads/main" }]);
+    });
+
+    test("leaves the next copy at the address its own generation", async () => {
+      const { facade, registry, pushed, reads, release } = setUp([
+        "refs/heads/main",
+      ]);
+      const report = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      await reads("refs/heads/main");
+      facade.forgetDeployment(repoId.id, agentAddress);
+      release("refs/heads/main");
+      await report;
+
+      registry.record(repoId.id, { agentAddress, generation: 2 });
+      await facade.writeTreePreservingPrefix(
+        { kind: "supervisor" },
+        repoId,
+        "refs/heads/main",
+        {
+          preservePrefix: "runs/r-1/events/",
+          merge: async () => ({ "runs/r-1/events/0.json": "{}" }),
+          message: "append RunStarted",
+        },
+      );
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      expect(pushed).toEqual([{ generation: 2, ref: "refs/heads/main" }]);
+    });
+
+    test("two reports at once both schedule their pushes", async () => {
+      const { facade, pushed, reads, release } = setUp(["refs/heads/main"]);
+      const first = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      await reads("refs/heads/main");
+      const second = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      release("refs/heads/main");
+      await Promise.all([first, second]);
+
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+      expect(new Set(pushed.map(({ ref }) => ref))).toEqual(
+        new Set(["refs/heads/main", "refs/heads/events"]),
+      );
+    });
+
+    test("a report that ends after a forget leaves a newer report its pushes", async () => {
+      const { facade, pushed, reads, release } = setUp(["refs/heads/main"]);
+      const old = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      await reads("refs/heads/main");
+      facade.forgetDeployment(repoId.id, agentAddress);
+      const fresh = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      release("refs/heads/main");
+      await Promise.all([old, fresh]);
+
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+      expect(new Set(pushed.map(({ ref }) => ref))).toEqual(
+        new Set(["refs/heads/main", "refs/heads/events"]),
+      );
+    });
+
+    test("a report blocked by an unroutable address keeps the overlapping report's pushes", async () => {
+      const { facade, pushed, reads, release } = setUp(["refs/heads/main"]);
+      const first = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      await reads("refs/heads/main");
+      facade.markAddressUnroutable(agentAddress);
+      const second = facade.reportWorkflowRunRefTips({
+        agentAddress,
+        generation: 1,
+      });
+      release("refs/heads/main");
+      await Promise.all([first, second]);
+
+      facade.notifyAddressRoutable(agentAddress);
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/main");
+      await facade.flushWorkflowRunPushes(repoId, "refs/heads/events");
+      expect(new Set(pushed.map(({ ref }) => ref))).toEqual(
+        new Set(["refs/heads/main", "refs/heads/events"]),
+      );
+    });
+  });
+
   test("notifyAddressRoutable is a no-op for a slot with nothing un-shipped", async () => {
     // A clean, already-acked slot (no dirty work) has nothing to re-ship.
     // This pins the facade's re-drive gating: a routable-again notification
