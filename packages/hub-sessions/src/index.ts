@@ -163,6 +163,7 @@ export {
 } from "./workflow-dispatch-runtime";
 export {
   createWorkflowAllocationService,
+  DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
   persistWorkflowDeployment,
   WorkflowProvisioningError,
   type ApprovedWorkflowDefinition,

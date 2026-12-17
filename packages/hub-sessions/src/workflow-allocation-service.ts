@@ -95,6 +95,9 @@ const STOPPED_HISTORY_POLL_MS = 1_000;
 
 const logger = getLogger(["hub-sessions", "workflow-allocation"]);
 
+/** How long the Hub waits, by default, for a placed sidecar to connect. */
+export const DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS = 120_000;
+
 export class WorkflowProvisioningError extends Error {
   readonly code: string;
 
@@ -383,7 +386,7 @@ export function createWorkflowAllocationService({
   createAllocationId = randomAllocationId,
   createSidecarId = randomSidecarId,
   createToken = randomToken,
-  connectTimeoutMs = 120_000,
+  connectTimeoutMs = DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
   operationTimeoutMs = DEFAULT_SIDECAR_OPERATION_TIMEOUT_MS,
   now = () => new Date(),
 }: WorkflowAllocationServiceDeps): WorkflowAllocationService {
