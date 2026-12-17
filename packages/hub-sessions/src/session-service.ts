@@ -510,9 +510,9 @@ async function prepareSourceRefDeploy(args: SourceRefDeployArgs): Promise<{
   // Pin per-step inference sources for the projection's inline trigger bodies
   // -- onTrigger sections and childWorkflow children, enumerated transitively.
   // The hub holds only the frozen inert projection, so it enumerates the inline
-  // bodies from the wire form and resolves each body step's source through the
-  // same resolver + operator-approval gate the top-level steps use
-  // (`pickStepInferenceSource` against `approval.approvedSurface`). Each body's
+  // bodies from the wire form and resolves each body step's source chain through
+  // the same resolver + operator-approval gate the top-level steps use
+  // (`buildInertBodyStepSources` against `approval.approvedSurface`). Each body's
   // wire hash is recomputed from the inert body verbatim, so a body child's
   // re-verify over the re-evaluated closure clears the same barrier a top-level
   // re-verify does. The pinned sources ride OUTSIDE the hash; their trust comes

@@ -91,11 +91,12 @@ const WorkflowSteps = type({ "[string]": "unknown" }).narrow((steps, ctx) => {
  * at step invocation without a round trip to the hub. The list is the step's
  * failover chain: element 0 is the active source (its id is the step's
  * `defaultSource`), and the reactor fails over forward through the tail on a
- * transient inference error. A workflow step pins a single-element list (no
- * per-step failover); a single-agent instance pins the instance's full
- * ordered source chain. Every `stepOrder` entry must have a matching
- * `sources` entry; the validator rejects frames that violate this at the
- * boundary.
+ * transient inference error. A workflow agent step pins its resolved head
+ * followed by the deploy's other operator-approved sources for the same model,
+ * in the deploy's order; a step that cannot invoke inference pins a single
+ * placeholder source.
+ * Every `stepOrder` entry must have a matching `sources` entry; the validator
+ * rejects frames that violate this at the boundary.
  */
 export const WorkflowProjectionDefinition = type({
   id: "string > 0",

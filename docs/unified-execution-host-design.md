@@ -1377,8 +1377,8 @@ already covers child content: `computeLiveDefinitionHash` /
 it is deliberately not extended — a child arm there would be dead code that throws
 on function-valued tool factories.)
 
-**Per-step inference sources.** Each child agent step pins its inference source at
-parent deploy through the operator-approval gate (`pickStepInferenceSource`),
+**Per-step inference sources.** Each child agent step pins its inference-source chain at
+parent deploy through the operator-approval gate (`buildInertBodyStepSources`),
 exactly as a top-level or onTrigger-body step does. The pins ride the
 `referencedDefinitions` wire field, keyed by the deploy-minted
 `${workflowId}__${stepId}` handle. The sidecar seals every body's pins into the

@@ -163,142 +163,134 @@ describe.skipIf(!harnessDbEnvAvailable())(
       );
     });
 
-    // The Hub pins one source per step, so the deployed step gets only the dead
-    // head and cannot fail over. This fails until the Hub pins each step's
-    // ordered source chain.
-    test.failing(
-      "a source-closure agent materializes its tool in-child and fails over to the healthy source",
-      async () => {
-        const deploymentMailAddress = formatRunAddress(
-          DEPLOYMENT_ID,
-          DEPLOYMENT_DOMAIN,
-        );
+    test("a source-closure agent materializes its tool in-child and fails over to the healthy source", async () => {
+      const deploymentMailAddress = formatRunAddress(
+        DEPLOYMENT_ID,
+        DEPLOYMENT_DOMAIN,
+      );
 
-        // A two-element failover chain: element 0 is the dead head (default), the
-        // tail is the healthy mock. Both share the agent's declared (provider,
-        // model), so the one inference-source approval covers both.
-        const deadSource: InferenceSource = {
-          id: "anthropic:dead-head",
-          provider: "anthropic",
-          baseURL: `http://localhost:${deadHead.port}`,
-          credentialId: "sk-dead",
-          model: "mock-model",
-        };
-        const healthySource: InferenceSource = {
-          id: "anthropic:mock-model",
-          provider: "anthropic",
-          baseURL: `http://localhost:${env.inference.server.port}`,
-          credentialId: "sk-mock",
-          model: "mock-model",
-        };
+      // A two-element failover chain: element 0 is the dead head (default), the
+      // tail is the healthy mock. Both share the agent's declared (provider,
+      // model), so the one inference-source approval covers both.
+      const deadSource: InferenceSource = {
+        id: "anthropic:dead-head",
+        provider: "anthropic",
+        baseURL: `http://localhost:${deadHead.port}`,
+        credentialId: "sk-dead",
+        model: "mock-model",
+      };
+      const healthySource: InferenceSource = {
+        id: "anthropic:mock-model",
+        provider: "anthropic",
+        baseURL: `http://localhost:${env.inference.server.port}`,
+        credentialId: "sk-mock",
+        model: "mock-model",
+      };
 
-        const config: HarnessConfig = {
-          sessionId: env.identity.sessionId,
-          agentAddress: deploymentMailAddress,
-          sources: [deadSource, healthySource],
-          defaultSource: "anthropic:dead-head",
-        };
+      const config: HarnessConfig = {
+        sessionId: env.identity.sessionId,
+        agentAddress: deploymentMailAddress,
+        sources: [deadSource, healthySource],
+        defaultSource: "anthropic:dead-head",
+      };
 
-        const operatorApprovals: ApprovalSet = createApprovalSet([
-          "inference.source:anthropic:mock-model",
-          "director:@intx/agent/default",
-          `mail.address:${deploymentMailAddress}`,
-          `tool:${MAIL_TOOL_NAME}`,
-        ]);
+      const operatorApprovals: ApprovalSet = createApprovalSet([
+        "inference.source:anthropic:mock-model",
+        "director:@intx/agent/default",
+        `mail.address:${deploymentMailAddress}`,
+        `tool:${MAIL_TOOL_NAME}`,
+      ]);
 
-        const entryModule = singleStepMailToolEntry({
-          variant: "fs",
-          stepId: STEP_ID,
-          systemPrompt: "You are the folded single-step tool agent.",
-          address: deploymentMailAddress,
-          agentId: AGENT_ID,
-        });
+      const entryModule = singleStepMailToolEntry({
+        variant: "fs",
+        stepId: STEP_ID,
+        systemPrompt: "You are the folded single-step tool agent.",
+        address: deploymentMailAddress,
+        agentId: AGENT_ID,
+      });
 
-        const handle = await deployWorkflowSourceForTest(env, {
-          entryModule,
-          tenantId: TENANT_ID,
-          definitionAssetId: DEFINITION_ASSET_ID,
-          anchorRunId: DEPLOYMENT_ID,
-          deploymentDomain: DEPLOYMENT_DOMAIN,
-          agentAddress: deploymentMailAddress,
-          approvals: operatorApprovals,
-          config,
-        });
-        expect(handle.publicKey).toBeTruthy();
+      const handle = await deployWorkflowSourceForTest(env, {
+        entryModule,
+        tenantId: TENANT_ID,
+        definitionAssetId: DEFINITION_ASSET_ID,
+        anchorRunId: DEPLOYMENT_ID,
+        deploymentDomain: DEPLOYMENT_DOMAIN,
+        agentAddress: deploymentMailAddress,
+        approvals: operatorApprovals,
+        config,
+      });
+      expect(handle.publicKey).toBeTruthy();
 
-        const workflowRunRepoId = handle.workflowRunRepoId;
+      const workflowRunRepoId = handle.workflowRunRepoId;
 
-        // The source-ref frame round-trips through the real sidecar subprocess,
-        // so routability is asynchronous. Wait for it before firing the trigger.
-        await waitFor(
-          () =>
-            env.hub.router
-              .getRoutableAddresses()
-              .includes(deploymentMailAddress),
-          { diagnostics: env.sidecarDiagnostics },
-        );
+      // The source-ref frame round-trips through the real sidecar subprocess,
+      // so routability is asynchronous. Wait for it before firing the trigger.
+      await waitFor(
+        () =>
+          env.hub.router.getRoutableAddresses().includes(deploymentMailAddress),
+        { diagnostics: env.sidecarDiagnostics },
+      );
 
-        await fireMailTrigger(env, deploymentMailAddress, {
-          messageId: "<folded-tools-failover-1@integration.interchange>",
-          grants: [RUN_TOOL_GRANT],
-        });
+      await fireMailTrigger(env, deploymentMailAddress, {
+        messageId: "<folded-tools-failover-1@integration.interchange>",
+        grants: [RUN_TOOL_GRANT],
+      });
 
-        const runId = await waitForFirstRunId(env, workflowRunRepoId, {
+      const runId = await waitForFirstRunId(env, workflowRunRepoId, {
+        diagnostics: env.sidecarDiagnostics,
+      });
+
+      const terminal = await waitForWorkflowRunComplete(
+        env,
+        DEPLOYMENT_ID,
+        runId,
+        {
           diagnostics: env.sidecarDiagnostics,
-        });
-
-        const terminal = await waitForWorkflowRunComplete(
-          env,
-          DEPLOYMENT_ID,
-          runId,
-          {
-            diagnostics: env.sidecarDiagnostics,
-          },
+        },
+      );
+      if (terminal.type !== "RunCompleted") {
+        const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
+        const failed = events.find(
+          (e) => e.type === "StepFailed" || e.type === "RunFailed",
         );
-        if (terminal.type !== "RunCompleted") {
-          const events = await readWorkflowRunEvents(env, DEPLOYMENT_ID, runId);
-          const failed = events.find(
-            (e) => e.type === "StepFailed" || e.type === "RunFailed",
-          );
-          throw new Error(
-            `expected RunCompleted, got ${terminal.type}: ${JSON.stringify(failed?.body)}\n${env.sidecarDiagnostics()}`,
-          );
-        }
-        expect(terminal.type).toBe("RunCompleted");
+        throw new Error(
+          `expected RunCompleted, got ${terminal.type}: ${JSON.stringify(failed?.body)}\n${env.sidecarDiagnostics()}`,
+        );
+      }
+      expect(terminal.type).toBe("RunCompleted");
 
-        // Failover happened: the dead head was tried (and 500'd) before the
-        // reactor advanced to the healthy tail that served the tool call.
-        expect(headRequests).toBeGreaterThanOrEqual(1);
-        expect(env.inference.requests.length).toBeGreaterThanOrEqual(2);
+      // Failover happened: the dead head was tried (and 500'd) before the
+      // reactor advanced to the healthy tail that served the tool call.
+      expect(headRequests).toBeGreaterThanOrEqual(1);
+      expect(env.inference.requests.length).toBeGreaterThanOrEqual(2);
 
-        // The tool reached inference -- proof the source closure
-        // evaluated in-child and the factory's definition reached inference.
-        const firstServed = env.inference.requests[0];
-        if (firstServed === undefined) {
-          throw new Error("no inference request captured");
-        }
-        const toolNames = (firstServed.tools ?? []).map((t) => t.name);
-        expect(toolNames).toContain(MAIL_TOOL_NAME);
+      // The tool reached inference -- proof the source closure
+      // evaluated in-child and the factory's definition reached inference.
+      const firstServed = env.inference.requests[0];
+      if (firstServed === undefined) {
+        throw new Error("no inference request captured");
+      }
+      const toolNames = (firstServed.tools ?? []).map((t) => t.name);
+      expect(toolNames).toContain(MAIL_TOOL_NAME);
 
-        // THE PROOF the tool ran in-child: its `run` wrote a sentinel file into
-        // the step's workspace for this attempt.
-        const stepWorkspace = stepWorkspaceDir({
-          dataDir: env.sidecar.dataDir,
-          workflowRunRepoId,
-          runId,
-          stepId: STEP_ID,
-          attempt: 1,
-          path,
-        });
-        const sentinelPath = path.join(stepWorkspace, SENTINEL_FILENAME);
-        if (!fs.existsSync(sentinelPath)) {
-          throw new Error(
-            `tool sentinel file ${sentinelPath} was not written; the source-closure agent's tool did not materialize in the child\n${env.sidecarDiagnostics()}`,
-          );
-        }
-        expect(fs.readFileSync(sentinelPath, "utf-8")).toBe(SENTINEL_CONTENT);
-      },
-    );
+      // THE PROOF the tool ran in-child: its `run` wrote a sentinel file into
+      // the step's workspace for this attempt.
+      const stepWorkspace = stepWorkspaceDir({
+        dataDir: env.sidecar.dataDir,
+        workflowRunRepoId,
+        runId,
+        stepId: STEP_ID,
+        attempt: 1,
+        path,
+      });
+      const sentinelPath = path.join(stepWorkspace, SENTINEL_FILENAME);
+      if (!fs.existsSync(sentinelPath)) {
+        throw new Error(
+          `tool sentinel file ${sentinelPath} was not written; the source-closure agent's tool did not materialize in the child\n${env.sidecarDiagnostics()}`,
+        );
+      }
+      expect(fs.readFileSync(sentinelPath, "utf-8")).toBe(SENTINEL_CONTENT);
+    });
 
     test("a chain with no healthy source completes with a synthesized error reply", async () => {
       // Negative control grounding the failover test above: with the dead head

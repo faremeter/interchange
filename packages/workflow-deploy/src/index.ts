@@ -9,10 +9,10 @@
 //     body declares.
 //   - approval gate: consumes the walk's output plus an operator-
 //     supplied `ApprovalSet` and yields a per-step pending delta.
-//   - source pinning: per-step inference-source resolution against the
-//     operator-approved grant set (`pickStepInferenceSource`,
-//     `pinInertStepSources`,
-//     `buildInertProjectionStepSources`, `buildInertBodyStepSources`), plus
+//   - source pinning: per-step inference-source chain resolution against the
+//     operator-approved grant set (`pinInertStepSources`,
+//     `buildInertProjectionStepSources`, `buildInertBodyStepSources`, with
+//     `pickStepInferenceSource` picking a step's head), plus
 //     `collectAgentBearingStepIds` for consumers that must tell a step which
 //     can invoke inference from one merely carrying a placeholder pin.
 
