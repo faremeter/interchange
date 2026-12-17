@@ -14,6 +14,7 @@ import { createDB } from "@intx/db/postgres";
 import { createEnvKeyCredentialCipher } from "@intx/crypto";
 import {
   type AdapterManifest,
+  DEFAULT_WORKFLOW_LIFECYCLE_POLICY,
   hexDecode,
   LifecycleDuration,
   lifecycleDurationMs,
@@ -253,24 +254,24 @@ export async function createHubServer({
   const defaultLifecyclePolicy: WorkflowLifecycleDefaults = {
     maxLifetime: readLifecycleDurationEnv(
       "WORKFLOW_DEFAULT_MAX_LIFETIME",
-      "7d",
+      DEFAULT_WORKFLOW_LIFECYCLE_POLICY.maxLifetime,
     ),
     maxDisconnected: readLifecycleDurationEnv(
       "WORKFLOW_DEFAULT_MAX_DISCONNECTED",
-      "15m",
+      DEFAULT_WORKFLOW_LIFECYCLE_POLICY.maxDisconnected,
     ),
     capacityRetention: {
       completed: readLifecycleDurationEnv(
         "WORKFLOW_DEFAULT_RETENTION_COMPLETED",
-        "30m",
+        DEFAULT_WORKFLOW_LIFECYCLE_POLICY.capacityRetention.completed,
       ),
       failed: readLifecycleDurationEnv(
         "WORKFLOW_DEFAULT_RETENTION_FAILED",
-        "24h",
+        DEFAULT_WORKFLOW_LIFECYCLE_POLICY.capacityRetention.failed,
       ),
       cancelled: readLifecycleDurationEnv(
         "WORKFLOW_DEFAULT_RETENTION_CANCELLED",
-        "1h",
+        DEFAULT_WORKFLOW_LIFECYCLE_POLICY.capacityRetention.cancelled,
       ),
     },
   };

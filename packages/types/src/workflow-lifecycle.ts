@@ -100,6 +100,13 @@ export type WorkflowLifecycleDefaults = Omit<
   "standbyAfter"
 >;
 
+/** The defaults the Hub uses unless its environment sets others. */
+export const DEFAULT_WORKFLOW_LIFECYCLE_POLICY = {
+  maxLifetime: "7d",
+  maxDisconnected: "15m",
+  capacityRetention: { completed: "30m", failed: "24h", cancelled: "1h" },
+} as const satisfies WorkflowLifecycleDefaults;
+
 export const workflowStandbyStates = [
   "entering",
   "standby",
