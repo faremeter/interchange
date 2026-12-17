@@ -182,7 +182,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: address,
         approvals: "approve-probed",
         config,
-        sources: { [SECTION_ID]: [inferenceSource] },
       });
       await waitFor(
         () => env.hub.router.getRoutableAddresses().includes(address),

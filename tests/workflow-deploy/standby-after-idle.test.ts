@@ -171,16 +171,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
           .update(workflowRun)
           .set({ lifecyclePolicy: { standbyAfter: "10s" } })
           .where(eq(workflowRun.id, DEPLOYMENT_ID));
-        const target = await env.hub.prepareAllocationIdentity(
-          DEPLOYMENT_ID,
-          address,
-          env.identity.primary.sidecarId,
-        );
         const { lifecycle, standby, drainInFlight, commands, advanceBy } =
           await startStandbySweep(env, h.db, {
             tenantId: TENANT_ID,
             deploymentId: DEPLOYMENT_ID,
-            target,
             // The Hub owns the 10s policy. The real child only needs to be quiet.
             sidecarQuietMs: 1,
           });

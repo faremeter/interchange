@@ -435,7 +435,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const name = "tool";
       const anchorRunId = `run_sleep-restart-${name}`;
       const mailAddress = formatRunAddress(anchorRunId, DEPLOYMENT_DOMAIN);
-      const source = mockSource(env);
       const handle = await deployWorkflowSourceForTest(env, {
         entryModule: singleStepMailToolEntry({
           variant: "fs",
@@ -457,9 +456,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           `tool:${MAIL_TOOL_NAME}`,
         ]),
         config: harnessConfig(env, mailAddress),
-        // The deploy frame needs a source chain for every step, the sleep
-        // included.
-        sources: { [NAP_STEP_ID]: [source], [AGENT_STEP_ID]: [source] },
       });
       await waitFor(
         () => env.hub.router.getRoutableAddresses().includes(mailAddress),

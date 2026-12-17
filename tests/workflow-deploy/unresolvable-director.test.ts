@@ -148,7 +148,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           agentAddress: deploymentMailAddress,
           approvals: operatorApprovals,
           config,
-          sources: { [STEP_ID]: [inferenceSource] },
         });
       } catch (err) {
         captured = err;

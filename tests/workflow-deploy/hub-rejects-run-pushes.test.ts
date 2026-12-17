@@ -143,7 +143,6 @@ async function deploy(anchorRunId: string): Promise<string> {
     agentAddress: address,
     approvals,
     config,
-    sources: { [STEP_ID]: [inferenceSource] },
   });
   await waitFor(() => env.hub.deployAcks.has(address), {
     diagnostics: env.sidecarDiagnostics,

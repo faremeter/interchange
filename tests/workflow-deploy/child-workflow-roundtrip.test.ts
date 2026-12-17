@@ -22,10 +22,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import type {
-  HarnessConfig,
-  InferenceSource,
-} from "@intx/types/inference-config";
+import type { HarnessConfig } from "@intx/types/inference-config";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
 import { tenant as tenantTable } from "@intx/db/schema";
 import {
@@ -310,17 +307,6 @@ async function deployParent(opts: {
   approvals: ApprovalSet;
 }): Promise<{ workflowRunRepoId: RepoId; address: string }> {
   const address = formatRunAddress(opts.anchorRunId, DEPLOYMENT_DOMAIN);
-  const inferenceSource: InferenceSource = {
-    id: "anthropic:mock-model",
-    provider: "anthropic",
-    baseURL: `http://localhost:${env.inference.server.port}`,
-    credentialId: "sk-mock",
-    model: "mock-model",
-  };
-  const sources: Record<string, InferenceSource[]> = {};
-  for (const stepId of opts.topLevelStepIds) {
-    sources[stepId] = [inferenceSource];
-  }
 
   const handle = await deployWorkflowSourceForTest(env, {
     entryModule: childWorkflowEntry(opts.fixture),
@@ -331,7 +317,6 @@ async function deployParent(opts: {
     agentAddress: address,
     approvals: opts.approvals,
     config: makeConfig(address),
-    sources,
   });
   expect(handle.publicKey).toBeTruthy();
 
@@ -799,13 +784,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         MAP_NESTED_CHILD_DEPLOYMENT_ID,
         DEPLOYMENT_DOMAIN,
       );
-      const inferenceSource: InferenceSource = {
-        id: "anthropic:mock-model",
-        provider: "anthropic",
-        baseURL: `http://localhost:${env.inference.server.port}`,
-        credentialId: "sk-mock",
-        model: "mock-model",
-      };
 
       const operatorApprovals: ApprovalSet = createApprovalSet([
         "inference.source:anthropic:mock-model",
@@ -829,7 +807,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: parentMailAddress,
         approvals: operatorApprovals,
         config: makeConfig(parentMailAddress),
-        sources: { spawn: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
 

@@ -740,9 +740,6 @@ async function deployEdgeWorkflow(
     agentAddress: deploymentMailAddress,
     approvals: shape === "onTrigger" ? "approve-probed" : operatorApprovals,
     config,
-    sources: {
-      [shape === "onTrigger" ? SECTION_ID : STEP_ID]: [inferenceSource],
-    },
   });
   expect(handle.publicKey).toBeTruthy();
 

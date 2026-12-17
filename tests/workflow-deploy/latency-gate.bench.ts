@@ -469,7 +469,6 @@ async function runUnified(opts: {
       agentAddress: deploymentMailAddress,
       approvals: "approve-probed",
       config,
-      sources: { [SECTION_ID]: [inferenceSource] },
     });
     if (!handle.publicKey) {
       throw new Error("unified bench: deploy did not return a public key");

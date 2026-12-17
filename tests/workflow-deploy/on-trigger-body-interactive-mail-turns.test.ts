@@ -315,7 +315,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        sources: { [SECTION_ID]: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
       threadRepoId = handle.workflowRunRepoId;

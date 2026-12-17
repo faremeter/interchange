@@ -117,12 +117,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: address,
         approvals: "approve-probed",
         config,
-        // The deploy frame needs a source chain for every step, the sleep
-        // included.
-        sources: {
-          [NAP_STEP_ID]: [inferenceSource],
-          [AGENT_STEP_ID]: [inferenceSource],
-        },
       });
       await waitFor(
         () => env.hub.router.getRoutableAddresses().includes(address),
@@ -140,15 +134,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await timerFireAt(env, DEPLOYMENT_ID, runId, NAP_STEP_ID),
       ).toISOString();
 
-      const target = await env.hub.prepareAllocationIdentity(
-        DEPLOYMENT_ID,
-        address,
-        env.identity.primary.sidecarId,
-      );
       const { lifecycle, settled } = await startStandbySweep(env, h.db, {
         tenantId: TENANT_ID,
         deploymentId: DEPLOYMENT_ID,
-        target,
       });
       const enterStandby = async () => {
         expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(

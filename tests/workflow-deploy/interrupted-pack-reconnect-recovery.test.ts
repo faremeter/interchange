@@ -202,7 +202,6 @@ async function deploySingleStepWorkflow(
     agentAddress: deploymentMailAddress,
     approvals: operatorApprovals,
     config,
-    sources: { [STEP_ID]: [inferenceSource] },
   });
   expect(handle.publicKey).toBeTruthy();
 

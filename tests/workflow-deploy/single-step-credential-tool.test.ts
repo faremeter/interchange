@@ -323,7 +323,6 @@ async function deployProbeSource(opts: {
     agentAddress: mailAddress,
     approvals: operatorApprovals,
     config,
-    sources: { [STEP_ID]: [source] },
     // The binding is resolved from the DB and decrypted through the cipher; a
     // no-op cipher passes the seeded secret verbatim. Harmless when no binding
     // is declared (the resolution runs only for a definition that binds one).

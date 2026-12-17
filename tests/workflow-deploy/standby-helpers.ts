@@ -1,7 +1,6 @@
 // Helpers the standby tests share: put a deployment in standby over the link,
 // or drive the lifecycle service's sweep to it as the Hub does.
 
-import { sidecar as sidecarTable, sidecarAllocation } from "@intx/db/schema";
 import {
   WorkflowControlHistoryPendingError,
   createWorkflowHistoryReceiveTracker,
@@ -20,8 +19,6 @@ import {
 // Longer than any test's budget, so the worker's acknowledgement, not the
 // clock, settles a control request.
 export const CONTROL_TIMEOUT_MS = 300_000;
-
-const MANIFEST_DIGEST = "1".repeat(64);
 
 type AllocationTarget = { allocationId: string; generation: number };
 
@@ -71,54 +68,19 @@ export async function putInStandby(
   );
 }
 
-async function seedAllocation(
-  db: TestDb["db"],
-  ids: { tenantId: string; deploymentId: string; sidecarId: string },
-  target: AllocationTarget,
-): Promise<void> {
-  const provisioner = {
-    provisionerId: "test",
-    provisionerApiVersion: 2 as const,
-    provisionerBindingFingerprint: "test:1",
-    adapterManifestDigest: MANIFEST_DIGEST,
-  };
-  await db.insert(sidecarTable).values({
-    id: ids.sidecarId,
-    tokenHashSha256: new Uint8Array(32),
-    ...provisioner,
-  });
-  await db.insert(sidecarAllocation).values({
-    id: target.allocationId,
-    tenantId: ids.tenantId,
-    anchorRunId: ids.deploymentId,
-    ...provisioner,
-    maxDisconnectedMs: 900_000,
-    sidecarId: ids.sidecarId,
-    status: "allocated",
-    generation: target.generation,
-    ensureAcceptedGeneration: target.generation,
-  });
-}
-
-// A lifecycle service for one deployment, whose allocation this records, the
-// sweep that carries out its standby and wake requests and its automatic
-// standby, and the commands it has sent the sidecar.
+// A lifecycle service for one deployment, the sweep that carries out its
+// standby and wake requests and its automatic standby, and the commands it
+// has sent the sidecar.
 export async function startStandbySweep(
   env: DeployFlowEnv,
   db: TestDb["db"],
   opts: {
     tenantId: string;
     deploymentId: string;
-    target: AllocationTarget;
     sidecarQuietMs?: number;
   },
 ) {
-  const { tenantId, deploymentId, target } = opts;
-  await seedAllocation(
-    db,
-    { tenantId, deploymentId, sidecarId: env.identity.primary.sidecarId },
-    target,
-  );
+  const { tenantId, deploymentId } = opts;
   // The commands sent and not yet settled, and the next one to settle.
   let inFlight = 0;
   let commandSettled = Promise.withResolvers<undefined>();

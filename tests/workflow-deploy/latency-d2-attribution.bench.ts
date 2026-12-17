@@ -376,7 +376,6 @@ async function runUnifiedD2(opts: {
       agentAddress: deploymentMailAddress,
       approvals: "approve-probed",
       config,
-      sources: { [SECTION_ID]: [inferenceSource] },
     });
     if (!handle.publicKey) {
       throw new Error("d2 bench: deploy did not return a public key");

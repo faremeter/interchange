@@ -40,13 +40,10 @@ import type {
   InferenceSource,
 } from "@intx/types/inference-config";
 import { createApprovalSet, type ApprovalSet } from "@intx/workflow-deploy";
-import {
-  sidecar as sidecarTable,
-  sidecarAllocation,
-  tenant as tenantTable,
-} from "@intx/db/schema";
+import { tenant as tenantTable } from "@intx/db/schema";
 import { createInMemoryGrantStore } from "@intx/authz";
 import { createApp, type GetSession } from "@intx/hub-api";
+import { createAssetService } from "@intx/hub-sessions";
 import type { GrantRule } from "@intx/types/authz";
 import {
   createTestDb,
@@ -227,7 +224,6 @@ describe.skipIf(!harnessDbEnvAvailable())("drain round-trip", () => {
       agentAddress: deploymentMailAddress,
       approvals: operatorApprovals,
       config,
-      sources: { step1: [inferenceSource], gate: [inferenceSource] },
     });
     expect(handle.publicKey).toBeTruthy();
 
@@ -387,7 +383,6 @@ describe.skipIf(!harnessDbEnvAvailable())("drain round-trip", () => {
       agentAddress: deploymentMailAddress,
       approvals: operatorApprovals,
       config,
-      sources: { step1: [inferenceSource], gate: [inferenceSource] },
     });
     expect(handle.publicKey).toBeTruthy();
 
@@ -514,7 +509,6 @@ async function deployParkedOnSignal(args: {
       sources: [source],
       defaultSource: source.id,
     },
-    sources: { step1: [source], gate: [source] },
   });
   await waitFor(() => env.hub.router.getRoutableAddresses().includes(address), {
     diagnostics: env.sidecarDiagnostics,
@@ -659,16 +653,11 @@ test.skipIf(!harnessDbEnvAvailable())(
   "the standby and wake routes reach a real child through the lifecycle sweep",
   async () => {
     const anchorRunId = ROUTE_STANDBY_DEPLOYMENT_ID;
-    const { address, handle } = await deployParkedOnSignal({
+    const { handle } = await deployParkedOnSignal({
       anchorRunId,
       definitionAssetId: "ast_standby_route_roundtrip",
       workflowId: "standby-route-workflow",
     });
-    const target = await env.hub.prepareAllocationIdentity(
-      anchorRunId,
-      address,
-    );
-    await seedAllocation(anchorRunId, target);
     let commandSettled = Promise.withResolvers<undefined>();
     // The sweep pauses between passes on this clock, which the test moves.
     let nowMs = Date.now();
@@ -713,8 +702,11 @@ test.skipIf(!harnessDbEnvAvailable())(
       workflowDispatch: env.workflowDispatch,
       sessionService: unusedSessionService(),
       eventCollectors: unusedEventCollectors(),
-      assetService: null,
-      repoStore: null,
+      assetService: createAssetService({
+        db: h.db,
+        repoStore: env.hub.agentRepoStore.repoStore,
+      }),
+      repoStore: env.hub.agentRepoStore.repoStore,
       maxTarballBytes: 10_000_000,
       workflowLifecycleService: lifecycle,
     });
@@ -836,40 +828,6 @@ test.skipIf(!harnessDbEnvAvailable())(
 
 const OPERATOR_USER_ID = "usr_drain_roundtrip_operator";
 const OPERATOR_PRINCIPAL_ID = "prn_drain_roundtrip_operator";
-const MANIFEST_DIGEST = "1".repeat(64);
-
-// The allocation the fixture's router binds this deployment to, as the Hub
-// records it when it places the deployment.
-async function seedAllocation(
-  anchorRunId: string,
-  target: { allocationId: string; generation: number },
-): Promise<void> {
-  const provisioner = {
-    provisionerId: "test",
-    provisionerApiVersion: 2 as const,
-    provisionerBindingFingerprint: "test:1",
-    adapterManifestDigest: MANIFEST_DIGEST,
-  };
-  await h.db
-    .insert(sidecarTable)
-    .values({
-      id: env.identity.primary.sidecarId,
-      tokenHashSha256: new Uint8Array(32),
-      ...provisioner,
-    })
-    .onConflictDoNothing();
-  await h.db.insert(sidecarAllocation).values({
-    id: target.allocationId,
-    tenantId: TENANT_ID,
-    anchorRunId,
-    ...provisioner,
-    maxDisconnectedMs: 900_000,
-    sidecarId: env.identity.primary.sidecarId,
-    status: "allocated",
-    generation: target.generation,
-    ensureAcceptedGeneration: target.generation,
-  });
-}
 
 function operatorSession(): GetSession {
   const now = new Date("2026-01-01");

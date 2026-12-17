@@ -94,6 +94,7 @@ import {
   workflowRun,
 } from "@intx/db/schema";
 import { createApp, type GetSession } from "@intx/hub-api";
+import { createAssetService } from "@intx/hub-sessions";
 import { generateId } from "@intx/hub-common";
 import {
   type EventCollectorRegistry,
@@ -500,7 +501,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: operatorApprovals,
         config,
-        sources: { [STEP_ID]: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
 
@@ -769,8 +769,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         workflowDispatch: env.workflowDispatch,
         sessionService: createMockSessionService(),
         eventCollectors: createMockEventCollectors(),
-        assetService: null,
-        repoStore: null,
+        assetService: createAssetService({
+          db: h.db,
+          repoStore: env.hub.agentRepoStore.repoStore,
+        }),
+        repoStore: env.hub.agentRepoStore.repoStore,
         maxTarballBytes: 10_000_000,
       });
 

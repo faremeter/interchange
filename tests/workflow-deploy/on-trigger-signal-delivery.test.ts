@@ -240,10 +240,6 @@ async function deployAndPark(opts: {
     credentialId: "sk-mock",
     model: "mock-model",
   };
-  const sources: Record<string, InferenceSource[]> = {};
-  for (const sectionId of opts.sectionIds) {
-    sources[sectionId] = [inferenceSource];
-  }
 
   const config: HarnessConfig = {
     sessionId: env.identity.sessionId,
@@ -267,7 +263,6 @@ async function deployAndPark(opts: {
     agentAddress: deploymentMailAddress,
     approvals: operatorApprovals,
     config,
-    sources,
   });
   expect(handle.publicKey).toBeTruthy();
 

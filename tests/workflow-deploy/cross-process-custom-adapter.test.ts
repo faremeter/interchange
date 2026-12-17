@@ -194,7 +194,6 @@ async function deployCustomProviderWorkflow(opts: {
     agentAddress: deploymentMailAddress,
     approvals: "approve-probed",
     config,
-    sources: { [STEP_ID]: [inferenceSource] },
   });
 }
 

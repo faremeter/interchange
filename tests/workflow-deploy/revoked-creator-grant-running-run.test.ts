@@ -45,6 +45,7 @@ const OWN_RUN_PATH = `/api/tenants/self/workflows/runs/${RUN_ID}`;
 const SIGNAL_NAME = "resume";
 // The grant `seedTenancy` gives the creator, by the id `grantCaller` assigns.
 const CREATOR_READ_GRANT_ID = "grant-caller-read-workflow-run:*";
+const CALLER_PRINCIPAL_ID = "prn_revoked_creator_grant_caller";
 
 const PROBE_MODULE = path.join(
   import.meta.dir,
@@ -99,7 +100,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       t = await startHubAccessEnv({
         tenantId: TENANT_ID,
         callerUserId: "usr_revoked_creator_grant_caller",
-        callerPrincipalId: "prn_revoked_creator_grant_caller",
+        callerPrincipalId: CALLER_PRINCIPAL_ID,
         envOpts: {
           inferenceToolCall: {
             toolName: PROBE_DEFINITION_NAME,
@@ -157,30 +158,56 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ]);
       expect(await ownRunReadRows()).toHaveLength(1);
 
+      // The creator reads the run through its grant on every run and through
+      // the read grant the deploy gave it on this run, so both are revoked.
+      const [deployCreatorGrant] = await t.h.db
+        .select({ id: grantTable.id })
+        .from(grantTable)
+        .where(
+          and(
+            eq(grantTable.principalId, CALLER_PRINCIPAL_ID),
+            eq(grantTable.resource, `workflow-run:${RUN_ID}`),
+            eq(grantTable.action, "read"),
+            eq(grantTable.origin, "creator"),
+          ),
+        );
+      if (deployCreatorGrant === undefined)
+        throw new Error("the deploy gave its creator no read grant");
       const pushes = spyOn(env.hub.router, "sendRunGrants");
       const loadsBeforeRevoke = loadedGrants.length;
-      const revoke = await t.asCaller(
-        `/api/tenants/${TENANT_ID}/grants/${encodeURIComponent(CREATOR_READ_GRANT_ID)}`,
-        { method: "DELETE" },
-      );
-      expect(revoke.status).toBe(204);
+      for (const grantId of [CREATOR_READ_GRANT_ID, deployCreatorGrant.id]) {
+        const revoke = await t.asCaller(
+          `/api/tenants/${TENANT_ID}/grants/${encodeURIComponent(grantId)}`,
+          { method: "DELETE" },
+        );
+        expect(revoke.status).toBe(204);
+      }
       expect(await ownRunReadRows()).toEqual([]);
 
       // The route pushes after it returns. The router resolves true once it
-      // sent the run a `run.grants` frame, built from the grants it loaded.
-      await waitFor(() => pushes.mock.calls.some(([to]) => to === address), {
-        diagnostics: env.sidecarDiagnostics,
-      });
+      // sent the run a `run.grants` frame, built from the grants it loaded. A
+      // revoke made while the router still pushes for the other one folds
+      // into that push, so the run gets one push or two.
+      await waitFor(
+        () =>
+          loadedGrants
+            .slice(loadsBeforeRevoke)
+            .some((grants) => grants !== null && !holdsOwnRunRead(grants)),
+        { diagnostics: env.sidecarDiagnostics },
+      );
       const sent = pushes.mock.results.flatMap((result, index) =>
         pushes.mock.calls[index]?.[0] === address && result.type === "return"
           ? [result.value]
           : [],
       );
-      expect(await Promise.all(sent)).toEqual([true]);
+      // One push per revoke at most, each built from one load of the grants.
+      expect(sent.length).toBeGreaterThanOrEqual(1);
+      expect(sent.length).toBeLessThanOrEqual(2);
+      for (const delivered of await Promise.all(sent))
+        expect(delivered).toBe(true);
+      expect(loadedGrants.slice(loadsBeforeRevoke)).toHaveLength(sent.length);
       pushes.mockRestore();
-      const pushed = loadedGrants.slice(loadsBeforeRevoke);
-      expect(pushed).toHaveLength(1);
-      const [pushedGrants] = pushed;
+      const pushedGrants = loadedGrants.at(-1);
       if (pushedGrants === undefined || pushedGrants === null) {
         throw new Error("the push loaded no grants for the run");
       }

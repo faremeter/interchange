@@ -186,7 +186,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: parentMailAddress,
         approvals: operatorApprovals,
         config,
-        sources: { step1: [inferenceSource], spawn: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
 

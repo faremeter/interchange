@@ -143,7 +143,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        sources: { [SECTION_ID]: [inferenceSource] },
       });
       await waitFor(
         () =>

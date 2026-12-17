@@ -218,7 +218,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: operatorApprovals,
         config,
-        sources: { [SECTION_ID]: [inferenceSource] },
         credentialCipher: createNoopCredentialCipher(),
       });
       expect(handle.publicKey).toBeTruthy();

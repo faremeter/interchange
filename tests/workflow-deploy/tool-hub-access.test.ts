@@ -59,7 +59,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await t.seedTenancy("tnt_tool_hub_access_other");
       await t.deploy({
         anchorRunId: RUN_ID,
-        agentStepId: STEP_ID,
         entryModule: (address) =>
           credentialToolWorkflowEntry({
             stepId: STEP_ID,

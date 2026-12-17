@@ -92,6 +92,8 @@ async function startSmokeEnv(): Promise<{
     db: {} as DeployFlowEnv["db"],
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the substrate-only helpers under test dispatch nothing
     workflowDispatch: {} as DeployFlowEnv["workflowDispatch"],
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the substrate-only helpers under test deploy nothing
+    preparedDeployer: {} as DeployFlowEnv["preparedDeployer"],
     deployments,
     registerDeployment,
     // The helpers under test never start a sidecar.

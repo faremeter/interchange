@@ -254,7 +254,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        sources: { [STEP_ID]: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
 

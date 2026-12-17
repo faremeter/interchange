@@ -234,7 +234,6 @@ async function deployBindingThroughRoute(opts: {
     env,
     sessionService,
     inferenceSource,
-    sourceRepoKind: "workflow",
     credentialCipher: allocationCipher,
     seedInferenceCredentials: false,
   });

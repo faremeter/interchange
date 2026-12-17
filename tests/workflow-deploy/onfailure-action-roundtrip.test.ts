@@ -158,13 +158,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        // Every step (all actions) pins the mock source as its placeholder;
-        // without an agent nothing else establishes an approved source.
-        sources: {
-          unit: [inferenceSource],
-          rescue: [inferenceSource],
-          normal: [inferenceSource],
-        },
       });
       expect(handle.publicKey).toBeTruthy();
 

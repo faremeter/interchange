@@ -200,7 +200,6 @@ async function measureOneDeploy(
     agentAddress: mailAddress,
     approvals: "approve-probed",
     config,
-    sources: { [STEP_ID]: [inferenceSource] },
   });
   const elapsed = performance.now() - t0;
 

@@ -22,10 +22,10 @@
 //     approved deployment rather than a hand-seeded one.
 //   - `createApp` is wired with the real `h.db`, a real `assetService` +
 //     `repoStore` (so the `/workflows` routes mount), a real DB-backed grant
-//     store, and the fixture's real `env.hub.router`. The route's
-//     `routeMail`, which carries the run's grants, therefore reaches the
-//     SAME deployed sidecar the fixture stood up, so a 202 means the run was
-//     genuinely accepted for dispatch.
+//     store, and the fixture's real `env.hub.router`. The route queues the
+//     mail for durable dispatch to the deployment's allocation on the SAME
+//     sidecar the fixture stood up, so a 202 means the run was genuinely
+//     accepted for dispatch.
 //   - The committed rows insert under real foreign keys: `workflow_run`'s
 //     `anchorRunId` references its anchor run's `workflow_run.id`, and the run
 //     principal is a real `principal` row. A broken derivation or a wrong
@@ -105,9 +105,8 @@ import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 // The tenant domain must equal the fixture's deploy domain so the route's
 // derived address (`<anchorRunId>@<tenant.domain>`) matches the
-// address the fixture deployed the sidecar workflow under; otherwise
-// `routeMail` routes to an unknown address and the route
-// returns 409 instead of 202.
+// address the fixture deployed the sidecar workflow under; otherwise the
+// route's address names no deployment and the trigger is refused.
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_mail-trigger-derived-grants-1";
 const TENANT_ID = "tnt_mail_trigger_derived";
@@ -305,8 +304,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // Deploy the action-step workflow BY SOURCE-REF to the real sidecar. The
       // freeze writes the deployment's definition + frozen grant snapshot (the
       // effect:fs:write derivation) and the anchor workflow_run row the trigger
-      // route reads; the deploy frame makes the address routable so the route's
-      // routeMail reaches this deployment.
+      // route reads; the deploy places it on its own allocation, to which the
+      // route's durable dispatch delivers.
       const inferenceSource: InferenceSource = {
         id: "anthropic:mock-model",
         provider: "anthropic",
@@ -345,7 +344,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: operatorApprovals,
         config,
-        sources: { [STEP_ID]: [inferenceSource] },
       });
       if (!handle.publicKey) {
         throw new Error(

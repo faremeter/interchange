@@ -322,7 +322,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
           `mail.accept:principal:${SENDER_RUN_PRINCIPAL_ID}`,
         ]),
         config: buildConfig(receiverAddress, "sk-mock-receiver"),
-        sources: { [RECEIVER_STEP_ID]: [inferenceSource("sk-mock-receiver")] },
       });
 
       // Bring up a second sidecar and wait for it to register.
@@ -384,7 +383,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: senderAddress,
         approvals: buildApprovals(senderAddress, [`tool:${MAIL_TOOL_NAME}`]),
         config: buildConfig(senderAddress, "sk-mock-sender"),
-        sources: { [SENDER_STEP_ID]: [inferenceSource("sk-mock-sender")] },
       });
 
       // Link the sender's run principal to its anchor so it resolves to
