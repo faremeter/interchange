@@ -40,6 +40,11 @@
 // the one the first deployment received, so a mailbox UID the imported turns
 // name cannot reach one of its messages.
 //
+// A deployment also fails over between inference sources. It lists a dead
+// catalog offering and a healthy one for the same model, dead first, and the
+// body step's turn completes through the healthy offering after the dead one
+// answers 500.
+//
 // The proof is what the model sees. The mock inference server records every
 // request and echoes each turn's inbound text, so the request of the
 // continued turn must carry the request of the turn before it plus its reply,
@@ -144,6 +149,8 @@ const KEEP_THREE = "keep-2b93e5-three";
 
 const IMPORT_ONE = "route-import-2b9057-one";
 const IMPORT_TWO = "route-import-2b9057-two";
+
+const DEAD_HEAD = "dead-head-5e0c42";
 
 const SECTION_ID = "section";
 const BODY_STEP_ID = "reply";
@@ -278,6 +285,54 @@ async function provisionTenant(key: string): Promise<Tenant> {
   };
 }
 
+// A second offering for the tenant's `mock-model`, from a provider whose base
+// URL is `baseURL`, with its own sealed credential.
+async function seedDeadHeadOffering(
+  tenant: Tenant,
+  key: string,
+  baseURL: string,
+): Promise<string> {
+  const { db } = requireSetup();
+  const hubEnv = await loadEnvFile(path.join(REPO_ROOT, ".env.hub"));
+  const cipher = createEnvKeyCredentialCipher(
+    hexDecode(requireKey(hubEnv, "CREDENTIAL_ENCRYPTION_KEY", ".env.hub")),
+  );
+  const credentialId = `cred_${key}_dead`;
+  await seedProvider(db, {
+    id: `prov_${key}_dead`,
+    tenantId: tenant.tenantId,
+    name: "dead-anthropic",
+    plugin: "anthropic",
+    apiBaseUrl: baseURL,
+  });
+  await seedCredential(db, {
+    id: credentialId,
+    tenantId: tenant.tenantId,
+    providerId: `prov_${key}_dead`,
+    name: "dead-key",
+    secret: await cipher.encrypt(
+      "sk-dead",
+      credentialAad(credentialId, "secret"),
+    ),
+  });
+  await seedModelProvider(db, {
+    id: `mp_${key}_dead`,
+    tenantId: tenant.tenantId,
+    name: "dead-anthropic",
+    plugin: "anthropic",
+    baseURL,
+    credentialId,
+  });
+  const offeringId = `off_${key}_dead`;
+  await seedModelOffering(db, {
+    id: offeringId,
+    tenantId: tenant.tenantId,
+    modelId: `mdl_${key}`,
+    providerId: `mp_${key}_dead`,
+  });
+  return offeringId;
+}
+
 // The route mints the anchor id, so a definition cannot name the deployment
 // address; mail goes to the address the route derives.
 function placeholderAddress(tenant: Tenant): string {
@@ -357,6 +412,7 @@ async function deployConversation(
   assetId: string,
   commitSha: string,
   stepState?: StepStateImport,
+  sourceOfferingIds: readonly string[] = [tenant.offeringId],
 ) {
   const { h, db } = requireSetup();
   const deployed = await apiCall(
@@ -370,7 +426,7 @@ async function deployConversation(
         package: { format: "source", commitSha },
       },
       entry: "./workflow.mjs",
-      sourceOfferingIds: [tenant.offeringId],
+      sourceOfferingIds,
       defaultSourceOfferingId: tenant.offeringId,
       ...(stepState !== undefined ? { stepState } : {}),
     },
@@ -1057,6 +1113,53 @@ describe.skipIf(!harnessHubEnvAvailable())(
       );
       expect(continuedState.turns).toHaveLength(exported.turns.length + 2);
       expect(continuedState.mailboxUidNext).toBe(3);
+    });
+
+    test("an onTrigger body step fails over from a dead catalog offering to a healthy one", async () => {
+      const { mock } = requireSetup();
+      let deadRequests = 0;
+      const deadHead = Bun.serve({
+        port: 0,
+        fetch() {
+          deadRequests += 1;
+          return new Response("upstream boom", { status: 500 });
+        },
+      });
+      try {
+        const tenant = await provisionTenant("inference_failover");
+        // Both offerings serve the agent's declared `anthropic:mock-model`, so
+        // the dead one, first in the deploy's order, is the chain's head.
+        const deadOffering = await seedDeadHeadOffering(
+          tenant,
+          "inference_failover",
+          `http://localhost:${String(deadHead.port)}`,
+        );
+        const assetId = "ast_inference_failover_wf";
+        const commitSha = await publishConversation(
+          tenant,
+          assetId,
+          onTriggerConversation(tenant),
+        );
+        const { readRunKey, bodyTerminalStatus, sendMail } =
+          await deployConversation(tenant, assetId, commitSha, undefined, [
+            deadOffering,
+            tenant.offeringId,
+          ]);
+
+        await waitFor(async () => (await readRunKey()) !== null);
+        await sendMail(`Opening turn ${DEAD_HEAD}.`);
+        await waitFor(async () => (await bodyTerminalStatus(0)) !== undefined);
+
+        expect(await bodyTerminalStatus(0)).toBe("completed");
+        expect(deadRequests).toBeGreaterThanOrEqual(1);
+        expect(
+          mock.requests.some((request) =>
+            messageText(request.messages?.at(-1)).includes(DEAD_HEAD),
+          ),
+        ).toBe(true);
+      } finally {
+        await deadHead.stop(true);
+      }
     });
   },
 );
