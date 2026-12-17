@@ -422,13 +422,32 @@ export const WORKFLOW_BODY_SOURCES_ENV_KEY = "WORKFLOW_BODY_SOURCES";
 /**
  * A single env value cannot exceed the OS argument-string ceiling
  * (`MAX_ARG_STRLEN`, 128 KiB on Linux); an over-long value makes the child
- * `execve` fail opaquely at spawn. `WORKFLOW_BODY_SOURCES` sums over every body
- * at every depth, so the deploy path validates the serialized size against this
- * bound and rejects an over-large deployment loudly at deploy time rather than
- * letting a much-later spawn fail. Held below the ceiling with headroom for the
- * rest of the env block.
+ * `execve` fail opaquely at spawn. The bound is per value and held below the
+ * ceiling with headroom for the rest of the env block.
  */
-const WORKFLOW_BODY_SOURCES_MAX_BYTES = 96 * 1024;
+const SPAWN_ENV_VALUE_MAX_BYTES = 96 * 1024;
+
+/**
+ * Serialize a value for the child's spawn env, refusing one whose serialized
+ * size exceeds `SPAWN_ENV_VALUE_MAX_BYTES`. The deploy path calls this before
+ * spawn, so an over-large deployment fails loudly at deploy time rather than at
+ * a much-later child `execve`. `cause` names what makes the value large, so the
+ * refusal tells the operator what to reduce.
+ */
+function serializeBoundedEnvValue(
+  key: string,
+  value: unknown,
+  cause: string,
+): string {
+  const serialized = JSON.stringify(value);
+  const bytes = new TextEncoder().encode(serialized).length;
+  if (bytes > SPAWN_ENV_VALUE_MAX_BYTES) {
+    throw new Error(
+      `sidecar deploy router: serialized ${key} is ${String(bytes)} bytes, over the ${String(SPAWN_ENV_VALUE_MAX_BYTES)}-byte spawn-env limit; ${cause}`,
+    );
+  }
+  return serialized;
+}
 
 /**
  * Build the record's `bodySources` map from the deploy frame's referenced body
@@ -1583,16 +1602,12 @@ export function createSidecarDeployRouter(
       // Spawned bodies' plaintext inference sources, serialized once for the
       // deployment's lifetime, like the top-level sources below. The child
       // looks each body up by definition id and never holds the sidecar's
-      // cipher key. Guarded against the OS argument-string
-      // ceiling here, at deploy, so an over-large deployment fails loudly rather
-      // than at a later child `execve`.
-      const bodySourcesEnv = JSON.stringify(spec.bodySources ?? {});
-      const bodySourcesBytes = new TextEncoder().encode(bodySourcesEnv).length;
-      if (bodySourcesBytes > WORKFLOW_BODY_SOURCES_MAX_BYTES) {
-        throw new Error(
-          `sidecar deploy router: serialized ${WORKFLOW_BODY_SOURCES_ENV_KEY} is ${String(bodySourcesBytes)} bytes, over the ${String(WORKFLOW_BODY_SOURCES_MAX_BYTES)}-byte spawn-env limit; the deployment has too many spawned-body sources to deliver through the child env`,
-        );
-      }
+      // cipher key.
+      const bodySourcesEnv = serializeBoundedEnvValue(
+        WORKFLOW_BODY_SOURCES_ENV_KEY,
+        spec.bodySources ?? {},
+        "the deployment has too many spawned-body sources to deliver through the child env",
+      );
 
       const runSubstrateEnv: RunSubstrateEnv = {
         WORKFLOW_RUN_REPO_ID: runId,
