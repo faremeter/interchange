@@ -27,5 +27,8 @@ export const workflowRunLaunchSpec = pgTable("workflow_run_launch_spec", {
   grantSnapshot: jsonb("grant_snapshot"),
   sourceOfferingIds: jsonb("source_offering_ids").notNull(),
   defaultSourceOfferingId: text("default_source_offering_id").notNull(),
+  // The deployer's placement hint, kept so every later placement of this
+  // deployment passes the same one to its provisioner.
+  placementHint: text("placement_hint"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });

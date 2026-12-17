@@ -127,6 +127,9 @@ export const DeployWorkflowRequest = type({
   }),
   "pin?": "string > 0",
   "stepState?": StepStateImport,
+  "placementHint?": type("0 < string <= 256").configure({
+    doc: "Where the deployer would like the deployment to run, such as one of their own sidecars. The Hub passes it unread to the sidecar provisioner chooser and provisioners, which may ignore it.",
+  }),
 });
 export type DeployWorkflowRequest = typeof DeployWorkflowRequest.infer;
 

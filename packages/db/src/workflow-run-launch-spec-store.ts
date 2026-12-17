@@ -20,6 +20,7 @@ export function createWorkflowRunLaunchSpecStore(db: DBHandle) {
         schemaVersion: row.schemaVersion ?? 1,
         definitionArtifactId: row.definitionArtifactId ?? null,
         grantSnapshot: row.grantSnapshot ?? null,
+        placementHint: row.placementHint ?? null,
         createdAt: row.createdAt ?? new Date(),
       });
       const [inserted] = await (tx ?? db)

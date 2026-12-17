@@ -117,6 +117,7 @@ export {
   attachSidecarProvisioners,
   chooseFirstSidecarProvisioner,
   createDeploymentCapabilityPolicyResolver,
+  createDeploymentForResolver,
   createSidecarPluginRegistry,
   createSidecarAllocationReconciler,
   type CreateSidecarPluginRegistryOpts,

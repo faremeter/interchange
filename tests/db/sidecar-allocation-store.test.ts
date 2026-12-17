@@ -13,6 +13,7 @@ import {
 } from "@intx/types/sidecar";
 import {
   createDeploymentCapabilityPolicyResolver,
+  createDeploymentForResolver,
   createSidecarAllocationReconciler,
   createSidecarPluginRegistry,
   createSidecarRouter,
@@ -278,6 +279,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             tenantPolicies: [],
             workflowRules: [],
           }),
+          resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
           plugins: createSidecarPluginRegistry({
             provisioners: [
               {
@@ -371,6 +373,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({
           provisioners: [
             {
@@ -1000,6 +1003,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
               tenantPolicies: [],
               workflowRules: [],
             }),
+            resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
             plugins: {
               getProvisioner: () =>
                 state.providerAvailable ? provisioner : null,
@@ -3730,6 +3734,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
               chooser: priorityWithOverflow,
             }),
             resolvePlacementPolicy,
+            resolveDeploymentFor: createDeploymentForResolver(h.db),
             router: {
               getCleanupConnection: () => undefined,
               undeployAllocation: async () => undefined,
@@ -5333,6 +5338,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({ provisioners: [] }),
         router: createSidecarRouter({
           withExecutableWorkflowRun: async (_target, send) => send(),
@@ -5423,6 +5429,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({ provisioners: [] }),
         router,
         hubWebSocketUrl: "ws://localhost",
@@ -5782,6 +5789,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({
           provisioners: [
             {

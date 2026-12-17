@@ -29,6 +29,7 @@ import { deriveRunPrincipalId } from "@intx/hub-common";
 import { eq, sql } from "drizzle-orm";
 import {
   adapterManifestDigest,
+  createDeploymentForResolver,
   createSidecarCredentialResolver,
   createSidecarPluginRegistry,
   createSidecarRouter,
@@ -1920,12 +1921,47 @@ describe.skipIf(!harnessDbEnvAvailable())(
         aborted: false,
         tenantId: TENANT_ID,
         anchorRunId: "run-chooser-context",
+        principalId: PRINCIPAL_ID,
         attempts: [],
       };
       expect(contexts).toEqual([
         { ...deploying, purpose: "probe" },
         { ...deploying, purpose: "deployment" },
       ]);
+    });
+
+    test("gives the deployer and placement hint to the chooser, ensure and later placements", async () => {
+      const ensureCalls: unknown[] = [];
+      const sandbox = makeProvisioner({
+        id: "sandbox",
+        ensureCalls,
+        destroyCalls: [],
+      });
+      const contexts: unknown[] = [];
+      const service = probingService({
+        provisioners: [sandbox],
+        chooser: (_candidates, { principalId, placementHint }) => {
+          contexts.push({ principalId, placementHint });
+          return sandbox;
+        },
+      });
+
+      await service.prepareProvisionedDeployment({
+        ...prepareArgs("run-placement-hint"),
+        placementHint: "sidecar:my-laptop",
+      });
+
+      const placement = {
+        principalId: PRINCIPAL_ID,
+        placementHint: "sidecar:my-laptop",
+      };
+      expect(contexts).toEqual([placement, placement]);
+      expect(ensureCalls).toEqual([expect.objectContaining(placement)]);
+      expect(
+        await createDeploymentForResolver(h.db)({
+          anchorRunId: "run-placement-hint",
+        }),
+      ).toMatchObject(placement);
     });
 
     describe("probe capacity after a failed ensure", () => {
@@ -2042,6 +2078,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             aborted: false,
             tenantId: TENANT_ID,
             anchorRunId: "run-probe-failover",
+            principalId: PRINCIPAL_ID,
           };
           expect(contexts).toEqual([
             { ...asked, purpose: "probe", attempts: [] },

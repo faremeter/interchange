@@ -126,6 +126,8 @@ export type PrepareProvisionedWorkflowDeploymentArgs = {
   readonly sourceAuthorityPrincipalId: string;
   readonly sourceOfferingIds: readonly string[];
   readonly defaultSourceOfferingId: string;
+  /** The deployer's placement hint, passed unread to provisioners. */
+  readonly placementHint?: string;
   /**
    * State to start agent steps from, keyed by step id. Each key must name a
    * top-level agent step of the approved definition.
@@ -364,6 +366,7 @@ export async function persistWorkflowDeployment(
       definitionArtifactId: approved.artifactId ?? null,
       sourceOfferingIds: [...request.sourceOfferingIds],
       defaultSourceOfferingId: request.defaultSourceOfferingId,
+      placementHint: request.placementHint ?? null,
       createdAt,
     },
     tx,
@@ -731,6 +734,10 @@ export function createWorkflowAllocationService({
         `Default offering ${args.defaultSourceOfferingId} was not resolved for deployment ${args.anchorRunId}`,
       );
     }
+    const placementHintField =
+      args.placementHint !== undefined
+        ? { placementHint: args.placementHint }
+        : {};
     const chooseProvisioner = (
       plugins: SidecarPluginRegistry,
       purpose: "probe" | "deployment",
@@ -745,6 +752,8 @@ export function createWorkflowAllocationService({
             purpose,
             tenantId: args.tenantId,
             anchorRunId: args.anchorRunId,
+            principalId: args.sourceAuthorityPrincipalId,
+            ...placementHintField,
             signal,
             attempts,
           }),
@@ -825,6 +834,8 @@ export function createWorkflowAllocationService({
                 // The provisioner contract treats this as an opaque owner id. A
                 // probe has no workflow run, so its own id is the honest owner.
                 anchorRunId: bound.id,
+                principalId: args.sourceAuthorityPrincipalId,
+                ...placementHintField,
                 sidecarId,
                 token,
                 hubWebSocketUrl,

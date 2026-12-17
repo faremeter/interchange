@@ -42,6 +42,10 @@ export type SidecarProvisionerChoiceContext = {
   readonly tenantId: string;
   /** The deployment's anchor run, also when its probe is being placed. */
   readonly anchorRunId: string;
+  /** The principal who deployed the workflow. */
+  readonly principalId: string;
+  /** The deployer's placement hint. */
+  readonly placementHint?: string;
   /** Aborts when the Hub stops waiting for the choice. */
   readonly signal: AbortSignal;
   /** Oldest first. Empty on the first choice. */

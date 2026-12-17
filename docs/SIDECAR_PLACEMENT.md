@@ -588,13 +588,21 @@ capacity, or both to implement another policy such as round-robin selection or
 priority with overflow. The chooser receives the matching provisioners and a
 context:
 
-| Field         | Meaning                                                                  |
-| ------------- | ------------------------------------------------------------------------ |
-| `purpose`     | `probe`, `deployment`, or `resume` for a paused deployment a wake places |
-| `tenantId`    | The deploying tenant                                                     |
-| `anchorRunId` | The deployment's anchor run, also while its probe is being placed        |
-| `signal`      | Aborts when the Hub stops waiting for the choice                         |
-| `attempts`    | The ensures that failed for this probe, deployment or wake, oldest first |
+| Field           | Meaning                                                                  |
+| --------------- | ------------------------------------------------------------------------ |
+| `purpose`       | `probe`, `deployment`, or `resume` for a paused deployment a wake places |
+| `tenantId`      | The deploying tenant                                                     |
+| `anchorRunId`   | The deployment's anchor run, also while its probe is being placed        |
+| `principalId`   | The principal who deployed the workflow                                  |
+| `placementHint` | The deployer's placement hint, when the deploy request carried one       |
+| `signal`        | Aborts when the Hub stops waiting for the choice                         |
+| `attempts`      | The ensures that failed for this probe, deployment or wake, oldest first |
+
+`ensure` receives the same `principalId` and `placementHint`. Both are frozen
+at deploy, so every later placement of the deployment, including a
+replacement or a wake, passes the same ones. The hint is user input, so a
+provisioner must not treat it as permission to place work anywhere; a
+provisioner may use them to keep sidecars per principal, or ignore them.
 
 ### Choosing for a wake
 

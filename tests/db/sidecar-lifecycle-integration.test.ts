@@ -441,6 +441,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins,
         hubWebSocketUrl: "ws://localhost",
       });
@@ -467,6 +468,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             tenantPolicies: [],
             workflowRules: [],
           }),
+          resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
           plugins,
           hubWebSocketUrl: "ws://localhost",
         });
@@ -559,6 +561,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             tenantPolicies: [],
             workflowRules: [],
           }),
+          resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
           plugins: createSidecarPluginRegistry({
             provisioners: [
               {
@@ -847,6 +850,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({
           provisioners: [
             {

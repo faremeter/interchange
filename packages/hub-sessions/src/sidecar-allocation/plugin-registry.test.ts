@@ -32,6 +32,7 @@ function choiceContext(
     purpose: "deployment",
     tenantId: "tnt-1",
     anchorRunId: "run-1",
+    principalId: "prn-1",
     signal: new AbortController().signal,
     attempts: [],
     ...overrides,

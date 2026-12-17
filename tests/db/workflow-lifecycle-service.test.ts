@@ -1666,6 +1666,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({
           provisioners: [
             {
@@ -2478,6 +2479,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({
           provisioners: [
             {
@@ -2878,6 +2880,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             tenantPolicies: [],
             workflowRules: [],
           }),
+          resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
           plugins: createSidecarPluginRegistry({
             provisioners:
               failure === "missing provisioner" ? [] : [provisioner],
@@ -3759,6 +3762,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantPolicies: [],
           workflowRules: [],
         }),
+        resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
         plugins: createSidecarPluginRegistry({
           provisioners: [
             {
@@ -5667,6 +5671,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             tenantPolicies: [],
             workflowRules: [],
           }),
+          resolveDeploymentFor: async () => ({ principalId: "prn_deployer" }),
           plugins: createSidecarPluginRegistry({
             provisioners: [
               {

@@ -33,6 +33,7 @@ import {
 } from "./contracts";
 import { adapterManifestDigest } from "./adapter-manifest-digest";
 import type { EffectiveSidecarCapabilityPolicy } from "./capability-policy";
+import type { DeploymentFor } from "./deployment-policy";
 import {
   formatProvisionerMismatches,
   type SidecarPluginRegistry,
@@ -100,6 +101,10 @@ export type SidecarAllocationReconcilerDeps = {
   readonly resolvePlacementPolicy: (
     allocation: SidecarAllocation,
   ) => Promise<EffectiveSidecarCapabilityPolicy>;
+  /** Whom the work is for and its placement hint, for each ensure and choice. */
+  readonly resolveDeploymentFor: (
+    allocation: SidecarAllocation,
+  ) => Promise<DeploymentFor>;
   readonly router: Pick<
     SidecarAllocationRouter,
     | "fenceAllocation"
@@ -269,6 +274,7 @@ export function createSidecarAllocationReconciler({
   allocationStore,
   plugins,
   resolvePlacementPolicy,
+  resolveDeploymentFor,
   router,
   hubWebSocketUrl,
   adapterManifest,
@@ -645,7 +651,10 @@ export function createSidecarAllocationReconciler({
     attempts: readonly SidecarProvisioningAttempt[],
     failure?: EnsureFailure,
   ): Promise<ProvisionerChoice> {
-    const policy = await resolvePlacementPolicy(allocation);
+    const [policy, deploymentFor] = await Promise.all([
+      resolvePlacementPolicy(allocation),
+      resolveDeploymentFor(allocation),
+    ]);
     const purpose =
       (await allocationStore.getAnchorStandbyState(allocation.anchorRunId)) ===
       "resuming"
@@ -662,6 +671,10 @@ export function createSidecarAllocationReconciler({
             purpose,
             tenantId: allocation.tenantId,
             anchorRunId: allocation.anchorRunId,
+            principalId: deploymentFor.principalId,
+            ...(deploymentFor.placementHint !== undefined
+              ? { placementHint: deploymentFor.placementHint }
+              : {}),
             signal,
             attempts: attempts.map(
               ({ provisionerId, code, message, retryable }) => ({
@@ -1219,6 +1232,7 @@ export function createSidecarAllocationReconciler({
     leaseId: string,
     provisioner: SidecarProvisioner,
     token: string,
+    { principalId, placementHint }: DeploymentFor,
   ): Promise<void> {
     if (allocation.sidecarId === undefined) {
       throw new Error(`Allocation ${allocation.id} has no sidecar identity`);
@@ -1238,6 +1252,8 @@ export function createSidecarAllocationReconciler({
               generation: allocation.generation,
               tenantId: allocation.tenantId,
               anchorRunId: allocation.anchorRunId,
+              principalId,
+              ...(placementHint !== undefined ? { placementHint } : {}),
               sidecarId,
               token,
               hubWebSocketUrl,
@@ -1448,6 +1464,8 @@ export function createSidecarAllocationReconciler({
       if (releasing !== null) fence(releasing);
       return;
     }
+    // Read before binding: a failed read then leaves nothing to clean up.
+    const deploymentFor = await resolveDeploymentFor(allocation);
     const choice: ProvisionerChoice = placement.replacement
       ? await chooseReplacementProvisioner(
           allocation,
@@ -1490,7 +1508,7 @@ export function createSidecarAllocationReconciler({
 
     trackAllocation(bound);
     fence(bound);
-    await acceptEnsure(bound, leaseId, provisioner, token);
+    await acceptEnsure(bound, leaseId, provisioner, token, deploymentFor);
   }
 
   async function retryDestroy(

@@ -13,6 +13,14 @@ import { SignedSendMessage } from "./sessions";
 import { StepStateSnapshot } from "./step-state-snapshot";
 import { CreateWallet } from "./wallets";
 import { RecoverWorkflowCapacityRequest } from "./workflow-lifecycle";
+import { DeployWorkflowRequest } from "./workflows";
+
+const deployBody = {
+  source: { kind: "registry", registry: "npm" },
+  entry: "index.ts",
+  sourceOfferingIds: ["offering"],
+  defaultSourceOfferingId: "offering",
+};
 
 function errorSummary(result: unknown): string {
   if (!(result instanceof type.errors)) {
@@ -143,6 +151,15 @@ describe("doc meta", () => {
       }),
       constraint: "version must be 1",
       doc: "Snapshot format version",
+    },
+    {
+      name: "DeployWorkflowRequest.placementHint",
+      result: DeployWorkflowRequest({
+        ...deployBody,
+        placementHint: "x".repeat(257),
+      }),
+      constraint: "placementHint must be at most length 256",
+      doc: "Where the deployer",
     },
   ];
 

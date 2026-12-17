@@ -11,7 +11,9 @@ export {
 } from "./plugin-registry";
 export {
   createDeploymentCapabilityPolicyResolver,
+  createDeploymentForResolver,
   deploymentCapabilityPolicy,
+  type DeploymentFor,
 } from "./deployment-policy";
 export {
   matchSidecarCapabilityPolicy,

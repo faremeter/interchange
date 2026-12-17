@@ -36,6 +36,7 @@ function legacyRow(approvedGrants: unknown): LaunchSpecRow {
     schemaVersion: 1,
     definitionArtifactId: null,
     grantSnapshot: null,
+    placementHint: null,
     sessionId: "sess_1",
     deploymentDomain: "deploy.example",
     sourceAuthorityPrincipalId: "prin_1",

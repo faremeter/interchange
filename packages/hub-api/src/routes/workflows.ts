@@ -399,6 +399,9 @@ export function createWorkflowRoutes({
             ...(body.stepState !== undefined
               ? { stepState: body.stepState }
               : {}),
+            ...(body.placementHint !== undefined
+              ? { placementHint: body.placementHint }
+              : {}),
           });
         deployedId = prepared.anchorRunId;
         deploymentStatus = prepared.status;

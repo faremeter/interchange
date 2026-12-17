@@ -15,6 +15,16 @@ export type EnsureSidecarRequest = {
   readonly tenantId: string;
   readonly anchorRunId: string;
   /**
+   * The principal who deployed the workflow; for a probe, the one deploying
+   * it. A provisioner may use it to pick or keep sidecars per principal.
+   */
+  readonly principalId: string;
+  /**
+   * The deployer's placement hint. It is user input: do not treat it as
+   * permission to place work on a sidecar.
+   */
+  readonly placementHint?: string;
+  /**
    * A new sidecar identity minted for this generation. Capacity the
    * provisioner starts authenticates with it; a provisioner that places the
    * work on a sidecar it already runs returns that sidecar's id instead.
