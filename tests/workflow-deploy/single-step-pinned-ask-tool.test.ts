@@ -166,7 +166,6 @@ describe.skipIf(!harnessDbEnvAvailable())("single-step ask-marked tool", () => {
       agentAddress: deploymentMailAddress,
       approvals: operatorApprovals,
       config,
-      sources: { [STEP_ID]: [inferenceSource] },
     });
     expect(handle.publicKey).toBeTruthy();
 

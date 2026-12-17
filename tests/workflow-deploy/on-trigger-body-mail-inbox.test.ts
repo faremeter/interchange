@@ -183,7 +183,6 @@ async function runMailBody(opts: {
     agentAddress: deploymentMailAddress,
     approvals: "approve-probed",
     config,
-    sources: { [SECTION_ID]: [inferenceSource] },
   });
   const workflowRunRepoId: RepoId = handle.workflowRunRepoId;
 

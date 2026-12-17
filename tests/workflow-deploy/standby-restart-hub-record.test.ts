@@ -133,11 +133,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: address,
         approvals,
         config,
-        sources: {
-          step1: [inferenceSource],
-          gate: [inferenceSource],
-          step2: [inferenceSource],
-        },
       });
       await waitFor(
         () => env.hub.router.getRoutableAddresses().includes(address),
@@ -174,7 +169,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const { lifecycle, standby, settled } = await startStandbySweep(
         env,
         h.db,
-        { tenantId: TENANT_ID, deploymentId: DEPLOYMENT_ID, target },
+        { tenantId: TENANT_ID, deploymentId: DEPLOYMENT_ID },
       );
       const recordFile = path.join(
         env.sidecar.dataDir,

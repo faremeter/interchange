@@ -67,7 +67,7 @@ import { singleStepAgentEntry } from "./fixtures/single-step-agent";
 // The tenant domain must equal the fixture's deploy domain so the route's
 // derived address (`<anchorRunId>@<tenant.domain>`) matches the
 // address the fixture deployed the sidecar workflow under; otherwise the
-// route's routeMail targets an unknown address (409).
+// route's address names no deployment and the trigger is refused.
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_mail-send-denied-1";
 const TENANT_ID = "tnt_mail_send_denied";
@@ -262,7 +262,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        sources: { [STEP_ID]: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
 

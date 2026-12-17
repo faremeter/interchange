@@ -189,11 +189,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: operatorApprovals,
         config,
-        // A per-step source chain for EVERY step in the multi-step workflow.
-        sources: {
-          [SENDER_STEP_ID]: [inferenceSource],
-          [TAIL_STEP_ID]: [inferenceSource],
-        },
       });
       expect(handle.publicKey).toBeTruthy();
 

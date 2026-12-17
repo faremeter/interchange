@@ -1,8 +1,5 @@
 import {
-  DEFAULT_ASSET_REF,
-  deployCodeSourcedWorkflow,
   type PreparedWorkflowDeployer,
-  type RepoId,
   type SessionService,
   type WorkflowAllocationService,
 } from "@intx/hub-sessions";
@@ -16,6 +13,7 @@ import type { TestDb } from "@intx/test-harness/db-harness";
 import { formatRunAddress } from "@intx/types/agent-address";
 
 import {
+  deployProvisionedForTest,
   seedInferenceCredentials,
   type DeployFlowEnv,
 } from "../hub-agent/lib/deploy-flow-env";
@@ -31,7 +29,6 @@ export function createProvisionedDeploymentStandIn(opts: {
   env: DeployFlowEnv;
   sessionService: SessionService & PreparedWorkflowDeployer;
   inferenceSource: InferenceSource;
-  sourceRepoKind: RepoId["kind"];
   credentialCipher: CredentialCipher;
   seedInferenceCredentials: boolean;
   onDeployed?: (deployment: ProvisionedDeploymentObservation) => void;
@@ -79,44 +76,17 @@ export function createProvisionedDeploymentStandIn(opts: {
         await seedInferenceCredentials(opts.db, args.tenantId, sources, config);
       }
 
-      const repoId: RepoId = {
-        kind: opts.sourceRepoKind,
-        id: source.assetId,
-      };
-      const resolveAttachment = async (requestedAssetId: string) => {
-        if (requestedAssetId !== source.assetId) {
-          throw new Error(
-            `route-deploy test received unexpected asset ${requestedAssetId}`,
-          );
-        }
-        const commitSha = approved.assetCommitSha;
-        if (commitSha === undefined) {
-          throw new Error(
-            `route-deploy source ${requestedAssetId} has no approved commit`,
-          );
-        }
-        const { pack, ref } =
-          await opts.env.hub.agentRepoStore.repoStore.createPack(
-            { kind: "hub" },
-            repoId,
-            DEFAULT_ASSET_REF,
-            { commitSha, retain: true },
-          );
-        return { pack, ref, commitSha };
-      };
-      await deployCodeSourcedWorkflow({
-        approved,
-        source,
-        resolveAttachment,
-        sidecarAllocationRouter: opts.env.hub.router,
-        allocationTarget,
-        agentAddress,
-        config,
-        sources,
-        db: opts.db,
+      await deployProvisionedForTest(opts.env, {
         tenantId: args.tenantId,
         anchorRunId: args.anchorRunId,
         deploymentDomain: args.deploymentDomain,
+        agentAddress,
+        source,
+        entry: args.entry,
+        approved,
+        config,
+        allocationTarget,
+        sourceAuthorityPrincipalId: args.sourceAuthorityPrincipalId,
         credentialCipher: opts.credentialCipher,
       });
       opts.onDeployed?.({

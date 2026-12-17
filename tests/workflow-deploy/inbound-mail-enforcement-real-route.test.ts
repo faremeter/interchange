@@ -217,7 +217,6 @@ async function deployEnforcementWorkflow(opts: {
     agentAddress: opts.mailAddress,
     approvals: "approve-probed",
     config,
-    sources: { [STEP_ID]: [inferenceSource] },
   });
   expect(handle.publicKey).toBeTruthy();
 

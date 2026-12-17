@@ -26,13 +26,14 @@ import { createGrantStore } from "@intx/db";
 import {
   tenant as tenantTable,
   workflowRun as workflowRunTable,
+  workflowRunDispatch,
 } from "@intx/db/schema";
+import { eq } from "drizzle-orm";
 import { createApp, type GetSession } from "@intx/hub-api";
 import {
   createAssetService,
   type EventCollectorRegistry,
   type SessionService,
-  type SidecarRouter,
 } from "@intx/hub-sessions";
 import {
   parseHeaderSection,
@@ -41,7 +42,7 @@ import {
   extractBoundary,
 } from "@intx/mime";
 import { verifyDetachedSignature } from "@intx/crypto";
-import { base64Decode, hexDecode } from "@intx/types";
+import { hexDecode } from "@intx/types";
 import type {
   HarnessConfig,
   InferenceSource,
@@ -71,7 +72,7 @@ import { singleStepAgentEntry } from "./fixtures/single-step-agent";
 // The tenant domain must equal the fixture's deploy domain so the route's
 // derived address (`run_<anchorRunId>@<tenant.domain>`) matches the address
 // the fixture deployed the sidecar workflow under; otherwise the route's
-// routeMail targets an unknown address (409).
+// address names no deployment and the trigger is refused.
 const DEPLOYMENT_DOMAIN = "integration.interchange";
 const DEPLOYMENT_ID = "run_run-mail-send-route-1";
 const TENANT_ID = "tnt_run_mail_send_route";
@@ -257,7 +258,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        sources: { [STEP_ID]: [inferenceSource] },
       });
       expect(handle.publicKey).toBeTruthy();
 
@@ -275,23 +275,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
         db: h.db,
         repoStore: env.hub.agentRepoStore.repoStore,
       });
-      // Capture the base64 the trigger hands to routeMail so the outbound
-      // signature can be verified, while still delegating to the real router so
-      // the send reaches the sidecar and the reconciliation assertions hold.
-      let capturedMail: string | undefined;
-      const capturingRouter: SidecarRouter = {
-        ...env.hub.router,
-        routeMail(...args: Parameters<SidecarRouter["routeMail"]>) {
-          capturedMail = args[1];
-          return env.hub.router.routeMail(...args);
-        },
-      };
       const runApp = createApp({
         getSession: createMockGetSession(CALLER_USER_ID),
         authHandler: () => new Response("", { status: 404 }),
         db: h.db,
         grantStore,
-        sidecarRouter: capturingRouter,
+        sidecarRouter: env.hub.router,
         workflowDispatch: env.workflowDispatch,
         sessionService: createMockSessionService(),
         eventCollectors: createMockEventCollectors(),
@@ -331,10 +320,16 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // principal key: the outbound message's detached signature verifies
       // against the caller principal's public key, not a per-call throwaway
       // key, so a user sender resolves to the key that signed its mail.
-      if (capturedMail === undefined) {
-        throw new Error("routeMail was not called; no outbound mail captured");
+      // The trigger queues the signed mail for durable dispatch to the
+      // deployment's allocation, so the queued row holds the outbound bytes.
+      const [dispatched] = await h.db
+        .select({ rawMessage: workflowRunDispatch.rawMessage })
+        .from(workflowRunDispatch)
+        .where(eq(workflowRunDispatch.anchorRunId, DEPLOYMENT_ID));
+      if (dispatched === undefined) {
+        throw new Error("the trigger queued no mail for the deployment");
       }
-      const rawMail = base64Decode(capturedMail);
+      const rawMail = dispatched.rawMessage;
       const { headers, bodyOffset } = parseHeaderSection(rawMail);
       const contentType = headers.get("content-type");
       if (contentType === undefined) {

@@ -170,7 +170,6 @@ async function deployDrainSection(opts: {
     agentAddress: deploymentMailAddress,
     approvals: operatorApprovals,
     config,
-    sources: { [SECTION_ID]: [inferenceSource] },
   });
   expect(handle.publicKey).toBeTruthy();
 

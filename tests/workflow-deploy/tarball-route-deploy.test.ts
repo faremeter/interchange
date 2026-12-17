@@ -302,7 +302,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         env,
         sessionService,
         inferenceSource,
-        sourceRepoKind: "package-registry",
         credentialCipher: createNoopCredentialCipher(),
         seedInferenceCredentials: true,
         onDeployed(deployment) {

@@ -209,7 +209,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: deploymentMailAddress,
         approvals: "approve-probed",
         config,
-        sources: { [SECTION_ID]: [inferenceSource] },
       });
 
       // The first mail starts the section, so it is not a steady-state

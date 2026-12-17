@@ -262,10 +262,6 @@ async function deployAndRunMap(opts: {
     agentAddress: deploymentMailAddress,
     approvals: operatorApprovals,
     config,
-    sources: {
-      [SEED_STEP_ID]: [inferenceSource],
-      [MAP_STEP_ID]: [inferenceSource],
-    },
   });
   expect(handle.publicKey).toBeTruthy();
 

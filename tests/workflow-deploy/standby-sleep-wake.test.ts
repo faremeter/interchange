@@ -130,7 +130,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: address,
         approvals: "approve-probed",
         config,
-        sources: { hold: [inferenceSource], settle: [inferenceSource] },
       });
       await waitFor(
         () => env.hub.router.getRoutableAddresses().includes(address),
@@ -152,7 +151,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const { lifecycle, untilInStandby } = await startStandbySweep(env, h.db, {
         tenantId: TENANT_ID,
         deploymentId: DEPLOYMENT_ID,
-        target,
       });
       const reported =
         Promise.withResolvers<SidecarEventMap["deployment.standby"]>();

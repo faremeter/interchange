@@ -129,7 +129,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
         agentAddress: address,
         approvals: "approve-probed",
         config,
-        sources: { hold: [inferenceSource], settle: [inferenceSource] },
       });
       await waitFor(
         () => env.hub.router.getRoutableAddresses().includes(address),
@@ -149,11 +148,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const { lifecycle, settled } = await startStandbySweep(env, h.db, {
         tenantId: TENANT_ID,
         deploymentId: DEPLOYMENT_ID,
-        target: await env.hub.prepareAllocationIdentity(
-          DEPLOYMENT_ID,
-          address,
-          env.identity.primary.sidecarId,
-        ),
       });
       expect(await lifecycle.requestStandby(TENANT_ID, DEPLOYMENT_ID)).toBe(
         "pending",

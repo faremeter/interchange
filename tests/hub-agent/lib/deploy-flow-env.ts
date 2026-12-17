@@ -60,7 +60,6 @@ import {
   createSidecarRouter,
   createWorkflowDispatchRuntime,
   createWorkflowRunReader,
-  deployCodeSourcedWorkflow,
   dequeueToProcessing,
   enqueueInbox,
   IncorrectOldValueError,
@@ -80,6 +79,11 @@ import {
   type WorkflowDispatchRuntime,
   type WorkflowRunHubPrincipal,
   type WsHandle,
+  DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
+  persistWorkflowDeployment,
+  type ApprovedWorkflowDefinition,
+  type DeployWorkflowDefinitionResult,
+  type PreparedWorkflowDeployer,
 } from "@intx/hub-sessions";
 import {
   base64Encode,
@@ -87,7 +91,11 @@ import {
   hasCode,
   hexEncode,
 } from "@intx/types";
-import type { CredentialCipher } from "@intx/types";
+import {
+  DEFAULT_WORKFLOW_LIFECYCLE_POLICY,
+  type CredentialCipher,
+} from "@intx/types";
+import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import type { WireGrantRule } from "@intx/types/grant-wire";
 import {
   createEd25519Crypto,
@@ -106,17 +114,25 @@ import type { ApprovalSet } from "@intx/workflow-deploy";
 import type { WorkflowDefinition } from "@intx/workflow";
 import { classifyTerminalEvent } from "@intx/workflow/state-machine";
 import {
+  createPrincipalKeyStore,
   createSidecarAllocationStore,
+  createWorkflowRunLaunchSpecStore,
   resolveFrameSenderKey,
   resolveSenderKey,
   resolveSenderPrincipal,
   type DBExecutor,
   type PrincipalKeyStore,
 } from "@intx/db";
-import { credential, provider } from "@intx/db/schema";
+import {
+  credential,
+  principal,
+  provider,
+  sidecar as sidecarTable,
+  sidecarAllocation,
+} from "@intx/db/schema";
+import { eq } from "drizzle-orm";
 import { stopServerBounded } from "@intx/test-harness/bun-server";
 import type { TestDb } from "@intx/test-harness/db-harness";
-import { seedWorkflowRunLaunchSpec } from "@intx/test-harness/seed";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { formatRunAddress } from "@intx/types/agent-address";
 
@@ -875,6 +891,8 @@ export type HubEnv = {
     address: string,
     sidecarId?: string,
   ): Promise<{ allocationId: string; generation: number }>;
+  /** The sidecar an allocation from `prepareAllocationIdentity` lives on. */
+  allocationSidecar(allocationId: string): string;
   sessionService: SessionService;
   agentRepoStore: AgentRepoStore;
   agentEvents: { addr: string; sid: string; event: unknown }[];
@@ -1335,6 +1353,16 @@ export async function startHub(
         workflowRunAddress: address,
       });
     },
+    allocationSidecar(allocationId) {
+      const binding = [primarySidecarId, secondSidecarId]
+        .flatMap(deploymentBindings)
+        .find((candidate) => candidate.allocationId === allocationId);
+      if (binding === undefined)
+        throw new Error(
+          `deploy-flow env: no sidecar holds allocation ${allocationId}`,
+        );
+      return binding.sidecarId;
+    },
     async prepareAllocationIdentity(anchorRunId, address, sidecarId) {
       const held = [primarySidecarId, secondSidecarId]
         .flatMap(deploymentBindings)
@@ -1716,6 +1744,11 @@ export type DeployFlowEnv = {
    * builds its own Hub app passes it to `createApp`.
    */
   workflowDispatch: WorkflowDispatchRuntime;
+  /**
+   * The Hub's deploy of a prepared deployment, which writes through `db` as
+   * the production session service does.
+   */
+  preparedDeployer: PreparedWorkflowDeployer;
   /** Per-deployment handles populated by `deployWorkflowSourceForTest`. */
   deployments: Map<string, DeploymentHandle>;
   /**
@@ -1855,12 +1888,8 @@ export type StartDeployFlowEnvOpts = {
    * A db + principal key store the mock hub uses to resolve a signed mail
    * sender's durable public key, wired into the sidecar router as the
    * `resolveSenderKey` / `resolveSenderKeyStrict` lookups exactly as production
-   * does (apps/hub/src/server.ts). When set, the materializer path co-delivers
-   * the resolved key on the recipient run's grants barrier, so a same-hub
-   * sender with a resolvable key verifies `clean` instead of the cache-miss
-   * `unknown` strict enforcement drops. Only the federated-mail capstone
-   * supplies it (over its real test DB); every other test leaves it unset and
-   * no key is co-delivered on that path.
+   * does (apps/hub/src/server.ts), so a same-hub sender with a resolvable key
+   * verifies `clean`. Default: the env's `db` with an unencrypted key store.
    */
   senderKeyResolution?: {
     db: DBExecutor;
@@ -1907,9 +1936,13 @@ export async function startDeployFlowEnv(
     ...(opts.authorizeMailSend !== undefined
       ? { authorizeMailSend: opts.authorizeMailSend }
       : {}),
-    ...(opts.senderKeyResolution !== undefined
-      ? { senderKeyResolution: opts.senderKeyResolution }
-      : {}),
+    senderKeyResolution: opts.senderKeyResolution ?? {
+      db: opts.db,
+      principalKeyStore: createPrincipalKeyStore({
+        db: opts.db,
+        cipher: createNoopCredentialCipher(),
+      }),
+    },
   });
 
   const workflowDispatch = createWorkflowDispatchRuntime({
@@ -2259,6 +2292,13 @@ async function startDeployFlowEnvOnHub(args: {
     sidecarDiagnostics,
     db: opts.db,
     workflowDispatch: started.workflowDispatch,
+    preparedDeployer: createSessionService({
+      loadRunCredentials: opts.loadRunCredentials ?? (async () => null),
+      sidecarRouter: hub.router,
+      sidecarAllocationRouter: hub.router,
+      agentRepoStore: hub.agentRepoStore,
+      db: opts.db,
+    }),
     deployments,
     registerDeployment,
     startSidecar,
@@ -2350,9 +2390,9 @@ export type DeployWorkflowSourceForTestOpts = {
   /** The deployment's anchor run id. */
   anchorRunId: string;
   /**
-   * Set when the test triggers through the real trigger route or mail
-   * materializer: the deployment gets a launch spec carrying the probe's
-   * grant snapshot under this principal, as a production deploy does.
+   * The principal the deployment's launch spec and creator grant name. Set
+   * when the test triggers through the real trigger route or mail
+   * materializer. Default: a deployer principal for the tenant.
    */
   sourceAuthorityPrincipalId?: string;
   /** The mail domain the run address lives under. Default `integration.interchange`. */
@@ -2370,14 +2410,6 @@ export type DeployWorkflowSourceForTestOpts = {
 
   /** The deploy harness config. */
   config: HarnessConfig;
-  /**
-   * Per-step inference sources. Omit to compute them the way production does --
-   * `buildInertProjectionStepSources` over the frozen projection and the
-   * approved grants (which recurses into loop bodies) -- so a fixture that omits
-   * this exercises the real source-pin path. Supply it to override.
-   */
-  sources?: Record<string, InferenceSource[]>;
-
   /** Credential delivery for a credential-consuming fixture. */
   credentialCipher?: CredentialCipher;
 };
@@ -2461,6 +2493,177 @@ export async function seedInferenceCredentials(
   }
 }
 
+/**
+ * Deploy an approved definition the way the Hub's provisioned path does.
+ * Write the deployment's rows, place its allocation on the sidecar that holds
+ * `allocationTarget` through the allocation store, as the Hub adopts a probed
+ * sidecar, and claim it under a reconciliation lease. Then deploy the frozen
+ * bundle with `deployPreparedCodeSourcedWorkflow`. A deploy that succeeds is
+ * marked ready and its queued dispatches requeued, as the reconciler does. The
+ * harness writes the sidecar row itself, where a provisioner registers it,
+ * takes the lease directly, where the reconciler claims the next due row, and
+ * passes the in-memory approval and `config` where the reconciler rebuilds
+ * them from the launch spec and the catalog, which the harness does not keep.
+ */
+export async function deployProvisionedForTest(
+  env: DeployFlowEnv,
+  args: {
+    tenantId: string;
+    anchorRunId: string;
+    deploymentDomain: string;
+    agentAddress: string;
+    source: WorkflowDefinitionSource;
+    entry: string;
+    approved: InstallAndApproveResult;
+    config: HarnessConfig;
+    allocationTarget: { allocationId: string; generation: number };
+    sourceAuthorityPrincipalId?: string;
+    credentialCipher: CredentialCipher;
+  },
+): Promise<DeployWorkflowDefinitionResult> {
+  const { approved, allocationTarget } = args;
+  if (!approved.approval.ok) {
+    throw new Error(
+      `deployProvisionedForTest: ${args.anchorRunId} is not approved`,
+    );
+  }
+  const approvedDefinition: ApprovedWorkflowDefinition = {
+    ...approved,
+    approval: approved.approval,
+  };
+  const sidecarId = env.hub.allocationSidecar(allocationTarget.allocationId);
+  const sidecarToken =
+    sidecarId === env.identity.primary.sidecarId
+      ? env.identity.primary.token
+      : env.identity.second.token;
+  const principalId =
+    args.sourceAuthorityPrincipalId ?? `prn_deployer-${args.tenantId}`;
+  const leaseId = `lease-${args.anchorRunId}`;
+  const allocationStore = createSidecarAllocationStore(env.db, {
+    getSidecarInventory: env.hub.router.getSidecarInventory,
+  });
+  await env.db.transaction(async (tx) => {
+    if (args.sourceAuthorityPrincipalId === undefined) {
+      await tx
+        .insert(principal)
+        .values({
+          id: principalId,
+          tenantId: args.tenantId,
+          kind: "user",
+          refId: principalId,
+          status: "active",
+        })
+        .onConflictDoNothing();
+    }
+    const createdAt = new Date();
+    const connectDeadline = new Date(
+      createdAt.getTime() + DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
+    );
+    const { maxDisconnectedMs } = await persistWorkflowDeployment(tx, {
+      request: {
+        tenantId: args.tenantId,
+        anchorRunId: args.anchorRunId,
+        deploymentDomain: args.deploymentDomain,
+        source: args.source,
+        entry: args.entry,
+        sessionId: args.config.sessionId,
+        sourceAuthorityPrincipalId: principalId,
+        // The harness deploys `config` as given and keeps no catalog, so the
+        // spec records its source ids in place of offering ids.
+        sourceOfferingIds: args.config.sources.map((source) => source.id),
+        defaultSourceOfferingId: args.config.defaultSource,
+      },
+      approved: approvedDefinition,
+      deploymentAddress: args.agentAddress,
+      defaultLifecyclePolicy: DEFAULT_WORKFLOW_LIFECYCLE_POLICY,
+      launchSpecStore: createWorkflowRunLaunchSpecStore(env.db),
+      createdAt,
+    });
+    await tx
+      .insert(sidecarTable)
+      .values({
+        id: sidecarId,
+        tokenHashSha256: new Uint8Array(
+          new Bun.CryptoHasher("sha256").update(sidecarToken).digest(),
+        ),
+        provisionerId: HARNESS_PROVISIONER_ID,
+        provisionerApiVersion: 2,
+        provisionerBindingFingerprint: HARNESS_PROVISIONER_FINGERPRINT,
+        adapterManifestDigest: HARNESS_ADAPTER_MANIFEST_DIGEST,
+      })
+      .onConflictDoNothing();
+    await allocationStore.createAdopted(
+      {
+        id: allocationTarget.allocationId,
+        anchorRunId: args.anchorRunId,
+        tenantId: args.tenantId,
+        provisionerId: HARNESS_PROVISIONER_ID,
+        provisionerApiVersion: 2,
+        provisionerBindingFingerprint: HARNESS_PROVISIONER_FINGERPRINT,
+        sidecarId,
+        adapterManifestDigest: HARNESS_ADAPTER_MANIFEST_DIGEST,
+        generation: allocationTarget.generation,
+        connectDeadline,
+        maxDisconnectedMs,
+        now: createdAt,
+      },
+      tx,
+    );
+    // Stands in for the reconciler's claim, which writes the same lease
+    // columns. `claimNextReconcilable` takes the next due row and cannot
+    // target one allocation, so the harness takes the lease directly.
+    await tx
+      .update(sidecarAllocation)
+      .set({
+        reconciliationLeaseId: leaseId,
+        reconciliationLeaseExpiresAt: new Date(createdAt.getTime() + 3_600_000),
+      })
+      .where(eq(sidecarAllocation.id, allocationTarget.allocationId));
+  });
+  let deployed: DeployWorkflowDefinitionResult;
+  try {
+    deployed = await env.preparedDeployer.deployPreparedCodeSourcedWorkflow({
+      reconciliation: { leaseId, signal: new AbortController().signal },
+      tenantId: args.tenantId,
+      anchorRunId: args.anchorRunId,
+      deploymentDomain: args.deploymentDomain,
+      agentAddress: args.agentAddress,
+      source: args.source,
+      approved: approvedDefinition,
+      config: args.config,
+      allocationTarget,
+      credentialCipher: args.credentialCipher,
+    });
+  } catch (error) {
+    // The reconciler would retry or replace the copy; a test that expects
+    // the deploy to fail only needs the lease gone.
+    await env.db
+      .update(sidecarAllocation)
+      .set({ reconciliationLeaseId: null, reconciliationLeaseExpiresAt: null })
+      .where(eq(sidecarAllocation.id, allocationTarget.allocationId));
+    throw error;
+  }
+  const ready = await allocationStore.markConnectionReady({
+    allocationId: allocationTarget.allocationId,
+    generation: allocationTarget.generation,
+    expectedLeaseId: leaseId,
+    now: new Date(),
+  });
+  if (ready === null) {
+    throw new Error(
+      `deployProvisionedForTest: ${args.anchorRunId} lost its lease or left its initialization open`,
+    );
+  }
+  await env.workflowDispatch.service.requeueForReadyAllocation(
+    args.anchorRunId,
+  );
+  return deployed;
+}
+
+const HARNESS_PROVISIONER_ID = "deploy-flow-env";
+const HARNESS_PROVISIONER_FINGERPRINT = "deploy-flow-env:1";
+const HARNESS_ADAPTER_MANIFEST_DIGEST = "1".repeat(64);
+
 export async function deployWorkflowSourceForTest(
   env: DeployFlowEnv,
   opts: DeployWorkflowSourceForTestOpts,
@@ -2526,8 +2729,8 @@ export async function deployWorkflowSourceForTest(
     package: { format: "source", commitSha },
   };
 
-  // Deliver the source asset's git pack on the frame: the sidecar indexes it
-  // and checks the pinned subtree out of it.
+  // Deliver the source asset's git pack on the probe: the sidecar indexes it
+  // and checks the pinned subtree out of it. The deploy resolves its own.
   const resolveAttachment = async (
     assetId: string,
   ): Promise<{ pack: Uint8Array; ref: string; commitSha: string }> => {
@@ -2600,16 +2803,11 @@ export async function deployWorkflowSourceForTest(
     );
   }
 
-  // Compute the per-step sources the way production does when the fixture does
-  // not override them, so an omitting fixture exercises the real source pin
-  // (including the loop-body recursion) rather than a hand-supplied map.
-  const sources =
-    opts.sources ??
-    buildInertProjectionStepSources({
-      projection: approved.projection,
-      config: opts.config,
-      operatorApprovals: approved.approval.approvedSurface,
-    });
+  const sources = buildInertProjectionStepSources({
+    projection: approved.projection,
+    config: opts.config,
+    operatorApprovals: approved.approval.approvedSurface,
+  });
 
   // Pre-register: every inference source references a registered credential by
   // id. Seed a tenant-owned credential per referenced credentialId so the deploy
@@ -2617,31 +2815,24 @@ export async function deployWorkflowSourceForTest(
   // ignores the secret value). Idempotent across a test's repeated deploys.
   await seedInferenceCredentials(env.db, opts.tenantId, sources, opts.config);
 
-  const deployResult = await deployCodeSourcedWorkflow({
-    approved,
-    source,
-    resolveAttachment,
-    sidecarAllocationRouter: env.hub.router,
-    allocationTarget,
-    agentAddress,
-    config: opts.config,
-    sources,
-    db: env.db,
+  const deployResult = await deployProvisionedForTest(env, {
     tenantId: opts.tenantId,
     anchorRunId: opts.anchorRunId,
     deploymentDomain,
+    agentAddress,
+    source,
+    entry,
+    approved,
+    config: opts.config,
+    allocationTarget,
+    ...(opts.sourceAuthorityPrincipalId !== undefined
+      ? { sourceAuthorityPrincipalId: opts.sourceAuthorityPrincipalId }
+      : {}),
     // The deploy resolves each pinned source's credentialId to material; the
     // seeded secrets are plaintext, so default to the noop cipher unless a test
     // supplies its own.
     credentialCipher: opts.credentialCipher ?? createNoopCredentialCipher(),
   });
-  if (opts.sourceAuthorityPrincipalId !== undefined) {
-    await seedWorkflowRunLaunchSpec(env.db, {
-      anchorRunId: opts.anchorRunId,
-      sourceAuthorityPrincipalId: opts.sourceAuthorityPrincipalId,
-      grantSnapshot: approved.grantSnapshot,
-    });
-  }
 
   const workflowRunRepoId: RepoId = workflowRunRepoIdForAddress(agentAddress);
   const handle: DeploymentHandle = {

@@ -189,7 +189,6 @@ async function deployThroughRoute(
     env,
     sessionService,
     inferenceSource,
-    sourceRepoKind: "workflow",
     credentialCipher: createNoopCredentialCipher(),
     seedInferenceCredentials: true,
   });

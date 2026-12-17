@@ -128,8 +128,6 @@ export type HubAccessEnv = {
     actions?: string;
     /** The `interchange.loops` module, for a workflow with a loop. */
     loops?: string;
-    /** The step that runs an agent, for a workflow with an agent step. */
-    agentStepId?: string;
   }): Promise<{ publicKey: string }>;
   /**
    * Trigger a run through the real route, which mints the run's hub token,
@@ -345,9 +343,6 @@ export async function startHubAccessEnv(args: {
           ? { actions: deployArgs.actions }
           : {}),
         ...(deployArgs.loops !== undefined ? { loops: deployArgs.loops } : {}),
-        ...(deployArgs.agentStepId !== undefined
-          ? { sources: { [deployArgs.agentStepId]: [source] } }
-          : {}),
         tenantId,
         definitionAssetId,
         anchorRunId,
