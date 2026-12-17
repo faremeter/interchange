@@ -208,73 +208,8 @@ type StoreWithRuntime = RepoStore & Pick<LocalRepoStore, "normalizedRuntime">;
 
 describe("deploy-failure registry leak", () => {
   test("multi-step deploy: spawn-time failure leaves registry clean", async () => {
-    const { registry, mailRouter, signalRouter, drainRouter, transport } =
-      makeRouterDeps();
-    const sessions = { deleteAgentDir: async () => undefined };
-    const keyStore = stubKeyStore();
-
-    const failingSpawner: SubprocessSpawner = () => {
+    const { router, registry } = createStubRouter(() => {
       throw new Error("spawner forced failure");
-    };
-
-    const tmpDir = mkdtempSync(pathJoin(tmpdir(), "h-a1-deploy-failure-"));
-
-    // A minimal RepoStore that honors `getRepoDir` + `writeTree`, so the
-    // SPAWNER failure is the one this test exercises.
-    const repoStoreStub: Partial<StoreWithRuntime> = {
-      normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
-      directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
-      getRepoDir(repoId: RepoId): string {
-        return pathJoin(tmpDir, repoId.kind, repoId.id);
-      },
-      writeTree(_p, repoId, _ref, content) {
-        const dir = pathJoin(tmpDir, repoId.kind, repoId.id);
-        for (const [relPath, contents] of Object.entries(content.files)) {
-          const full = pathJoin(dir, relPath);
-          mkdirSync(dirname(full), { recursive: true });
-          writeFileSync(full, contents);
-        }
-        return Promise.resolve({
-          commitSha: "stub-sha",
-          newlyTerminalRuns: [],
-        });
-      },
-    };
-
-    const router = createSidecarDeployRouter({
-      ...DEFAULT_SIDECAR_CAPACITY,
-      ...deployHostBindings(),
-      sessions,
-      keyStore,
-      transport,
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only getRepoDir + writeTree are exercised before the spawn-time failure
-      repoStore: repoStoreStub as StoreWithRuntime,
-      signingKeySeed: new Uint8Array(32),
-      credentialCipher: createNoopCredentialCipher(),
-      createAgentCrypto: createEd25519Crypto,
-      assertSourceBuildable: () => undefined,
-      registerDeployment: ({ runId, agentAddress, generation }) => {
-        registry.record(runId, { agentAddress, generation });
-      },
-      removeRunRepository: async () => undefined,
-      unregisterDeployment: ({ runId }) => {
-        registry.unregister(runId);
-      },
-      reportDeploymentRefTips: async () => ({}),
-      multistepMailRouter: mailRouter,
-      multistepSignalRouter: signalRouter,
-      multistepDrainRouter: drainRouter,
-      multistepSubstrateEnv: {
-        SIDECAR_DATA_DIR: tmpDir,
-        SIDECAR_SIGNING_PUBLIC_KEY: "00".repeat(32),
-        SIDECAR_SIGNING_PRIVATE_KEY: "00".repeat(32),
-        PATH: "/usr/bin",
-      },
-      multistepSubprocessSpawner: failingSpawner,
-      closureStore: createTestClosureStore(
-        tmpDir,
-        stubApplyFrozenWorkflowClosure(),
-      ),
     });
 
     const frame: AgentDeployFrame = {
@@ -509,5 +444,130 @@ describe("deploy-failure registry leak", () => {
     ).rejects.toThrow();
 
     expect(registry.resolve(runId)).toBeNull();
+  });
+});
+
+// Enough distinct sources that one step's source list serializes past the
+// spawn-env value limit. Many sources is the real growth path for that list.
+function oversizedSourceChain() {
+  return Array.from({ length: 1000 }, (_, index) => ({
+    id: `source-${String(index)}`,
+    provider: "anthropic",
+    baseURL: "https://api.anthropic.com",
+    credentialId: `credential-${String(index)}`,
+    model: "claude-3-5",
+  }));
+}
+
+// A deploy router over stubs that honor `getRepoDir` + `writeTree`, so the
+// spawner or a pre-spawn check is the failure a test exercises.
+function createStubRouter(spawner: SubprocessSpawner) {
+  const { registry, mailRouter, signalRouter, drainRouter, transport } =
+    makeRouterDeps();
+  const tmpDir = mkdtempSync(pathJoin(tmpdir(), "deploy-failure-"));
+  const repoStoreStub: Partial<StoreWithRuntime> = {
+    normalizedRuntime: normalizeRuntime(createNodeStorageRuntime()),
+    directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
+    getRepoDir(repoId: RepoId): string {
+      return pathJoin(tmpDir, repoId.kind, repoId.id);
+    },
+    writeTree(_p, repoId, _ref, content) {
+      const dir = pathJoin(tmpDir, repoId.kind, repoId.id);
+      for (const [relPath, contents] of Object.entries(content.files)) {
+        const full = pathJoin(dir, relPath);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, contents);
+      }
+      return Promise.resolve({
+        commitSha: "stub-sha",
+        newlyTerminalRuns: [],
+      });
+    },
+  };
+  const router = createSidecarDeployRouter({
+    ...DEFAULT_SIDECAR_CAPACITY,
+    ...deployHostBindings(),
+    sessions: { deleteAgentDir: async () => undefined },
+    keyStore: stubKeyStore(),
+    transport,
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- test stub: only getRepoDir + writeTree are exercised before the failure under test
+    repoStore: repoStoreStub as StoreWithRuntime,
+    signingKeySeed: new Uint8Array(32),
+    credentialCipher: createNoopCredentialCipher(),
+    createAgentCrypto: createEd25519Crypto,
+    assertSourceBuildable: () => undefined,
+    registerDeployment: ({ runId, agentAddress, generation }) => {
+      registry.record(runId, { agentAddress, generation });
+    },
+    removeRunRepository: async () => undefined,
+    unregisterDeployment: ({ runId }) => {
+      registry.unregister(runId);
+    },
+    reportDeploymentRefTips: async () => ({}),
+    multistepMailRouter: mailRouter,
+    multistepSignalRouter: signalRouter,
+    multistepDrainRouter: drainRouter,
+    multistepSubstrateEnv: {
+      SIDECAR_DATA_DIR: tmpDir,
+      SIDECAR_SIGNING_PUBLIC_KEY: "00".repeat(32),
+      SIDECAR_SIGNING_PRIVATE_KEY: "00".repeat(32),
+      PATH: "/usr/bin",
+    },
+    multistepSubprocessSpawner: spawner,
+    closureStore: createTestClosureStore(
+      tmpDir,
+      stubApplyFrozenWorkflowClosure(),
+    ),
+  });
+  return { router, registry };
+}
+
+function spawnEnvBoundFrame(
+  workflow: Pick<
+    AgentDeployFrame["workflow"],
+    "sources" | "referencedDefinitions"
+  >,
+): AgentDeployFrame {
+  return {
+    type: "agent.deploy",
+    requestId: "deploy-test",
+    agentAddress: "run_envbound@x.example",
+    generation: 1,
+    config: { sessionId: "s" },
+    workflow: {
+      approvedWireHash: SINGLE_STEP_HASH,
+      sourceRef: {
+        source: { kind: "registry", registry: "test-registry" },
+        closure: { schemaVersion: "1", topLevel: [], entries: [] },
+      },
+      ...workflow,
+    },
+  };
+}
+
+describe("spawn-env value bound", () => {
+  test("refuses a deploy whose body source map exceeds the spawn-env limit", async () => {
+    let spawned = false;
+    const { router, registry } = createStubRouter(() => {
+      spawned = true;
+      throw new Error("the deploy must refuse before spawn");
+    });
+    const [source] = oversizedSourceChain();
+    if (source === undefined) throw new Error("no source");
+    const frame = spawnEnvBoundFrame({
+      sources: { s1: [source] },
+      referencedDefinitions: [
+        {
+          definition: { ...SINGLE_STEP_PROJECTION, id: "body-1" },
+          sources: { s1: oversizedSourceChain() },
+        },
+      ],
+    });
+
+    await expect(router.deploy(frame)).rejects.toThrow(
+      /serialized WORKFLOW_BODY_SOURCES is \d+ bytes, over the 98304-byte spawn-env limit/,
+    );
+    expect(spawned).toBe(false);
+    expect(registry.resolve("run_envbound-x-example")).toBeNull();
   });
 });
