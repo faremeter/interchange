@@ -88,6 +88,10 @@ import {
   SidecarOperationTimeoutError,
   type SidecarReconciliationContext,
 } from "./sidecar-allocation/operation";
+import {
+  randomSidecarId,
+  randomSidecarToken,
+} from "./sidecar-allocation/sidecar-credentials";
 
 // How often the Hub looks for history a deployment that stopped on its own
 // committed, while it waits for it.
@@ -209,14 +213,6 @@ export type WorkflowAllocationServiceDeps = {
 
 function randomAllocationId(): string {
   return `sal_${hexEncode(crypto.getRandomValues(new Uint8Array(16)))}`;
-}
-
-function randomSidecarId(): string {
-  return `sc_${hexEncode(crypto.getRandomValues(new Uint8Array(16)))}`;
-}
-
-function randomToken(): string {
-  return `intx_sc_${hexEncode(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
 
 function selectProvisioner(
@@ -388,7 +384,7 @@ export function createWorkflowAllocationService({
   adapterManifest,
   createAllocationId = randomAllocationId,
   createSidecarId = randomSidecarId,
-  createToken = randomToken,
+  createToken = randomSidecarToken,
   connectTimeoutMs = DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
   operationTimeoutMs = DEFAULT_SIDECAR_OPERATION_TIMEOUT_MS,
   now = () => new Date(),

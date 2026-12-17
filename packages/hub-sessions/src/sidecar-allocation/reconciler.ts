@@ -32,6 +32,7 @@ import {
   type SidecarProvisioner,
 } from "./contracts";
 import { adapterManifestDigest } from "./adapter-manifest-digest";
+import { randomSidecarId, randomSidecarToken } from "./sidecar-credentials";
 import type { EffectiveSidecarCapabilityPolicy } from "./capability-policy";
 import type { DeploymentFor } from "./deployment-policy";
 import {
@@ -288,8 +289,8 @@ export function createSidecarAllocationReconciler({
   maxConcurrentClaims = DEFAULT_SIDECAR_ALLOCATION_CONCURRENCY,
   retryDelayMs = defaultRetryDelay,
   now = () => new Date(),
-  createSidecarId = () => `sc_${randomHex(16)}`,
-  createToken = () => `intx_sc_${randomHex(32)}`,
+  createSidecarId = randomSidecarId,
+  createToken = randomSidecarToken,
   createLeaseId = () => `lease_${randomHex(16)}`,
 }: SidecarAllocationReconcilerDeps): SidecarAllocationReconciler {
   if (leaseDurationMs <= 0) throw new Error("leaseDurationMs must be positive");
