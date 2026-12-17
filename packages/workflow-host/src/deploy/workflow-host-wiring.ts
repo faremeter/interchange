@@ -423,7 +423,8 @@ export const WORKFLOW_BODY_SOURCES_ENV_KEY = "WORKFLOW_BODY_SOURCES";
  * A single env value cannot exceed the OS argument-string ceiling
  * (`MAX_ARG_STRLEN`, 128 KiB on Linux); an over-long value makes the child
  * `execve` fail opaquely at spawn. The bound is per value and held below the
- * ceiling with headroom for the rest of the env block.
+ * ceiling with headroom for the rest of the env block. The whole env block is
+ * bounded by `ARG_MAX`, which is far above the two values this bound covers.
  */
 const SPAWN_ENV_VALUE_MAX_BYTES = 96 * 1024;
 
@@ -1615,7 +1616,11 @@ export function createSidecarDeployRouter(
         [WORKFLOW_BODY_SOURCES_ENV_KEY]: bodySourcesEnv,
         // The per-step inference sources are fixed at deploy for every step.
         // A change of sources is a redeploy.
-        [STEP_INFERENCE_SOURCES_ENV_KEY]: JSON.stringify(spec.sources),
+        [STEP_INFERENCE_SOURCES_ENV_KEY]: serializeBoundedEnvValue(
+          STEP_INFERENCE_SOURCES_ENV_KEY,
+          spec.sources,
+          "the deployment pins too many inference sources to deliver through the child env",
+        ),
       };
       const substrateEnv: Record<string, string> = {
         ...multistepSubstrateEnv,

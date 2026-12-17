@@ -570,4 +570,21 @@ describe("spawn-env value bound", () => {
     expect(spawned).toBe(false);
     expect(registry.resolve("run_envbound-x-example")).toBeNull();
   });
+
+  test("refuses a deploy whose top-level step source map exceeds the spawn-env limit", async () => {
+    let spawned = false;
+    const { router, registry } = createStubRouter(() => {
+      spawned = true;
+      throw new Error("the deploy must refuse before spawn");
+    });
+    const frame = spawnEnvBoundFrame({
+      sources: { s1: oversizedSourceChain() },
+    });
+
+    await expect(router.deploy(frame)).rejects.toThrow(
+      /serialized STEP_INFERENCE_SOURCES is \d+ bytes, over the 98304-byte spawn-env limit/,
+    );
+    expect(spawned).toBe(false);
+    expect(registry.resolve("run_envbound-x-example")).toBeNull();
+  });
 });
