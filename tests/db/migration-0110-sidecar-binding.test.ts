@@ -88,6 +88,7 @@ describe.skipIf(!harnessDbEnvAvailable())("migration 0110 backfill", () => {
     await h.db.insert(workflowProbe).values({
       id: `probe-${sidecarId}`,
       tenantId: TENANT,
+      principalId: "prn_deployer",
       definitionAssetId: ASSET,
       sidecarId,
       source: { kind: "registry", registry: "npmjs" },

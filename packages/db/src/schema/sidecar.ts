@@ -25,6 +25,9 @@ export const sidecar = pgTable(
       "provisioner_binding_fingerprint",
     ).notNull(),
     adapterManifestDigest: text("adapter_manifest_digest").notNull(),
+    // An opaque value from the provisioner, so it can tell from the Hub's
+    // list alone whom an idle sidecar serves.
+    scope: text("scope"),
     // Set once the Hub knows no sidecar runs with this identity. Migration 0110
     // also set it on every sidecar then hosting nothing current, some of which
     // may still have been running.

@@ -127,12 +127,16 @@ are scoped to that provisioner's current binding, so a provisioner needs no
 record of its own of what is on its sidecars.
 
 `listSidecars` returns every sidecar not retired, idle ones included, and every
-retired one with work left, with the deployments and probes on each. A sidecar's
-`capacity` is present only on the Hub holding its connection; absent means
-unknown, not disconnected. The list is a hint. The Hub records which sidecar a
-placement chose only after `ensure` returns; until then the list shows it as
-`provisioning` on the identity the request offered. A provisioner capping probes
-per sidecar can therefore overshoot, since probe placement has no room check.
+retired one with work left, with the deployments and probes on each, and each
+one's tenant and principal. A sidecar's `scope` is the opaque value its
+provisioner last returned from an accepted `ensure` placing work on it. The Hub
+stores it and never reads it, so a provisioner can tell whom an idle sidecar
+serves without a record of its own. A sidecar's `capacity` is present only on
+the Hub holding its connection; absent means unknown, not disconnected. The list
+is a hint. The Hub records which sidecar a placement chose only after `ensure`
+returns; until then the list shows it as `provisioning` on the identity the
+request offered. A provisioner capping probes per sidecar can therefore
+overshoot, since probe placement has no room check.
 
 `retireIfIdle` is what permits stopping a sidecar that may host other work. It
 retires the sidecar only when nothing is left on it, and answers `retired`,

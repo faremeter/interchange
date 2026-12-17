@@ -18,6 +18,7 @@ import {
   sidecarAllocation,
   workflowProbe,
   workflowRun,
+  workflowRunLaunchSpec,
 } from "./schema";
 
 /** A provisioner named a sidecar the Hub cannot place its work on. */
@@ -145,6 +146,20 @@ export async function retireSidecar(
     .update(sidecar)
     .set({ retiredAt: args.now, updatedAt: args.now })
     .where(and(eq(sidecar.id, args.sidecarId), isNull(sidecar.retiredAt)));
+}
+
+export async function recordSidecarScope(
+  tx: DBExecutor,
+  args: {
+    readonly sidecarId: string;
+    readonly scope: string;
+    readonly now: Date | SQL;
+  },
+): Promise<void> {
+  await tx
+    .update(sidecar)
+    .set({ scope: args.scope, updatedAt: args.now })
+    .where(eq(sidecar.id, args.sidecarId));
 }
 
 /** What the Hub saw of a reported sidecar's work when it retired it. */
@@ -344,6 +359,14 @@ function hostedStatus<T extends string>(
   return match;
 }
 
+function launchedBy(allocationId: string, principalId: string | null) {
+  if (principalId === null)
+    throw new Error(
+      `Listed allocation ${allocationId} has no launch specification`,
+    );
+  return principalId;
+}
+
 /**
  * The sidecars minted for `binding` and what is on them: every one not retired,
  * and every retired one with work left. Call it in one snapshot, since adoption
@@ -359,6 +382,7 @@ export async function listProvisionerSidecars(
     id: sidecar.id,
     retiredAt: sidecar.retiredAt,
     adapterManifestDigest: sidecar.adapterManifestDigest,
+    scope: sidecar.scope,
   };
   const notRetired = await tx
     .select(sidecarColumns)
@@ -383,10 +407,17 @@ export async function listProvisionerSidecars(
         definitionId: workflowRun.definitionId,
         status: workflowRun.status,
       },
+      principalId: workflowRunLaunchSpec.sourceAuthorityPrincipalId,
     })
     .from(sidecarAllocation)
     .innerJoin(sidecar, eq(sidecarAllocation.sidecarId, sidecar.id))
     .innerJoin(workflowRun, eq(sidecarAllocation.anchorRunId, workflowRun.id))
+    // A deployment with no launch spec fails the list instead of vanishing
+    // from it.
+    .leftJoin(
+      workflowRunLaunchSpec,
+      eq(sidecarAllocation.anchorRunId, workflowRunLaunchSpec.anchorRunId),
+    )
     .where(
       and(
         mintedFor(args.binding),
@@ -400,6 +431,7 @@ export async function listProvisionerSidecars(
         id: workflowProbe.id,
         generation: workflowProbe.generation,
         tenantId: workflowProbe.tenantId,
+        principalId: workflowProbe.principalId,
         status: workflowProbe.status,
         externalRef: workflowProbe.externalRef,
       },
@@ -430,6 +462,7 @@ export async function listProvisionerSidecars(
       sidecarId: row.id,
       retired: row.retiredAt !== null,
       adapterManifestDigest: row.adapterManifestDigest,
+      ...(row.scope !== null ? { scope: row.scope } : {}),
       ...(inventory !== undefined
         ? {
             capacity: {
@@ -441,10 +474,11 @@ export async function listProvisionerSidecars(
           }
         : {}),
       deployments: onSidecar.map(
-        ({ allocation, run }): SidecarDeploymentView => ({
+        ({ allocation, run, principalId }): SidecarDeploymentView => ({
           allocationId: allocation.id,
           generation: allocation.generation,
           tenantId: allocation.tenantId,
+          principalId: launchedBy(allocation.id, principalId),
           anchorRunId: allocation.anchorRunId,
           ...(run.address !== null ? { address: run.address } : {}),
           definitionId: run.definitionId,
@@ -465,6 +499,7 @@ export async function listProvisionerSidecars(
           allocationId: probe.id,
           generation: probe.generation,
           tenantId: probe.tenantId,
+          principalId: probe.principalId,
           status: hostedStatus(
             hostedWorkflowProbeStatuses,
             probe.id,

@@ -1363,6 +1363,7 @@ export function createSidecarAllocationReconciler({
         ...(result.externalRef !== undefined
           ? { externalRef: result.externalRef }
           : {}),
+        ...(result.scope !== undefined ? { scope: result.scope } : {}),
         expectedLeaseId: leaseId,
         now: now(),
       });

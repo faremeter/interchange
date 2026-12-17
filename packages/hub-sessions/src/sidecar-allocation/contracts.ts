@@ -101,11 +101,17 @@ export type SidecarOperationFailure = typeof SidecarOperationFailure.infer;
  * that is full rejects with `capacity_exhausted`. A destroy does not always
  * follow a rejected ensure before the next one, which may go to another
  * provisioner, so do not rely on it.
+ *
+ * `scope` is an opaque value of the provisioner's choosing, such as the
+ * tenant or principal a sidecar serves. The Hub stores it on the sidecar the
+ * work landed on, replacing any earlier one, and returns it from
+ * `listSidecars`. It never reads it.
  */
 export const EnsureSidecarResult = type({
   kind: "'accepted'",
   "externalRef?": "string",
   "sidecarId?": "string",
+  "scope?": "0 < string <= 256",
 }).or(SidecarOperationFailure);
 export type EnsureSidecarResult = typeof EnsureSidecarResult.infer;
 

@@ -238,6 +238,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await probeStore.create({
         id: probeId,
         tenantId: TENANT_ID,
+        principalId: "prn_prober",
         definitionAssetId: "ast-allocation",
         source: { kind: "registry", registry: "npmjs" },
         entry: "./workflow.mjs",
@@ -2823,6 +2824,39 @@ describe.skipIf(!harnessDbEnvAvailable())(
         expect(
           (await store.listActive()).map((allocation) => allocation.sidecarId),
         ).toEqual(["alloc-first-minted", "alloc-first-minted"]);
+      });
+
+      test("records the scope of the last ensure that carried one", async () => {
+        await seedAnchor("anchor-second");
+        await seedAnchor("anchor-third");
+        const store = await bindFirstGeneration("alloc-first", ANCHOR_RUN_ID);
+        const scope = async () =>
+          (
+            await h.db.query.sidecar.findFirst({
+              where: eq(sidecar.id, "alloc-first-minted"),
+            })
+          )?.scope;
+        await store.markAllocated({
+          allocationId: "alloc-first",
+          generation: 1,
+          scope: "tenant-a",
+        });
+        await bindFirstGeneration("alloc-second", "anchor-second");
+        await store.markAllocated({
+          allocationId: "alloc-second",
+          generation: 1,
+          sidecarId: "alloc-first-minted",
+        });
+        expect(await scope()).toBe("tenant-a");
+
+        await bindFirstGeneration("alloc-third", "anchor-third");
+        await store.markAllocated({
+          allocationId: "alloc-third",
+          generation: 1,
+          sidecarId: "alloc-first-minted",
+          scope: "principal-b",
+        });
+        expect(await scope()).toBe("principal-b");
       });
 
       test("places an allocation on a sidecar that hosts nothing", async () => {

@@ -40,6 +40,9 @@ export const workflowProbe = pgTable(
     tenantId: text("tenant_id")
       .notNull()
       .references(() => tenant.id, { onDelete: "restrict" }),
+    // Who is deploying the definition. No foreign key: probes from before
+    // this column hold the placeholder 'unrecorded'.
+    principalId: text("principal_id").notNull(),
     definitionAssetId: text("definition_asset_id")
       .notNull()
       .references(() => asset.id, { onDelete: "restrict" }),

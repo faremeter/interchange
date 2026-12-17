@@ -389,6 +389,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await h.db.insert(workflowProbe).values({
         id: "probe-shared",
         tenantId: TENANT_ID,
+        principalId: "prn_prober",
         definitionAssetId: "asset-shared",
         source: { kind: "registry", registry: "npmjs" },
         entry: "./workflow.js",

@@ -60,6 +60,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await store.create({
         id: probeId,
         tenantId: TENANT_ID,
+        principalId: "prn_prober",
         definitionAssetId: ASSET_ID,
         source: { kind: "registry", registry: "npmjs" },
         entry: "./workflow.js",
@@ -130,6 +131,26 @@ describe.skipIf(!harnessDbEnvAvailable())(
           where: eq(sidecar.id, "probe-second-minted"),
         }),
       ).toBeUndefined();
+    });
+
+    test("records the scope of an accepted probe on its sidecar", async () => {
+      const store = await bindProbe("probe-first");
+      await store.markProbing({ probeId: "probe-first" });
+      await bindProbe("probe-second");
+
+      await store.markProbing({
+        probeId: "probe-second",
+        sidecarId: "probe-first-minted",
+        scope: "tenant-a",
+      });
+
+      expect(
+        (
+          await h.db.query.sidecar.findFirst({
+            where: eq(sidecar.id, "probe-first-minted"),
+          })
+        )?.scope,
+      ).toBe("tenant-a");
     });
 
     test("places a probe on a sidecar whose probe is still releasing", async () => {

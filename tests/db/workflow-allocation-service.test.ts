@@ -1655,6 +1655,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       await probeStore.create({
         id: "sal-startup-cleanup",
         tenantId: TENANT_ID,
+        principalId: PRINCIPAL_ID,
         definitionAssetId: ASSET_ID,
         source: SOURCE,
         entry: "./workflow.mjs",

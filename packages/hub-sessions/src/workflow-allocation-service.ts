@@ -789,6 +789,7 @@ export function createWorkflowAllocationService({
       probeHolder.current = await probeStore.create({
         id: probeId,
         tenantId: args.tenantId,
+        principalId: args.sourceAuthorityPrincipalId,
         definitionAssetId: args.definitionAssetId,
         source: args.source,
         entry: args.entry,
@@ -873,6 +874,7 @@ export function createWorkflowAllocationService({
           ...(ensured.externalRef !== undefined
             ? { externalRef: ensured.externalRef }
             : {}),
+          ...(ensured.scope !== undefined ? { scope: ensured.scope } : {}),
           now: now(),
         });
       } catch (error) {

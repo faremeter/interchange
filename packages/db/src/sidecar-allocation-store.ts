@@ -36,6 +36,7 @@ import {
   assertSidecarHasRoom,
   assertSidecarReusable,
   type AllocationConnectionCheck,
+  recordSidecarScope,
   listProvisionerSidecars,
   lockSidecars,
   type ProvisionerSidecarRetirement,
@@ -265,6 +266,8 @@ export type MarkSidecarAllocatedArgs = {
    */
   readonly sidecarId?: string;
   readonly externalRef?: string;
+  /** The provisioner's scope for the sidecar; see `EnsureSidecarResult`. */
+  readonly scope?: string;
   readonly expectedLeaseId?: string;
   readonly now?: Date;
 };
@@ -1834,6 +1837,12 @@ function buildSidecarAllocationStore(
         if (reusedSidecarId !== undefined && boundSidecarId !== null) {
           await tx.delete(sidecar).where(eq(sidecar.id, boundSidecarId));
         }
+        if (args.scope !== undefined && updated.sidecarId !== null)
+          await recordSidecarScope(tx, {
+            sidecarId: updated.sidecarId,
+            scope: args.scope,
+            now: databaseTimestamp(args.now),
+          });
         return parseSidecarAllocationRow(updated);
       });
     },

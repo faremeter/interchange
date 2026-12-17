@@ -8857,7 +8857,7 @@ describe("the placement frozen with a deployment", () => {
     return testProvisioner({
       async ensure(request) {
         ensured.push(request);
-        return { kind: "accepted" };
+        return { kind: "accepted", scope: "scope-from-provisioner" };
       },
     });
   }
@@ -8873,6 +8873,7 @@ describe("the placement frozen with a deployment", () => {
 
   test("reaches the ensure of a first placement", async () => {
     const ensured: unknown[] = [];
+    const scopes: (string | undefined)[] = [];
     const store = fakeStore({
       claimNextReconcilable: claimOnce(allocation()),
       bindInitialSidecar: async () =>
@@ -8883,7 +8884,10 @@ describe("the placement frozen with a deployment", () => {
           connectDeadline: new Date(NOW.getTime() + 120_000),
           reconciliationLeaseId: "lease-1",
         }),
-      markAllocated: async () => null,
+      markAllocated: async (args) => {
+        scopes.push(args.scope);
+        return null;
+      },
     });
 
     await createSidecarAllocationReconciler(
@@ -8896,6 +8900,7 @@ describe("the placement frozen with a deployment", () => {
     ).reconcileNext();
 
     expect(ensured).toEqual([expect.objectContaining(placed)]);
+    expect(scopes).toEqual(["scope-from-provisioner"]);
   });
 
   test("reaches the ensure of a replacement", async () => {
