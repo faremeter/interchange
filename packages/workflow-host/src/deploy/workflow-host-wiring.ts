@@ -683,7 +683,7 @@ export type SidecarDeployRouterDeps = {
    * gate throws reaches the deploy caller unchanged.
    *
    * Distinct from the orchestrator's operator-approval check
-   * (`pickStepInferenceSource`): that gates on whether the operator
+   * (`buildInertProjectionStepSources`): that gates on whether the operator
    * approved a `provider:model`; this gates on whether the provider is
    * buildable at all. A source can be approved yet unbuildable.
    */

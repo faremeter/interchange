@@ -369,7 +369,7 @@ describe("createSidecarStepBuildEnv per-step scratch keying", () => {
   });
 
   test("a map iteration resolves the base step's source while keeping scratch scoped", async () => {
-    // Deploy pins one source per base step, keyed by the base step id; a map
+    // Deploy pins one source chain per base step, keyed by the base step id; a map
     // iteration runs under a scoped step id `<base>[<index>]`. The source
     // table holds only the base id, so without base resolution the build
     // would throw "no InferenceSource pinned". The scratch, by contrast,

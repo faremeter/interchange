@@ -395,9 +395,9 @@ export function parseAdapterManifest(raw: string): AdapterManifest {
  * guarantees it is non-empty.
  *
  * A `map` iteration runs under a scoped step id `<base>[<index>]`, but
- * deploy pins one source per base step, so the scoped id is resolved to
- * its base before the lookup -- every iteration shares the base step's
- * pinned source. `baseStepId` is the identity on an unscoped id, so a
+ * deploy pins one source chain per base step, so the scoped id is resolved
+ * to its base before the lookup -- every iteration shares the base step's
+ * pinned chain. `baseStepId` is the identity on an unscoped id, so a
  * plain step is unaffected.
  */
 function createStepInferenceSourceResolver(

@@ -273,6 +273,8 @@ export function buildStepStateSeeds(args: {
 
   const files: Record<string, string> = {};
   for (const [stepId, snapshot] of imported) {
+    // Every source in a step's pinned chain has the head's model, so the head
+    // names the model for the whole chain.
     const targetModel = pinnedSources.get(stepId)?.[0]?.model;
     if (targetModel === undefined) {
       throw new Error(`agent step ${stepId} was pinned no inference source`);

@@ -80,10 +80,12 @@ Public surface:
   (`source`, `resource`, `action`, `effect`, `conditions`) against
   `approvals.requirements`. A requirement is multi-axis and has no
   grant-string form, so the comparison is structural.
-- `pickStepInferenceSource(...)` / `pinInertStepSources(...)` /
-  `buildInertProjectionStepSources(...)` / `buildInertBodyStepSources(...)`
-  — resolve each step's inference source against the operator-approved
-  grant set, so an unapproved source fails the deploy closed.
+- `pinInertStepSources(...)` / `buildInertProjectionStepSources(...)` /
+  `buildInertBodyStepSources(...)` — resolve each step's ordered
+  inference-source chain against the operator-approved grant set. An agent
+  step pins its resolved head, then the other approved deploy sources for
+  the head's model, in deploy order. `pickStepInferenceSource(...)` picks
+  the head. A step with no approved head fails the deploy closed.
   `pinInertStepSources` owns the flat-map collision rule and is
   parameterized by a per-step leaf resolver; it traverses through
   `walkStepTree` from `@intx/workflow` under `LOOP_BODY_DESCENT`, the
