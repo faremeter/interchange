@@ -201,11 +201,13 @@ export interface WorkflowSupervisor {
    * Otherwise wait for the child to report quiet, then stop handing it input,
    * ask again, and hold its writes until it stops. A held write means it is
    * working again: before the stop an explicit attempt waits again (a
-   * conditional one refuses), after it the child is woken. Rejects with
-   * `StandbyAbandonedError` when `wake`, `abandonStandby`, a cancellation,
-   * shutdown or (for a conditional attempt) an explicit `enterStandby` calls
-   * it off, and with `StandbyRefusedError` when the child restarts, the run
-   * ends, or mail needs the child.
+   * conditional one refuses), after it the child is woken. Mail the child
+   * must still take makes an explicit attempt wait until the child takes it
+   * (a conditional one refuses). Rejects with `StandbyAbandonedError` when
+   * `wake`, `abandonStandby`, a cancellation, shutdown or (for a conditional
+   * attempt) an explicit `enterStandby` calls it off, and with
+   * `StandbyRefusedError` when the child restarts, the run ends, or mail a
+   * failed dispatch or replay left needs the child.
    *
    * A signal, cancellation, the earliest timer or `wake` respawns the child.
    * Mail also wakes it unless its run is parked without a mail input.

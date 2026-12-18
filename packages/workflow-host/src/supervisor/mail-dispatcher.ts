@@ -868,8 +868,9 @@ export function createMailDispatcher(deps: {
       takenInputs.delete(input.runId);
   }
 
-  // Mail here is ready to send, so ordinary standby is refused and delivery
-  // resumes after the final check. A pause keeps the mail for replay on wake.
+  // Mail here is ready to send, so an explicit standby waits for the child to
+  // take it, a conditional one is refused, and delivery resumes after the final
+  // check. A pause keeps the mail for replay on wake.
   async function deliveryAllowed(child: DispatchChild) {
     const { signal } = child.cohortAbort;
     for (;;) {
