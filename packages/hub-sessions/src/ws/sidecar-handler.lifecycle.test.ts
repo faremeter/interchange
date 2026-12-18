@@ -174,6 +174,31 @@ describe("SidecarRouter allocation connection lifecycle", () => {
     });
   });
 
+  test("records the adapter manifest digest a hello reports", async () => {
+    const recorded: [string, string][] = [];
+    const router = createAllocatedRouter({
+      lookups: {
+        recordSidecarAdapterManifest: async (sidecarId, digest) => {
+          recorded.push([sidecarId, digest]);
+        },
+      },
+    });
+    const ws = createMockWs();
+    router.handleOpen(ws);
+    const digest = "a".repeat(64);
+    router.handleMessage(
+      ws,
+      JSON.stringify({
+        ...JSON.parse(helloFrame(TEST_IDENTITY.sidecarId)),
+        adapterManifestDigest: digest,
+      }),
+    );
+    await tick();
+
+    expect(recorded).toEqual([[TEST_IDENTITY.sidecarId, digest]]);
+    expect(router.getConnectedSidecars()).toEqual([TEST_IDENTITY.sidecarId]);
+  });
+
   test("keys the connection by authenticated rather than claimed identity", async () => {
     const router = createAllocatedRouter();
     const ws = createMockWs();

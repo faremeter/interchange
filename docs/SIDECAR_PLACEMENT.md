@@ -101,17 +101,18 @@ internally whether to create, isolate, share, or reuse their backing capacity.
 To place a probe or deployment on a sidecar it already runs, a provisioner
 answers `ensure` with that sidecar's id instead of starting capacity for the
 identity the request carries. The Hub accepts that sidecar only when it was
-minted for the same provisioner binding, has not been retired, and has a
-custodian that may run the work, whether or not it still hosts other work;
-otherwise it rejects the placement with `sidecar_reuse_rejected`. The
-provisioner decides whether a sidecar with no work left keeps running idle for
-later work or stops. The Hub keeps an idle sidecar connected and routes nothing
-to it. A provisioner that keeps it running answers `cleanup: required`, and the
-Hub removes the deployment over that connection if it has not already. Stopping
-a sidecar in answer to a `destroy` must remove its restorable deployment state
-and report `cleanup: confirmed`; one that may host other work needs
-`retireIfIdle`, below, to answer `retired` first. A provider returning
-`cleanup: required` must keep a sidecar cleanup path available.
+minted for the same provisioner binding, last reported the same adapter
+manifest, has not been retired, and has a custodian that may run the work,
+whether or not it still hosts other work; otherwise it rejects the placement
+with `sidecar_reuse_rejected`. The provisioner decides whether a sidecar with no
+work left keeps running idle for later work or stops. The Hub keeps an idle
+sidecar connected and routes nothing to it. A provisioner that keeps it running
+answers `cleanup: required`, and the Hub removes the deployment over that
+connection if it has not already. Stopping a sidecar in answer to a `destroy`
+must remove its restorable deployment state and report `cleanup: confirmed`; one
+that may host other work needs `retireIfIdle`, below, to answer `retired` first.
+A provider returning `cleanup: required` must keep a sidecar cleanup path
+available.
 
 The Hub retires a sidecar identity once it learns that no sidecar runs with
 it: its `ensure` was rejected, a `destroy` confirmed cleanup, or its
@@ -339,13 +340,15 @@ answers `ensure` with a sidecar it already runs must return one that booted
 with the `adapterManifest` the request carries. This rule also applies when the
 provisioner retries an `ensure` for the same generation. The Hub records a
 digest of the manifest with each probe and allocation generation and with each
-sidecar identity it mints. It accepts a reused sidecar only when the sidecar's
-digest matches the request's. Thus the Hub refuses reuse across a manifest
-change. A deployment that adopts its probe's sidecar goes through the same
-check, which it passes unless the sidecar was retired, because the same call
-created that probe under the same manifest. A sidecar
-recorded before the Hub kept these digests never matches. A manifest change applies to new placements only: work that
-runs stays on its sidecar.
+sidecar identity it mints, and replaces a sidecar's digest with the one its
+hello reports. It accepts a reused sidecar only when the sidecar's digest
+matches the request's. Thus the Hub refuses reuse across a manifest change. A
+deployment that adopts its probe's sidecar goes through the same check. A
+sidecar recorded before the Hub kept these digests matches only once its hello
+reports one. A manifest change applies to new placements only: work that runs
+stays on its sidecar. A probe needs no connection to be placed, so one placed
+on a disconnected sidecar is checked against the last digest the Hub recorded
+for it.
 
 Work placed on a sidecar a provisioner already runs gets the same 2 minutes to
 connect as a new sidecar, even while that sidecar is restarting: after that a

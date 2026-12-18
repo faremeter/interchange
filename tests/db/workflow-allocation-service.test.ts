@@ -28,7 +28,6 @@ import {
 import { deriveRunPrincipalId } from "@intx/hub-common";
 import { eq, sql } from "drizzle-orm";
 import {
-  adapterManifestDigest,
   createDeploymentForResolver,
   createSidecarCredentialResolver,
   createSidecarPluginRegistry,
@@ -43,6 +42,7 @@ import {
   type SidecarProvisionerChooser,
 } from "@intx/hub-sessions";
 import {
+  adapterManifestDigest,
   credentialAad,
   type SidecarCapabilityRule,
   type StepStateSnapshot,

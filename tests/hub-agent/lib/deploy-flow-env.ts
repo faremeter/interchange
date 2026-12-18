@@ -87,6 +87,7 @@ import {
   WorkflowControlTimeoutError,
 } from "@intx/hub-sessions";
 import {
+  adapterManifestDigest,
   base64Encode,
   deriveWorkflowRunId,
   hasCode,
@@ -2825,7 +2826,9 @@ export async function deployProvisionedForTest(
 
 const HARNESS_PROVISIONER_ID = "deploy-flow-env";
 const HARNESS_PROVISIONER_FINGERPRINT = "deploy-flow-env:1";
-const HARNESS_ADAPTER_MANIFEST_DIGEST = "1".repeat(64);
+// The harness's sidecars load no adapter manifest, so they report the empty
+// manifest's digest.
+const HARNESS_ADAPTER_MANIFEST_DIGEST = await adapterManifestDigest(undefined);
 
 export async function deployWorkflowSourceForTest(
   env: DeployFlowEnv,

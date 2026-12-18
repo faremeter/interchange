@@ -40,7 +40,6 @@ export {
   attachSidecarProvisioners,
   type AttachSidecarProvisionersDeps,
 } from "./provisioner-host";
-export { adapterManifestDigest } from "./adapter-manifest-digest";
 export {
   createSidecarAllocationReconciler,
   type SidecarAllocationReconciler,

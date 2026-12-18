@@ -97,11 +97,11 @@ export async function lockSidecars(
 /**
  * Asserts that a provisioner may place a probe or allocation on `sidecarId`.
  * The sidecar must have been minted for the same provisioner binding, so a
- * provisioner cannot claim another backend's sidecar, and for an ensure that
- * carried the same adapter manifest: a sidecar reads its manifest only at
- * start, so work never joins one that loaded another manifest. The sidecar
- * may host nothing but must not be retired, and its custodian must be allowed
- * to run the work. Locks the sidecar row.
+ * provisioner cannot claim another backend's sidecar, and must have loaded the
+ * same adapter manifest: a sidecar reads its manifest only at start, so work
+ * never joins one that loaded another manifest. The sidecar may host nothing
+ * but must not be retired, and its custodian must be allowed to run the work.
+ * Locks the sidecar row.
  */
 export async function assertSidecarReusable(
   tx: DBExecutor,

@@ -479,6 +479,14 @@ export type SidecarLookups = {
     opts: { readonly durable: boolean },
   ) => Promise<WorkflowRunRefTips>;
   /**
+   * Records the adapter manifest a sidecar reports it loaded, so placement
+   * matches what it runs rather than what it was handed.
+   */
+  recordSidecarAdapterManifest?: (
+    sidecarId: string,
+    adapterManifestDigest: string,
+  ) => Promise<void>;
+  /**
    * Closes the history of a deployment whose anchor run ended, so the Hub
    * takes no more packs from `source`, once the receives that can still move
    * Git have ended. A history that drains after an end the Hub accepted from

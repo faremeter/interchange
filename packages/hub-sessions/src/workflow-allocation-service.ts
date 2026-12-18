@@ -26,6 +26,7 @@ import { eq } from "drizzle-orm";
 import { deriveRunPrincipalId, generateId } from "@intx/hub-common";
 import { getLogger } from "@intx/log";
 import {
+  adapterManifestDigest,
   hexEncode,
   lifecycleDeadline,
   lifecycleDurationMs,
@@ -50,7 +51,6 @@ import { formatRunAddress } from "@intx/types/agent-address";
 
 import type { LocalRepoStore } from "./repo-store";
 import {
-  adapterManifestDigest,
   deploymentCapabilityPolicy,
   DestroySidecarResult,
   EnsureSidecarResult,

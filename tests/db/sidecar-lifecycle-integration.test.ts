@@ -13,7 +13,7 @@ import path from "node:path";
 import { eq, inArray } from "drizzle-orm";
 
 import { generateKeyPair, sha256 } from "@intx/crypto";
-import { hexEncode } from "@intx/types";
+import { adapterManifestDigest, hexEncode } from "@intx/types";
 import {
   createSidecarAllocationStore,
   createWorkflowPendingProjectionStore,
@@ -22,7 +22,6 @@ import {
 } from "@intx/db";
 import { sidecar, sidecarAllocation, workflowRun } from "@intx/db/schema";
 import {
-  adapterManifestDigest,
   createAgentRepoStore,
   createHubSessionLookups,
   createSidecarCredentialResolver,
@@ -154,6 +153,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       initialize?: (
         router: ReturnType<typeof createSidecarRouter>,
       ) => Promise<void>,
+      adapterManifestDigest?: string,
     ) {
       const signingKey = await generateKeyPair();
       const agentRepoStore = createAgentRepoStore({
@@ -195,6 +195,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
           token: TOKEN,
           capacity: DEFAULT_SIDECAR_CAPACITY,
           incarnations: copies.map((copy) => copy.incarnation),
+          ...(adapterManifestDigest !== undefined
+            ? { adapterManifestDigest }
+            : {}),
         }),
       );
       await ws.awaitSent((sent) =>
@@ -258,6 +261,23 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // actual completion (including history-finality failures), not the scan.
       await Promise.allSettled(f.retentionRequests.slice(priorRequests));
     }
+
+    test("a hello records the adapter manifest the sidecar loaded", async () => {
+      const loaded = await adapterManifestDigest([
+        {
+          provider: "openai-responses",
+          specifier: "@corbits/openai-responses",
+          export: "createAdapter",
+        },
+      ]);
+      await fixture([], undefined, loaded);
+
+      const [row] = await h.db
+        .select({ adapterManifestDigest: sidecar.adapterManifestDigest })
+        .from(sidecar)
+        .where(eq(sidecar.id, SIDECAR));
+      expect(row?.adapterManifestDigest).toBe(loaded);
+    });
 
     test("a terminal anchor closes retention at its real pack-admission cutoff", async () => {
       const copy = await seedCopy("run_terminal_cutoff");

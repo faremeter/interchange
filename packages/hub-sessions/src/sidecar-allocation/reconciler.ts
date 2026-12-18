@@ -17,7 +17,11 @@ import {
   type SidecarProvisioningAttempt,
 } from "@intx/db";
 import { getLogger } from "@intx/log";
-import { hexEncode, type AdapterManifest } from "@intx/types";
+import {
+  adapterManifestDigest,
+  hexEncode,
+  type AdapterManifest,
+} from "@intx/types";
 
 import type {
   AllocatedSidecarTarget,
@@ -31,7 +35,6 @@ import {
   EnsureSidecarResult,
   type SidecarProvisioner,
 } from "./contracts";
-import { adapterManifestDigest } from "./adapter-manifest-digest";
 import { randomSidecarId, randomSidecarToken } from "./sidecar-credentials";
 import type { EffectiveSidecarCapabilityPolicy } from "./capability-policy";
 import type { DeploymentFor } from "./deployment-policy";

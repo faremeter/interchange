@@ -23,9 +23,10 @@ export const sidecar = pgTable(
     // WebSocket handshake and matched against this column. Only the digest
     // is stored; the raw token is never persisted.
     tokenHashSha256: bytea("token_hash_sha256").notNull().unique(),
-    // The provisioner binding that minted this identity and the adapter
-    // manifest its ensure carried. Reuse matches them, including on a sidecar
-    // that hosts nothing.
+    // The provisioner binding that minted this identity, and the adapter
+    // manifest the sidecar last reported loading, or until it does, the one
+    // its ensure carried. Reuse matches them, including on a sidecar that
+    // hosts nothing.
     provisionerId: text("provisioner_id").notNull(),
     provisionerApiVersion: integer("provisioner_api_version")
       .$type<2>()

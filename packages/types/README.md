@@ -35,8 +35,9 @@ pull in the shapes they need:
 - `@intx/types/grants` — grant creation, update, and evaluation schemas,
   grant requirements, approval items, and effect/origin enums.
 - `@intx/types/adapter-manifest` — the operator-declared custom inference
-  adapter manifest schema and `parseAdapterManifestEnv`, the reader for
-  `SIDECAR_ADAPTER_MANIFEST`.
+  adapter manifest schema, `parseAdapterManifestEnv`, the reader for
+  `SIDECAR_ADAPTER_MANIFEST`, and `adapterManifestDigest`, by which the Hub
+  tells whether a sidecar loaded the current manifest.
 - `@intx/types/authz` — grant rules, condition contexts, and
   authorization result shapes shared between `@intx/authz` and the
   hub, and the `<namespace>:<coord-type>:<id>` coordinate grammar

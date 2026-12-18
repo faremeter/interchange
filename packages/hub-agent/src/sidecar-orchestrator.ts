@@ -195,6 +195,8 @@ export type SidecarOrchestratorConfig = {
    */
   workflowProbeExecutor?: WorkflowProbeExecutor;
   capacity: SidecarCapacity;
+  /** The digest of the adapter manifest this sidecar loaded. */
+  adapterManifestDigest?: string;
   pingIntervalMs?: number;
   reconnectDelayMs?: number;
   scheduleReconnect?: ReconnectScheduler;
@@ -229,6 +231,7 @@ export function createSidecarOrchestrator(
     createWorkflowRuntime,
     workflowProbeExecutor,
     capacity,
+    adapterManifestDigest,
     pingIntervalMs,
     reconnectDelayMs,
     scheduleReconnect,
@@ -374,6 +377,7 @@ export function createSidecarOrchestrator(
     onWorkflowAddressesUnroutable: runtime.onWorkflowAddressesUnroutable,
     ...(workflowProbeExecutor !== undefined ? { workflowProbeExecutor } : {}),
     capacity,
+    ...(adapterManifestDigest !== undefined ? { adapterManifestDigest } : {}),
     ...(pingIntervalMs !== undefined ? { pingIntervalMs } : {}),
     ...(reconnectDelayMs !== undefined ? { reconnectDelayMs } : {}),
     ...(scheduleReconnect !== undefined ? { scheduleReconnect } : {}),

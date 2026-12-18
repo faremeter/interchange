@@ -113,7 +113,6 @@ export {
   type RunCredentialsLoader,
 } from "./run-credentials";
 export {
-  adapterManifestDigest,
   attachSidecarProvisioners,
   chooseFirstSidecarProvisioner,
   createDeploymentCapabilityPolicyResolver,

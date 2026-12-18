@@ -10,7 +10,7 @@ import {
   type SidecarAllocation,
   type SidecarAllocationStore,
 } from "@intx/db";
-import { hexEncode } from "@intx/types";
+import { adapterManifestDigest, hexEncode } from "@intx/types";
 import { configureSync, getConfig } from "@intx/log";
 
 import { SessionLaunchError } from "../session-service";
@@ -29,7 +29,6 @@ import {
   TEST_TARGET,
   tick,
 } from "../ws/sidecar-handler.test-helpers";
-import { adapterManifestDigest } from "./adapter-manifest-digest";
 import type { EnsureSidecarResult, SidecarProvisioner } from "./contracts";
 import {
   SidecarDeploymentMissingError,

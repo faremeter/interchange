@@ -552,6 +552,7 @@ export function createSidecarRouter(
               incarnations,
               cachedSenderAddresses,
               frame.capacity,
+              frame.adapterManifestDigest,
             ),
           (sidecarId) => undeployRetired(ws, sidecarId, incarnations),
         ).catch((err: unknown) => {
@@ -1363,6 +1364,7 @@ export function createSidecarRouter(
     incarnations: readonly HostedIncarnation[],
     cachedSenderAddresses: string[],
     capacity: SidecarCapacity,
+    adapterManifestDigest: string | undefined,
   ): Promise<void> {
     const existing = link.connection(ws);
     if (existing !== undefined && existing.sidecarId !== sidecarId) {
@@ -1382,6 +1384,13 @@ export function createSidecarRouter(
     let hosted: Awaited<ReturnType<typeof readHostedWork>>;
     let claimHeld: boolean;
     try {
+      // While claimed the sidecar has no inventory, so no deployment lands on
+      // the old digest. A probe needs no inventory, so one still can.
+      if (adapterManifestDigest !== undefined)
+        await lookups.recordSidecarAdapterManifest?.(
+          sidecarId,
+          adapterManifestDigest,
+        );
       hosted = await readHostedWork(ws, sidecarId, existing, incarnations);
     } finally {
       claimHeld = sidecarClaims.get(sidecarId) === ws;
