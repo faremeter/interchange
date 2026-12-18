@@ -366,12 +366,13 @@ export interface WorkflowSupervisorBindings {
    * Test seam, unset in production. Called each time a standby attempt makes
    * something wait: `input` when mail or a signal waits out the final quiet
    * check, `standby` when the standby attempt waits for work the supervisor
-   * still drives for the child, `attempt` when a wake waits for a standby
+   * still drives for the child, `mail` when the standby attempt waits for
+   * the child to take mail, `attempt` when a wake waits for a standby
    * attempt to finish stopping the child, `cancellation` when a wake waits
    * for a cancellation being committed.
    */
   onStandbyWait?: (
-    waiting: "input" | "standby" | "attempt" | "cancellation",
+    waiting: "input" | "standby" | "mail" | "attempt" | "cancellation",
   ) => void;
   /**
    * Test seam, unset in production. Called each time a shutdown waits for

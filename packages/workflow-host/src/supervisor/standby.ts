@@ -87,6 +87,13 @@ export class StandbyNotIdleError extends StandbyRefusedError {
   }
 }
 
+// An explicit attempt's final check found mail the child must take first. The
+// attempt waits for the dispatch instead of refusing. It is a refusal so that
+// a path that does not wait for it still refuses.
+class StandbyMailWaitingError extends StandbyRefusedError {
+  override name = "StandbyMailWaitingError";
+}
+
 type Cohort = Extract<SupervisorState, { phase: "running" }>;
 
 /**
@@ -282,7 +289,12 @@ export function createStandby(deps: {
           ),
         );
       }
-      if (pause) standbyAttempt.pause = true;
+      if (pause && !standbyAttempt.pause) {
+        standbyAttempt.pause = true;
+        // A pause keeps mail for the wake, so an attempt that waits for the
+        // dispatch to take mail checks again at once.
+        noteStandbyProgress();
+      }
       return standbyAttempt.outcome;
     }
     const held = enteredStandby();
@@ -483,7 +495,18 @@ export function createStandby(deps: {
         // Wait for the child to report it is quiet while it still takes input.
         const idle = await askChildQuiet(attempt, runId);
         if (!idle.quiet) continue;
-        const outcome = await stopChildIfQuiet(attempt, runId);
+        const progress = attempt.progress.promise;
+        let outcome: StandbyOutcome | null;
+        try {
+          outcome = await stopChildIfQuiet(attempt, runId);
+        } catch (cause) {
+          if (!(cause instanceof StandbyMailWaitingError)) throw cause;
+          // Mail under a retry backoff gives no progress until the dispatch
+          // takes it, so the attempt does not check again before then.
+          bindings.onStandbyWait?.("mail");
+          await untilStandbyProgress(attempt, progress);
+          continue;
+        }
         if (outcome !== null) return outcome;
       }
     } catch (cause) {
@@ -569,17 +592,23 @@ export function createStandby(deps: {
   }
 
   function refuseForHeldMail(attempt: QuietCheck, deferMail: boolean): void {
-    const fail = (message: string): never => {
+    const fail = (
+      message: string,
+      Refusal: typeof StandbyRefusedError = StandbyRefusedError,
+    ): never => {
       throw attempt.minQuietMs !== undefined
         ? new StandbyNotIdleError(0, message)
-        : new StandbyRefusedError(message);
+        : new Refusal(message);
     };
     const { child } = attempt;
     if (
       mailLedger.holdsUntaken(child) &&
       !(deferMail && waitingForInput(child))
     ) {
-      fail("mail the dispatch took is still waiting for the child");
+      fail(
+        "mail the dispatch took is still waiting for the child",
+        StandbyMailWaitingError,
+      );
     }
     const failed = failedDispatchMail();
     if (failed !== null) fail(failed);
@@ -630,11 +659,19 @@ export function createStandby(deps: {
         releaseStandbyFence(attempt);
         return null;
       }
-      return await stopChildForStandby(
-        attempt,
-        final.wakeAt === undefined ? {} : { wakeAt: final.wakeAt },
-        final.deferMail === true,
-      );
+      try {
+        return await stopChildForStandby(
+          attempt,
+          final.wakeAt === undefined ? {} : { wakeAt: final.wakeAt },
+          final.deferMail === true,
+        );
+      } catch (cause) {
+        if (!(cause instanceof StandbyMailWaitingError)) throw cause;
+        // The child's held writes land before the thaw lets the dispatch
+        // deliver the mail, as when the check finds work.
+        releaseStandbyFence(attempt);
+        throw cause;
+      }
     } finally {
       readyClearTimer(deadline.handle);
       thawStandby(attempt);
@@ -824,7 +861,9 @@ export function createStandby(deps: {
             0,
             "mail is waiting in the deployment's inbox",
           )
-        : new StandbyRefusedError("mail is waiting in the deployment's inbox");
+        : new StandbyMailWaitingError(
+            "mail is waiting in the deployment's inbox",
+          );
     }
   }
 

@@ -3,6 +3,7 @@
 
 import {
   WorkflowControlHistoryPendingError,
+  WorkflowControlInitializingError,
   createWorkflowLifecycleService,
   createWorkflowRunReader,
 } from "@intx/hub-sessions";
@@ -44,10 +45,14 @@ export async function sendMailAndWaitForReceipt(
 }
 
 // The standby attempt can overtake the child's last pushes; a repeated one
-// answers again once that history has landed.
+// answers again once that history has landed. A standby attempt that a
+// restarting child puts off is answered as initializing; with
+// `whileRestarting`, for a test whose mail wakes the child between tries, that
+// is asked again too.
 export async function putInStandby(
   env: DeployFlowEnv,
   target: AllocationTarget,
+  { whileRestarting = false }: { whileRestarting?: boolean } = {},
 ): Promise<void> {
   await waitFor(
     async () => {
@@ -60,6 +65,12 @@ export async function putInStandby(
         return true;
       } catch (error) {
         if (error instanceof WorkflowControlHistoryPendingError) return false;
+        if (
+          whileRestarting &&
+          error instanceof WorkflowControlInitializingError
+        ) {
+          return false;
+        }
         throw error;
       }
     },

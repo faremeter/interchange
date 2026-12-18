@@ -428,7 +428,9 @@ including input that just arrived, and a map or a step with a timeout counts as
 work until it ends, since a fresh child could not continue the map or keep the
 step's deadline. So does a step waiting to retry, since a fresh child would not
 continue that wait. A gate's timeout does not count, since it is a timer in the
-run's log. The sidecar refuses the standby request when the run has ended. The Hub records `entering`, and the lifecycle sweep sends
+run's log. The sidecar refuses the standby request when the run has ended, and
+while mail that a failed dispatch or a failed replay left waits in processing/
+for the child. The Hub records `entering`, and the lifecycle sweep sends
 the request while the Hub holds the connection of the sidecar the deployment
 runs on: the sidecar answers once every run waits, however long that takes, and
 abandons the standby request if that connection closes before the attempt

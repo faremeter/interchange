@@ -350,9 +350,11 @@ address registration, and history stay as they are.
    a signal, approval or timer and no step waits on mail, it reports
    `deferMail`. Mail in the inbox or held for the next input can then
    wait for another wake. A first trigger or any open mail input still
-   needs a child. Unanswered deliveries, unsettled dispatch failures
-   and failed replays still prevent standby. Otherwise the supervisor sends
-   `shutdown`, and kills the child if it does not exit. A write after
+   needs a child: the standby attempt lets the dispatch hand that mail
+   to the child and waits until the child takes it. Unanswered
+   deliveries, unsettled dispatch failures and failed replays still
+   prevent standby. Otherwise the supervisor sends `shutdown`, and
+   kills the child if it does not exit. A write after
    the quiet answer means the child is working again: before the stop
    the standby attempt goes back to waiting for quiet, and after it the
    child is woken for that work.
@@ -365,8 +367,9 @@ child verified. A failure there runs the child again and refuses the standby
 attempt.
 
 `enterStandby()` resolves with the earliest timer the child had queued, if
-any. It rejects with `StandbyRefusedError` when the run ends, mail
-needs the child, the run's history or the inbox cannot be read,
+any. It rejects with `StandbyRefusedError` when the run ends, mail a
+failed dispatch or replay left still needs the child, the run's history or
+the inbox cannot be read,
 the child does not report what it is
 parked on, the standby cannot be recorded, or the child reports that its
 quiet check failed. Its subclass `StandbyAbandonedError` is used when

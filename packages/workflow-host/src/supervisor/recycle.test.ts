@@ -4206,30 +4206,67 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
-  test("a standby attempt is refused while mail waits in the inbox, and the child keeps running", async () => {
-    const { supervisor, firstSender, first, tracker } = await setup({
-      inboxPrimitives: {
-        ...createMemoryInboxPrimitives(),
-        // Mail behind a run that waits on an approval.
-        async hasInboxEntries() {
-          return true;
-        },
+  // Mail that reaches the inbox during the final check, which the frozen
+  // dispatch does not take.
+  async function mailDuringFinalCheck(opts: Parameters<typeof setup>[0] = {}) {
+    const held = Promise.withResolvers<undefined>();
+    const mailWaits: number[] = [];
+    const env = await setup({
+      ...opts,
+      onStandbyWait: (waiting) => {
+        if (waiting === "input") held.resolve(undefined);
+        if (waiting === "mail") mailWaits.push(sentQuietRequests());
+        opts.onStandbyWait?.(waiting);
       },
     });
-
+    const { supervisor, firstSender, first, mailBus } = env;
+    const sentQuietRequests = () =>
+      sentFrameTypes(first).filter((type) => type === "quiet.request").length;
     const inStandby = supervisor.enterStandby();
     expect(
       (await answerQuiet(first, firstSender, 1, { quiet: true })).wait,
     ).toBe(true);
+    await waitForUpstreamPayloads(first.supervisorToChild, "quiet.request", 2);
+    mailBus.deliver(
+      ADDRESS,
+      inboundDelivery(new TextEncoder().encode("hello")),
+    );
+    await held.promise;
     expect(
       (await answerQuiet(first, firstSender, 2, { quiet: true })).wait,
     ).toBe(false);
     await answerParkedQuery(first, firstSender, 2);
-    await expect(inStandby).rejects.toThrow(
-      "mail is waiting in the deployment's inbox",
-    );
+    return { ...env, inStandby, mailWaits };
+  }
+
+  test("mail that reaches the inbox during the final check delays a standby attempt until the child takes it", async () => {
+    const { supervisor, firstSender, first, tracker, inStandby, mailWaits } =
+      await mailDuringFinalCheck();
+
+    await takeTrigger(first, firstSender);
+    expect(mailWaits).toEqual([2]);
     expect(sentFrameTypes(first)).not.toContain("shutdown");
+    await answerQuiet(first, firstSender, 3, { quiet: true });
+    await answerQuiet(first, firstSender, 4, { quiet: true });
+    await answerParkedQuery(first, firstSender, 3);
+    await waitForUpstreamPayload(first.supervisorToChild, "shutdown");
+    first.eventChildToSupervisor.close();
+    first.childToSupervisor.close();
+    first.resolveExit?.(0);
+    expect(await inStandby).toEqual({});
     expect(tracker.totalSpawns).toBe(1);
+
+    await supervisor.shutdown();
+  });
+
+  test("a standby attempt that waits for mail is refused once the mail ends the run", async () => {
+    const { supervisor, firstSender, first, inStandby } =
+      await mailDuringFinalCheck();
+
+    await takeTrigger(first, firstSender);
+    await answerQuiet(first, firstSender, 3, { ended: true });
+    await expect(inStandby).rejects.toThrow("the workflow run has ended");
+    expect(sentFrameTypes(first)).not.toContain("shutdown");
 
     await supervisor.shutdown();
   });
@@ -4511,10 +4548,14 @@ describe("supervisor standby and wake", () => {
     },
   );
 
-  test("mail put back after a failed dispatch refuses a standby attempt while it waits for its next try", async () => {
+  test("mail put back after a failed dispatch holds a standby attempt back until its next try, without asking the child again", async () => {
     const putBack = Promise.withResolvers<undefined>();
+    const waiting = Promise.withResolvers<undefined>();
     const inbox = createMemoryInboxPrimitives();
     const { supervisor, firstSender, first, mailBus } = await setup({
+      onStandbyWait: (on) => {
+        if (on === "mail") waiting.resolve(undefined);
+      },
       inboxPrimitives: {
         ...inbox,
         replayProcessingToInbox: async (...args) => {
@@ -4538,13 +4579,79 @@ describe("supervisor standby and wake", () => {
     expect(inbox.messageIds(ADDRESS).inbox).toHaveLength(1);
 
     const inStandby = supervisor.enterStandby();
+    void inStandby.catch(() => undefined);
+    await answerQuiet(first, firstSender, 1, { quiet: true });
+    await answerQuiet(first, firstSender, 2, { quiet: true });
+    await waitForUpstreamPayloads(
+      first.supervisorToChild,
+      "parked-correlations.request",
+      2,
+    );
+    await sendChildWrite(firstSender, "held-by-fence");
+    await answerParkedQuery(first, firstSender, 2);
+    await waiting.promise;
+    // The write the final check held back lands while the attempt waits.
+    await waitForUpstreamPayload(
+      first.supervisorToChild,
+      "substrate.delta.request",
+      (request) => request.data.requestId === "held-by-fence",
+    );
+    // The retry backoff gives no progress, so the child is not asked again.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      sentFrameTypes(first).filter((type) => type === "quiet.request"),
+    ).toHaveLength(2);
+
+    await supervisor.wake();
+    await expect(inStandby).rejects.toBeInstanceOf(StandbyAbandonedError);
+    expect(sentFrameTypes(first)).not.toContain("shutdown");
+
+    await supervisor.shutdown();
+  });
+
+  test("a pause that joins a standby attempt waiting for mail stops the child and keeps the mail", async () => {
+    const putBack = Promise.withResolvers<undefined>();
+    const waiting = Promise.withResolvers<undefined>();
+    const inbox = createMemoryInboxPrimitives();
+    const { supervisor, firstSender, first, mailBus } = await setup({
+      onStandbyWait: (on) => {
+        if (on === "mail") waiting.resolve(undefined);
+      },
+      inboxPrimitives: {
+        ...inbox,
+        replayProcessingToInbox: async (...args) => {
+          const replayed = await inbox.replayProcessingToInbox(...args);
+          if (args[4]?.onlyIdentities !== undefined) {
+            putBack.resolve(undefined);
+          }
+          return replayed;
+        },
+      },
+      // Longer than the test runs, so the next try never starts.
+      dispatchRetryBackoffMs: 60 * 60_000,
+      repoStore: failingPartWrites(() => true),
+    });
+    mailBus.deliver(ADDRESS, textMail());
+    await putBack.promise;
+
+    const inStandby = supervisor.enterStandby();
     await answerQuiet(first, firstSender, 1, { quiet: true });
     await answerQuiet(first, firstSender, 2, { quiet: true });
     await answerParkedQuery(first, firstSender, 2);
-    await expect(inStandby).rejects.toThrow(
-      "mail is waiting in the deployment's inbox",
-    );
-    expect(sentFrameTypes(first)).not.toContain("shutdown");
+    await waiting.promise;
+
+    const paused = supervisor.enterStandby({ pause: true });
+    await answerQuiet(first, firstSender, 3, { quiet: true });
+    await answerQuiet(first, firstSender, 4, { quiet: true });
+    await answerParkedQuery(first, firstSender, 3);
+    await waitForUpstreamPayload(first.supervisorToChild, "shutdown");
+    first.eventChildToSupervisor.close();
+    first.childToSupervisor.close();
+    first.resolveExit?.(0);
+    expect(await paused).toEqual({});
+    expect(await inStandby).toEqual({});
+    expect(supervisor.isPaused()).toBe(true);
+    expect(inbox.messageIds(ADDRESS).inbox).toHaveLength(1);
 
     await supervisor.shutdown();
   });
@@ -5476,8 +5583,13 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
-  test("a standby attempt is refused while a mail the child declined waits for it", async () => {
-    const { supervisor, firstSender, first, tracker, mailBus } = await setup();
+  test("a standby attempt waits while a mail the child declined waits for it, without asking the child again", async () => {
+    const waiting = Promise.withResolvers<undefined>();
+    const { supervisor, firstSender, first, tracker, mailBus } = await setup({
+      onStandbyWait: (on) => {
+        if (on === "mail") waiting.resolve(undefined);
+      },
+    });
     mailBus.deliver(
       ADDRESS,
       inboundDelivery(new TextEncoder().encode("hello")),
@@ -5495,12 +5607,18 @@ describe("supervisor standby and wake", () => {
     });
 
     const inStandby = supervisor.enterStandby();
+    void inStandby.catch(() => undefined);
     await answerQuiet(first, firstSender, 1, { quiet: true });
     await answerQuiet(first, firstSender, 2, { quiet: true });
     await answerParkedQuery(first, firstSender, 2);
-    await expect(inStandby).rejects.toThrow(
-      "mail the dispatch took is still waiting for the child",
-    );
+    await waiting.promise;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      sentFrameTypes(first).filter((type) => type === "quiet.request"),
+    ).toHaveLength(2);
+
+    await supervisor.wake();
+    await expect(inStandby).rejects.toBeInstanceOf(StandbyAbandonedError);
     expect(first.killSignals).toEqual([]);
     expect(tracker.totalSpawns).toBe(1);
 
@@ -6407,10 +6525,14 @@ describe("supervisor standby and wake", () => {
     await supervisor.shutdown();
   });
 
-  test("a standby attempt is refused while a dispatch holds mail for the run's next input", async () => {
+  test("a standby attempt waits while a dispatch holds mail for the run's next input, without asking the child again", async () => {
     const inbox = createMemoryInboxPrimitives();
     const dequeued = Promise.withResolvers<undefined>();
+    const waiting = Promise.withResolvers<undefined>();
     const { supervisor, firstSender, first, tracker, mailBus } = await setup({
+      onStandbyWait: (on) => {
+        if (on === "mail") waiting.resolve(undefined);
+      },
       // The run is live, but the supervisor knows no input channel for it.
       beforeSpawn: (baseDir) => writeWorkingRunLog(baseDir, [runStarted()]),
       inboxPrimitives: {
@@ -6429,12 +6551,18 @@ describe("supervisor standby and wake", () => {
     await dequeued.promise;
 
     const inStandby = supervisor.enterStandby();
+    void inStandby.catch(() => undefined);
     await answerQuiet(first, firstSender, 1, { quiet: true });
     await answerQuiet(first, firstSender, 2, { quiet: true });
     await answerParkedQuery(first, firstSender, 2);
-    await expect(inStandby).rejects.toThrow(
-      "mail the dispatch took is still waiting for the child",
-    );
+    await waiting.promise;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      sentFrameTypes(first).filter((type) => type === "quiet.request"),
+    ).toHaveLength(2);
+
+    await supervisor.wake();
+    await expect(inStandby).rejects.toBeInstanceOf(StandbyAbandonedError);
     expect(first.killSignals).toEqual([]);
     expect(tracker.totalSpawns).toBe(1);
     // The child was not handed the mail yet.
@@ -9230,7 +9358,12 @@ describe("supervisor standby and wake", () => {
     const { supervisor, firstSender, first, tracker } = await setup({
       inboxPrimitives: (() => {
         const inbox = createMemoryInboxPrimitives();
-        return { ...inbox, hasInboxEntries: async () => true };
+        return {
+          ...inbox,
+          hasInboxEntries: async () => {
+            throw new Error("the inbox is unreadable");
+          },
+        };
       })(),
     });
     const inStandby = supervisor.enterStandby();
@@ -9244,7 +9377,7 @@ describe("supervisor standby and wake", () => {
     );
     await sendChildWrite(firstSender, "held-by-fence");
     await answerParkedQuery(first, firstSender, 2);
-    await expect(inStandby).rejects.toThrow("mail is waiting");
+    await expect(inStandby).rejects.toThrow("inbox could not be read");
     expect(tracker.totalSpawns).toBe(1);
     // The released write asks the child for its delta before it commits.
     await waitForUpstreamPayload(
