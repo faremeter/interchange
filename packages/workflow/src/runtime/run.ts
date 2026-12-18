@@ -15,6 +15,7 @@ import {
   commitBufferedFrom,
   dropChain,
   type EventDraft,
+  flushChain,
   flushFailureCause,
   onRunFlushFailure,
   reloadState,
@@ -446,8 +447,10 @@ async function driveSteps(
 
       // A step's terminal event can be visible before its runner publishes
       // the output, so a step with a live runner still blocks its dependents.
+      let started = 0;
       for (const primitive of nextSchedulable(definition, state, runners)) {
         startStep(primitive);
+        started += 1;
       }
 
       if (state.phase === "cancelling") {
@@ -479,7 +482,19 @@ async function driveSteps(
 
       // Retire only runners that settled before the read. A snapshot can
       // predate a completion that arrives while the read is in progress.
-      if (!collectSettled()) {
+      let settled = collectSettled();
+      // Nothing else commits this run's buffer while every runner waits, so
+      // flush it before the loop stops counting as work. A runner flushes
+      // its own run before it first waits idle, so a pass that started one
+      // leaves the flush to that runner and keeps its first events in one
+      // batch. A gate or escalation that completes beside a working step
+      // commits here alone, not with that step's completion.
+      if (!settled && started === 0) {
+        await flushChain(env, runId);
+        throwIfStopped();
+        settled = collectSettled();
+      }
+      if (!settled) {
         await waitIdle(
           (resume) =>
             new Promise<void>((resolve) => {
