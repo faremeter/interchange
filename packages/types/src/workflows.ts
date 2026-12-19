@@ -15,6 +15,7 @@ export type WorkflowDefinitionVersionStatus =
 import { type } from "arktype";
 
 import "./doc-meta";
+import { registeredSidecarHint, SidecarLabel } from "./sidecar-registration";
 import { StepStateImport } from "./step-state-snapshot";
 import { WorkflowLifecyclePolicy } from "./workflow-lifecycle";
 import { WorkflowDefinitionSource } from "./workflow-sources";
@@ -127,9 +128,19 @@ export const DeployWorkflowRequest = type({
   }),
   "pin?": "string > 0",
   "stepState?": StepStateImport,
-  "placementHint?": type("0 < string <= 256").configure({
-    doc: "Where the deployer would like the deployment to run, such as one of their own sidecars. The Hub passes it unread to the sidecar provisioner chooser and provisioners, which may ignore it.",
-  }),
+  "placementHint?": type("0 < string <= 256")
+    // A label no registered sidecar can carry would only exhaust provisioning.
+    .narrow((hint, ctx) => {
+      const label = registeredSidecarHint(hint)?.label;
+      return (
+        label === undefined ||
+        SidecarLabel.allows(label) ||
+        ctx.mustBe("'registered:' followed by a sidecar label")
+      );
+    })
+    .configure({
+      doc: "Where the deployer would like the deployment to run. 'registered' places it on a registered sidecar that may run it, and 'registered:<label>' on one carrying that label. The deployment then acts for the user who made it. A run may ask for one only when its own deployment did, and whatever a run deploys, with this hint or without it, acts for the same person as the run's own deployment. Once a deployment has been placed on a tenant's sidecar, neither it nor anything its runs deploy after that is placed on a person's own sidecar. A workflow that delegates its creator's authority runs on one only when it acts for its creator. The Hub passes any other hint unread to the sidecar provisioner chooser and provisioners, which may ignore it.",
+    }),
 });
 export type DeployWorkflowRequest = typeof DeployWorkflowRequest.infer;
 

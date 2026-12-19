@@ -1769,9 +1769,10 @@ export function createSidecarAllocationReconciler({
       }
       if (deadline !== undefined && deadline <= now()) {
         // Bound disconnected cleanup waits even when removal remains uncertain.
-        // Only a cleanup reconnect resumes this failure. Later provider destruction,
-        // including release of a shared sidecar's last hold, can leave this row
-        // failed after the copy is gone because we no longer poll the provider.
+        // Only a cleanup reconnect, or unregistering or revoking a registered
+        // sidecar, resumes this failure. Later provider destruction, including
+        // release of a shared sidecar's last hold, can leave this row failed
+        // after the copy is gone because we no longer poll the provider.
         const failed = await allocationStore.markDestroyFailed({
           allocationId: allocation.id,
           expectedGeneration: allocation.generation,

@@ -169,6 +169,7 @@ function createMockRouter(): TestSidecarRouter & {
     subscribeAgent: (() => () => undefined) as SidecarRouter["subscribeAgent"],
     dispatchAgentEvent: () => undefined,
     getConnectedSidecars: () => [],
+    disconnectSidecar: () => undefined,
     getRoutableAddresses: () => [],
     getConnectorState: () => null,
     events: createSidecarEmitter(),
@@ -348,6 +349,7 @@ describe("installAndApproveWorkflowSource", () => {
         definitionAssetId: "asset-tarball",
         getProbeTarget: () => Promise.reject(new Error("no probe here")),
         probeShareable: () => true,
+        claimProbeCache: true,
       }),
     ).rejects.toBe(stopped);
     expect(asked).toEqual([{ commitSha: "durable-sha", durable: true }]);

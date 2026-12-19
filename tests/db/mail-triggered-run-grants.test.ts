@@ -45,6 +45,7 @@ import {
 } from "@intx/test-harness/db-harness";
 import { createTestCredentialCipher } from "@intx/test-harness/crypto";
 import {
+  seedAllocation,
   seedAsset,
   seedGrant,
   seedPrincipal,
@@ -474,11 +475,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
         if (token === undefined) throw new Error(`no token for ${consumer}`);
         return token;
       };
+      const placement = { allocationId: "alloc-hub", generation: 1 };
+      await seedAllocation(h.db, {
+        tenantId: TENANT,
+        anchorRunId: DEPLOYMENT,
+        sidecarId: "sc-hub",
+        ...placement,
+      });
       const delivery = await createRunCredentialsLoader({
         db: h.db,
         runTokenStore,
         hubApiOrigin: origin,
-      })(runId);
+        sidecarMayHostWork: async () => true,
+      })(runId, placement);
       expect(delivery?.bindings).toEqual(
         consumers.map((consumer) => ({
           handle: "interchange.hub",
@@ -665,6 +674,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     async function seedRunDeployer(
       grants: { effect: "allow" | "deny"; conditions?: { tool: string } }[],
+      actingFor?: { placementHint?: string; actingForPrincipalId: string },
     ) {
       await seedPrincipal(h.db, {
         id: PARENT_RUN,
@@ -692,6 +702,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             { resource: "asset:a1", action: "read", source: "invoker" },
           ],
         },
+        ...actingFor,
       });
     }
 
@@ -738,6 +749,38 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .where(eq(principal.refId, RUN_ID));
       expect(principals).toHaveLength(0);
     });
+
+    test.each([{ placementHint: "registered" }, {}])(
+      "the first trigger needs the person the run acts for to hold its invoker requirement (%p)",
+      async (hint) => {
+        const PERSON = "prn_person";
+        await seedPrincipal(h.db, {
+          id: PERSON,
+          tenantId: TENANT,
+          kind: "user",
+          refId: "person-user",
+        });
+        await seedRunDeployer([{ effect: "allow" }], {
+          ...hint,
+          actingForPrincipalId: PERSON,
+        });
+
+        expect(await materializeOnce(RUN_ID)).toMatchObject({
+          outcome: "rejected",
+          status: 403,
+          code: "insufficient_grants",
+        });
+
+        await seedGrant(h.db, {
+          id: "grt_person_a1",
+          tenantId: TENANT,
+          principalId: PERSON,
+          resource: "asset:a1",
+          action: "read",
+        });
+        expect((await materializeOnce(RUN_ID)).outcome).toBe("materialized");
+      },
+    );
 
     test("a creator shortfall rejects and writes zero rows", async () => {
       // The creator-sourced requirement names a resource the creator does not

@@ -248,6 +248,7 @@ export async function startHubAccessEnv(args: {
         },
       },
       hubApiOrigin: hub.url.origin,
+      sidecarMayHostWork: async () => true,
     }),
   });
   built.app = createApp({

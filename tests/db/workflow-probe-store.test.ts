@@ -56,12 +56,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
     async function bindProbe(
       probeId: string,
       adapterManifestDigest = MANIFEST_DIGEST,
+      { tenantSidecarsOnly = false } = {},
     ) {
       const store = createWorkflowProbeStore(h.db);
       await store.create({
         id: probeId,
         tenantId: TENANT_ID,
         principalId: "prn_prober",
+        tenantSidecarsOnly,
         definitionAssetId: ASSET_ID,
         source: { kind: "registry", registry: "npmjs" },
         entry: "./workflow.js",
@@ -132,6 +134,29 @@ describe.skipIf(!harnessDbEnvAvailable())(
           where: eq(sidecar.id, "probe-second-minted"),
         }),
       ).toBeUndefined();
+    });
+
+    test("refuses a probe from a tenant's sidecar on its principal's own sidecar", async () => {
+      await seedPrincipal(h.db, { id: "prn_prober", tenantId: TENANT_ID });
+      await seedAllocationHost("sc-own", MANIFEST_DIGEST);
+      await h.db
+        .update(sidecar)
+        .set({
+          custodianTenantId: TENANT_ID,
+          custodianPrincipalId: "prn_prober",
+        })
+        .where(eq(sidecar.id, "sc-own"));
+      const store = await bindProbe("probe-tenant", MANIFEST_DIGEST, {
+        tenantSidecarsOnly: true,
+      });
+      const place = (probeId: string) =>
+        store.markProbing({ probeId, sidecarId: "sc-own" });
+
+      await expect(place("probe-tenant")).rejects.toThrow(
+        "its custodian, principal prn_prober, may not run this work",
+      );
+      await bindProbe("probe-own");
+      expect(await place("probe-own")).toMatchObject({ sidecarId: "sc-own" });
     });
 
     test("records the scope of an accepted probe on its sidecar", async () => {

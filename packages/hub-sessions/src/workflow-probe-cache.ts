@@ -29,6 +29,8 @@ export type WorkflowProbeCache = {
   readonly lease: WorkflowProbeLeaseTiming;
   /** Asked after a probe passes; only true lets others reuse its result. */
   readonly shareable: () => boolean;
+  /** False uses a cached result but neither waits for nor publishes one. */
+  readonly claim: boolean;
 };
 
 const logger = getLogger(["hub-sessions", "workflow-probe-cache"]);
@@ -45,9 +47,13 @@ type WorkflowRevisionSelector = {
  * A database lease coordinates probes across Hub processes without holding a
  * transaction open during provisioning. Dependency ranges resolve once per
  * source revision, and a probe that does not pass deletes that revision so the
- * next request resolves them again. Only passing results that `shareable`
- * allows are stored, and `artifactId` is set only when the result came from,
- * or was published to, the cache.
+ * next request resolves them again. Every probe holds the revision with a
+ * claim of its own while it runs, so another's failure cannot replace the
+ * dependencies it is checking. Only passing results that `shareable` allows
+ * are stored, and `artifactId` is set only when the result came from, or was
+ * published to, the cache. Without `claim`, a cached result is used but a miss
+ * probes under a private claim, so a probe no one else may rely on holds up no
+ * one.
  */
 export async function withCachedWorkflowProbe<T>(args: {
   cache: WorkflowProbeCache;
@@ -99,14 +105,29 @@ export async function withCachedWorkflowProbe<T>(args: {
     const stored = await store.getRevision(revisionId);
     if (stored === null) {
       throw new Error(
-        `Workflow definition revision ${revisionId} is missing while artifact ${id} references it`,
+        `Workflow definition revision ${revisionId} is missing while an artifact references it`,
       );
     }
     return stored.closure;
   }
 
+  // Freezing exists to keep a validated closure stable. A closure that never
+  // passed is dropped so a fixed dependency release can be picked up; a cache
+  // row still holding the revision keeps it.
+  async function dropRevision() {
+    try {
+      await store.deleteRevision(revisionId);
+    } catch (error) {
+      logger.warn`Workflow definition revision ${revisionId} was kept after a failed probe: ${String(error)}`;
+    }
+  }
+
   await ensureRevision();
   const owner = crypto.randomUUID();
+  const privateId = `${id}:${owner}`;
+  let claimId = id;
+  const claimRevision = () =>
+    store.claim({ id: claimId, revisionId, owner, leaseMs: lease.leaseMs });
   let awaitedOwner: string | null = null;
   let closure: ToolPackageManifest;
   for (;;) {
@@ -121,12 +142,14 @@ export async function withCachedWorkflowProbe<T>(args: {
     // it after a crash. Either way it will not publish.
     const awaitedGone =
       awaitedOwner !== null && artifact?.leaseOwner !== awaitedOwner;
-    const claim = await store.claim({
-      id,
-      revisionId,
-      owner,
-      leaseMs: lease.leaseMs,
-    });
+    claimId = id;
+    let claim = args.cache.claim ? await claimRevision() : "held";
+    // If another request already took over the retry, probe here instead of
+    // queueing behind an attempt that may fail the same way.
+    if (claim === "held" && (!args.cache.claim || awaitedGone)) {
+      claimId = privateId;
+      claim = await claimRevision();
+    }
     if (claim === "claimed") {
       closure = await pinnedClosure();
       break;
@@ -134,19 +157,6 @@ export async function withCachedWorkflowProbe<T>(args: {
     if (claim === "revision_missing") {
       await ensureRevision();
       continue;
-    }
-    if (awaitedGone) {
-      // Another request already took over the retry. Probe here instead of
-      // queueing behind an attempt that may fail the same way. Its claim keeps
-      // the revision unless it was released in the meantime.
-      const stored = await store.getRevision(revisionId);
-      if (stored === null) continue;
-      return {
-        value: await args.validate(
-          await args.probe(stored.closure),
-          stored.closure,
-        ),
-      };
     }
     awaitedOwner = artifact?.leaseOwner ?? null;
     await new Promise<void>((resolve) => setTimeout(resolve, lease.waitMs));
@@ -159,7 +169,7 @@ export async function withCachedWorkflowProbe<T>(args: {
   function scheduleRenewal() {
     timer = setTimeout(() => {
       renewal = store
-        .renew(id, owner, lease.leaseMs)
+        .renew(claimId, owner, lease.leaseMs)
         .then(
           (owned) => {
             lostLease = !owned;
@@ -167,7 +177,7 @@ export async function withCachedWorkflowProbe<T>(args: {
           (error: unknown) => {
             // Retry on the next tick. A lease that expires meanwhile is
             // reported by that renewal, not guessed from this error.
-            logger.warn`Workflow probe artifact ${id} lease renewal failed: ${String(error)}`;
+            logger.warn`Workflow probe artifact ${claimId} lease renewal failed: ${String(error)}`;
           },
         )
         .then(() => {
@@ -182,21 +192,15 @@ export async function withCachedWorkflowProbe<T>(args: {
   }
   async function abandon() {
     try {
-      await store.abandon(id, owner);
+      await store.abandon(claimId, owner);
     } catch {
       // An unavailable database leaves a claim that another request can
       // recover when its lease expires.
     }
   }
-  // Freezing exists to keep a validated closure stable. A closure that never
-  // passed is dropped so a fixed dependency release can be picked up.
   async function abandonRevision() {
     await abandon();
-    try {
-      await store.deleteRevision(revisionId);
-    } catch (error) {
-      logger.warn`Workflow definition revision ${revisionId} was kept after a failed probe: ${String(error)}`;
-    }
+    await dropRevision();
   }
 
   scheduleRenewal();
@@ -208,7 +212,7 @@ export async function withCachedWorkflowProbe<T>(args: {
       await abandonRevision();
       return { value };
     }
-    if (!args.cache.shareable()) {
+    if (claimId !== id || !args.cache.shareable()) {
       await abandon();
       return { value };
     }

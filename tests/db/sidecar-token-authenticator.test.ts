@@ -333,6 +333,104 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ).toEqual({ sidecarId: "sc-retired-cleanup", retired: true });
     });
 
+    test("a registered sidecar whose registrar is no longer authorized hosts only its cleanup", async () => {
+      const token = "registered-secret";
+      const hosted = await seedSidecar({ id: "sc-registered", token });
+      const cleanup = await seedSidecar({
+        id: "sc-registered-cleanup",
+        token: "unused",
+      });
+      await h.db
+        .update(sidecarAllocation)
+        .set({ sidecarId: hosted.sidecarId, status: "releasing" })
+        .where(eq(sidecarAllocation.id, cleanup.allocationId));
+      await h.db
+        .update(sidecar)
+        .set({ custodianTenantId: TENANT_ID })
+        .where(eq(sidecar.id, hosted.sidecarId));
+      let authorized = true;
+      const resolver = createSidecarCredentialResolver({
+        db: h.db,
+        authorizeRegisteredSidecar: async () => authorized,
+      });
+      const kinds = async () =>
+        (await resolver.resolveBindings(hosted.sidecarId)).map(
+          (binding) => `${binding.kind} ${binding.allocationId}`,
+        );
+
+      expect((await kinds()).sort()).toEqual([
+        `allocated ${hosted.allocationId}`,
+        `cleanup ${cleanup.allocationId}`,
+      ]);
+      expect(await resolver.isCurrent(hosted, "routing")).toBe(true);
+
+      authorized = false;
+      expect(await resolver.resolve(token)).toEqual({
+        sidecarId: hosted.sidecarId,
+      });
+      expect(await kinds()).toEqual([`cleanup ${cleanup.allocationId}`]);
+      expect(await resolver.isCurrent(hosted, "routing")).toBe(false);
+      const [owed] = await resolver.resolveBindings(hosted.sidecarId);
+      expect(
+        owed !== undefined && (await resolver.isCurrent(owed, "cleanup")),
+      ).toBe(true);
+
+      await h.db
+        .update(sidecarAllocation)
+        .set({ status: "released" })
+        .where(eq(sidecarAllocation.id, cleanup.allocationId));
+      expect(await resolver.resolve(token)).toEqual({
+        sidecarId: hosted.sidecarId,
+        retired: true,
+      });
+      expect(await kinds()).toEqual([]);
+    });
+
+    test("an unregistered sidecar hosts only its cleanup", async () => {
+      const token = "unregistered-secret";
+      const hosted = await seedSidecar({ id: "sc-unregistered", token });
+      const cleanup = await seedSidecar({
+        id: "sc-unregistered-cleanup",
+        token: "unused",
+      });
+      await h.db
+        .update(sidecarAllocation)
+        .set({ sidecarId: hosted.sidecarId, status: "releasing" })
+        .where(eq(sidecarAllocation.id, cleanup.allocationId));
+      await h.db
+        .update(sidecar)
+        .set({ custodianTenantId: TENANT_ID, retiredAt: new Date() })
+        .where(eq(sidecar.id, hosted.sidecarId));
+      const resolver = createSidecarCredentialResolver({
+        db: h.db,
+        authorizeRegisteredSidecar: async () => true,
+      });
+      const kinds = async () =>
+        (await resolver.resolveBindings(hosted.sidecarId)).map(
+          (binding) => `${binding.kind} ${binding.allocationId}`,
+        );
+
+      expect(await resolver.resolve(token)).toEqual({
+        sidecarId: hosted.sidecarId,
+      });
+      expect(await kinds()).toEqual([`cleanup ${cleanup.allocationId}`]);
+      expect(await resolver.isCurrent(hosted, "routing")).toBe(false);
+      const [owed] = await resolver.resolveBindings(hosted.sidecarId);
+      expect(
+        owed !== undefined && (await resolver.isCurrent(owed, "cleanup")),
+      ).toBe(true);
+
+      await h.db
+        .update(sidecarAllocation)
+        .set({ status: "released" })
+        .where(eq(sidecarAllocation.id, cleanup.allocationId));
+      expect(await resolver.resolve(token)).toEqual({
+        sidecarId: hosted.sidecarId,
+        retired: true,
+      });
+      expect(await kinds()).toEqual([]);
+    });
+
     test("marks the token of a retired identity with nothing left retired", async () => {
       const token = "retired-secret";
       await seedSidecar({ id: "sc-retired", token, allocated: false });

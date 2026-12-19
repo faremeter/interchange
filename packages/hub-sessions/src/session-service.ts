@@ -134,6 +134,8 @@ export type InstallAndApproveWorkflowSourceParams = {
   onProbeResult?: (result: WorkflowProbeResult) => Promise<void>;
   /** Asked after a probe passes; only true lets other deployments reuse it. */
   probeShareable: () => boolean;
+  /** False uses a cached probe result but neither waits for nor publishes one. */
+  claimProbeCache: boolean;
 };
 
 // Deploys never read the grant snapshot; triggers read it from the launch spec.
@@ -735,7 +737,10 @@ async function emitSourceRefDeployFrame(
   // throws before anything is reserved, so the allocation retries the deploy.
   const hub =
     hubConsumers.length > 0
-      ? await args.loadRunCredentials(args.anchorRunId)
+      ? await args.loadRunCredentials(
+          args.anchorRunId,
+          sendArgs.allocationTarget,
+        )
       : null;
   const frameArgs =
     hub === null
@@ -985,6 +990,7 @@ export function createSessionService(
         store: createWorkflowDefinitionArtifactStore(dbHandle),
         lease: DEFAULT_PROBE_LEASE_TIMING,
         shareable: params.probeShareable,
+        claim: params.claimProbeCache,
         registryKey:
           source.package.format === "source"
             ? `${registryName}:${requireRegistryConfig(registryName).url}`

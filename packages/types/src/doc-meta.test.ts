@@ -10,6 +10,7 @@ import { CreateOAuthClient } from "./oauth-clients";
 import { UpdatePrincipal } from "./principals";
 import { CreateProvider } from "./providers";
 import { SignedSendMessage } from "./sessions";
+import { RegisterSidecarRequest } from "./sidecar-registration";
 import { StepStateSnapshot } from "./step-state-snapshot";
 import { CreateWallet } from "./wallets";
 import { RecoverWorkflowCapacityRequest } from "./workflow-lifecycle";
@@ -160,6 +161,21 @@ describe("doc meta", () => {
       }),
       constraint: "placementHint must be at most length 256",
       doc: "Where the deployer",
+    },
+    {
+      name: "RegisterSidecarRequest.custodian",
+      result: RegisterSidecarRequest({ custodian: "x" }),
+      constraint: '"principal" or "tenant"',
+      doc: "Who controls the machine",
+    },
+    {
+      name: "RegisterSidecarRequest.labels",
+      result: RegisterSidecarRequest({
+        custodian: "tenant",
+        labels: Array.from({ length: 17 }, (_, i) => `l${String(i)}`),
+      }),
+      constraint: "labels must be at most length 16",
+      doc: "Labels a placement hint",
     },
   ];
 

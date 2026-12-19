@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { sha256 } from "@intx/crypto";
 import { actionConsumer, toolConsumer } from "@intx/authz";
@@ -12,6 +12,8 @@ import {
 import type { DB, DBExecutor } from "./client";
 import { principal } from "./schema/principals";
 import { runToken } from "./schema/run-tokens";
+import { sidecarAllocation } from "./schema/sidecar-allocation";
+import { workflowRun } from "./schema/workflow-run";
 
 type DBHandle = DB["db"];
 
@@ -57,6 +59,39 @@ export async function deleteRunTokensForPrincipals(
   await tx
     .delete(runToken)
     .where(inArray(runToken.principalId, [...principalIds]));
+}
+
+/**
+ * The tenant of `runId` and the sidecar it runs on, while its deployment is
+ * allocated at `placement`; null when the run is not placed there.
+ */
+export async function readRunPlacement(
+  executor: DBExecutor,
+  runId: string,
+  placement: { readonly allocationId: string; readonly generation: number },
+): Promise<{
+  readonly tenantId: string;
+  readonly sidecarId: string | null;
+} | null> {
+  const [row] = await executor
+    .select({
+      tenantId: workflowRun.tenantId,
+      sidecarId: sidecarAllocation.sidecarId,
+    })
+    .from(sidecarAllocation)
+    .innerJoin(
+      workflowRun,
+      eq(workflowRun.anchorRunId, sidecarAllocation.anchorRunId),
+    )
+    .where(
+      and(
+        eq(workflowRun.id, runId),
+        eq(sidecarAllocation.id, placement.allocationId),
+        eq(sidecarAllocation.generation, placement.generation),
+        eq(sidecarAllocation.status, "allocated"),
+      ),
+    );
+  return row ?? null;
 }
 
 export type CreateRunTokenStoreDeps = {

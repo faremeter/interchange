@@ -39,6 +39,7 @@ import {
   collectCreatorGrants,
   loadActiveDeployerId,
   loadAssetCreatorPrincipalId,
+  loadInvokerBound,
   lockTenantRunDelegatedGrants,
   TOOL_GRANT_PREFIX,
 } from "./run-grant-materialization";
@@ -47,11 +48,12 @@ const log = getLogger(["hub-api", "run-delegated-grants"]);
 
 /**
  * The tenant's live deployment anchors whose definition asset was created
- * by, or whose launch spec records as deployer, one of `principalIds`. A
- * deployment not yet triggered is live, so a first trigger that commits
- * while the caller waits on its lock is visible to the caller afterwards.
- * An ended deployment never commits rows again, so it is not returned. No
- * filter on run principal: a deployment not yet triggered has none.
+ * by, or whose launch spec records as deployer or as the person it acts for,
+ * one of `principalIds`. A deployment not yet triggered is live, so a first
+ * trigger that commits while the caller waits on its lock is visible to the
+ * caller afterwards. An ended deployment never commits rows again, so it is
+ * not returned. No filter on run principal: a deployment not yet triggered
+ * has none.
  */
 export async function findDelegatedAnchorRunIds(
   tx: DBExecutor,
@@ -79,6 +81,9 @@ export async function findDelegatedAnchorRunIds(
         or(
           inArray(asset.creatorPrincipalId, [...principalIds]),
           inArray(workflowRunLaunchSpec.sourceAuthorityPrincipalId, [
+            ...principalIds,
+          ]),
+          inArray(workflowRunLaunchSpec.actingForPrincipalId, [
             ...principalIds,
           ]),
         ),
@@ -251,11 +256,11 @@ export async function changeDelegatorGrants<T>(
 
 /**
  * Re-derive the live runs that still hold an unexpired invoker `allow` row
- * while their deployer is not active. A run that deployed others is
- * deactivated when it ends, with no route to re-derive what it deployed;
- * this sweep finds those deployments and re-derives them, so their invoker
- * rows lapse. A deployer that a direct database write made inactive is found
- * the same way.
+ * while their deployer, or the person their deployment acts for, is not
+ * active. A run that deployed others is deactivated when it ends, with no
+ * route to re-derive what it deployed; this sweep finds those deployments and
+ * re-derives them, so their invoker rows lapse. A deployer or person that a
+ * direct database write made inactive is found the same way.
  *
  * Each selected anchor is re-derived in its own transaction. An anchor whose
  * re-derivation fails is logged and tried again at the next pass; it does
@@ -270,6 +275,7 @@ export async function sweepLapsedDeployerGrants(
   now: Date,
 ): Promise<void> {
   const deployer = alias(principalTable, "deployer");
+  const actingFor = alias(principalTable, "acting_for");
   // Starts from the live anchors and probes each run principal's invoker
   // `allow` rows, so the planner can use the partial indexes on both tables
   // instead of scanning every grant.
@@ -287,6 +293,10 @@ export async function sweepLapsedDeployerGrants(
       deployer,
       eq(deployer.id, workflowRunLaunchSpec.sourceAuthorityPrincipalId),
     )
+    .leftJoin(
+      actingFor,
+      eq(actingFor.id, workflowRunLaunchSpec.actingForPrincipalId),
+    )
     .where(
       and(
         eq(workflowRun.id, workflowRun.anchorRunId),
@@ -294,6 +304,8 @@ export async function sweepLapsedDeployerGrants(
         or(
           ne(deployer.status, "active"),
           ne(deployer.tenantId, workflowRun.tenantId),
+          ne(actingFor.status, "active"),
+          ne(actingFor.tenantId, workflowRun.tenantId),
         ),
         exists(
           deps.db
@@ -320,7 +332,7 @@ export async function sweepLapsedDeployerGrants(
         anchorRunIds: [anchorRunId],
       }));
     } catch (err: unknown) {
-      log.warn`Re-deriving run ${anchorRunId} with an inactive deployer in tenant ${tenantId} failed: ${String(err)}`;
+      log.warn`Re-deriving run ${anchorRunId}, whose deployer or the person it acts for is not active in tenant ${tenantId}, failed: ${String(err)}`;
     }
   }
 }
@@ -430,11 +442,16 @@ async function rederiveRun(
     deployerId === null
       ? []
       : await grantStore.collectGrants(deployerId, tenantId);
+  const invokerBound =
+    deployerId === null
+      ? undefined
+      : await loadInvokerBound(tx, grantStore, tenantId, anchorRunId);
   const ctx = {
     tenantId,
     targetPrincipalId: runPrincipalId,
     creatorGrants,
     invokerGrants,
+    ...(invokerBound !== undefined ? { invokerBound } : {}),
     now,
     // The first trigger's invoker expiry is anchored on the run principal's
     // creation too, so a re-added invoker row never outlives the first one.

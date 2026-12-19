@@ -1,9 +1,9 @@
 // Print how a deployment's history on a sidecar differs from the Hub's, or
-// nothing when the Hub holds all of it. The local provisioner gives each
-// sidecar a data directory under the Hub's, and the Hub keeps its own
-// repositories at the top of it.
+// nothing when the Hub holds all of it. Each entry of the sidecars directory
+// is one sidecar's data directory, and the Hub keeps its own repositories at
+// the top of its data directory.
 //
-// Usage: bun --conditions=intx-src unreceived-history.ts <hub-data-dir> <address>
+// Usage: bun --conditions=intx-src unreceived-history.ts <hub-data-dir> <sidecars-dir> <address>
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,6 +17,7 @@ import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
 async function unreceivedHistory(
   hubDataDir: string,
+  sidecarsDir: string,
   address: string,
 ): Promise<string | null> {
   // The stores only read, so they never sign with this key.
@@ -33,7 +34,6 @@ async function unreceivedHistory(
   const hubTips = await readWorkflowRunRefTips(storeAt(hubDataDir), address, {
     durable: true,
   });
-  const sidecarsDir = path.join(hubDataDir, "local-sidecars");
   let held = false;
   for (const entry of fs.readdirSync(sidecarsDir)) {
     const workerTips = await readWorkflowRunRefTips(
@@ -49,8 +49,16 @@ async function unreceivedHistory(
   return held ? null : "no sidecar holds the deployment's history";
 }
 
-const [hubDataDir, address] = process.argv.slice(2);
-if (hubDataDir === undefined || address === undefined) {
-  throw new Error("usage: unreceived-history.ts <hub-data-dir> <address>");
+const [hubDataDir, sidecarsDir, address] = process.argv.slice(2);
+if (
+  hubDataDir === undefined ||
+  sidecarsDir === undefined ||
+  address === undefined
+) {
+  throw new Error(
+    "usage: unreceived-history.ts <hub-data-dir> <sidecars-dir> <address>",
+  );
 }
-process.stdout.write((await unreceivedHistory(hubDataDir, address)) ?? "");
+process.stdout.write(
+  (await unreceivedHistory(hubDataDir, sidecarsDir, address)) ?? "",
+);

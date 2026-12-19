@@ -60,14 +60,26 @@ export function createWorkflowDefinitionArtifactStore(db: DB["db"]) {
         .onConflictDoNothing();
     },
 
-    // Any artifact row, pending or published, keeps its revision.
+    // A running probe or a published result keeps its revision. A claim a
+    // crashed Hub left holds nothing once it expires.
     async deleteRevision(id: string): Promise<boolean> {
       try {
-        const rows = await db
-          .delete(workflowDefinitionRevision)
-          .where(eq(workflowDefinitionRevision.id, id))
-          .returning({ id: workflowDefinitionRevision.id });
-        return rows.length === 1;
+        return await db.transaction(async (tx) => {
+          await tx
+            .delete(workflowDefinitionArtifact)
+            .where(
+              and(
+                eq(workflowDefinitionArtifact.revisionId, id),
+                isNull(workflowDefinitionArtifact.result),
+                sql`${workflowDefinitionArtifact.leaseExpiresAt} <= clock_timestamp()`,
+              ),
+            );
+          const rows = await tx
+            .delete(workflowDefinitionRevision)
+            .where(eq(workflowDefinitionRevision.id, id))
+            .returning({ id: workflowDefinitionRevision.id });
+          return rows.length === 1;
+        });
       } catch (error) {
         if (isReferencedRowViolation(error)) return false;
         throw error;

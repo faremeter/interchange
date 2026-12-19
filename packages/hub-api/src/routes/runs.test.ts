@@ -333,6 +333,7 @@ function createMockSidecarRouter(
       // needed.
     },
     getConnectedSidecars: () => [],
+    disconnectSidecar: () => undefined,
     getRoutableAddresses: () => routableAddresses,
     getConnectorState: (addr) => connectorStates.get(addr) ?? null,
     events: createSidecarEmitter(),

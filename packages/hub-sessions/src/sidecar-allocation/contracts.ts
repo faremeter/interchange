@@ -15,13 +15,16 @@ export type EnsureSidecarRequest = {
   readonly tenantId: string;
   readonly anchorRunId: string;
   /**
-   * The principal who deployed the workflow; for a probe, the one deploying
-   * it. A provisioner may use it to pick or keep sidecars per principal.
+   * Whom the work is for: its deployer, or the person a deployment on
+   * registered sidecars acts for; for a probe, the same for the deployment it
+   * probes for. A provisioner may use it to pick or keep sidecars per
+   * principal.
    */
   readonly principalId: string;
   /**
-   * The deployer's placement hint. It is user input: do not treat it as
-   * permission to place work on a sidecar.
+   * The deployer's placement hint. The Hub reads only a `registered` hint,
+   * which sends the work to registered sidecars. It is user input: do not
+   * treat it as permission to place work on a sidecar.
    */
   readonly placementHint?: string;
   /**
@@ -256,8 +259,9 @@ export type SidecarCredentialIdentity =
 export type SidecarCredentials = {
   readonly sidecarId: string;
   /**
-   * The identity is retired with neither current work nor cleanup left. Its
-   * handshake undeploys what the sidecar reports and closes.
+   * The identity may take no more work, being retired or registered by someone
+   * no longer authorized, and has nothing left it may host. Its handshake
+   * undeploys what the sidecar reports and closes.
    */
   readonly retired?: true;
 };
@@ -295,13 +299,18 @@ export interface SidecarCredentialResolver {
   /**
    * Resolves a bearer token to its sidecar, or null for an unknown token. A
    * retired one with neither current work nor cleanup left resolves marked
-   * `retired`. A sidecar hosting nothing current still resolves.
+   * `retired`, and so does a revoked one once its cleanup is done. A sidecar
+   * hosting nothing current still resolves.
    */
   resolve(token: string): Promise<SidecarCredentials | null>;
-  /** The current bindings of a sidecar, empty when it hosts nothing. */
+  /**
+   * The current bindings of a sidecar, empty when it hosts nothing. A revoked
+   * one gets only its cleanup.
+   */
   resolveBindings(
     sidecarId: string,
   ): Promise<readonly SidecarCredentialIdentity[]>;
+  /** Work and probes on a revoked sidecar are never current. */
   isCurrent(
     identity: SidecarCredentialIdentity,
     use: SidecarIdentityUse,

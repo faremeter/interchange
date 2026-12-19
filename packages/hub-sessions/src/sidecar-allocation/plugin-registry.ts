@@ -1,6 +1,9 @@
 import { type } from "arktype";
 
-import { SidecarCapabilityDeclaration } from "@intx/types";
+import {
+  registeredSidecarHint,
+  SidecarCapabilityDeclaration,
+} from "@intx/types";
 
 import type { SidecarProvisioner } from "./contracts";
 import {
@@ -42,9 +45,15 @@ export type SidecarProvisionerChoiceContext = {
   readonly tenantId: string;
   /** The deployment's anchor run, also when its probe is being placed. */
   readonly anchorRunId: string;
-  /** The principal who deployed the workflow. */
+  /**
+   * The principal who deployed the workflow, which may be a run. Work that
+   * asks for registered sidecars never reaches the chooser.
+   */
   readonly principalId: string;
-  /** The deployer's placement hint. */
+  /**
+   * The deployer's placement hint. A `registered` one goes to the registered
+   * sidecar provisioner without asking the chooser.
+   */
   readonly placementHint?: string;
   /** Aborts when the Hub stops waiting for the choice. */
   readonly signal: AbortSignal;
@@ -78,6 +87,13 @@ export type CreateSidecarPluginRegistryOpts = {
   /** Ordered candidates; the default chooser selects the first match. */
   readonly provisioners: readonly SidecarProvisioner[];
   readonly chooser?: SidecarProvisionerChooser;
+  /**
+   * The provisioner for registered sidecars. It is the only candidate for
+   * work whose placement hint asks for one, matched without the probe rules
+   * and chosen as the default chooser would, and never a candidate for other
+   * work. Without it, work that asks for one matches no provisioner.
+   */
+  readonly registeredSidecars?: SidecarProvisioner;
 };
 
 /**
@@ -101,9 +117,13 @@ export function chooseFirstSidecarProvisioner(
 export function createSidecarPluginRegistry({
   provisioners,
   chooser = chooseFirstSidecarProvisioner,
+  registeredSidecars,
 }: CreateSidecarPluginRegistryOpts): SidecarPluginRegistry {
   const provisionersById = new Map<string, SidecarProvisioner>();
-  for (const provisioner of provisioners) {
+  for (const provisioner of [
+    ...provisioners,
+    ...(registeredSidecars !== undefined ? [registeredSidecars] : []),
+  ]) {
     validateId(provisioner.id);
     if (provisioner.apiVersion !== 2) {
       throw new Error(
@@ -134,12 +154,19 @@ export function createSidecarPluginRegistry({
       return provisionersById.get(id) ?? null;
     },
     async selectProvisioner(policy, context) {
+      const registered = registeredSidecarHint(context.placementHint) !== null;
+      // Probe rules keep unapproved code off the operator's capacity, and a
+      // registered sidecar runs on its custodian's machine.
+      const effectivePolicy = registered
+        ? { ...policy, probeRules: [] }
+        : policy;
       const mismatches: Record<string, readonly SidecarCapabilityMismatch[]> =
         {};
       const candidates: SidecarProvisioner[] = [];
       for (const provisioner of provisionersById.values()) {
+        if ((provisioner === registeredSidecars) !== registered) continue;
         const match = matchSidecarCapabilityPolicy(
-          policy,
+          effectivePolicy,
           provisioner.capabilities,
         );
         if (match.ok) {
@@ -151,7 +178,9 @@ export function createSidecarPluginRegistry({
       if (candidates.length === 0) {
         return { ok: false, reason: "no_match", mismatches };
       }
-      const provisioner = await chooser(candidates, context);
+      const provisioner = registered
+        ? chooseFirstSidecarProvisioner(candidates, context)
+        : await chooser(candidates, context);
       if (provisioner === null) return { ok: false, reason: "declined" };
       if (!candidates.includes(provisioner)) {
         throw new Error(
@@ -175,7 +204,7 @@ export function formatProvisionerMismatches(
       ),
     );
   return details.length === 0
-    ? "No sidecar provisioners are registered"
+    ? "No sidecar provisioner is registered for this work"
     : `No sidecar provisioner satisfies the deployment (${details.join("; ")})`;
 }
 

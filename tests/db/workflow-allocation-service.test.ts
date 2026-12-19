@@ -17,13 +17,16 @@ import {
   SidecarInventoryUnavailableError,
 } from "@intx/db";
 import {
+  asset,
   principal,
   principalKey,
   sidecar,
+  sidecarAllocation,
   tenant,
   workflowDefinition,
   workflowProbe,
   workflowRun,
+  workflowRunLaunchSpec,
 } from "@intx/db/schema";
 import { deriveRunPrincipalId } from "@intx/hub-common";
 import { eq, sql } from "drizzle-orm";
@@ -44,6 +47,7 @@ import {
 import {
   adapterManifestDigest,
   credentialAad,
+  type GrantRequirement,
   type SidecarCapabilityRule,
   type StepStateSnapshot,
   type WorkflowLifecycleDefaults,
@@ -72,6 +76,7 @@ import {
   seedRunPrincipalKey,
   seedTenants,
   seedWorkflowRun,
+  seedWorkflowRunLaunchSpec,
 } from "@intx/test-harness/seed";
 import { workflowRunRepoIdForAddress } from "@intx/types/workflow-run-id";
 import { formatRunAddress } from "@intx/types/agent-address";
@@ -106,6 +111,11 @@ const SOURCE: WorkflowDefinitionAssetSource = {
     commitSha: "c0ffee".padEnd(40, "0"),
   },
 };
+
+type ProbeSharing = { readonly shareable: boolean; readonly claim: boolean };
+
+// No sidecar these tests place on was revoked.
+const EVERY_SIDECAR_MAY_HOST_WORK = async () => true;
 
 const UNUSED_WORKFLOW_RUN_REPO_STORE = {
   writeTree: () => {
@@ -230,6 +240,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       params: InstallAndApproveWorkflowSourceParams,
       capabilities: readonly SidecarCapabilityRule[] = [],
       beforeProbeResult?: () => Promise<void>,
+      grantRequirements: readonly GrantRequirement[] = [],
     ) {
       await params.getProbeTarget();
       await beforeProbeResult?.();
@@ -252,7 +263,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
           projection: result.projection,
         },
         projection: result.projection,
-        grantSnapshot: result.grantWalkSnapshot,
+        grantSnapshot: {
+          ...result.grantWalkSnapshot,
+          grantRequirements: [...grantRequirements],
+        },
         closure: { schemaVersion: "1" as const, topLevel: [], entries: [] },
       };
     }
@@ -276,13 +290,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
     function probingService(args: {
       provisioners: readonly SidecarProvisioner[];
       chooser?: SidecarProvisionerChooser;
+      registeredSidecars?: SidecarProvisioner;
+      grantRequirements?: readonly GrantRequirement[];
       beforeProbeResult?: () => Promise<void>;
-      // Collects whether each probe's result may be shared.
-      shareable?: boolean[];
+      // Collects how each deploy may share its probe through the cache.
+      sharing?: ProbeSharing[];
+      sidecarMayHostWork?: (sidecarId: string) => Promise<boolean>;
     }) {
       const plugins = createSidecarPluginRegistry({
         provisioners: args.provisioners,
         ...(args.chooser !== undefined ? { chooser: args.chooser } : {}),
+        ...(args.registeredSidecars !== undefined
+          ? { registeredSidecars: args.registeredSidecars }
+          : {}),
       });
       let allocations = 0;
       let sidecars = 0;
@@ -293,8 +313,16 @@ describe.skipIf(!harnessDbEnvAvailable())(
         probePlugins: plugins,
         preparedDeployer: {
           installAndApproveWorkflowSource: async (params) => {
-            const frozen = await freeze(params, [], args.beforeProbeResult);
-            args.shareable?.push(params.probeShareable());
+            const frozen = await freeze(
+              params,
+              [],
+              args.beforeProbeResult,
+              args.grantRequirements,
+            );
+            args.sharing?.push({
+              shareable: params.probeShareable(),
+              claim: params.claimProbeCache,
+            });
             return frozen;
           },
           deployPreparedCodeSourcedWorkflow: async () => {
@@ -320,6 +348,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         },
         hubWebSocketUrl: "wss://hub.example.test/api/sidecars/ws",
         defaultLifecyclePolicy: TEST_DEFAULT_LIFECYCLE_POLICY,
+        sidecarMayHostWork:
+          args.sidecarMayHostWork ?? EVERY_SIDECAR_MAY_HOST_WORK,
         createAllocationId: () => `sal-probing-${String(++allocations)}`,
         createSidecarId: () => `sc-probing-${String(++sidecars)}`,
         createToken: () => `token-${String(sidecars)}`,
@@ -356,6 +386,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           };
           return createWorkflowAllocationService({
             db: h.db,
+            sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
             workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
             ...sharedPluginPools([provisioner]),
             ...(differs && changed === "adapter manifest"
@@ -408,6 +439,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
                     registryKey: "npm",
                     lease: { leaseMs: 60_000, renewMs: 15_000, waitMs: 10 },
                     shareable: params.probeShareable,
+                    claim: params.claimProbeCache,
                   },
                 }),
               deployPreparedCodeSourcedWorkflow: async () => {
@@ -470,6 +502,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const ensureCalls: unknown[] = [];
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([
           makeProvisioner({ id: "unprobed", ensureCalls, destroyCalls: [] }),
@@ -548,6 +581,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const service = createWorkflowAllocationService({
           workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
           db: h.db,
+          sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
           ...sharedPluginPools([provisioner]),
           preparedDeployer: {
             installAndApproveWorkflowSource: async (params) => {
@@ -682,6 +716,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         });
         const service = createWorkflowAllocationService({
           db: h.db,
+          sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
           workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
           ...sharedPluginPools([provisioner]),
           preparedDeployer: {
@@ -863,6 +898,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         probePlugins: createSidecarPluginRegistry({
           provisioners: [provisioner],
@@ -966,6 +1002,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       let anchorVisibleDuringDeploy = false;
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
@@ -1061,6 +1098,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
@@ -1127,6 +1165,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       let deployedCommit: string | undefined;
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
@@ -1196,6 +1235,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const service = createWorkflowAllocationService({
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
           installAndApproveWorkflowSource: (params) => freeze(params),
@@ -1273,6 +1313,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const service = createWorkflowAllocationService({
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
           installAndApproveWorkflowSource: (params) => freeze(params),
@@ -1426,6 +1467,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       };
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
@@ -1489,6 +1531,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
@@ -1574,6 +1617,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([probeProvisioner, deploymentProvisioner]),
         preparedDeployer: {
@@ -1666,6 +1710,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         id: "sal-startup-cleanup",
         tenantId: TENANT_ID,
         principalId: PRINCIPAL_ID,
+        tenantSidecarsOnly: false,
         definitionAssetId: ASSET_ID,
         source: SOURCE,
         entry: "./workflow.mjs",
@@ -1682,6 +1727,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([provisioner]),
         preparedDeployer: {
@@ -1768,6 +1814,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const ids = ["sal-probe-released", "sal-workflow-pending"];
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         probePlugins: createSidecarPluginRegistry({
           provisioners: [sandbox],
@@ -1863,6 +1910,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       };
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([sandbox]),
         preparedDeployer: {
@@ -1975,17 +2023,150 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ).toMatchObject(placement);
     });
 
-    // Whether the probe result of a deploy whose sidecar has `custodian`
-    // may be shared.
-    async function probeShared(
+    test("refuses a registered sidecar for a workflow delegating another principal's authority", async () => {
+      await seedPrincipal(h.db, {
+        id: "prn-deployer",
+        tenantId: TENANT_ID,
+        kind: "user",
+      });
+      // The definition's asset was created by PRINCIPAL_ID.
+      await h.db.insert(workflowDefinition).values({
+        id: DEFINITION_ID,
+        tenantId: TENANT_ID,
+        name: "workflow-probe-definition",
+        assetId: ASSET_ID,
+      });
+      const service = probingService({
+        provisioners: [
+          makeProvisioner({ id: "sandbox", ensureCalls: [], destroyCalls: [] }),
+        ],
+        registeredSidecars: makeProvisioner({
+          id: "registered",
+          ensureCalls: [],
+          destroyCalls: [],
+        }),
+        grantRequirements: [{ resource: "*", action: "*", source: "creator" }],
+      });
+      const deploy = (
+        anchorRunId: string,
+        sourceAuthorityPrincipalId: string,
+        placementHint?: string,
+      ) =>
+        service.prepareProvisionedDeployment({
+          ...prepareArgs(anchorRunId),
+          sourceAuthorityPrincipalId,
+          ...(placementHint !== undefined ? { placementHint } : {}),
+        });
+
+      const refused = deploy("run-delegating", "prn-deployer", "registered");
+      await expect(refused).rejects.toBeInstanceOf(WorkflowProvisioningError);
+      await expect(refused).rejects.toMatchObject({
+        code: "registered_sidecar_not_allowed",
+      });
+      expect(
+        await deploy("run-by-creator", PRINCIPAL_ID, "registered"),
+      ).toMatchObject({ status: "pending" });
+      expect(await deploy("run-elsewhere", "prn-deployer")).toMatchObject({
+        status: "pending",
+      });
+    });
+
+    test("places a creator's own deployment through ensure when its probe ran on a tenant's sidecar", async () => {
+      await h.db.insert(workflowDefinition).values({
+        id: DEFINITION_ID,
+        tenantId: TENANT_ID,
+        name: "workflow-probe-definition",
+        assetId: ASSET_ID,
+      });
+      const ensureCalls: unknown[] = [];
+      const prepared = await probingService({
+        provisioners: [
+          makeProvisioner({ id: "sandbox", ensureCalls: [], destroyCalls: [] }),
+        ],
+        registeredSidecars: makeProvisioner({
+          id: "registered",
+          ensureCalls,
+          destroyCalls: [],
+        }),
+        grantRequirements: [{ resource: "*", action: "*", source: "creator" }],
+        beforeProbeResult: async () => {
+          await h.db
+            .update(sidecar)
+            .set({ custodianTenantId: TENANT_ID })
+            .where(eq(sidecar.id, "sc-probing-1"));
+        },
+      }).prepareProvisionedDeployment({
+        ...prepareArgs("run-by-creator"),
+        sourceAuthorityPrincipalId: PRINCIPAL_ID,
+        placementHint: "registered",
+      });
+
+      expect(ensureCalls).toHaveLength(1);
+      expect(
+        await h.db.query.sidecarAllocation.findFirst({
+          columns: { status: true, sidecarId: true },
+          where: eq(sidecarAllocation.id, prepared.allocationId),
+        }),
+      ).toEqual({ status: "pending", sidecarId: null });
+      expect(
+        await h.db.select({ status: workflowProbe.status }).from(workflowProbe),
+      ).toEqual([{ status: "succeeded" }]);
+    });
+
+    test.each([true, false])(
+      "adopts its probe's registered sidecar only while it may host work (%p)",
+      async (mayHostWork) => {
+        const ensureCalls: unknown[] = [];
+        const prepared = await probingService({
+          provisioners: [
+            makeProvisioner({
+              id: "sandbox",
+              ensureCalls: [],
+              destroyCalls: [],
+            }),
+          ],
+          registeredSidecars: makeProvisioner({
+            id: "registered",
+            ensureCalls,
+            destroyCalls: [],
+          }),
+          sidecarMayHostWork: async () => mayHostWork,
+          beforeProbeResult: async () => {
+            await h.db
+              .update(sidecar)
+              .set({
+                custodianTenantId: TENANT_ID,
+                custodianPrincipalId: PRINCIPAL_ID,
+              })
+              .where(eq(sidecar.id, "sc-probing-1"));
+          },
+        }).prepareProvisionedDeployment({
+          ...prepareArgs("run-registered-probe"),
+          placementHint: "registered",
+        });
+
+        expect(ensureCalls).toHaveLength(1);
+        expect(
+          (
+            await h.db.query.sidecarAllocation.findFirst({
+              columns: { sidecarId: true },
+              where: eq(sidecarAllocation.id, prepared.allocationId),
+            })
+          )?.sidecarId,
+        ).toBe(mayHostWork ? "sc-probing-1" : null);
+      },
+    );
+
+    // How a deploy whose probe sidecar has `custodian` may share the result.
+    async function probeSharing(
       custodian: { custodianTenantId: string } | null,
-    ): Promise<boolean[]> {
-      const shareable: boolean[] = [];
+    ): Promise<ProbeSharing[]> {
+      const sharing: ProbeSharing[] = [];
       await probingService({
         provisioners: [
           makeProvisioner({ id: "sandbox", ensureCalls: [], destroyCalls: [] }),
         ],
-        shareable,
+        sharing,
         beforeProbeResult: async () => {
           if (custodian === null) return;
           await h.db
@@ -1994,17 +2175,259 @@ describe.skipIf(!harnessDbEnvAvailable())(
             .where(eq(sidecar.id, "sc-probing-1"));
         },
       }).prepareProvisionedDeployment(prepareArgs("run-probe-shared"));
-      return shareable;
+      return sharing;
     }
 
     test("shares a probe result an operator's sidecar reported", async () => {
-      expect(await probeShared(null)).toEqual([true]);
+      expect(await probeSharing(null)).toEqual([
+        { shareable: true, claim: true },
+      ]);
     });
 
     test("keeps a probe result a tenant's sidecar reported to its own deployment", async () => {
-      expect(await probeShared({ custodianTenantId: TENANT_ID })).toEqual([
-        false,
+      expect(await probeSharing({ custodianTenantId: TENANT_ID })).toEqual([
+        { shareable: false, claim: true },
       ]);
+    });
+
+    describe("a deployment onto registered sidecars", () => {
+      const PERSON = "prn-person";
+      const DEPLOYING_PRINCIPAL = "prn-deploying-run";
+
+      // A run whose deployment carries `placementHint`, deploying as
+      // DEPLOYING_PRINCIPAL.
+      async function seedDeployingRun(launch: {
+        placementHint?: string;
+        actingForPrincipalId?: string;
+        tenantSidecarsOnly?: boolean;
+      }) {
+        await seedPrincipal(h.db, {
+          id: PERSON,
+          tenantId: TENANT_ID,
+          kind: "user",
+        });
+        await seedWorkflowRun(h.db, {
+          id: "run-deploying",
+          anchorRunId: "run-deploying",
+          tenantId: TENANT_ID,
+        });
+        await seedPrincipal(h.db, {
+          id: DEPLOYING_PRINCIPAL,
+          tenantId: TENANT_ID,
+          kind: "workflow",
+          refId: "run-deploying",
+        });
+        await seedWorkflowRunLaunchSpec(h.db, {
+          anchorRunId: "run-deploying",
+          sourceAuthorityPrincipalId: PERSON,
+          grantSnapshot: null,
+          ...launch,
+        });
+      }
+
+      function registeredService(
+        ensureCalls: unknown[],
+        options: Partial<Parameters<typeof probingService>[0]> = {},
+      ) {
+        return probingService({
+          provisioners: [
+            makeProvisioner({
+              id: "sandbox",
+              ensureCalls: [],
+              destroyCalls: [],
+            }),
+          ],
+          ...options,
+          registeredSidecars: makeProvisioner({
+            id: "registered",
+            ensureCalls,
+            destroyCalls: [],
+          }),
+        });
+      }
+
+      test.each([false, true])(
+        "a run on registered sidecars places its deployment for the person it acts for, limited as itself (tenant sidecars only: %p)",
+        async (tenantSidecarsOnly) => {
+          await seedDeployingRun({
+            placementHint: "registered",
+            actingForPrincipalId: PERSON,
+            tenantSidecarsOnly,
+          });
+          const ensureCalls: unknown[] = [];
+          const sharing: ProbeSharing[] = [];
+
+          await registeredService(ensureCalls, {
+            sharing,
+          }).prepareProvisionedDeployment({
+            ...prepareArgs("run-deployed"),
+            sourceAuthorityPrincipalId: DEPLOYING_PRINCIPAL,
+            placementHint: "registered",
+          });
+
+          expect(ensureCalls).toEqual([
+            expect.objectContaining({ principalId: PERSON }),
+          ]);
+          expect(sharing).toEqual([expect.objectContaining({ claim: false })]);
+          expect(
+            await h.db
+              .select({
+                principalId: workflowProbe.principalId,
+                tenantSidecarsOnly: workflowProbe.tenantSidecarsOnly,
+              })
+              .from(workflowProbe),
+          ).toEqual([{ principalId: PERSON, tenantSidecarsOnly }]);
+          expect(
+            await createWorkflowRunLaunchSpecStore(h.db).get("run-deployed"),
+          ).toMatchObject({
+            sourceAuthorityPrincipalId: DEPLOYING_PRINCIPAL,
+            actingForPrincipalId: PERSON,
+            tenantSidecarsOnly,
+          });
+          expect(
+            await createDeploymentForResolver(h.db)({
+              anchorRunId: "run-deployed",
+            }),
+          ).toMatchObject({ principalId: PERSON });
+        },
+      );
+
+      test.each(["registered", undefined])(
+        "a run acting for a person deploys elsewhere for them too, placed as its own (its hint: %p)",
+        async (placementHint) => {
+          await seedDeployingRun({
+            ...(placementHint !== undefined ? { placementHint } : {}),
+            actingForPrincipalId: PERSON,
+            tenantSidecarsOnly: true,
+          });
+          const ensureCalls: unknown[] = [];
+          const sharing: ProbeSharing[] = [];
+
+          await registeredService([], {
+            sharing,
+            provisioners: [
+              makeProvisioner({ id: "sandbox", ensureCalls, destroyCalls: [] }),
+            ],
+          }).prepareProvisionedDeployment({
+            ...prepareArgs("run-elsewhere"),
+            sourceAuthorityPrincipalId: DEPLOYING_PRINCIPAL,
+          });
+
+          expect(
+            await createWorkflowRunLaunchSpecStore(h.db).get("run-elsewhere"),
+          ).toMatchObject({
+            actingForPrincipalId: PERSON,
+            tenantSidecarsOnly: true,
+          });
+          expect(ensureCalls).toEqual([
+            expect.objectContaining({ principalId: DEPLOYING_PRINCIPAL }),
+          ]);
+          expect(
+            await createDeploymentForResolver(h.db)({
+              anchorRunId: "run-elsewhere",
+            }),
+          ).toEqual({ principalId: DEPLOYING_PRINCIPAL });
+          expect(sharing).toEqual([expect.objectContaining({ claim: true })]);
+        },
+      );
+
+      test("a run a tenant's sidecar had may not deploy a workflow that needs the person's own sidecar", async () => {
+        await seedDeployingRun({
+          placementHint: "registered",
+          actingForPrincipalId: PERSON,
+        });
+        await h.db
+          .update(asset)
+          .set({ creatorPrincipalId: PERSON })
+          .where(eq(asset.id, ASSET_ID));
+        await h.db.insert(workflowDefinition).values({
+          id: DEFINITION_ID,
+          tenantId: TENANT_ID,
+          name: "workflow-probe-definition",
+          assetId: ASSET_ID,
+        });
+        const service = registeredService([], {
+          grantRequirements: [
+            { resource: "*", action: "*", source: "creator" },
+          ],
+        });
+        const deploy = (anchorRunId: string) =>
+          service.prepareProvisionedDeployment({
+            ...prepareArgs(anchorRunId),
+            sourceAuthorityPrincipalId: DEPLOYING_PRINCIPAL,
+            placementHint: "registered",
+          });
+
+        expect(await deploy("run-from-own")).toMatchObject({
+          status: "pending",
+        });
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({ tenantSidecarsOnly: true })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, "run-deploying"));
+        await expect(deploy("run-from-tenant")).rejects.toMatchObject({
+          code: "registered_sidecar_not_allowed",
+        });
+      });
+
+      test("a run not on registered sidecars may not deploy onto them", async () => {
+        await seedDeployingRun({ placementHint: "sidecar:laptop" });
+        const ensureCalls: unknown[] = [];
+
+        const refused = registeredService(
+          ensureCalls,
+        ).prepareProvisionedDeployment({
+          ...prepareArgs("run-deployed"),
+          sourceAuthorityPrincipalId: DEPLOYING_PRINCIPAL,
+          placementHint: "registered",
+        });
+
+        await expect(refused).rejects.toMatchObject({
+          code: "registered_sidecar_not_allowed",
+        });
+        expect(ensureCalls).toEqual([]);
+      });
+
+      test("refuses a deployment for a person who is no longer active", async () => {
+        await seedDeployingRun({
+          placementHint: "registered",
+          actingForPrincipalId: PERSON,
+        });
+        await h.db
+          .update(principal)
+          .set({ status: "suspended" })
+          .where(eq(principal.id, PERSON));
+        const service = registeredService([]);
+
+        for (const sourceAuthorityPrincipalId of [
+          PERSON,
+          DEPLOYING_PRINCIPAL,
+        ]) {
+          await expect(
+            service.prepareProvisionedDeployment({
+              ...prepareArgs(`run-by-${sourceAuthorityPrincipalId}`),
+              sourceAuthorityPrincipalId,
+              placementHint: "registered",
+            }),
+          ).rejects.toMatchObject({ code: "registered_sidecar_not_allowed" });
+        }
+      });
+
+      test("refuses a deployer that is neither a user nor a workflow", async () => {
+        await seedPrincipal(h.db, {
+          id: "prn-agent",
+          tenantId: TENANT_ID,
+          kind: "agent",
+        });
+
+        await expect(
+          registeredService([]).prepareProvisionedDeployment({
+            ...prepareArgs("run-by-agent"),
+            sourceAuthorityPrincipalId: "prn-agent",
+            placementHint: "registered",
+          }),
+        ).rejects.toMatchObject({ code: "registered_sidecar_not_allowed" });
+      });
     });
 
     describe("probe capacity after a failed ensure", () => {
@@ -2306,6 +2729,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       };
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([sandbox]),
         preparedDeployer: {
@@ -2364,6 +2788,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       };
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([sandbox]),
         preparedDeployer: {
@@ -2430,6 +2855,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const ids = ["sal-isolated-probe", "sal-general-workflow"];
       const service = createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
         ...sharedPluginPools([general, sandbox]),
         preparedDeployer: {
@@ -2566,6 +2992,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
     }) {
       return createWorkflowAllocationService({
         db: h.db,
+        sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
         workflowRunRepoStore: {
           async writeTree(_principal, repoId, ref, content) {
             await args.writeTree({ repoId, ref, files: content.files });
@@ -2961,6 +3388,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(() =>
         createWorkflowAllocationService({
           db: h.db,
+          sidecarMayHostWork: EVERY_SIDECAR_MAY_HOST_WORK,
           workflowRunRepoStore: UNUSED_WORKFLOW_RUN_REPO_STORE,
           ...sharedPluginPools([provisioner]),
           preparedDeployer: {

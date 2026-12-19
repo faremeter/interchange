@@ -41,4 +41,5 @@ export * from "./concat";
 export * from "./has-code";
 export * from "./sidecar-allocation";
 export * from "./sidecar-capabilities";
+export * from "./sidecar-registration";
 export * from "./workflow-lifecycle";

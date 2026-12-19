@@ -7,6 +7,8 @@ import {
   test,
 } from "bun:test";
 
+import { eq } from "drizzle-orm";
+
 import {
   auditSenderKeys,
   createPrincipalKeyStore,
@@ -17,7 +19,11 @@ import {
   senderCoordinates,
   type PrincipalKeyStore,
 } from "@intx/db";
-import { tenant as tenantTable, workflowDefinition } from "@intx/db/schema";
+import {
+  tenant as tenantTable,
+  workflowDefinition,
+  workflowRunLaunchSpec,
+} from "@intx/db/schema";
 import { createTestCredentialCipher } from "@intx/test-harness/crypto";
 import {
   createTestDb,
@@ -28,6 +34,7 @@ import {
   seedAsset,
   seedPrincipal,
   seedWorkflowRun,
+  seedWorkflowRunLaunchSpec,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 
@@ -157,6 +164,66 @@ describe.skipIf(!harnessDbEnvAvailable())("resolveSenderKey (real DB)", () => {
     expect(resolution === null ? null : senderCoordinates(resolution)).toEqual([
       { coordType: "principal", id: "prn_run_noasset" },
       { coordType: "tenant", id: "tnt_noasset" },
+    ]);
+  });
+
+  test("a run on registered sidecars yields no asset coordinate", async () => {
+    await seedTenant("tnt_reg", "reg.localhost");
+    await seedPrincipal(h.db, {
+      id: "prn_reg_deployer",
+      tenantId: "tnt_reg",
+      kind: "user",
+    });
+    await seedPrincipal(h.db, {
+      id: "prn_run_reg",
+      tenantId: "tnt_reg",
+      kind: "workflow",
+      refId: "run_reg001",
+      status: "active",
+    });
+    await seedAsset(h.db, {
+      id: "ast_reg",
+      tenantId: "tnt_reg",
+      kind: "workflow",
+      name: "ast_reg",
+    });
+    await h.db.insert(workflowDefinition).values({
+      id: "wfd_reg",
+      tenantId: "tnt_reg",
+      name: "wfd_reg",
+      assetId: "ast_reg",
+    });
+    const address = "run_reg001@reg.localhost";
+    await seedWorkflowRun(h.db, {
+      id: "run_reg001",
+      tenantId: "tnt_reg",
+      definitionId: "wfd_reg",
+      principalId: "prn_run_reg",
+      address,
+      publicKey: RUN_PUBLIC_KEY,
+      status: "running",
+    });
+    await seedWorkflowRunLaunchSpec(h.db, {
+      anchorRunId: "run_reg001",
+      sourceAuthorityPrincipalId: "prn_reg_deployer",
+      grantSnapshot: null,
+    });
+    const coordinates = async () => {
+      const resolution = await resolveSenderKey(h.db, store, address);
+      return resolution === null ? null : senderCoordinates(resolution);
+    };
+
+    expect(await coordinates()).toContainEqual({
+      coordType: "asset",
+      id: "ast_reg",
+    });
+    await h.db
+      .update(workflowRunLaunchSpec)
+      .set({ placementHint: "registered" })
+      .where(eq(workflowRunLaunchSpec.anchorRunId, "run_reg001"));
+    expect(await coordinates()).toEqual([
+      { coordType: "principal", id: "prn_run_reg" },
+      { coordType: "tenant", id: "tnt_reg" },
     ]);
   });
 

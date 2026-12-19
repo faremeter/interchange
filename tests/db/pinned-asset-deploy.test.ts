@@ -254,6 +254,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         definitionAssetId: ASSET_ID,
         getProbeTarget: probeTarget,
         probeShareable: () => true,
+        claimProbeCache: true,
       });
       expect(probedAssets).toEqual([probed.commitSha]);
 
@@ -303,6 +304,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         definitionAssetId: ASSET_ID,
         getProbeTarget: probeTarget,
         probeShareable: () => true,
+        claimProbeCache: true,
       });
       expect(probedAssets).toEqual([probed.commitSha]);
 
@@ -352,6 +354,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           definitionAssetId: ASSET_ID,
           getProbeTarget: probeTarget,
           probeShareable: () => true,
+          claimProbeCache: true,
         });
       await repoStore.writeTree(
         HUB,
@@ -396,6 +399,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           definitionAssetId: ASSET_ID,
           getProbeTarget: probeTarget,
           probeShareable: () => true,
+          claimProbeCache: true,
         });
       const tip = await repoStore.writeTree(
         HUB,
@@ -438,6 +442,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           definitionAssetId: ASSET_ID,
           getProbeTarget: probeTarget,
           probeShareable: () => true,
+          claimProbeCache: true,
         });
 
       const reused = await install(first.service);

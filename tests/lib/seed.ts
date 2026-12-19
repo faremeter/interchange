@@ -459,6 +459,9 @@ export type SeedWorkflowRunLaunchSpec = {
   anchorRunId: string;
   sourceAuthorityPrincipalId: string;
   grantSnapshot: GrantWalkSnapshot | null;
+  placementHint?: string;
+  actingForPrincipalId?: string;
+  tenantSidecarsOnly?: boolean;
 };
 
 // Freeze a grant-walk snapshot into a deployment's launch spec, the way a
@@ -478,6 +481,9 @@ export async function seedWorkflowRunLaunchSpec(
     grantSnapshot: s.grantSnapshot,
     sourceOfferingIds: [],
     defaultSourceOfferingId: "offering",
+    placementHint: s.placementHint ?? null,
+    actingForPrincipalId: s.actingForPrincipalId ?? null,
+    tenantSidecarsOnly: s.tenantSidecarsOnly ?? false,
   });
 }
 

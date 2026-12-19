@@ -1,13 +1,22 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import {
+  test,
+  expect,
+  type APIRequestContext,
+  type PlaywrightWorkerArgs,
+} from "@playwright/test";
 import { type } from "arktype";
+
+import { sidecarLaunch, type SidecarIdentity } from "./harness/sidecar-launch";
 
 // An author's action workflow, from TypeScript source to a run whose action
 // visibly did its work, against the production hub with a real sidecar.
@@ -21,7 +30,8 @@ import { type } from "arktype";
 //   3. Create a `workflow` asset, mint a git token, and `git push` the
 //      package to the asset's smart-HTTP remote.
 //   4. Deploy it through `POST /workflows/deployments`. The hub's local
-//      process provisioner starts the sidecar.
+//      process provisioner starts the sidecar, or the author registers one
+//      and starts it from the registration's response.
 //   5. Trigger a run through `POST /workflows/:runId/mail`.
 //   6. Read the run's events through the hub's run read routes.
 //
@@ -40,7 +50,6 @@ const LOGIN_EMAIL = process.env["E2E_LOGIN_EMAIL"];
 const LOGIN_PASSWORD = process.env["E2E_LOGIN_PASSWORD"];
 const TENANT_ID = process.env["E2E_WORKFLOW_TENANT_ID"];
 
-const ASSET_NAME = "word-report";
 const PACKAGE_NAME = "@acme/word-report";
 const ENTRY = "./dist/workflow.mjs";
 const STEP_ID = "report";
@@ -62,12 +71,14 @@ function required(name: string, value: string | undefined): string {
 // workspace code, which only a Bun process with the source conditions loads.
 async function unreceivedHistory(
   hubDataDir: string,
+  sidecarsDir: string,
   address: string,
 ): Promise<string | null> {
   const { stdout } = await run("bun", [
     "--conditions=intx-src",
     path.join(HERE, "harness", "unreceived-history.ts"),
     hubDataDir,
+    sidecarsDir,
     address,
   ]);
   const answer = stdout.trim();
@@ -87,6 +98,23 @@ const RunEventsResponse = type({
   }).array(),
 });
 const StepOutput = type({ ref: "string" });
+const SidecarRegistration = type({
+  sidecarId: "string",
+  token: "string",
+  hubWebSocketUrl: "string",
+  "adapterManifest?": "unknown[]",
+});
+
+// The operator's provisioner starts the first sidecar. The author registers
+// the second and runs it as they would on their own machine.
+const PLACEMENTS = [
+  { sidecar: "a real sidecar", assetName: "word-report", registered: false },
+  {
+    sidecar: "a sidecar its author registered",
+    assetName: "word-report-registered",
+    registered: true,
+  },
+] as const;
 
 // The author's `src/workflow.ts`. A handler receives no host configuration,
 // so the webhook URL is part of the source.
@@ -219,6 +247,47 @@ async function gitPush(
   return stdout.trim();
 }
 
+// A test that times out never reaches its own cleanup, so `afterEach` stops
+// these.
+const startedSidecars: ChildProcess[] = [];
+
+// Starts a sidecar from what registering it returned. Resolves once the Hub
+// accepted it, and fails if it exits before.
+function startSidecar(
+  identity: SidecarIdentity,
+  dataDir: string,
+): Promise<void> {
+  const { command, args, cwd, env } = sidecarLaunch(identity, dataDir);
+  const child = spawn(command, args, {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  startedSidecars.push(child);
+  return new Promise<void>((resolve, reject) => {
+    child.once("exit", (code, signal) => {
+      reject(
+        new Error(
+          `the registered sidecar exited (${String(code ?? signal)}) before the Hub accepted it`,
+        ),
+      );
+    });
+    for (const output of [child.stdout, child.stderr]) {
+      readline.createInterface({ input: output }).on("line", (line) => {
+        process.stdout.write(`[registered sidecar] ${line}\n`);
+        if (line.includes("The Hub accepted this sidecar")) resolve();
+      });
+    }
+  });
+}
+
+async function stopSidecar(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await exited;
+}
+
 async function expectJSON(
   res: Awaited<ReturnType<APIRequestContext["get"]>>,
   status: number,
@@ -232,12 +301,17 @@ async function expectJSON(
   return body;
 }
 
-test("an author's TypeScript action workflow runs its action on a real sidecar", async ({
-  playwright,
-}) => {
-  test.setTimeout(180_000);
+async function authorRunsAction(
+  playwright: PlaywrightWorkerArgs["playwright"],
+  { assetName, registered }: (typeof PLACEMENTS)[number],
+): Promise<void> {
   const hubURL = required("E2E_HUB_URL", HUB_URL);
+  const hubDataDir = required("E2E_HUB_DATA_DIR", HUB_DATA_DIR);
   const tenantId = required("E2E_WORKFLOW_TENANT_ID", TENANT_ID);
+  const sidecarsDir = path.join(
+    hubDataDir,
+    registered ? "registered-sidecars" : "local-sidecars",
+  );
 
   // The raw bodies, parsed by the assertions, so a malformed one fails the
   // test instead of throwing in the server.
@@ -267,7 +341,7 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
     baseURL: hubURL,
     extraHTTPHeaders: { Origin: hubURL },
   });
-  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "word-report-"));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), `${assetName}-`));
   try {
     await expectJSON(
       await api.post("/api/auth/sign-in/email", {
@@ -285,7 +359,7 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
     const asset = IdResponse.assert(
       await expectJSON(
         await api.post(tenantAPI("/assets"), {
-          data: { kind: "workflow", name: ASSET_NAME },
+          data: { kind: "workflow", name: assetName },
         }),
         201,
       ),
@@ -294,7 +368,7 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
       await expectJSON(
         await api.post(tenantAPI("/git-tokens"), {
           data: {
-            name: "word-report-push",
+            name: `${assetName}-push`,
             resource: `asset:${asset.id}`,
             refPattern: "**",
             actions: ["can_read", "can_push"],
@@ -306,7 +380,7 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
     );
     const commitSha = await gitPush(
       projectDir,
-      `${hubURL}${tenantAPI(`/assets/workflow/${ASSET_NAME}.git`)}`,
+      `${hubURL}${tenantAPI(`/assets/workflow/${assetName}.git`)}`,
       token.secret,
     );
 
@@ -317,6 +391,21 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
     const offeringId = offerings.data[0]?.id;
     if (offeringId === undefined) {
       throw new Error("the seeded tenant has no inference offering");
+    }
+    let registration: typeof SidecarRegistration.infer | undefined;
+    if (registered) {
+      registration = SidecarRegistration.assert(
+        await expectJSON(
+          await api.post(tenantAPI("/sidecars"), {
+            data: { custodian: "principal" },
+          }),
+          201,
+        ),
+      );
+      await startSidecar(
+        registration,
+        path.join(sidecarsDir, registration.sidecarId),
+      );
     }
     const deployment = IdResponse.assert(
       await expectJSON(
@@ -330,6 +419,7 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
             entry: ENTRY,
             sourceOfferingIds: [offeringId],
             defaultSourceOfferingId: offeringId,
+            ...(registered ? { placementHint: "registered" } : {}),
           },
         }),
         201,
@@ -412,15 +502,17 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
     // and the Hub must take it: the Hub's tips meet the sidecar's.
     const address = required("deployment address", deploymentAddress);
     await expect
-      .poll(
-        () =>
-          unreceivedHistory(
-            required("E2E_HUB_DATA_DIR", HUB_DATA_DIR),
-            address,
-          ),
-        { timeout: 60_000 },
-      )
+      .poll(() => unreceivedHistory(hubDataDir, sidecarsDir, address), {
+        timeout: 60_000,
+      })
       .toBeNull();
+
+    if (registration !== undefined) {
+      const unregistered = await api.delete(
+        tenantAPI(`/sidecars/${registration.sidecarId}`),
+      );
+      expect(unregistered.status(), await unregistered.text()).toBe(204);
+    }
   } finally {
     await api.dispose();
     await new Promise<void>((resolve) => {
@@ -430,4 +522,17 @@ test("an author's TypeScript action workflow runs its action on a real sidecar",
     });
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
+}
+
+test.afterEach(async () => {
+  for (const child of startedSidecars.splice(0)) await stopSidecar(child);
 });
+
+for (const placement of PLACEMENTS) {
+  test(`an author's TypeScript action workflow runs its action on ${placement.sidecar}`, async ({
+    playwright,
+  }) => {
+    test.setTimeout(180_000);
+    await authorRunsAction(playwright, placement);
+  });
+}

@@ -109,6 +109,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           registryKey: "npm",
           lease: LEASE,
           shareable: () => true,
+          claim: true,
         },
       };
     }
@@ -301,6 +302,113 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(second.artifactId).toBeDefined();
     });
 
+    test.each([true, false])(
+      "another probe's failure cannot replace the dependencies of a running one (claim: %p)",
+      async (claim) => {
+        const alone = (
+          sendProbe: Parameters<typeof installArgs>[0],
+          treeOid: string,
+        ) => {
+          const args = installArgs(sendProbe);
+          return installAndApproveWorkflowDefinition({
+            ...args,
+            reads: { ...args.reads, treeOid: async () => treeOid },
+            cache: { ...args.cache, claim: false },
+          });
+        };
+        const probed: unknown[] = [];
+        const args = installArgs(async () => {
+          await expect(
+            alone(async () => {
+              throw new Error("no sidecar connected");
+            }, "3".repeat(40)),
+          ).rejects.toThrow("no sidecar connected");
+          await alone(async ({ closure }) => {
+            probed.push(closure);
+            return result;
+          }, "4".repeat(40));
+          return result;
+        });
+        const passed = await installAndApproveWorkflowDefinition({
+          ...args,
+          cache: { ...args.cache, claim, shareable: () => false },
+        });
+
+        expect(probed).toEqual([passed.closure]);
+        const [stored] = await h.db.select().from(workflowDefinitionRevision);
+        expect(stored?.closure).toEqual(passed.closure);
+        expect(
+          await h.db.select().from(workflowDefinitionArtifact),
+        ).toHaveLength(0);
+      },
+    );
+
+    test("the last of several failing probes drops the dependencies, past a crashed one's expired claim", async () => {
+      const failing = (whileRunning: () => Promise<void>) => {
+        const args = installArgs(async () => {
+          await whileRunning();
+          throw new Error("probe failed");
+        });
+        return expect(
+          installAndApproveWorkflowDefinition({
+            ...args,
+            cache: { ...args.cache, claim: false },
+          }),
+        ).rejects.toThrow("probe failed");
+      };
+      const revisions = () => h.db.select().from(workflowDefinitionRevision);
+
+      await failing(async () => {
+        await failing(async () => undefined);
+        const [revision] = await revisions();
+        if (revision === undefined) throw new Error("No revision row");
+        await createWorkflowDefinitionArtifactStore(h.db).claim({
+          id: "crashed",
+          revisionId: revision.id,
+          owner: "crashed",
+          leaseMs: 0,
+        });
+      });
+      expect(await revisions()).toHaveLength(0);
+      expect(await h.db.select().from(workflowDefinitionArtifact)).toHaveLength(
+        0,
+      );
+    });
+
+    test("an install that does not claim the cache reads it but never waits on it", async () => {
+      const started = Promise.withResolvers<undefined>();
+      const finish = Promise.withResolvers<undefined>();
+      let probes = 0;
+      const owner = installAndApproveWorkflowDefinition(
+        installArgs(async () => {
+          probes++;
+          started.resolve(undefined);
+          await finish.promise;
+          return result;
+        }),
+      );
+      const args = installArgs(async () => {
+        probes++;
+        return result;
+      });
+      const reader = { ...args, cache: { ...args.cache, claim: false } };
+      try {
+        await started.promise;
+        const alone = await installAndApproveWorkflowDefinition(reader);
+        expect(alone.approval.ok).toBe(true);
+        expect(alone.artifactId).toBeUndefined();
+        expect(probes).toBe(2);
+        finish.resolve(undefined);
+        const published = await owner;
+        const cached = await installAndApproveWorkflowDefinition(reader);
+        expect(cached.artifactId).toBe(published.artifactId);
+        expect(probes).toBe(2);
+      } finally {
+        finish.resolve(undefined);
+        await Promise.allSettled([owner]);
+      }
+    });
+
     test("a validated probe still deploys when its artifact cannot be published", async () => {
       const deployed = await installAndApproveWorkflowDefinition(
         installArgs(async () => {
@@ -398,13 +506,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(second.artifactId).not.toBe(previousId);
     });
 
-    test.each(["transport", "validation"])(
-      "does not cache a %s failure and resolves dependencies again",
-      async (failure) => {
-        const args = installArgs(async () => {
+    test.each([
+      ["transport", true],
+      ["validation", true],
+      ["transport", false],
+      ["validation", false],
+    ] as const)(
+      "does not cache a %s failure and resolves dependencies again (claiming: %p)",
+      async (failure, claim) => {
+        const failing = installArgs(async () => {
           if (failure === "transport") throw new Error("probe failed");
           return { ...result, wireHash: "invalid" };
         });
+        const args = { ...failing, cache: { ...failing.cache, claim } };
         const outcome = await installAndApproveWorkflowDefinition(args).then(
           (installed) => installed.approval.ok,
           () => "threw",
@@ -423,7 +537,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
           resolutions++;
           return readBlob();
         };
-        const retry = await installAndApproveWorkflowDefinition(retryArgs);
+        const retry = await installAndApproveWorkflowDefinition({
+          ...retryArgs,
+          cache: { ...retryArgs.cache, claim },
+        });
         expect(retry.approval.ok).toBe(true);
         expect(resolutions).toBeGreaterThan(0);
       },

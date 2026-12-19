@@ -55,7 +55,12 @@ function createMockDB(opts: MockDBOpts): DB["db"] {
         findFirst: async (args: { where: unknown }) => {
           opts.onFindFirst?.(args);
           return opts.sidecar !== null && opts.sidecar !== undefined
-            ? opts.sidecar
+            ? {
+                custodianTenantId: null,
+                custodianPrincipalId: null,
+                registeredByPrincipalId: null,
+                ...opts.sidecar,
+              }
             : undefined;
         },
       },

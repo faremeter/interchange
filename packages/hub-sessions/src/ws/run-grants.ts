@@ -2,6 +2,7 @@ import { getLogger } from "@intx/log";
 import { parseRunAddress } from "@intx/types";
 import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { HubFrame, RunGrantsFrame } from "@intx/types/sidecar";
+import type { AllocatedSidecarTarget } from "./sidecar-contracts";
 import type { SidecarLookups } from "./sidecar-events";
 
 const logger = getLogger(["hub", "ws", "sidecar"]);
@@ -41,10 +42,11 @@ export function createRunGrantsLoader(lookups: SidecarLookups) {
   // then fails closed when its step is built.
   async function loadRunCredentials(
     runId: string,
+    placement: AllocatedSidecarTarget,
   ): Promise<CredentialDelivery | null> {
     if (lookups.loadRunCredentials === undefined) return null;
     try {
-      return await lookups.loadRunCredentials(runId);
+      return await lookups.loadRunCredentials(runId, placement);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error`Failed to load hub credentials for run ${runId}; sending its grants without them: ${message}`;
@@ -96,17 +98,17 @@ export function createRunGrantsLoader(lookups: SidecarLookups) {
   // another run id would leak that run's grants to this address.
   async function signalGrantsFrame(
     agentAddress: string,
-    generation: number,
+    placement: AllocatedSidecarTarget,
     runId: string,
   ): Promise<Extract<HubFrame, { type: "run.grants" }> | undefined> {
     if (runId !== parseRunAddress(agentAddress)?.runId) return undefined;
     const loaded = await loadRunGrants(runId);
     if (!loaded.loaded || loaded.stepGrants === null) return undefined;
     const stepGrants = loaded.stepGrants;
-    const credentials = await loadRunCredentials(runId);
+    const credentials = await loadRunCredentials(runId, placement);
     return runGrantsFrame(
       agentAddress,
-      generation,
+      placement.generation,
       { runId, stepGrants },
       credentials,
     );

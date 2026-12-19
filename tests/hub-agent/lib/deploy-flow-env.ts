@@ -2742,6 +2742,7 @@ export async function deployProvisionedForTest(
       defaultLifecyclePolicy: DEFAULT_WORKFLOW_LIFECYCLE_POLICY,
       launchSpecStore: createWorkflowRunLaunchSpecStore(env.db),
       createdAt,
+      actingFor: null,
     });
     await tx
       .insert(sidecarTable)

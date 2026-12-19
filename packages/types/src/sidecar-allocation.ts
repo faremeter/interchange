@@ -73,7 +73,10 @@ export type SidecarDeploymentView = {
   readonly allocationId: string;
   readonly generation: number;
   readonly tenantId: string;
-  /** Who deployed it, as placement passes it to the provisioner. */
+  /**
+   * Whom it is for, as placement passes it to the provisioner: its deployer,
+   * or the person a deployment on registered sidecars acts for.
+   */
   readonly principalId: string;
   readonly anchorRunId: string;
   readonly address?: string;
@@ -91,7 +94,7 @@ export type SidecarProbeView = {
   readonly generation: number;
   readonly tenantId: string;
   /**
-   * Who is deploying the definition it probes. A probe started before the Hub
+   * Whom the probed deployment is for. A probe started before the Hub
    * recorded this reads `unrecorded`.
    */
   readonly principalId: string;
@@ -102,8 +105,8 @@ export type SidecarProbeView = {
 /**
  * Who controls a sidecar's machine, and so may see the work the Hub sends it.
  * The operator runs provisioned capacity and may run anything. A tenant's
- * sidecar takes only that tenant's work, and a principal's only work that
- * principal deploys.
+ * sidecar takes only that tenant's work, and a principal's only work for that
+ * principal.
  */
 export type SidecarCustodian =
   | { readonly kind: "operator" }

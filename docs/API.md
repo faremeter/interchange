@@ -113,6 +113,10 @@
 | GET | /api/tenants/:tenantId/catalog/offerings/:offeringId/pricing | List an offering's pricing history |
 | POST | /api/tenants/:tenantId/catalog/offerings/:offeringId/pricing | Add a pricing row to an offering |
 | GET | /api/tenants/:tenantId/models | List the models resolved for the tenant |
+| POST | /api/tenants/:tenantId/sidecars | Register a sidecar |
+| GET | /api/tenants/:tenantId/sidecars | List registered sidecars |
+| GET | /api/tenants/:tenantId/sidecars/adapter-manifest | Read the adapter manifest registered sidecars load |
+| DELETE | /api/tenants/:tenantId/sidecars/:sidecarId | Unregister a sidecar |
 | GET | /api/tenants/:tenantId/git-tokens | List tenant git tokens |
 | POST | /api/tenants/:tenantId/git-tokens | Mint a tenant-bound service git token |
 | DELETE | /api/tenants/:tenantId/git-tokens/:tokenId | Revoke a tenant git token |
@@ -335,11 +339,11 @@ Body: UpdatePrincipal
 ### DELETE /api/tenants/:tenantId/principals/:principalId
 Remove principal from tenant
 
-Removes a principal from the tenant.
+Removes a principal from the tenant, and deletes the sidecars registered as theirs.
 
 204: (no content) -- Principal removed
 403: ErrorResponse -- Insufficient grants
-409: ErrorResponse -- Principal is still referenced
+409: ErrorResponse -- Principal is still referenced, or a probe is running on their sidecar
 
 ### POST /api/tenants/:tenantId/members/invite
 Invite a user to the tenant
@@ -550,7 +554,7 @@ Returns the deployment's saved policy, deadlines, standby state, and allocation 
 ### POST /api/tenants/:tenantId/workflows/runs/:runId/capacity/release
 Release workflow capacity
 
-Durably requests release of a terminal top-level run's allocation. Poll the Location header for cleanup status. Stopped cleanup returns 409. After a cleanup disconnect timeout, automatic cleanup resumes only if the sidecar reconnects. If the sidecar has been destroyed, operator recovery is required. Exhausted retries, permanent provider rejections, `provisioner_unavailable`, and `sidecar_cleanup_preparation_timeout` require operator recovery. Reconnects and this request do not restart exhausted cleanup. Once removal is confirmed outside the Hub, `POST .../capacity/recover` releases the allocation. Returns 503 while accepted run history cannot yet be reconciled; retry later.
+Durably requests release of a terminal top-level run's allocation. Poll the Location header for cleanup status. Stopped cleanup returns 409. After a cleanup disconnect timeout, automatic cleanup resumes only if the sidecar reconnects. If the sidecar has been destroyed, operator recovery is required. Exhausted retries, permanent provider rejections, `provisioner_unavailable`, and `sidecar_cleanup_preparation_timeout` require operator recovery. Reconnects and this request do not restart exhausted cleanup. Unregistering or revoking a registered sidecar resumes its disconnect timeouts, exhausted retries and preparation timeouts. Once removal is confirmed outside the Hub, `POST .../capacity/recover` releases the allocation. Returns 503 while accepted run history cannot yet be reconciled; retry later.
 
 202: (no content) -- Release requested
 204: (no content) -- Capacity already released or absent
@@ -714,7 +718,7 @@ Body: DeployWorkflowRequest
 400: ErrorResponse -- Request body invalid, including step state that carries a number JSON cannot represent, nests deeper than 64 levels, or has a mailboxUidNext above 2147483648
 403: ErrorResponse -- Caller lacks the read grant on the definition asset
 404: ErrorResponse -- Definition asset not found
-409: ErrorResponse -- Asset kind does not match the source's package format, workflow definition, source offering chain, or stored tenant config invalid, step state names a step that is not a top-level agent step of the workflow or an agent step in a top-level onTrigger section's inline body, or cannot seed the step it names, workflow provisioning unavailable, or provisioner selection failed
+409: ErrorResponse -- Asset kind does not match the source's package format, workflow definition, source offering chain, or stored tenant config invalid, step state names a step that is not a top-level agent step of the workflow or an agent step in a top-level onTrigger section's inline body, or cannot seed the step it names, workflow provisioning unavailable, provisioner selection failed, or a placement hint asks for registered sidecars where the work may not run (`registered_sidecar_not_allowed`)
 413: ErrorResponse -- Request body too large
 500: ErrorResponse -- Deployment projection row missing after preparation, or imported step state could not be stored
 502: ErrorResponse -- Sidecar unavailable
@@ -1220,6 +1224,46 @@ Body: CreatePricingRow
 404: ErrorResponse -- Offering not found
 409: ErrorResponse -- A pricing row already exists for this currency and effective-from
 
+## Sidecars
+
+### POST /api/tenants/:tenantId/sidecars
+Register a sidecar
+
+Mints a sidecar identity for a machine the tenant or the caller runs. A personal sidecar requires a user principal and sidecar:* create; a tenant's requires sidecar:* manage, and a workflow run cannot register one. Registering is a trusted action: whoever controls the machine can use every credential secret and the run authority of the work placed on it. The Hub places work on it only when the deployment's placement hint asks for a registered sidecar, only work its custodian may run, and only while the caller stays active and keeps the grant. The token is returned exactly once.
+
+Body: RegisterSidecarRequest
+
+201: SidecarRegistrationResponse -- Sidecar registered
+400: ErrorResponse -- Validation error
+403: ErrorResponse -- Caller lacks the grant or may not register this sidecar
+
+### GET /api/tenants/:tenantId/sidecars
+List registered sidecars
+
+Lists the caller's own registered sidecars when the caller holds sidecar:* create, and every registered sidecar in the tenant, personal ones included, when the caller holds sidecar:* manage. Unregistered sidecars and tokens are never returned.
+
+Query: cursor?, limit?
+
+200: { data: RegisteredSidecarSummary[], nextCursor: string | null } -- Registered sidecars
+403: ErrorResponse -- Caller holds neither sidecar:* create nor manage
+
+### GET /api/tenants/:tenantId/sidecars/adapter-manifest
+Read the adapter manifest registered sidecars load
+
+Returns the adapter manifest a registered sidecar must load to take work, the one registration returns. After the operator changes it, a sidecar takes no new work until it restarts with this one. Requires sidecar:* create or manage.
+
+200: SidecarAdapterManifestResponse -- The Hub's current adapter manifest
+403: ErrorResponse -- Caller holds neither sidecar:* create nor manage
+
+### DELETE /api/tenants/:tenantId/sidecars/:sidecarId
+Unregister a sidecar
+
+Retires a registered sidecar the caller may list and ends the work on it as if the sidecar had stopped for good, without waiting for the machine to clean up. The Hub then refuses its token. Anything still running on the machine is its custodian's to stop.
+
+204: (no content) -- Sidecar unregistered
+403: ErrorResponse -- Caller holds neither sidecar:* create nor manage
+404: ErrorResponse -- No such sidecar the caller may list
+
 ## Observability
 
 ### GET /api/tenants/:tenantId/agents/:agentId/logs
@@ -1545,7 +1589,7 @@ Source: packages/types/src/workflows.ts
 
 **defaultSourceOfferingId**: The catalog offering whose inference source starts active. It must be one of `sourceOfferingIds`; the other offerings are the failover chain.
 **entry**: Path of the `interchange.workflow` entry module that the sidecar evaluates, relative to the root of the definition package.
-**placementHint**: Where the deployer would like the deployment to run, such as one of their own sidecars. The Hub passes it unread to the sidecar provisioner chooser and provisioners, which may ignore it.
+**placementHint**: Where the deployer would like the deployment to run. 'registered' places it on a registered sidecar that may run it, and 'registered:<label>' on one carrying that label. The deployment then acts for the user who made it. A run may ask for one only when its own deployment did, and whatever a run deploys, with this hint or without it, acts for the same person as the run's own deployment. Once a deployment has been placed on a tenant's sidecar, neither it nor anything its runs deploy after that is placed on a person's own sidecar. A workflow that delegates its creator's authority runs on one only when it acts for its creator. The Hub passes any other hint unread to the sidecar provisioner chooser and provisioners, which may ignore it.
 
 ### ErrorResponse
 `{ error: { code: string, message: string } }`
@@ -1700,6 +1744,20 @@ Source: packages/types/src/workflow-lifecycle.ts
 
 **generation**: The `allocation.generation` value from the run's lifecycle status. The Hub refuses the request with `409` when the generation changed.
 
+### RegisterSidecarRequest
+`{ custodian: "principal" | "tenant", labels?: /^[a-z0-9][a-z0-9._-]{0,63}$/[] }`
+Source: packages/types/src/sidecar-registration.ts
+
+**custodian**: Who controls the machine: the tenant, or the caller alone. A tenant's sidecar takes only the tenant's work, and the caller's only work for the caller. Either receives the secret of every credential that work uses, including credentials inherited from parent tenants.
+**labels**: Labels a placement hint of the form registered:<label> selects the sidecar by.
+
+### RegisteredSidecarSummary
+`{ adapterManifestCurrent: boolean, custodian: "principal" | "tenant", labels: string[], registeredAt: string, sidecarId: string, principalId?: string }`
+Source: packages/types/src/sidecar-registration.ts
+
+**adapterManifestCurrent**: Whether the sidecar last reported loading the Hub's current adapter manifest. One that did not takes no work until it restarts with it.
+**principalId**: The principal whose own sidecar it is. Absent on a tenant's sidecar.
+
 ### RejectAction
 `{ message?: string, scope?: "always" | "once" }`
 Source: packages/types/src/approvals.ts
@@ -1734,6 +1792,20 @@ Source: packages/types/src/sessions.ts
 ### SessionSummary
 `{ createdAt: string, definitionId: string, definitionName: string, id: string, status: "ended" | "ending" | "idle", tenantId: string, tenantName: string, lastActivityAt?: string | null }`
 Source: packages/types/src/me.ts
+
+### SidecarAdapterManifestResponse
+`{ adapterManifest?: { export: string, provider: /^[a-z0-9][a-z0-9._-]*$/, specifier: string }[] }`
+Source: packages/types/src/sidecar-registration.ts
+
+**adapterManifest**: The adapter manifest a registered sidecar must load, as SIDECAR_ADAPTER_MANIFEST, to take work. Absent when the Hub runs none, and then the sidecar must load none.
+**adapterManifest[].provider**: The inference adapter that serves this provider's models, dispatched by the runtime provider registry: a built-in key or one registered in the sidecar's adapter manifest. Lowercase alphanumerics, `.`, `_` and `-`, starting with an alphanumeric.
+
+### SidecarRegistrationResponse
+`{ hubWebSocketUrl: string, sidecarId: string, token: string, adapterManifest?: { export: string, provider: /^[a-z0-9][a-z0-9._-]*$/, specifier: string }[] }`
+Source: packages/types/src/sidecar-registration.ts
+
+**token**: The sidecar's bearer token. Shown only in this response.
+**adapterManifest[].provider**: The inference adapter that serves this provider's models, dispatched by the runtime provider registry: a built-in key or one registered in the sidecar's adapter manifest. Lowercase alphanumerics, `.`, `_` and `-`, starting with an alphanumeric.
 
 ### StepStateSnapshot
 `{ connectorState: { cc: string[], replyTo: string, addressed?: string[], lastMessageId?: string, lastReferences?: string[], subject?: string, threadRoot?: string } | null, tokenUsage: { cacheRead: number, cacheWrite: number, input: number, output: number, thinking: number }, turns: { content: ({ arguments: { [string]: unknown }, id: string, name: string, type: "tool_call", signature?: string } | { blockReason: string >= 1, type: "safety_rating" } | { callId: string, content: ({ source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "audio" } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "document", context?: string, title?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "image", signature?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "video" } | { text: string, type: "text", signature?: string })[], type: "tool_result", detail?: unknown, isError?: boolean } | { citedText: string, source: { documentRef?: { index: number }, title?: string, uri?: string }, type: "citation", location?: { end: number, kind: "char" | "content-block" | "page", start: number }, textOffset?: { end: number, start: number } } | { code: string, id: string, type: "code_execution_request", language?: string, signature?: string } | { data: string, type: "redacted_thinking" } | { reason: string >= 1, type: "refusal" } | { requestId: string, status: "aborted" | "error" | "ok" | "timeout", type: "code_execution_result", abortReason?: string, providerOutcome?: string, returnCode?: number, stderr?: string, stdout?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "audio" } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "document", context?: string, title?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "image", signature?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "video" } | { text: string, type: "text", signature?: string } | { thinking: string, type: "thinking", signature?: string })[], role: "assistant" | "system" | "user", timestamp: number, model?: string }[], version: 1, mailboxUidNext?: number % 1 & <= 4294967295 & >= 1 }`

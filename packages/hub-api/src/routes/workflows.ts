@@ -258,7 +258,7 @@ export function createWorkflowRoutes({
         ),
         404: jsonResponse("Definition asset not found", ErrorResponse),
         409: jsonResponse(
-          "Asset kind does not match the source's package format, workflow definition, source offering chain, or stored tenant config invalid, step state names a step that is not a top-level agent step of the workflow or an agent step in a top-level onTrigger section's inline body, or cannot seed the step it names, workflow provisioning unavailable, or provisioner selection failed",
+          "Asset kind does not match the source's package format, workflow definition, source offering chain, or stored tenant config invalid, step state names a step that is not a top-level agent step of the workflow or an agent step in a top-level onTrigger section's inline body, or cannot seed the step it names, workflow provisioning unavailable, provisioner selection failed, or a placement hint asks for registered sidecars where the work may not run (`registered_sidecar_not_allowed`)",
           ErrorResponse,
         ),
         413: jsonResponse("Request body too large", ErrorResponse),

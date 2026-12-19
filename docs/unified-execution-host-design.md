@@ -561,8 +561,9 @@ lifecycle is the riskiest sub-item, and it is what the sandbox boundary
 > along a separate axis: every deployment runs on a sidecar the hub provisions
 > through a pluggable provisioner (`ensure` / `destroy`) contract with a
 > reconciled allocation lifecycle, and the provisioner decides whether that
-> sidecar is dedicated or shared — currently fail-closed, since the in-tree
-> build registers no concrete provisioner backend.
+> sidecar is dedicated or shared. The in-tree build registers no operator
+> provisioner backend, so work runs only on a sidecar a tenant or a principal
+> registered, when its placement hint asks for one, and otherwise fails closed.
 
 The child is the isolation unit (§3d). The _mechanism_ that draws that
 boundary must be **pluggable**, not pinned to host subprocesses, because the

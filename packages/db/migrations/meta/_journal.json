@@ -953,6 +953,13 @@
       "when": 1797599196023,
       "tag": "0136_sidecar_custodian",
       "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1797699791350,
+      "tag": "0137_sidecar_registration",
+      "breakpoints": true
     }
   ]
 }

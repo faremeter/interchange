@@ -174,6 +174,10 @@ The workflow-process model (see LAYOUT.md and ARCHITECTURE.md) is driven through
 
 As with the other groups, the exhaustive per-endpoint request and response shapes live in the generated route reference (`docs/API.md`); this section describes the group's shape and role, not each endpoint.
 
+## Registered Sidecars
+
+`/api/tenants/:tenantId/sidecars` lets a principal register a sidecar they or their tenant run, list the registered sidecars they may see, read the adapter manifest those sidecars must load, and unregister one. Registering a personal sidecar needs `sidecar:*` `create` and a tenant's needs `sidecar:*` `manage`, checked in the handler because the body names the custodian; a workflow run can register neither. With `sidecar:*` `create` a caller lists and unregisters their own sidecars, and with `sidecar:*` `manage` every registered sidecar in the tenant; any other sidecar answers 404, and a caller with neither grant gets 403, also from the adapter manifest. Both grants let their holder read the credential secrets of the work placed on the sidecars they register; see [Registering is a trusted action](SIDECAR_PLACEMENT.md#registering-is-a-trusted-action).
+
 ## Mail and Streaming
 
 Mail is the first-class communication primitive. The hub stores raw MIME bytes at routing time and serves parsed views following the JMAP Email object model (RFC 8621).

@@ -241,6 +241,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         id: probeId,
         tenantId: TENANT_ID,
         principalId: "prn_prober",
+        tenantSidecarsOnly: false,
         definitionAssetId: "ast-allocation",
         source: { kind: "registry", registry: "npmjs" },
         entry: "./workflow.mjs",
@@ -7506,14 +7507,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
     });
 
     describe("sidecar custodians", () => {
-      async function seedCustodianSidecar(custodian: {
-        tenantId: string;
-        principalId?: string;
-      }) {
+      async function seedCustodianSidecar(
+        custodian: { tenantId: string; principalId?: string },
+        id = "sidecar-registered",
+      ) {
         await h.db.insert(sidecar).values({
-          id: "sidecar-registered",
+          id,
           url: null,
-          tokenHashSha256: new TextEncoder().encode("sidecar-registered"),
+          tokenHashSha256: new TextEncoder().encode(id),
           provisionerId: "ec2-spot",
           provisionerApiVersion: 2,
           provisionerBindingFingerprint: "ec2-spot:test",
@@ -7534,6 +7535,14 @@ describe.skipIf(!harnessDbEnvAvailable())(
           });
       }
 
+      const tenantSidecarsOnly = async (anchorRunId: string) =>
+        (
+          await h.db.query.workflowRunLaunchSpec.findFirst({
+            columns: { tenantSidecarsOnly: true },
+            where: eq(workflowRunLaunchSpec.anchorRunId, anchorRunId),
+          })
+        )?.tenantSidecarsOnly;
+
       test("places a deployment on its deployer's own sidecar", async () => {
         await seedCustodianSidecar({
           tenantId: TENANT_ID,
@@ -7542,6 +7551,44 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const place = await bindForRegistered();
         expect(await place()).toMatchObject({
           sidecarId: "sidecar-registered",
+        });
+        expect(await tenantSidecarsOnly(ANCHOR_RUN_ID)).toBe(false);
+      });
+
+      test("a deployment its tenant's sidecar had never moves to its deployer's own", async () => {
+        await seedCustodianSidecar({ tenantId: TENANT_ID });
+        for (const id of ["sidecar-own", "sidecar-tenant"])
+          await seedCustodianSidecar(
+            {
+              tenantId: TENANT_ID,
+              ...(id === "sidecar-own" ? { principalId: PRINCIPAL_ID } : {}),
+            },
+            id,
+          );
+        const place = await bindForRegistered();
+        await place();
+        expect(await tenantSidecarsOnly(ANCHOR_RUN_ID)).toBe(true);
+
+        await h.db
+          .update(sidecarAllocation)
+          .set({ status: "provisioning" })
+          .where(eq(sidecarAllocation.id, "alloc-first"));
+        const moveTo = (sidecarId: string) =>
+          createSidecarAllocationStore(h.db, {
+            getSidecarInventory: () => ({
+              capacity: DEFAULT_SIDECAR_CAPACITY,
+              retainedIncarnations: [],
+            }),
+          }).markAllocated({
+            allocationId: "alloc-first",
+            generation: 1,
+            sidecarId,
+          });
+        await expect(moveTo("sidecar-own")).rejects.toThrow(
+          `its custodian, principal ${PRINCIPAL_ID}, may not run this work`,
+        );
+        expect(await moveTo("sidecar-tenant")).toMatchObject({
+          sidecarId: "sidecar-tenant",
         });
       });
 
@@ -7636,7 +7683,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         );
       });
 
-      test("refuses to adopt a probe onto a sidecar whose custodian may not run the deployment", async () => {
+      test("adopts a probe only onto a sidecar whose custodian may run the deployment", async () => {
         await seedPrincipal(h.db, {
           id: "prn-other",
           tenantId: TENANT_ID,
@@ -7656,7 +7703,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           }),
         });
 
-        await expect(
+        const adopt = () =>
           store.createAdopted({
             id: "probe-adopted",
             anchorRunId: "anchor-adopted",
@@ -7669,11 +7716,53 @@ describe.skipIf(!harnessDbEnvAvailable())(
             sidecarId: "sidecar-registered",
             generation: 1,
             connectDeadline: new Date(Date.now() + 60_000),
-          }),
-        ).rejects.toThrow(
+          });
+        await expect(adopt()).rejects.toThrow(
           "its custodian, principal prn-other, may not run this work",
         );
         expect(await store.findById("probe-adopted")).toBeNull();
+        expect(await tenantSidecarsOnly("anchor-adopted")).toBe(false);
+
+        await h.db
+          .update(sidecar)
+          .set({ custodianPrincipalId: null })
+          .where(eq(sidecar.id, "sidecar-registered"));
+        await adopt();
+        expect(await tenantSidecarsOnly("anchor-adopted")).toBe(true);
+      });
+
+      test("refuses a sidecar while it is revoked", async () => {
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: PRINCIPAL_ID,
+        });
+        await h.db
+          .update(sidecar)
+          .set({ reconnectWindowEndedAt: new Date() })
+          .where(eq(sidecar.id, "sidecar-registered"));
+        const place = await bindForRegistered();
+        await expect(place()).rejects.toThrow("it was revoked");
+        await h.db
+          .update(sidecar)
+          .set({ reconnectWindowEndedAt: null })
+          .where(eq(sidecar.id, "sidecar-registered"));
+        expect(await place()).toMatchObject({
+          sidecarId: "sidecar-registered",
+        });
+      });
+
+      test("leaves retiring a registered sidecar to unregistering", async () => {
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: PRINCIPAL_ID,
+        });
+        const place = await bindForRegistered();
+        await createSidecarAllocationStore(h.db).retireSidecar({
+          sidecarId: "sidecar-registered",
+        });
+        expect(await place()).toMatchObject({
+          sidecarId: "sidecar-registered",
+        });
       });
 
       test("places a deployment on its tenant's sidecar and refuses another tenant's", async () => {

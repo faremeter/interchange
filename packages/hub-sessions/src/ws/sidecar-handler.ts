@@ -723,7 +723,7 @@ export function createSidecarRouter(
     }
     const sidecarId = credentials.sidecarId;
     if (credentials.retired === true) {
-      logger.warn`Rejected ${frame.type} from sidecar ${sidecarId}: its identity is retired`;
+      logger.warn`Rejected ${frame.type} from sidecar ${sidecarId}: its identity is retired or revoked`;
       retired(sidecarId);
       ws.close();
       return;
@@ -1043,9 +1043,14 @@ export function createSidecarRouter(
       },
     };
     for (const incarnation of incarnations)
-      sendUndeploy(retired, incarnation, "The sidecar's identity is retired", {
-        waitable: false,
-      });
+      sendUndeploy(
+        retired,
+        incarnation,
+        "The sidecar's identity is retired or revoked",
+        {
+          waitable: false,
+        },
+      );
   }
 
   // An undeploy lost with its connection shows up again in the sidecar's next
@@ -2640,10 +2645,14 @@ export function createSidecarRouter(
       authenticatedSender,
       ...(messageId !== undefined ? { messageId } : {}),
     };
+    const target = {
+      allocationId: binding.allocationId,
+      generation: binding.generation,
+    };
     const credentials =
       runGrants === undefined
         ? null
-        : await loadRunCredentials(runGrants.runId);
+        : await loadRunCredentials(runGrants.runId, target);
     const grantsFrame =
       runGrants === undefined
         ? undefined
@@ -2653,10 +2662,6 @@ export function createSidecarRouter(
             runGrants,
             credentials,
           );
-    const target = {
-      allocationId: binding.allocationId,
-      generation: binding.generation,
-    };
     try {
       return await withWorkflowWorkAdmission(routed, agentAddress, () => {
         if (grantsFrame !== undefined) conn.send(grantsFrame);
@@ -2741,7 +2746,7 @@ export function createSidecarRouter(
     };
     // Loaded at send time, never persisted with the dispatch row: the run's
     // tokens ride every barrier, including a redelivery.
-    const credentials = await loadRunCredentials(runId);
+    const credentials = await loadRunCredentials(runId, target);
     const deliveryKey = await deriveDeliveryKey(authenticatedSender, messageId);
     signal?.throwIfAborted();
     const frame: MailInboundFrame = {
@@ -2921,6 +2926,12 @@ export function createSidecarRouter(
       await undeployAnswered(conn, agentAddress, signal);
       signal?.throwIfAborted();
       await beforeSend?.();
+      // The sidecar may have been revoked, or have reconnected, while the
+      // waits above ran.
+      if ((await getAllocatedAttachment(target, "routing")) !== attachment)
+        throw new Error(
+          `Allocated sidecar connection changed for allocation ${target.allocationId}`,
+        );
       await withAllocationWorkAdmission(
         attachment,
         () => {
@@ -3824,6 +3835,20 @@ export function createSidecarRouter(
     return Array.from(link.connections(), (c) => c.sidecarId);
   }
 
+  // A handshake in progress claims the sidecar while the previous socket
+  // keeps its work until the handshake takes it over, so both close.
+  function disconnectSidecar(sidecarId: string): void {
+    const sockets = new Set(
+      [sidecarClaims.get(sidecarId), link.sidecar(sidecarId)?.ws].filter(
+        (ws) => ws !== undefined,
+      ),
+    );
+    for (const ws of sockets) {
+      handleClose(ws);
+      ws.close();
+    }
+  }
+
   function getRoutableAddresses(): string[] {
     return Array.from(link.routedAddresses());
   }
@@ -3839,6 +3864,18 @@ export function createSidecarRouter(
     delivery: CredentialDelivery,
     revoke?: string[],
   ): Promise<void> {
+    // A secret goes out only on an identity that is still current, which a
+    // revoked registered sidecar's never is. A bare revocation needs no check.
+    if (delivery.materials.length > 0) {
+      const routed = routedIncarnation(agentAddress);
+      if (routed !== undefined) {
+        await getProvisionedAttachment(routed.identity, "routing");
+        if (routedIncarnation(agentAddress) !== routed)
+          throw new Error(
+            `Workflow connection changed for deployment "${agentAddress}"`,
+          );
+      }
+    }
     await sendRequest(agentAddress, (requestId, generation) => ({
       type: "credentials.update",
       requestId,
@@ -3857,11 +3894,7 @@ export function createSidecarRouter(
     if (runId === undefined) return false;
     const route = routedIncarnation(agentAddress);
     if (route === undefined) return false;
-    const frame = await signalGrantsFrame(
-      agentAddress,
-      route.identity.generation,
-      runId,
-    );
+    const frame = await signalGrantsFrame(agentAddress, route.identity, runId);
     if (frame === undefined) return false;
     // The load awaited; send only on the incarnation the frame was stamped for.
     if (routedIncarnation(agentAddress) !== route) return false;
@@ -3896,7 +3929,7 @@ export function createSidecarRouter(
     const { generation } = attachment.identity;
     const grantsFrame = await signalGrantsFrame(
       opts.agentAddress,
-      generation,
+      attachment.identity,
       opts.runId,
     );
     signal?.throwIfAborted();
@@ -3999,6 +4032,7 @@ export function createSidecarRouter(
     subscribeAgent,
     dispatchAgentEvent: dispatchToSubscribers,
     getConnectedSidecars,
+    disconnectSidecar,
     getRoutableAddresses,
     getConnectorState,
     events,

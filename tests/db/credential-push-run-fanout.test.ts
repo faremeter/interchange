@@ -30,6 +30,7 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import {
+  seedAllocation,
   seedCredential,
   seedProvider,
   seedTenants,
@@ -453,15 +454,22 @@ describe.skipIf(!harnessDbEnvAvailable())(
           hubConsumers: ["action:a"],
         },
       });
-      const loadedFor: string[] = [];
+      const placement = { allocationId: "alloc_dep_4", generation: 1 };
+      await seedAllocation(h.db, {
+        ...placement,
+        tenantId: "tnt_root",
+        anchorRunId: "dep_4",
+        sidecarId: "sc_dep_4",
+      });
+      const loadedFor: unknown[] = [];
       const captured: Reconciled[] = [];
       await pushCredentialReconcile(
         h.db,
         reconcilingRouter(captured),
         "dep_4@tnt.test",
         createNoopCredentialCipher(),
-        async (runId) => {
-          loadedFor.push(runId);
+        async (runId, loadedPlacement) => {
+          loadedFor.push([runId, loadedPlacement]);
           return {
             bindings: [
               {
@@ -482,7 +490,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         },
       );
 
-      expect(loadedFor).toEqual(["dep_4"]);
+      expect(loadedFor).toEqual([["dep_4", placement]]);
       expect(
         captured[0]?.delivery.materials.map((m) => m.credentialId),
       ).toEqual(["hub:action:a"]);

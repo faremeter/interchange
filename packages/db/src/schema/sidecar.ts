@@ -51,12 +51,23 @@ export const sidecar = pgTable(
       () => principal.id,
       { onDelete: "cascade" },
     ),
-    // Set once the Hub knows no sidecar runs with this identity. Migration 0110
-    // also set it on every sidecar then hosting nothing current, some of which
-    // may still have been running.
+    // Set by the custodian at registration; placement hints select by them.
+    labels: text("labels").array().notNull().default([]),
+    // Who registered the sidecar. It takes work only while they are active
+    // and still hold the grant that let them register it, so deactivating
+    // them revokes it, as does deleting the registrar of a tenant's sidecar.
+    registeredByPrincipalId: text("registered_by_principal_id").references(
+      () => principal.id,
+      { onDelete: "set null" },
+    ),
+    // Set once the Hub knows no sidecar runs with this identity, or once a
+    // registered sidecar is unregistered. Migration 0110 also set it on every
+    // sidecar then hosting nothing current, some of which may still have been
+    // running.
     retiredAt: timestamp("retired_at", { withTimezone: true }),
-    // Set when its provisioner ended the reconnect window of this sidecar's
-    // work, so that work gets none again, even after a Hub restart.
+    // Set while this sidecar's work gets no reconnect window, even after a
+    // Hub restart: for good once its provisioner ends it, and while a
+    // registered sidecar is revoked.
     reconnectWindowEndedAt: timestamp("reconnect_window_ended_at", {
       withTimezone: true,
     }),
@@ -73,8 +84,7 @@ export const sidecar = pgTable(
       .notNull()
       .defaultNow(),
   },
-  // Retired rows are never deleted, so listing a binding's sidecars must not
-  // scan them.
+  // Retired rows pile up, so lookups of live sidecars must not scan them.
   (t) => [
     index("sidecar_live_binding_idx")
       .on(
@@ -83,6 +93,12 @@ export const sidecar = pgTable(
         t.provisionerBindingFingerprint,
       )
       .where(sql`${t.retiredAt} is null`),
+    // Placement and listing look up a tenant's registered sidecars.
+    index("sidecar_live_custodian_tenant_idx")
+      .on(t.custodianTenantId)
+      .where(
+        sql`${t.retiredAt} is null and ${t.custodianTenantId} is not null`,
+      ),
     check(
       "sidecar_custodian_principal_has_tenant",
       sql`${t.custodianPrincipalId} is null or ${t.custodianTenantId} is not null`,

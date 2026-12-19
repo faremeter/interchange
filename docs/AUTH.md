@@ -112,10 +112,11 @@ Every path that deactivates a run principal -- run termination, a stop or cancel
 
 The token's consumer goes into authorization. A grant with a `{ "tool": "<consumer>" }` condition, allow or deny, applies only to requests from that consumer. A session or git token has no consumer, so such a grant never matches it. `POST /api/tenants/:tenantId/principals/:principalId/evaluate` accepts an optional `consumer` to show the decision a consumer's token gets.
 
-A run token reaches every tenant route, and the route's grant check decides what the run may do there. Three kinds of route also refuse a run for a reason that no grant changes:
+A run token reaches every tenant route, and the route's grant check decides what the run may do there. Four kinds of route also refuse a run for a reason that no grant changes:
 
 - The smart-HTTP git routes (`.../assets/:kind/:name.git/...`) take only a git token, so they answer a run token with 401.
 - The tenant git-token mint (`POST .../git-tokens`) refuses every principal that is not a user with 403, because a git token belongs to the user who can revoke it.
+- Registering a sidecar (`POST .../sidecars`) refuses a run with 403, because a grant scoped to the run's consumer would not hold when the Hub checks the registrar's grant again later. A personal sidecar (`custodian: "principal"`) also refuses an agent, because the sidecar runs on a machine one person controls.
 - The REST mail routes refuse a hub-signed (`content`) body from a run with 400 `signed_mail_required`, because a run signs its own mail (see "Mail send grants").
 
 The hub honors every grant that an operator gives a run, including grants on approvals, grants, roles and principals. Some of these grants give a run more authority than their names suggest:
@@ -230,7 +231,7 @@ The hub-approved `approvedWireHash` is persisted on the sidecar's deployment rec
 
 ## The Sidecar Is Not an Authorization Authority
 
-A code-sourced workflow's package code is installed and **evaluated on the sidecar** — untrusted, author-controlled code runs there in an airlocked child to produce the inert projection and the capability walk. So it matters that **the sidecar is not trusted to decrypt credentials or to determine which code runs.** Those are the two things that grant a workflow real power, and both are anchored hub-side:
+A code-sourced workflow's package code is installed and **evaluated on the sidecar** — untrusted, author-controlled code runs there in an airlocked child to produce the inert projection and the capability walk. So it matters that **the sidecar is not trusted to decrypt credentials or to determine which code runs.** Those are the two things that grant a workflow real power, and both are anchored hub-side, except on a sidecar a tenant or a principal registered (see _Registered sidecars_ below):
 
 **Credentials are decrypted and delivered by the hub.** The secrets a consumer (a tool factory or a workflow action handler) uses to reach an external system are held encrypted in the tenant vault and decrypted **hub-side** (`buildCredentialDelivery`). The sidecar cannot decrypt the vault. It keeps the deliveries it received in each run record, so a restart can restore the run, and it seals every secret there under its own credential cipher, so no credential is plaintext at rest. The hub decides _which_ credentials to deliver from its **own** content-addressed workflow asset plus the operator's approval — never from anything the sidecar supplies — and each delivered credential grant is scoped `credential:{id}/use` to a specific consumer, resolving only a **tenant-owned** credential. A consumer whose secret the hub did not send is inert.
 
@@ -250,6 +251,46 @@ The one decision has two representations, and the difference is layering rather 
 Even so, a forged requirement **delegates** authority rather than fabricating it: `resolveGrantMaterialization` resolves every requirement against the creator's or the invoker's own grants and rejects `insufficient_grants` on a miss. The ceiling is whatever that party already holds — which is why a wildcard requirement is the maximal case and not a universal bypass. Note that a wildcard row is nonetheless stronger than any walk-derived row: the walk emits one `tool:<name>` grant per tool the definition declares, while a `*` resource matches any tool. Step scoping, not the capability ceiling, is what an unapproved wildcard would defeat.
 
 None of the four escalate privilege beyond that delegation, because forging the advisory list yields **no new credential material** (hub-delivered; the sidecar cipher only seals what the hub delivered) and **no new code** (closure-pinned). The list's _accuracy_ still matters — it is the single artifact the operator's one decision is made against, so an under-stated list could win an approval whose true grant implications the operator did not see. That is **informed-consent** integrity, worth keeping honest, not a privilege-escalation boundary.
+
+### Registered sidecars
+
+Both anchors assume the operator runs the sidecar's machine. A tenant or a
+principal may register a sidecar on a machine of their own (see
+[SIDECAR_PLACEMENT.md](SIDECAR_PLACEMENT.md#registered-sidecars)), and there
+whoever controls the machine reads every secret the Hub delivers, the run's
+Hub token included, and can run any code with them: the closure pin and the
+re-verify barrier run on that machine too. A forged probe from it can also
+declare any grant requirement, bind any credential the tenant owns or inherits,
+or give any tool or action a Hub token, and the Hub then sends those secrets
+and tokens to the machine. `approve-probed` freezes what it reports. Work there
+can do whatever its grants allow, so the Hub keeps from it the authority a run
+holds only because its code is pinned:
+
+- Each deployment there acts for one person: the user who deployed it, or,
+  when a run deployed it, the person that run's own deployment acts for. Only
+  a run already on registered sidecars may deploy onto them, so a run on the
+  operator's capacity never sends work to someone's machine. A deployment for
+  a person who is no longer active is refused.
+- Whoever runs a tenant's sidecar can change the work's history and deploy with
+  its token. A deployment placed on one never goes to a principal's sidecar
+  after that, and neither does anything its runs deploy from then on.
+- A deployment delegating its creator's authority goes only to the creator's
+  own sidecar, and only when it acts for the creator.
+- What a run there deploys elsewhere acts for the same person, and so does what
+  that deploys in turn, so the next two limits hold for it as well.
+- A run deployed by another run gets an invoker grant only when the person it
+  acts for holds it too.
+- Every run holds `mail.send:*:*`, but one that acts for a person sends only
+  where that person may send too, and nowhere once they are no longer active.
+- The mail of a run on registered sidecars carries no `asset` coordinate, so
+  deployments of the same asset that accept mail from it by
+  `mail.accept:asset:<id>` do not take it for one of their own.
+
+The secrets of the credentials its work uses still reach the machine (see
+[Registering is a trusted action](SIDECAR_PLACEMENT.md#registering-is-a-trusted-action)),
+and so do grants added to a run directly, with the run's token. Once the
+sidecar is unregistered, or within 30 seconds of it being revoked, the Hub ends
+its work at most 5 seconds later.
 
 ### The child-side grant gate is defense-in-depth
 
@@ -287,6 +328,8 @@ The authorization model rests on exactly these anchors — not the sidecar:
 3. **The tenant credential vault and tenant ownership** — a binding can only ever resolve a tenant-owned credential.
 4. **The closure pin + SRI + child re-verify** — only approved code runs; fail closed otherwise.
 5. **Host / process isolation of the child** — bounds the non-credential capabilities the grant list does not.
+
+Work on a registered sidecar also trusts its custodian, who controls the machine and so reads its secrets and chooses the code it runs (see _Registered sidecars_ above).
 
 ## Capability Grants
 
@@ -445,7 +488,7 @@ On the relay, the hub checks a mail before it routes, holds or relays it. A mail
 
 Grant revocation is policy-driven with a default of fail-secure.
 
-**A run's send grant**: At the run's first trigger the hub also writes one `mail.send:*:*` / `send` / `allow` row on the run principal, for every deployment. It allows sends to every recipient that has a coordinate: a local party, or an address whose domain is a host name. It does not decide whether a step may send mail; the run's `tool:mail_send` and `tool:mail_reply` grants decide that. A `deny` row narrows it: any `mail.send` deny that matches the recipient refuses it, whatever its action or spelling. A narrower `allow` row does not, because this row still allows every recipient that the narrower row does not name. To allow only some recipients, an operator removes this row and adds narrower `allow` rows.
+**A run's send grant**: At the run's first trigger the hub also writes one `mail.send:*:*` / `send` / `allow` row on the run principal, for every deployment. It allows sends to every recipient that has a coordinate: a local party, or an address whose domain is a host name. It does not decide whether a step may send mail; the run's `tool:mail_send` and `tool:mail_reply` grants decide that. A run whose deployment acts for a person also needs that person, while active, to be allowed to send to the recipient (see Registered sidecars). A `deny` row narrows it: any `mail.send` deny that matches the recipient refuses it, whatever its action or spelling. A narrower `allow` row does not, because this row still allows every recipient that the narrower row does not name. To allow only some recipients, an operator removes this row and adds narrower `allow` rows.
 
 **Delegated grants follow their delegators**: A run's grant requirements are delegated from its creator (the creator of the definition's asset) or its invoker (the deployment's deployer). At the run's first trigger the hub writes one row on the run principal for each requirement the delegator allows. The run principal exists from deploy, so an operator can grant to it before the first trigger; those rows stay, the first trigger sends them with the rows it writes, and an operator `mail.accept` deny among them refuses the first mail. An operator who suspends or deactivates the run principal before the first trigger makes the trigger fail with `workflow_run_principal_inactive`. After that, the hub re-derives those rows whenever a delegator's grants change, so a running run holds what its delegators hold now:
 
@@ -476,13 +519,13 @@ The routes in the table, role delete and member invite take one tenant lock, so 
 Points to know:
 
 - An invoker `allow` row expires 24 hours after deploy at the latest (`INVOKER_GRANT_TTL_MS`), not when the run stops. Approving a requirement row's `ask` with `always` changes its effect to `allow`, and the row gets the `allow` expiry at once.
-- A creator that is suspended or deactivated still delegates; only the deployer must be active. A status change on a creator changes nothing. A deployer that is not active lapses the run's invoker rows.
-- A principal that deployed a workflow cannot be deleted (409). Deleting an asset's creator removes the creator link, and the run's creator rows lapse.
+- A creator that is suspended or deactivated still delegates; only the deployer, and the person a run-deployed deployment acts for, must be active. A status change on a creator changes nothing. A deployer that is not active lapses the run's invoker rows.
+- A principal that deployed a workflow or that a deployment acts for cannot be deleted (409). Deleting a principal deletes their personal sidecars and closes their connections; it is refused (409) while a probe runs on one. Deleting an asset's creator removes the creator link, and the run's creator rows lapse.
 - An operator `DELETE` of a run's requirement row is undone at the next re-derivation. An operator `PATCH` of its conditions changes its key, so the next re-derivation adds the original row next to it. An operator `PATCH` from `allow` to `deny` stays. It keeps the `allow` row's expiry until the next re-derivation removes it, and it ends at that expiry if no re-derivation comes first. To keep the `deny` past that expiry, set `expiresAt` to `null` in the same `PATCH`.
 - A run keeps its `ask` row for a lapsed requirement, and for an invoker requirement after the 24-hour limit. An approver can still allow the tool for one call (`once`). An `always` approval removes the row in the same request, because its `allow` exceeds what the delegator holds, so the run's next call on the tool finds no row and is denied, not asked. An `always` rejection turns the row into a `deny` floor.
 - A standing (`always`) resolution takes the tenant lock that the routes above take, before it locks the deployment, so it and a re-derivation run one at a time. On a provisioned deployment it holds the lock while it reads the run's lifecycle from workflow Git, so the tenant's grant, role and principal routes wait for that read. It re-derives the run and the deployments the run deployed. A `once` resolution changes no grant and does not take the lock.
 - A delegator grant that expires with time does not start a re-derivation. The run's `allow` row for it expires at the same time (see _Row expiry_). When the delegator's grants allow a requirement again because a `deny` or `ask` grant expired, the run gets the row back only at the next re-derivation. A direct database write (a migration or a seed) does not start a re-derivation. The sweep in the next point still finds a deployer that a direct write made not active.
-- A run that deploys a workflow is the deployer of that deployment. When the run ends, its principal is deactivated, so the deployment's invoker rows lapse. No route makes that change, so a sweep finds it: every 30 seconds the hub re-derives each live run that holds an unexpired invoker `allow` row while its deployer is not active, and sends its grants to each run whose rows changed. Each run is re-derived in its own transaction, so a run that fails does not stop the others. A run whose invoker `allow` row no requirement produces (an operator added it, or an operator `PATCH` changed its conditions) keeps the row, so the sweep selects it again at each pass and changes nothing.
+- A run that deploys a workflow is the deployer of that deployment. When the run ends, its principal is deactivated, so the deployment's invoker rows lapse. No route makes that change, so a sweep finds it: every 30 seconds the hub re-derives each live run that holds an unexpired invoker `allow` row while its deployer, or the person its deployment acts for, is not active, and sends its grants to each run whose rows changed. Each run is re-derived in its own transaction, so a run that fails does not stop the others. A run whose invoker `allow` row no requirement produces (an operator added it, or an operator `PATCH` changed its conditions) keeps the row, so the sweep selects it again at each pass and changes nothing.
 - A running child body authorizes against the root's current grants under its spawn-time cap, from its next tool call or step. Each rung of a deeper child caps the current grants of the rung that spawned it.
 
 **Credential deletion** is not a re-derivation: deleting a credential deletes every `credential:<id>` row, the run principals' rows included, and evicts its secret (see CREDENTIALS.md).

@@ -43,12 +43,15 @@ export type AuthorizeGrantCheck = {
    * check without the consumer would skip a `{tool}`-scoped deny grant.
    */
   consumer: string | undefined;
+  /** Skips the denial log, for a check whose denial does not refuse the request. */
+  quiet?: boolean;
 };
 
 /**
  * Bound grant check for a caller that names the principal and tenant itself,
  * such as a route whose tenant comes from the request body rather than the
- * path. Logs a denial and returns whether the grant allows the action.
+ * path. Logs a denial unless `quiet` and returns whether the grant allows
+ * the action.
  */
 export type AuthorizeGrant = (check: AuthorizeGrantCheck) => Promise<boolean>;
 
@@ -62,6 +65,7 @@ export function createAuthorizeGrant({
     resource,
     action,
     consumer,
+    quiet = false,
   }) {
     const result = await authorize(
       grantStore,
@@ -75,6 +79,7 @@ export function createAuthorizeGrant({
       },
     );
     if (result.effect === "allow") return true;
+    if (quiet) return false;
 
     log.info(
       "Authorization denied for {principalId}: {resource} {action} -> {effect}",

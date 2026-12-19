@@ -33,12 +33,11 @@ import {
 } from "./run-principal-key";
 import { createWorkflowPendingProjectionStore } from "./workflow-pending-projection-store";
 import {
-  assertSidecarHasRoom,
-  assertSidecarReusable,
   type AllocationConnectionCheck,
   recordSidecarScope,
   listProvisionerSidecars,
   lockSidecars,
+  placeDeploymentOnSidecar,
   type ProvisionerSidecarRetirement,
   retireIdleProvisionerSidecar,
   retireProvisionerSidecar,
@@ -532,7 +531,8 @@ function disconnectDeadline(now?: Date) {
 
 // The disconnect limit covers a deployment once its first deploy completed;
 // until then a lost sidecar gets only the first-connect window. Work on a
-// sidecar whose provisioner ended its reconnect window gets no window at all.
+// sidecar whose reconnect window was ended, by its provisioner or because a
+// registered sidecar was revoked or unregistered, gets no window at all.
 function reconnectDeadline(
   args: MarkSidecarConnectionLostArgs,
   beforeFirstDeploy: SQL,
@@ -586,6 +586,18 @@ async function heldForWake(
     : null;
 }
 
+/** Cleanup that waits for its sidecar, or stopped. */
+export const cleanupWaitingOnSidecar = or(
+  and(
+    inArray(sidecarAllocation.status, ["releasing", "replacing"]),
+    eq(sidecarAllocation.deploymentCleanupConfirmed, false),
+  ),
+  and(
+    eq(sidecarAllocation.status, "destroy_failed"),
+    inArray(sidecarAllocation.failureCode, CLEANUP_STOP_FAILURE_CODES),
+  ),
+);
+
 // Wakes disconnected cleanup now, but keeps failure backoff and the
 // replacement delay before the old provider hold is released.
 const cleanupWakeAt = sql`case
@@ -598,8 +610,50 @@ const cleanupWakeAt = sql`case
   else now()
 end`;
 
-// A report that ends the sidecar's reconnect window holds its row until it
-// commits. Waiting for it lets the deadline written next see that report.
+/**
+ * Wakes each cleanup on a retired or revoked `sidecarId` that waits for the
+ * sidecar or stopped, since its provisioner now confirms removal without the
+ * machine. The lease is dropped too, so a pass that started before cannot
+ * write a new wait or give up on the sidecar.
+ */
+export async function wakeCleanupWaitingOnSidecar(
+  tx: DBExecutor,
+  sidecarId: string,
+): Promise<void> {
+  const waiting = await tx
+    .select({ id: sidecarAllocation.id, status: sidecarAllocation.status })
+    .from(sidecarAllocation)
+    .where(
+      and(eq(sidecarAllocation.sidecarId, sidecarId), cleanupWaitingOnSidecar),
+    )
+    .for("update");
+  for (const allocation of waiting) {
+    const stopped = allocation.status === "destroy_failed";
+    let status = allocation.status;
+    if (stopped)
+      status =
+        (await heldForWake(tx, allocation.id)) === null
+          ? "releasing"
+          : "replacing";
+    await tx
+      .update(sidecarAllocation)
+      .set({
+        status,
+        // A new retry budget, since removal no longer needs the machine.
+        ...(stopped ? { destroyAttempts: 0 } : {}),
+        connectDeadline: null,
+        nextAttemptAt: cleanupWakeAt,
+        reconciliationLeaseId: null,
+        reconciliationLeaseExpiresAt: null,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(sidecarAllocation.id, allocation.id));
+  }
+}
+
+// A report, revocation or unregister that ends the sidecar's reconnect window
+// holds its row until it commits. Waiting for it lets the deadline written
+// next see it.
 async function shareAllocationSidecar(tx: DBExecutor, allocationId: string) {
   await tx
     .select({ id: sidecar.id })
@@ -1425,7 +1479,8 @@ function buildSidecarAllocationStore(
   ): Promise<SidecarAllocation> {
     // Adopting a probe places a deployment on its sidecar, so it is held to
     // the same reuse and room checks as a placement through `markAllocated`.
-    await assertSidecarReusable(tx, {
+    await placeDeploymentOnSidecar(tx, {
+      ...options,
       sidecarId: args.sidecarId,
       binding: {
         provisionerId: args.provisionerId,
@@ -1433,12 +1488,11 @@ function buildSidecarAllocationStore(
         provisionerBindingFingerprint: args.provisionerBindingFingerprint,
       },
       adapterManifestDigest: args.adapterManifestDigest,
-      placing: { tenantId: args.tenantId, anchorRunId: args.anchorRunId },
-    });
-    await assertSidecarHasRoom(tx, {
-      ...options,
-      sidecarId: args.sidecarId,
-      placing: { allocationId: args.id },
+      deployment: {
+        allocationId: args.id,
+        tenantId: args.tenantId,
+        anchorRunId: args.anchorRunId,
+      },
     });
     const createdAt = databaseTimestamp(args.now);
     const [inserted] = await tx
@@ -1814,19 +1868,16 @@ function buildSidecarAllocationStore(
             ? args.sidecarId
             : undefined;
         if (reusedSidecarId !== undefined) {
-          await assertSidecarReusable(tx, {
+          await placeDeploymentOnSidecar(tx, {
+            ...options,
             sidecarId: reusedSidecarId,
             binding: allocationBinding(allocation),
             adapterManifestDigest: allocation.adapterManifestDigest,
-            placing: {
+            deployment: {
+              allocationId: allocation.id,
               tenantId: allocation.tenantId,
               anchorRunId: allocation.anchorRunId,
             },
-          });
-          await assertSidecarHasRoom(tx, {
-            ...options,
-            sidecarId: reusedSidecarId,
-            placing: { allocationId: allocation.id },
           });
         }
         const [updated] = await tx

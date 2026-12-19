@@ -42,6 +42,17 @@ export {
   type AttachSidecarProvisionersDeps,
 } from "./provisioner-host";
 export {
+  createRegisteredSidecarAuthorizer,
+  createRegisteredSidecarProvisioner,
+  createSidecarHostingCheck,
+  createSidecarRegistrationService,
+  sidecarRegistrationAction,
+  syncRevokedSidecars,
+  type RegisteredSidecarAuthorizer,
+  type SidecarHostingCheck,
+  type SidecarRegistrationService,
+} from "./registered-sidecars";
+export {
   createSidecarAllocationReconciler,
   type SidecarAllocationReconciler,
   type SidecarAllocationReconcilerDeps,

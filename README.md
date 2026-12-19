@@ -220,10 +220,11 @@ make                                   # lint, build, admin-ui bundle, test
 bin/db-reset && bin/dev --seed         # reset the db, then start the stack
 ```
 
-The in-tree Hub registers no sidecar provisioner, so this local control-plane
-stack cannot probe or deploy workflows. A deployment-capable composition must
-inject a provisioner; the admin UI E2E harness includes a test-only local-process
-implementation.
+The in-tree Hub registers no operator sidecar provisioner, so this local
+control-plane stack probes and deploys workflows only on sidecars a tenant or
+principal registers (placement hint `registered`). Running them on other
+capacity needs a composition that injects a provisioner; the admin UI E2E
+harness includes a test-only local-process implementation.
 
 Entry points are in [`apps/`](./apps). Requires
 [Bun](https://bun.sh/) 1.4.0+, [git](https://git-scm.com/) 2.34+, and

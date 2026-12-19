@@ -1,5 +1,6 @@
 import {
   createWorkflowRunLaunchSpecStore,
+  deploymentPlacedFor,
   resolveTenantSidecarCapabilityPolicies,
   type DB,
 } from "@intx/db";
@@ -12,7 +13,10 @@ import type { EffectiveSidecarCapabilityPolicy } from "./capability-policy";
 
 /** Whom a deployment's work is for, and where its deployer would like it to run. */
 export type DeploymentFor = {
-  /** The principal who deployed the workflow. */
+  /**
+   * Its deployer, or the person a deployment on registered sidecars acts
+   * for.
+   */
   readonly principalId: string;
   readonly placementHint?: string;
 };
@@ -70,7 +74,11 @@ export function createDeploymentForResolver(db: DB["db"]) {
       );
     }
     return {
-      principalId: spec.sourceAuthorityPrincipalId,
+      principalId: deploymentPlacedFor({
+        placementHint: spec.placementHint,
+        deployerId: spec.sourceAuthorityPrincipalId,
+        actingForId: spec.actingForPrincipalId,
+      }),
       ...(spec.placementHint !== null
         ? { placementHint: spec.placementHint }
         : {}),

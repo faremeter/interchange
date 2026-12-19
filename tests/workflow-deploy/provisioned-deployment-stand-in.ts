@@ -56,6 +56,7 @@ export function createProvisionedDeploymentStandIn(opts: {
           definitionAssetId: args.definitionAssetId,
           getProbeTarget: async () => allocationTarget,
           probeShareable: () => true,
+          claimProbeCache: true,
         });
       if (!approved.approval.ok) {
         throw new Error(

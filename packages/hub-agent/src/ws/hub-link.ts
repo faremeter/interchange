@@ -1982,6 +1982,8 @@ export function createHubLink(config: HubLinkConfig): HubLink {
     if (ws !== connection || welcomed) return;
     welcomed = true;
     stopWelcomeTimer();
+    // Opening the socket is not acceptance; a refused token connects too.
+    logger.info`The Hub accepted this sidecar`;
     const socket = welcomedSocket();
     if (socket !== null) sendPendingWakes(socket);
     flush();

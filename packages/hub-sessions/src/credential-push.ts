@@ -19,6 +19,7 @@ import { getLogger } from "@intx/log";
 import {
   hubConsumersOf,
   liveWorkflowRunStatuses,
+  sidecarAllocation,
   workflowRun,
 } from "@intx/db/schema";
 import {
@@ -368,7 +369,7 @@ export async function pushCredentialReconcile(
   try {
     const run = await db.query.workflowRun.findFirst({
       where: eq(workflowRun.address, agentAddress),
-      columns: { id: true, credentialRefs: true },
+      columns: { id: true, anchorRunId: true, credentialRefs: true },
     });
     if (run === undefined) return;
     const refs = run.credentialRefs;
@@ -394,8 +395,27 @@ export async function pushCredentialReconcile(
     // tokens may not exist yet: the first trigger can mint them and deliver
     // them on its barrier after this read. A token the hub deleted is refused
     // by the hub, so the material a revoke would remove is already inert.
+    // The tokens are loaded for the placement current now. The send checks
+    // the routed copy is still current after this load.
+    const [placement] =
+      hubConsumers.length > 0 && run.anchorRunId !== null
+        ? await db
+            .select({
+              allocationId: sidecarAllocation.id,
+              generation: sidecarAllocation.generation,
+            })
+            .from(sidecarAllocation)
+            .where(
+              and(
+                eq(sidecarAllocation.anchorRunId, run.anchorRunId),
+                eq(sidecarAllocation.status, "allocated"),
+              ),
+            )
+        : [];
     const hub =
-      hubConsumers.length > 0 ? await loadRunCredentials(run.id) : null;
+      placement === undefined
+        ? null
+        : await loadRunCredentials(run.id, placement);
     const delivery = withRunCredentials({ bindings, materials }, hub);
 
     await deliverThenRevokeRemoved(

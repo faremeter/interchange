@@ -57,6 +57,7 @@ import type {
 import { hubCredentialId } from "@intx/types/credential-delivery";
 import {
   isSidecarAllocationDispatchable,
+  registeredSidecarHint,
   SELF_RUN_RESOURCE,
   type GrantRequirement,
   type GrantWalkSnapshot,
@@ -537,6 +538,8 @@ export type StageRunGrantsFromSnapshotArgs = {
    * from `collectDeployerInvokerGrants`, on both trigger paths.
    */
   invokerGrants: GrantRule[];
+  /** What invoker-sourced requirements must also be allowed by, from `loadInvokerBound`. */
+  invokerBound?: GrantRule[];
   /** Declared creator grants resolved against the definition asset's creator. */
   creatorGrants: GrantRule[];
   /**
@@ -607,6 +610,9 @@ export async function stageRunGrantsFromSnapshot(
       args.runId,
     ),
     invokerGrants: args.invokerGrants,
+    ...(args.invokerBound !== undefined
+      ? { invokerBound: args.invokerBound }
+      : {}),
     creatorGrants: args.creatorGrants,
     now: args.now,
     invokerExpiresAt: args.invokerExpiresAt,
@@ -709,6 +715,61 @@ export async function loadActiveDeployerId(
   return deployer?.status === "active" ? deployer.id : null;
 }
 
+/** The grants of `actingForId`, none when it is null or no longer active. */
+export async function collectActingForGrants(
+  db: DBExecutor,
+  grantStore: GrantStore,
+  tenantId: string,
+  actingForId: string | null,
+): Promise<GrantRule[]> {
+  if (actingForId === null) return [];
+  const [person] = await db
+    .select({ status: principalTable.status })
+    .from(principalTable)
+    .where(
+      and(
+        eq(principalTable.id, actingForId),
+        eq(principalTable.tenantId, tenantId),
+      ),
+    );
+  if (person?.status !== "active") return [];
+  return grantStore.collectGrants(actingForId, tenantId);
+}
+
+/**
+ * The grants that must also allow a deployment's invoker requirements: those
+ * of the person it acts for, when a run deployed it. Undefined when there is
+ * no bound.
+ */
+export async function loadInvokerBound(
+  db: DBExecutor,
+  grantStore: GrantStore,
+  tenantId: string,
+  anchorRunId: string,
+): Promise<GrantRule[] | undefined> {
+  const [spec] = await db
+    .select({
+      deployerId: workflowRunLaunchSpec.sourceAuthorityPrincipalId,
+      actingForId: workflowRunLaunchSpec.actingForPrincipalId,
+      placementHint: workflowRunLaunchSpec.placementHint,
+    })
+    .from(workflowRunLaunchSpec)
+    .where(eq(workflowRunLaunchSpec.anchorRunId, anchorRunId))
+    .limit(1);
+  if (spec === undefined || spec.actingForId === spec.deployerId) {
+    return undefined;
+  }
+  // A deployment on registered sidecars always acts for someone, so one that
+  // records no one gets no invoker authority.
+  if (
+    spec.actingForId === null &&
+    registeredSidecarHint(spec.placementHint ?? undefined) === null
+  ) {
+    return undefined;
+  }
+  return collectActingForGrants(db, grantStore, tenantId, spec.actingForId);
+}
+
 export async function collectDeployerInvokerGrants(args: {
   db: DBExecutor;
   grantStore: GrantStore;
@@ -779,6 +840,12 @@ export async function stageFirstTriggerRunGrants(
     grantRequirements,
   });
   if (!invoker.ok) return invoker;
+  const invokerBound = await loadInvokerBound(
+    executor,
+    grantStore,
+    args.tenantId,
+    args.anchorRunId,
+  );
   const creatorGrants = await collectCreatorGrants(
     grantStore,
     args.tenantId,
@@ -804,6 +871,7 @@ export async function stageFirstTriggerRunGrants(
     assetId: args.definitionAssetId,
     legacyMailAccept: args.legacyMailAccept,
     invokerGrants: invoker.invokerGrants,
+    ...(invokerBound !== undefined ? { invokerBound } : {}),
     creatorGrants,
     grantRequirements,
     credentialBindings: args.credentialBindings,

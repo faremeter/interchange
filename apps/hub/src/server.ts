@@ -47,6 +47,11 @@ import {
   createSidecarRouter,
   createSidecarCredentialResolver,
   createWorkflowAllocationService,
+  createRegisteredSidecarAuthorizer,
+  createRegisteredSidecarProvisioner,
+  createSidecarHostingCheck,
+  createSidecarRegistrationService,
+  syncRevokedSidecars,
   createReconciliationScheduler,
   createWorkflowDispatchRuntime,
   createWorkflowLifecycleService,
@@ -307,10 +312,16 @@ export async function createHubServer({
   // pending projection whose receive can still advance Git.
   const workflowHistoryReceives = createWorkflowHistoryReceiveTracker();
   const runTokenStore = createRunTokenStore({ db, cipher: credentialCipher });
+  const authorizeRegisteredSidecar = createRegisteredSidecarAuthorizer({ db });
+  const sidecarHosting = createSidecarHostingCheck({
+    db,
+    authorizeRegisteredSidecar,
+  });
   const loadRunCredentials = createRunCredentialsLoader({
     db,
     runTokenStore,
     hubApiOrigin,
+    sidecarMayHostWork: sidecarHosting.sidecarMayHostWork,
   });
   // Materialize a mail-triggered workflow run's grants from the receiving
   // deployment's definition, so a workflow->workflow mail run is born with
@@ -368,7 +379,10 @@ export async function createHubServer({
     }),
   };
 
-  const sidecarCredentials = createSidecarCredentialResolver({ db });
+  const sidecarCredentials = createSidecarCredentialResolver({
+    db,
+    authorizeRegisteredSidecar,
+  });
   // HUB_PROBE_TIMEOUT_MS widens the router's per-probe timeout for operators
   // whose registries or definition evaluations run slow; unset, the router
   // applies its own DEFAULT_PROBE_TIMEOUT_MS.
@@ -434,17 +448,23 @@ export async function createHubServer({
     },
   });
 
+  const registeredSidecars = createRegisteredSidecarProvisioner({
+    db,
+    authorizeRegisteredSidecar,
+  });
   const sidecarPlugins = createSidecarPluginRegistry({
     provisioners: sidecarProvisioners,
     ...(sidecarProvisionerChooser !== undefined
       ? { chooser: sidecarProvisionerChooser }
       : {}),
+    registeredSidecars,
   });
   const probeSidecarPlugins = createSidecarPluginRegistry({
     provisioners: probeSidecarProvisioners,
     ...(probeSidecarProvisionerChooser !== undefined
       ? { chooser: probeSidecarProvisionerChooser }
       : {}),
+    registeredSidecars,
   });
   // Run tokens already make every sidecar reach the Hub at its API origin.
   const hubSidecarWebSocketUrl =
@@ -469,12 +489,19 @@ export async function createHubServer({
     hubWebSocketUrl: hubSidecarWebSocketUrl,
     defaultLifecyclePolicy,
     ...(adapterManifest !== undefined ? { adapterManifest } : {}),
+    sidecarMayHostWork: sidecarHosting.sidecarMayHostWork,
     ...(sidecarOperationTimeoutMs !== undefined
       ? { operationTimeoutMs: sidecarOperationTimeoutMs }
       : {}),
   });
   const sidecarAllocationStore = createSidecarAllocationStore(db, {
     getSidecarInventory: sidecarRouter.getSidecarInventory,
+  });
+  const sidecarRegistrationService = createSidecarRegistrationService({
+    db,
+    router: sidecarRouter,
+    hubWebSocketUrl: hubSidecarWebSocketUrl,
+    ...(adapterManifest !== undefined ? { adapterManifest } : {}),
   });
   const workflowRunReader = createWorkflowRunReader(agentRepoStore.repoStore);
   const launchSpecs = createWorkflowRunLaunchSpecStore(db);
@@ -541,7 +568,11 @@ export async function createHubServer({
   // Initialization gives every allocated row a connection deadline, so a
   // stopped-sidecar report retried at startup sees that work as disconnected.
   attachSidecarProvisioners({
-    provisioners: [...sidecarProvisioners, ...probeSidecarProvisioners],
+    provisioners: [
+      ...sidecarProvisioners,
+      ...probeSidecarProvisioners,
+      registeredSidecars,
+    ],
     retireProvisionerSidecar: sidecarAllocationStore.retireProvisionerSidecar,
     retireIdleProvisionerSidecar:
       sidecarAllocationStore.retireIdleProvisionerSidecar,
@@ -621,9 +652,26 @@ export async function createHubServer({
     },
   });
 
+  // A registered sidecar loses its registrar's grant without any event, so
+  // its work ends at the next pass.
+  const revokedSidecarScheduler = createReconciliationScheduler({
+    name: "Revoked sidecars",
+    concurrency: 1,
+    intervalMs: 30_000,
+    reconcileNext: async () => {
+      await syncRevokedSidecars({
+        db,
+        router: sidecarRouter,
+        authorizeRegisteredSidecar,
+      });
+      return false;
+    },
+  });
+
   // Initial polls run on the next timer turn, after the websocket endpoint is assembled.
   allocationScheduler.start();
   lapsedDeployerScheduler.start();
+  revokedSidecarScheduler.start();
   probeCleanupScheduler.start();
   lifecycleScheduler.start();
   workflowDispatch.start();
@@ -639,6 +687,7 @@ export async function createHubServer({
     sidecarRouter,
     sessionService,
     workflowAllocationService,
+    sidecarRegistrationService,
     workflowDispatch: {
       service: workflowDispatch.service,
       projection: workflowDispatch.projection,

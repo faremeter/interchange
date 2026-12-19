@@ -21,8 +21,12 @@ export type WorkflowProbe = WorkflowProbeRow;
 export type CreateWorkflowProbeArgs = {
   readonly id: string;
   readonly tenantId: string;
-  /** Who is deploying the definition. */
+  /**
+   * Whom the probed deployment is for: its deployer, or the person a
+   * deployment on registered sidecars acts for.
+   */
   readonly principalId: string;
+  readonly tenantSidecarsOnly: boolean;
   readonly definitionAssetId: string;
   readonly source: WorkflowDefinitionSource;
   readonly entry: string;
@@ -96,6 +100,7 @@ export function createWorkflowProbeStore(db: DBHandle) {
           id: args.id,
           tenantId: args.tenantId,
           principalId: args.principalId,
+          tenantSidecarsOnly: args.tenantSidecarsOnly,
           definitionAssetId: args.definitionAssetId,
           source: args.source,
           entry: args.entry,
@@ -200,10 +205,7 @@ export function createWorkflowProbeStore(db: DBHandle) {
                 probe.provisionerBindingFingerprint,
             },
             adapterManifestDigest: probe.adapterManifestDigest,
-            placing: {
-              tenantId: probe.tenantId,
-              principalId: probe.principalId,
-            },
+            placing: probe,
           });
         }
         const [updated] = await tx

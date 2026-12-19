@@ -19,7 +19,7 @@ The sidecar manages agent workloads on behalf of the hub. Each deployment runs i
                             │
 ┌───────────────────────────┴─────────────────────────────────────┐
 │              Sidecar (apps/sidecar/)                              │
-│  - Created or reused only through a provisioner                   │
+│  - Started by a provisioner, or registered by whoever runs it     │
 │  - Pure WebSocket client (no HTTP server)                        │
 │  - Spawns a supervised workflow child process per deployment     │
 │  - Self-restores agent sessions from disk on restart             │
@@ -69,7 +69,7 @@ Tests are co-located as `*.test.ts` beside each module and are omitted above.
 
 ## Hub ↔ Sidecar Communication
 
-All communication between hub and sidecar is over a single persistent WebSocket connection. The provisioner supplies the full Hub WebSocket URL, normally `ws://<hub>/api/sidecars/ws`, and the sidecar connects outbound to it. There are no REST endpoints on the sidecar.
+All communication between hub and sidecar is over a single persistent WebSocket connection. The provisioner supplies the full Hub WebSocket URL, normally `ws://<hub>/api/sidecars/ws`; for a [registered sidecar](./SIDECAR_PLACEMENT.md#registered-sidecars) the registration response does. The sidecar connects outbound to it. There are no REST endpoints on the sidecar.
 
 ### Deployment Frames
 
@@ -98,7 +98,7 @@ that distinction and the message for diagnostics.
 
 When the Hub sends `agent.deploy`, the sidecar spawns a supervised **workflow-process child** to host the deployment and responds with `agent.deploy.ack`. The sidecar returns the supervisor public key. The Hub publishes that key only after initialization completes under the current allocation lock; reconnect authority remains the sidecar credential, not the projected public key. Before the child is spawned, inputs a restart cannot otherwise recover are written to a per-deployment record.
 
-When the hub sends `agent.undeploy`, the sidecar shuts the deployment's supervisor down (killing the workflow-process child and releasing its IPC pipes and event-channel handle), unregisters the deployment address from the transport and from the mail/signal/drain routers, reclaims the deployment's per-step scratch, removes its workflow-run repository, and deletes the `deployment.json` record so a later boot does not re-spawn a torn-down deployment. It marks the record `tearing-down` first and deletes it only once every other step succeeded, so a crash mid-undeploy or a step that fails leaves the deployment reported as tearing down, and the Hub retries removal while the allocation's cleanup policy permits it. A cleanup disconnect timeout resumes after reconnect; exhausted retries or a permanent cleanup rejection require operator recovery and keep a cleanup-only binding for inventory. These terminal failures do not trigger another undeploy on hello. A copy stops occupying an active slot once removal or retained storage is confirmed, even if the provider obligation remains failed. It also deletes the deployment's agent directory, key pair included, and its local conversation copy, which carries a conversation only across child respawns and sidecar restarts of the deployment that wrote it.
+When the hub sends `agent.undeploy`, the sidecar shuts the deployment's supervisor down (killing the workflow-process child and releasing its IPC pipes and event-channel handle), unregisters the deployment address from the transport and from the mail/signal/drain routers, reclaims the deployment's per-step scratch, removes its workflow-run repository, and deletes the `deployment.json` record so a later boot does not re-spawn a torn-down deployment. It marks the record `tearing-down` first and deletes it only once every other step succeeded, so a crash mid-undeploy or a step that fails leaves the deployment reported as tearing down, and the Hub retries removal while the allocation's cleanup policy permits it. A cleanup disconnect timeout resumes after reconnect; exhausted retries or a permanent cleanup rejection require operator recovery and keep a cleanup-only binding for inventory. Unregistering or revoking a registered sidecar also resumes a disconnect timeout or exhausted retries. These terminal failures do not trigger another undeploy on hello. A copy stops occupying an active slot once removal or retained storage is confirmed, even if the provider obligation remains failed. It also deletes the deployment's agent directory, key pair included, and its local conversation copy, which carries a conversation only across child respawns and sidecar restarts of the deployment that wrote it.
 
 An `InferenceSource` names its credential by `credentialId`. The secrets travel separately: in the `agent.deploy` frame's `workflow.credentials`, and later in `credentials.update` frames.
 
@@ -183,7 +183,7 @@ The bootstrap restore happens **only on the first `wrappedStore.load()`**. Subse
 
 ## Registration and Reconnection
 
-The Hub mints a sidecar identity for each probe or allocation generation and hands it to the provisioner, which either starts capacity that authenticates with it or places the work on a sidecar it already runs. The bearer token resolves to that sidecar and every workflow probe and allocation generation it currently hosts, including cleanup bindings; there is no ambient registration pool. A sidecar hosting only probes has no incarnation to report.
+The Hub mints a sidecar identity for each probe or allocation generation and hands it to the provisioner, which either starts capacity that authenticates with it or places the work on a sidecar it already runs. A registered sidecar gets its identity once, when it is registered. The bearer token resolves to that sidecar and every workflow probe and allocation generation it currently hosts, including cleanup bindings; there is no ambient registration pool. A sidecar hosting only probes has no incarnation to report.
 
 Possession of the raw token is sufficient to authenticate as that sidecar, for every probe and allocation it currently hosts, including cleanup bindings. Provisioners and workers must never log it. A provisioner that must persist the token for restartable capacity must use access-controlled secret storage and keep it with any worker state that can be restarted, deleting it only when the worker and its restorable state are permanently removed. Connections crossing a non-loopback or otherwise untrusted transport must use `wss://`; plaintext `ws://` is only appropriate for local loopback development.
 

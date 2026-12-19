@@ -8,6 +8,7 @@ import {
   type SidecarAllocationStatus,
   type SidecarDeploymentView,
   type SidecarProbeView,
+  type SidecarCustodian,
   type SidecarView,
 } from "@intx/types";
 import type { SidecarCapacity } from "@intx/types/sidecar";
@@ -15,6 +16,7 @@ import type { SidecarCapacity } from "@intx/types/sidecar";
 import type { DBExecutor } from "./client";
 import {
   custodianMayRun,
+  deploymentPlacedFor,
   describeCustodian,
   readDeploymentWork,
   sidecarCustodian,
@@ -73,12 +75,11 @@ export type SidecarAllocationStoreOptions = {
 
 /**
  * The work a placement puts on a sidecar: a deployment, whose launch spec
- * names its deployer and the authority it delegates, or a probe and the
- * principal deploying it.
+ * names whom it is for and the authority it delegates, or a probe's work.
  */
 type SidecarPlacementWork =
   | { readonly tenantId: string; readonly anchorRunId: string }
-  | { readonly tenantId: string; readonly principalId: string };
+  | SidecarWork;
 
 /** Lock sidecars in ID order before locking the probe or allocation that moves. */
 export async function lockSidecars(
@@ -100,8 +101,9 @@ export async function lockSidecars(
  * provisioner cannot claim another backend's sidecar, and must have loaded the
  * same adapter manifest: a sidecar reads its manifest only at start, so work
  * never joins one that loaded another manifest. The sidecar may host nothing
- * but must not be retired, and its custodian must be allowed to run the work.
- * Locks the sidecar row.
+ * but must not be retired or revoked, and its custodian must be allowed to run
+ * the work. Returns that custodian. Locks the sidecar row, which revoking a
+ * sidecar locks too.
  */
 export async function assertSidecarReusable(
   tx: DBExecutor,
@@ -111,7 +113,7 @@ export async function assertSidecarReusable(
     readonly adapterManifestDigest: string;
     readonly placing: SidecarPlacementWork;
   },
-): Promise<void> {
+): Promise<SidecarCustodian> {
   const [row] = await tx
     .select({
       provisionerId: sidecar.provisionerId,
@@ -119,6 +121,7 @@ export async function assertSidecarReusable(
       provisionerBindingFingerprint: sidecar.provisionerBindingFingerprint,
       adapterManifestDigest: sidecar.adapterManifestDigest,
       retiredAt: sidecar.retiredAt,
+      reconnectWindowEndedAt: sidecar.reconnectWindowEndedAt,
       custodianTenantId: sidecar.custodianTenantId,
       custodianPrincipalId: sidecar.custodianPrincipalId,
     })
@@ -132,6 +135,13 @@ export async function assertSidecarReusable(
     throw new SidecarReuseRejectedError(
       args.sidecarId,
       "it was retired: no sidecar runs with this identity",
+    );
+  }
+  // Only revoking a registered sidecar ends its window without retiring it.
+  if (row.reconnectWindowEndedAt !== null) {
+    throw new SidecarReuseRejectedError(
+      args.sidecarId,
+      "it was revoked: whoever registered it may not run work on it",
     );
   }
   if (
@@ -152,13 +162,14 @@ export async function assertSidecarReusable(
     );
   }
   const custodian = sidecarCustodian(row);
-  if (custodian.kind === "operator") return;
+  if (custodian.kind === "operator") return custodian;
   if (!custodianMayRun(custodian, await placementWork(tx, args.placing))) {
     throw new SidecarReuseRejectedError(
       args.sidecarId,
       `its custodian, ${describeCustodian(custodian)}, may not run this work`,
     );
   }
+  return custodian;
 }
 
 async function placementWork(
@@ -178,7 +189,9 @@ async function placementWork(
 /**
  * Marks `sidecarId` as gone: reuse stops at once, its token once neither
  * current work nor cleanup is left. Call it before the write that ends the
- * caller's retries.
+ * caller's retries. A registered sidecar is left alone: what happened to its
+ * work says nothing about the machine its custodian runs, so only
+ * unregistering retires it.
  */
 export async function retireSidecar(
   tx: DBExecutor,
@@ -187,7 +200,13 @@ export async function retireSidecar(
   await tx
     .update(sidecar)
     .set({ retiredAt: args.now, updatedAt: args.now })
-    .where(and(eq(sidecar.id, args.sidecarId), isNull(sidecar.retiredAt)));
+    .where(
+      and(
+        eq(sidecar.id, args.sidecarId),
+        isNull(sidecar.retiredAt),
+        isNull(sidecar.custodianTenantId),
+      ),
+    );
 }
 
 export async function recordSidecarScope(
@@ -216,7 +235,7 @@ export type AllocationConnectionCheck = (target: {
   readonly generation: number;
 }) => boolean;
 
-function mintedFor(binding: SidecarProvisionerBinding) {
+export function mintedFor(binding: SidecarProvisionerBinding) {
   return and(
     eq(sidecar.provisionerId, binding.provisionerId),
     eq(sidecar.provisionerApiVersion, binding.provisionerApiVersion),
@@ -427,12 +446,15 @@ function hostedStatus<T extends string>(
   return match;
 }
 
-function launchedBy(allocationId: string, principalId: string | null) {
-  if (principalId === null)
+function listedDeploymentFor(
+  allocationId: string,
+  spec: Parameters<typeof deploymentPlacedFor>[0] | null,
+): string {
+  if (spec === null)
     throw new Error(
       `Listed allocation ${allocationId} has no launch specification`,
     );
-  return principalId;
+  return deploymentPlacedFor(spec);
 }
 
 /**
@@ -484,7 +506,11 @@ export async function listProvisionerSidecars(
         definitionId: workflowRun.definitionId,
         status: workflowRun.status,
       },
-      principalId: workflowRunLaunchSpec.sourceAuthorityPrincipalId,
+      spec: {
+        deployerId: workflowRunLaunchSpec.sourceAuthorityPrincipalId,
+        actingForId: workflowRunLaunchSpec.actingForPrincipalId,
+        placementHint: workflowRunLaunchSpec.placementHint,
+      },
     })
     .from(sidecarAllocation)
     .innerJoin(sidecar, eq(sidecarAllocation.sidecarId, sidecar.id))
@@ -551,11 +577,11 @@ export async function listProvisionerSidecars(
           }
         : {}),
       deployments: onSidecar.map(
-        ({ allocation, run, principalId }): SidecarDeploymentView => ({
+        ({ allocation, run, spec }): SidecarDeploymentView => ({
           allocationId: allocation.id,
           generation: allocation.generation,
           tenantId: allocation.tenantId,
-          principalId: launchedBy(allocation.id, principalId),
+          principalId: listedDeploymentFor(allocation.id, spec),
           anchorRunId: allocation.anchorRunId,
           ...(run.address !== null ? { address: run.address } : {}),
           definitionId: run.definitionId,
@@ -596,7 +622,7 @@ export async function listProvisionerSidecars(
  * except cleanup confirmed removed or an incarnation durably retained.
  * Unknown inventory blocks placement until the sidecar completes its hello.
  */
-export async function assertSidecarHasRoom(
+async function assertSidecarHasRoom(
   tx: DBExecutor,
   args: {
     readonly sidecarId: string;
@@ -635,4 +661,35 @@ export async function assertSidecarHasRoom(
       `it already hosts ${String(active)} deployments occupying all active slots`,
     );
   }
+}
+
+/**
+ * Asserts that a provisioner may place a deployment on `sidecarId`, which
+ * must have a free slot, and records on its launch spec that a tenant's
+ * sidecar has it. Locks the sidecar row.
+ */
+export async function placeDeploymentOnSidecar(
+  tx: DBExecutor,
+  args: {
+    readonly sidecarId: string;
+    readonly binding: SidecarProvisionerBinding;
+    readonly adapterManifestDigest: string;
+    readonly deployment: {
+      readonly allocationId: string;
+      readonly tenantId: string;
+      readonly anchorRunId: string;
+    };
+  } & SidecarAllocationStoreOptions,
+): Promise<void> {
+  const { deployment, ...placement } = args;
+  const custodian = await assertSidecarReusable(tx, {
+    ...placement,
+    placing: deployment,
+  });
+  await assertSidecarHasRoom(tx, { ...placement, placing: deployment });
+  if (custodian.kind === "tenant")
+    await tx
+      .update(workflowRunLaunchSpec)
+      .set({ tenantSidecarsOnly: true })
+      .where(eq(workflowRunLaunchSpec.anchorRunId, deployment.anchorRunId));
 }

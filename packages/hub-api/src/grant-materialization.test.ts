@@ -493,6 +493,26 @@ describe("resolveRequirementGrant row expiry", () => {
     expect(res.row.expiresAt).toEqual(invokerExpiresAt);
   });
 
+  test("an invoker requirement needs the bound's authority too, and ends with it", async () => {
+    const res = await resolveRequirementGrant(spend("invoker"), {
+      ...ctx,
+      invokerGrants: [expiring(at(9))],
+      invokerBound: [expiring(at(2))],
+    });
+    if (!res.ok) throw new Error("expected a row");
+    expect(res.row.expiresAt).toEqual(at(2));
+
+    const refused = await resolveRequirementGrant(spend("invoker"), {
+      ...ctx,
+      invokerGrants: [expiring(at(9))],
+      invokerBound: [],
+    });
+    expect(refused).toMatchObject({
+      ok: false,
+      rejection: { status: 403, code: "insufficient_grants" },
+    });
+  });
+
   test("an invoker ask row is a floor with no expiry", async () => {
     const res = await resolveRequirementGrant(spend("invoker", "ask"), {
       ...ctx,
