@@ -31,6 +31,7 @@ import {
   runPrincipalHasActiveKey,
   runPrincipalHasHeldKey,
 } from "./run-principal-key";
+import { dropDeploymentRunTokenSecrets } from "./run-token-store";
 import { createWorkflowPendingProjectionStore } from "./workflow-pending-projection-store";
 import {
   type AllocationConnectionCheck,
@@ -586,6 +587,25 @@ async function heldForWake(
     : null;
 }
 
+// Whoever runs a registered sidecar's machine has seen the secrets of the run
+// tokens it was sent, so a deployment leaving one gets new ones. Only
+// registration gives a sidecar a tenant or principal custodian.
+async function dropRunTokenSecretsLeavingSidecar(
+  tx: DBExecutor,
+  allocation: {
+    readonly sidecarId: string | null;
+    readonly anchorRunId: string;
+  },
+): Promise<void> {
+  if (allocation.sidecarId === null) return;
+  const [row] = await tx
+    .select({ custodianTenantId: sidecar.custodianTenantId })
+    .from(sidecar)
+    .where(eq(sidecar.id, allocation.sidecarId));
+  if (row !== undefined && row.custodianTenantId !== null)
+    await dropDeploymentRunTokenSecrets(tx, allocation.anchorRunId);
+}
+
 /** Cleanup that waits for its sidecar, or stopped. */
 export const cleanupWaitingOnSidecar = or(
   and(
@@ -1052,6 +1072,7 @@ function buildSidecarAllocationStore(
       .returning();
     if (updated === undefined) return null;
     if (restart) await clearProvisioningAttempts(tx, updated.id);
+    await dropRunTokenSecretsLeavingSidecar(tx, updated);
 
     // The run principal's active key is durable proof that this
     // allocation generation completed restore and deployment. Retire
@@ -1295,8 +1316,10 @@ function buildSidecarAllocationStore(
     args: BeginSidecarReleaseArgs,
     tx?: DBExecutor,
   ): Promise<SidecarAllocation | null> {
+    if (tx === undefined)
+      return db.transaction((released) => beginRelease(args, released));
     const now = databaseTimestamp(args.now);
-    const [updated] = await (tx ?? db)
+    const [updated] = await tx
       .update(sidecarAllocation)
       .set({
         status: "releasing",
@@ -1360,7 +1383,11 @@ function buildSidecarAllocationStore(
         ),
       )
       .returning();
-    return updated === undefined ? null : parseSidecarAllocationRow(updated);
+    if (updated === undefined) return null;
+    // Release can leave the runs live, tokens and all, until their history
+    // settles.
+    await dropRunTokenSecretsLeavingSidecar(tx, updated);
+    return parseSidecarAllocationRow(updated);
   }
 
   async function releaseFailedAllocation(

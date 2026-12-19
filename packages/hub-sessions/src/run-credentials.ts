@@ -61,7 +61,19 @@ export function createRunCredentialsLoader({
       return null;
     // The same derivation that names the principal the tokens were minted for.
     const principalId = await deriveRunPrincipalId(run.tenantId, runId);
-    const tokens = await runTokenStore.loadDelivery(principalId);
+    // A copy the run has left, even one another Hub still routes to, never
+    // gets a secret minted after the move. Only a new secret needs the lock,
+    // so other deliveries do not wait behind a pack commit.
+    const tokens = await db.transaction((tx) =>
+      runTokenStore.loadDelivery(
+        principalId,
+        tx,
+        async (forNewSecret) =>
+          (await readRunPlacement(tx, runId, placement, {
+            lock: forNewSecret,
+          })) !== null,
+      ),
+    );
     if (tokens.length === 0) return null;
     return {
       bindings: tokens.map((token) => ({

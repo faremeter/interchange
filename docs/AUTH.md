@@ -108,7 +108,7 @@ A request with no run token, or with a git token, takes the session flow above u
 
 A consumer opts into hub access by declaring the reserved credential handle `interchange.hub` (`HUB_CREDENTIAL_HANDLE`): a tool in `defineTool({ credentials })`, an action handler in `action({ credentials })`. Deploy records the declaring consumers on the deployment's anchor run, across the root and every nested body. When the run's first trigger links the run principal to the run, in the same transaction, the hub mints one token for each of them and stamps a `credential:hub:<consumer>` / `use` grant scoped to that consumer by a `{ tool }` condition. The hub delivers the tokens on the run's `run.grants` barrier, as a credential delivery that binds the reserved handle to an `http` credential pinned to `HUB_API_ORIGIN`. Every barrier ahead of a trigger mail carries them, including a replay after a reconnect, and the reconnect credential reconcile sends them again. The reconcile never revokes them: a run with no tokens may not have minted them yet, and a deleted token already fails at the hub. The sidecar merges them into the supervisor's credential mirror before it writes the grants. It never writes them in the grants file: it keeps them in the mirror, which it seals in the run record (see _Restoring a run's authority in a new process_). A consumer resolves `interchange.hub` to a mediated credential and calls the hub through it, as with any other credential. Mediation is not containment: a consumer can read the header it sends, so a token that leaks works until its run principal is deactivated.
 
-Every path that deactivates a run principal -- run termination, a stop or cancel, a terminal capacity failure, and `PATCH /principals/:principalId` -- deletes its tokens in the same transaction.
+Every path that deactivates a run principal -- run termination, a stop or cancel, a terminal capacity failure, and `PATCH /principals/:principalId` -- deletes its tokens in the same transaction. A deployment that leaves a [registered sidecar](SIDECAR_PLACEMENT.md#registered-sidecars) keeps its runs' tokens, but the transaction that moves it drops their secrets, since whoever runs that machine has seen them. Each token gets a new secret when it is next delivered. A delivery goes only to the copy the run is placed on, checked against the database in the transaction that reads the secret, so a copy the run left never receives the new one, even from a Hub that still routes to it.
 
 The token's consumer goes into authorization. A grant with a `{ "tool": "<consumer>" }` condition, allow or deny, applies only to requests from that consumer. A session or git token has no consumer, so such a grant never matches it. `POST /api/tenants/:tenantId/principals/:principalId/evaluate` accepts an optional `consumer` to show the decision a consumer's token gets.
 
@@ -289,8 +289,10 @@ holds only because its code is pinned:
 The secrets of the credentials its work uses still reach the machine (see
 [Registering is a trusted action](SIDECAR_PLACEMENT.md#registering-is-a-trusted-action)),
 and so do grants added to a run directly, with the run's token. Once the
-sidecar is unregistered, or within 30 seconds of it being revoked, the Hub ends
-its work at most 5 seconds later.
+sidecar is unregistered, or within 30 seconds of it being revoked, the tokens
+it was sent stop working, and the Hub ends its work at most 5 seconds later. A
+run placed on other capacity gets new secrets for its tokens. So does one that
+stays because the sidecar may run work again, within 30 seconds of that.
 
 ### The child-side grant gate is defense-in-depth
 

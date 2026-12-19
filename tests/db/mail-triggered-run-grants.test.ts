@@ -465,10 +465,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
         cipher: createTestCredentialCipher(),
       });
       const issued = new Map(
-        (await runTokenStore.loadDelivery(runPrincipalId)).map((t) => [
-          t.consumer,
-          t.token,
-        ]),
+        (
+          await runTokenStore.loadDelivery(
+            runPrincipalId,
+            h.db,
+            async () => true,
+          )
+        ).map((t) => [t.consumer, t.token]),
       );
       const issuedTo = (consumer: string) => {
         const token = issued.get(consumer);

@@ -300,18 +300,23 @@ export function createRegisteredSidecarProvisioner({
  * hosting work, as unregistering it would, and restores the reconnect window
  * of one that may take work again. Losing a grant has no event of its own,
  * and the run token of work left waiting would stay valid. Also closes the
- * connection of a sidecar deleted with its principal custodian on another Hub.
+ * connection of a sidecar deleted with its principal custodian on another Hub,
+ * and sends new Hub tokens to runs that stayed connected here through a
+ * revocation that dropped theirs.
  */
 export async function syncRevokedSidecars({
   db,
   router,
   authorizeRegisteredSidecar,
+  resyncCredentials,
   syncWaitMs = REVOKED_SIDECAR_SYNC_WAIT_MS,
 }: {
   readonly db: DB["db"];
   readonly router: Pick<SidecarRouter, "getConnectedSidecars"> &
     RevokedSidecarRouter;
   readonly authorizeRegisteredSidecar: RegisteredSidecarAuthorizer;
+  /** Sends a run its current credentials. Never throws. */
+  readonly resyncCredentials: (agentAddress: string) => void;
   readonly syncWaitMs?: number;
 }): Promise<void> {
   const store = createSidecarRegistrationStore(db);
@@ -353,6 +358,12 @@ export async function syncRevokedSidecars({
       syncRevoked(router, sidecarId, syncWaitMs),
     ),
   );
+  // Read from the tokens, not from the windows reopened above: placing work
+  // reopens one too, and so does another Hub, which cannot reach these runs.
+  for (const address of await store.listRunsMissingTokenSecrets(
+    connectedSidecarIds,
+  ))
+    resyncCredentials(address);
 }
 
 // Connected work has no deadline to end it, so a connection that does not

@@ -379,7 +379,11 @@ describe.skipIf(!harnessDbEnvAvailable())("sidecar registration routes", () => {
       { principalId: run.principalId, consumers: ["action:caller"] },
       h.db,
     );
-    const [delivered] = await tokens.loadDelivery(run.principalId);
+    const [delivered] = await tokens.loadDelivery(
+      run.principalId,
+      h.db,
+      async () => true,
+    );
     if (delivered === undefined) throw new Error("expected a run token");
     const app = appFor(run, [sidecarGrant(run.principalId, "manage")]);
 

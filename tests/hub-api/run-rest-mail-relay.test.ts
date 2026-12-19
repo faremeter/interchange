@@ -247,7 +247,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         cipher: createNoopCredentialCipher(),
       });
       await tokens.mintIfAbsent({ principalId, consumers: [CONSUMER] }, h.db);
-      const [delivered] = await tokens.loadDelivery(principalId);
+      const [delivered] = await tokens.loadDelivery(
+        principalId,
+        h.db,
+        async () => true,
+      );
       if (delivered === undefined) throw new Error("expected a run token");
       await seedGrant(h.db, {
         id: `grt_${runId}_manage_target`,

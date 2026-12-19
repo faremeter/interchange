@@ -741,10 +741,10 @@ its runs fail, or move to other capacity when they are paused or parked, and the
 Hub releases it without waiting for the machine to clean up. A connected sidecar
 is told to undeploy it once the Hub has handled what the sidecar already sent.
 If that takes more than 5 seconds, the Hub closes the connection instead and
-drops what it has not handled, such as run history. Once the registrar may run
-work on the sidecar again, it takes work again, with a reconnect window. Once
-no cleanup is left, the Hub treats the sidecar's handshakes as it does a
-retired sidecar's.
+drops what it has not handled, such as run history. Either way the Hub tokens
+the sidecar was sent stop working. Once the registrar may run work on the
+sidecar again, it takes work again, with a reconnect window. Once no cleanup is
+left, the Hub treats the sidecar's handshakes as it does a retired sidecar's.
 
 The Hub checks this before it deploys to a registered sidecar or sends it a
 credential secret or a run's Hub token, so a revoked sidecar receives none of

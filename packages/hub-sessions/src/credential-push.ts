@@ -396,7 +396,8 @@ export async function pushCredentialReconcile(
     // them on its barrier after this read. A token the hub deleted is refused
     // by the hub, so the material a revoke would remove is already inert.
     // The tokens are loaded for the placement current now. The send checks
-    // the routed copy is still current after this load.
+    // the routed copy is still current after this load, so a copy the run
+    // has left gets nothing minted for the new one.
     const [placement] =
       hubConsumers.length > 0 && run.anchorRunId !== null
         ? await db

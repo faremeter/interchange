@@ -10,9 +10,12 @@ import {
 import { eq } from "drizzle-orm";
 
 import { createInMemoryGrantStore } from "@intx/authz";
+import { sha256 } from "@intx/crypto";
 import {
+  createRunTokenStore,
   createSidecarAllocationStore,
   createSidecarRegistrationStore,
+  readRunPlacement,
   SIDECAR_CLEANUP_DISCONNECT_TIMEOUT_FAILURE_CODE,
   SIDECAR_CLEANUP_PREPARATION_TIMEOUT_FAILURE_CODE,
   SIDECAR_CLEANUP_RETRY_EXHAUSTED_FAILURE_CODE,
@@ -23,6 +26,7 @@ import {
   sidecar,
   sidecarAllocation,
   workflowDefinition,
+  workflowPendingProjection,
   workflowProbe,
 } from "@intx/db/schema";
 import {
@@ -35,6 +39,7 @@ import {
   type RegisteredSidecarAuthorizer,
   type SidecarProvisioner,
 } from "@intx/hub-sessions";
+import { createTestCredentialCipher } from "@intx/test-harness/crypto";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -90,6 +95,7 @@ describe.skipIf(!harnessDbEnvAvailable())("registered sidecars", () => {
   let connected: Map<string, number>;
   let synced: string[];
   let disconnected: string[];
+  let resynced: string[];
   let probes: number;
 
   beforeAll(async () => {
@@ -116,6 +122,7 @@ describe.skipIf(!harnessDbEnvAvailable())("registered sidecars", () => {
     connected = new Map();
     synced = [];
     disconnected = [];
+    resynced = [];
     held = new Set();
     const allocations = createSidecarAllocationStore(h.db, {
       getSidecarInventory: (sidecarId) => {
@@ -186,6 +193,9 @@ describe.skipIf(!harnessDbEnvAvailable())("registered sidecars", () => {
       db: h.db,
       router,
       authorizeRegisteredSidecar,
+      resyncCredentials: (address) => {
+        resynced.push(address);
+      },
       ...overrides,
     });
 
@@ -650,6 +660,7 @@ describe.skipIf(!harnessDbEnvAvailable())("registered sidecars", () => {
       id: runId,
       anchorRunId: runId,
       tenantId: TENANT_ID,
+      address: `${runId}@registered.example`,
     });
     await h.db.insert(sidecarAllocation).values({
       id,
@@ -667,6 +678,43 @@ describe.skipIf(!harnessDbEnvAvailable())("registered sidecars", () => {
       ...overrides,
     });
   }
+
+  async function seedRunToken(allocationId: string): Promise<void> {
+    await seedPrincipal(h.db, {
+      id: `prn-${allocationId}`,
+      tenantId: TENANT_ID,
+      kind: "workflow",
+      refId: `run-${allocationId}`,
+    });
+    await runTokens().mintIfAbsent(
+      { principalId: `prn-${allocationId}`, consumers: ["tool:pkg"] },
+      h.db,
+    );
+  }
+
+  const runTokens = () =>
+    createRunTokenStore({ db: h.db, cipher: createTestCredentialCipher() });
+
+  // A delivery that mints a dropped secret only while the run is placed.
+  const deliverRunToken = (allocationId: string) =>
+    h.db.transaction(async (tx) => {
+      const [token] = await runTokens().loadDelivery(
+        `prn-${allocationId}`,
+        tx,
+        async (forNewSecret) =>
+          (await readRunPlacement(
+            tx,
+            `run-${allocationId}`,
+            { allocationId, generation: 1 },
+            { lock: forNewSecret },
+          )) !== null,
+      );
+      return token?.token;
+    });
+
+  const authenticates = async (token: string | undefined) =>
+    token !== undefined &&
+    (await runTokens().findByHash(await sha256(token))) !== undefined;
 
   const allocationRow = (id: string) =>
     h.db.query.sidecarAllocation.findFirst({
@@ -853,6 +901,215 @@ describe.skipIf(!harnessDbEnvAvailable())("registered sidecars", () => {
     expect(woken?.status).toBe("releasing");
     expect(woken?.connectDeadline).toBeNull();
   });
+
+  test("runs that leave a registered sidecar keep their tokens under new secrets", async () => {
+    await register("sc-owner", personal(OWNER_ID));
+    await h.db.insert(sidecar).values({
+      id: "sc-operator",
+      tokenHashSha256: new Uint8Array(32),
+      provisionerId: "operator",
+      provisionerApiVersion: 2,
+      provisionerBindingFingerprint: "operator:1",
+      adapterManifestDigest: "digest",
+    });
+    const lease = {
+      reconciliationLeaseId: "lease",
+      reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+    };
+    await seedAllocation("alc-registered", "sc-owner", lease);
+    await seedAllocation("alc-operator", "sc-operator", lease);
+    // A run the registered deployment started for a mail it received.
+    await seedWorkflowRun(h.db, {
+      id: "run-mailed",
+      anchorRunId: "run-alc-registered",
+      tenantId: TENANT_ID,
+    });
+    const tokens = createRunTokenStore({
+      db: h.db,
+      cipher: createTestCredentialCipher(),
+    });
+    const delivered = new Map<string, string>();
+    for (const runId of [
+      "run-alc-registered",
+      "run-mailed",
+      "run-alc-operator",
+    ]) {
+      await seedPrincipal(h.db, {
+        id: `prn-${runId}`,
+        tenantId: TENANT_ID,
+        kind: "workflow",
+        refId: runId,
+      });
+      await tokens.mintIfAbsent(
+        { principalId: `prn-${runId}`, consumers: ["tool:pkg"] },
+        h.db,
+      );
+      const [token] = await tokens.loadDelivery(
+        `prn-${runId}`,
+        h.db,
+        async () => true,
+      );
+      if (token !== undefined) delivered.set(runId, token.token);
+    }
+
+    const allocations = createSidecarAllocationStore(h.db);
+    for (const allocationId of ["alc-registered", "alc-operator"])
+      expect(
+        await allocations.beginReplacement({
+          allocationId,
+          expectedStatus: "allocated",
+          expectedGeneration: 1,
+          expectedLeaseId: "lease",
+          nextAttemptAt: new Date(),
+          firstAttemptAt: new Date(),
+          failureCode: "sidecar_connect_failed",
+          failureMessage: "The sidecar went away",
+        }),
+      ).not.toBeNull();
+
+    const authenticates = async (token: string | undefined) =>
+      token !== undefined &&
+      (await tokens.findByHash(await sha256(token))) !== undefined;
+    for (const runId of ["run-alc-registered", "run-mailed"]) {
+      expect(await authenticates(delivered.get(runId))).toBe(false);
+      const [renewed] = await tokens.loadDelivery(
+        `prn-${runId}`,
+        h.db,
+        async () => true,
+      );
+      expect(renewed?.token).not.toBe(delivered.get(runId));
+      expect(await authenticates(renewed?.token)).toBe(true);
+    }
+    expect(await authenticates(delivered.get("run-alc-operator"))).toBe(true);
+  });
+
+  // A pending projection keeps the run live, so release cannot delete its
+  // tokens yet.
+  test("a run released from a registered sidecar while its history settles loses its token secret", async () => {
+    await register("sc-owner", personal(OWNER_ID));
+    await seedAllocation("alc-registered", "sc-owner", {
+      reconciliationLeaseId: "lease",
+      reconciliationLeaseExpiresAt: new Date(Date.now() + 60_000),
+    });
+    await h.db
+      .insert(workflowPendingProjection)
+      .values({ id: "pp-registered", anchorRunId: "run-alc-registered" });
+    const principalId = "prn-run-alc-registered";
+    await seedPrincipal(h.db, {
+      id: principalId,
+      tenantId: TENANT_ID,
+      kind: "workflow",
+      refId: "run-alc-registered",
+    });
+    const tokens = createRunTokenStore({
+      db: h.db,
+      cipher: createTestCredentialCipher(),
+    });
+    await tokens.mintIfAbsent({ principalId, consumers: ["tool:pkg"] }, h.db);
+    const [delivered] = await tokens.loadDelivery(
+      principalId,
+      h.db,
+      async () => true,
+    );
+    if (delivered === undefined) throw new Error("expected a token");
+
+    expect(
+      await createSidecarAllocationStore(h.db).beginUnrecoverableRelease({
+        allocationId: "alc-registered",
+        expectedStatus: "allocated",
+        expectedGeneration: 1,
+        expectedLeaseId: "lease",
+        failureCode: "sidecar_connect_failed",
+        failureMessage: "The registered sidecar was revoked",
+      }),
+    ).not.toBeNull();
+
+    const [run] = await h.db
+      .select({ status: principal.status })
+      .from(principal)
+      .where(eq(principal.id, principalId));
+    expect(run?.status).toBe("active");
+    expect(
+      await tokens.findByHash(await sha256(delivered.token)),
+    ).toBeUndefined();
+  });
+
+  test("unregistering or revoking a sidecar stops the tokens its runs were sent", async () => {
+    await register("sc-owner", personal(OWNER_ID));
+    await register("sc-other", personal(OTHER_ID));
+    await register("sc-tenant", tenantSidecar);
+    const delivered = new Map<string, string | undefined>();
+    for (const [allocationId, sidecarId] of [
+      ["alc-owner", "sc-owner"],
+      ["alc-other", "sc-other"],
+      ["alc-tenant", "sc-tenant"],
+    ] as const) {
+      await seedAllocation(allocationId, sidecarId);
+      await seedRunToken(allocationId);
+      delivered.set(allocationId, await deliverRunToken(allocationId));
+    }
+
+    await registrationService().unregister({
+      sidecarId: "sc-owner",
+      tenantId: TENANT_ID,
+      principalId: OWNER_ID,
+      allInTenant: false,
+    });
+    const otherGrant = grants.findIndex(
+      (grant) => grant.principalId === OTHER_ID,
+    );
+    grants.splice(otherGrant, 1);
+    await sweep();
+
+    expect(await authenticates(delivered.get("alc-owner"))).toBe(false);
+    expect(await authenticates(delivered.get("alc-other"))).toBe(false);
+    expect(await authenticates(delivered.get("alc-tenant"))).toBe(true);
+    expect(await deliverRunToken("alc-owner")).toBeUndefined();
+    expect(await deliverRunToken("alc-other")).toBeUndefined();
+  });
+
+  test.each(["the sweep", "placing work"])(
+    "a run still connected when %s reopens its sidecar's window is sent new tokens",
+    async (reopenedBy) => {
+      await register("sc-owner", personal(OWNER_ID));
+      connected.set("sc-owner", 2);
+      await seedAllocation("alc-owner", "sc-owner");
+      await seedWorkflowRunLaunchSpec(h.db, {
+        anchorRunId: "run-alc-owner",
+        sourceAuthorityPrincipalId: OWNER_ID,
+        grantSnapshot: { perStep: [], grantRequirements: [] },
+      });
+      held.add("alc-owner");
+      await seedRunToken("alc-owner");
+      const sent = await deliverRunToken("alc-owner");
+      const ownerGrant = grants.findIndex(
+        (grant) => grant.principalId === OWNER_ID,
+      );
+      const [revokedGrant] = grants.splice(ownerGrant, 1);
+      if (revokedGrant === undefined) throw new Error("expected a grant");
+      await sweep();
+      expect(await authenticates(sent)).toBe(false);
+      expect(resynced).toEqual([]);
+
+      grants.push(revokedGrant);
+      if (reopenedBy === "placing work")
+        expect(await ensureProbe(OWNER_ID, "registered")).toEqual({
+          kind: "accepted",
+          sidecarId: "sc-owner",
+        });
+      // A Hub the sidecar is not connected to cannot reach the run.
+      await sweep({ router: { ...router, getConnectedSidecars: () => [] } });
+      expect(resynced).toEqual([]);
+      await sweep();
+      expect(resynced).toEqual(["run-alc-owner@registered.example"]);
+
+      const renewed = await deliverRunToken("alc-owner");
+      expect(renewed).not.toBe(sent);
+      expect(await authenticates(renewed)).toBe(true);
+      await sweep();
+      expect(resynced).toHaveLength(1);
+    },
+  );
 
   test("a revoked sidecar stays registered while its work is cleaned up and takes work once it may again", async () => {
     await register("sc-owner", personal(OWNER_ID));

@@ -401,7 +401,7 @@ export async function createHubServer({
   // Wire the reconnect credential resync now that the router exists (the lookup
   // calls back into it). The handler reads `lookups.resyncCredentials` lazily on
   // each reconnect, so assigning it after construction is in time.
-  lookups.resyncCredentials = (agentAddress) => {
+  const resyncCredentials = (agentAddress: string) => {
     void pushCredentialReconcile(
       db,
       sidecarRouter,
@@ -410,6 +410,7 @@ export async function createHubServer({
       loadRunCredentials,
     );
   };
+  lookups.resyncCredentials = resyncCredentials;
 
   const eventCollectors = createEventCollectorRegistry({
     db,
@@ -663,6 +664,7 @@ export async function createHubServer({
         db,
         router: sidecarRouter,
         authorizeRegisteredSidecar,
+        resyncCredentials,
       });
       return false;
     },

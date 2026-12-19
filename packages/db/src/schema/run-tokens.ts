@@ -1,4 +1,11 @@
-import { pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import {
+  check,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 
 import { bytea } from "./column-types";
 import { principal } from "./principals";
@@ -15,7 +22,9 @@ import { principal } from "./principals";
 //
 // A token has no expiry and no revocation column. Its authority is its run
 // principal's, so the principal's status decides whether it is valid. The
-// tenant is the principal's.
+// tenant is the principal's. Both secret columns are null once the run leaves
+// a registered sidecar, whose machine has seen the secret, until the next
+// delivery mints a new one.
 export const runToken = pgTable(
   "run_token",
   {
@@ -24,8 +33,8 @@ export const runToken = pgTable(
       .notNull()
       .references(() => principal.id, { onDelete: "cascade" }),
     consumer: text("consumer").notNull(),
-    tokenHashSha256: bytea("token_hash_sha256").notNull().unique(),
-    sealedToken: text("sealed_token").notNull(),
+    tokenHashSha256: bytea("token_hash_sha256").unique(),
+    sealedToken: text("sealed_token"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -34,6 +43,10 @@ export const runToken = pgTable(
     uniqueIndex("run_token_principal_consumer_idx").on(
       t.principalId,
       t.consumer,
+    ),
+    check(
+      "run_token_secret_whole",
+      sql`(${t.tokenHashSha256} is null) = (${t.sealedToken} is null)`,
     ),
   ],
 );

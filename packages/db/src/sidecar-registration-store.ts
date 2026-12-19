@@ -16,7 +16,15 @@ import {
 } from "@intx/types";
 
 import type { DB, DBExecutor } from "./client";
-import { sidecar, sidecarAllocation, workflowProbe } from "./schema";
+import { dropSidecarRunTokenSecrets } from "./run-token-store";
+import {
+  principal,
+  runToken,
+  sidecar,
+  sidecarAllocation,
+  workflowProbe,
+  workflowRun,
+} from "./schema";
 import {
   cleanupWaitingOnSidecar,
   wakeCleanupWaitingOnSidecar,
@@ -270,9 +278,10 @@ export function createSidecarRegistrationStore(db: DB["db"]) {
 
     /**
      * Ends the reconnect window of a revoked sidecar's work, which will not
-     * come back on it, and wakes its waiting cleanup, but keeps the sidecar
-     * registered. A window already ended records the revocation again, so a
-     * reopen authorized before it leaves the window ended.
+     * come back on it, drops its runs' token secrets and wakes its waiting
+     * cleanup, but keeps the sidecar registered. A window already ended
+     * records the revocation again, so a reopen authorized before it leaves
+     * the window ended.
      */
     async closeReconnectWindow(args: {
       readonly sidecarId: string;
@@ -306,7 +315,57 @@ export function createSidecarRegistrationStore(db: DB["db"]) {
         });
         // Revoked, the sidecar is no longer needed to confirm cleanup.
         await wakeCleanupWaitingOnSidecar(tx, args.sidecarId);
+        await dropSidecarRunTokenSecrets(tx, args.sidecarId);
       });
+    },
+
+    /**
+     * The addresses of the runs placed on `sidecarIds` that hold a Hub token
+     * without a secret, though their sidecar may take work: a revocation
+     * dropped it, and the sidecar was allowed work again before the run left.
+     */
+    async listRunsMissingTokenSecrets(
+      sidecarIds: readonly string[],
+    ): Promise<readonly string[]> {
+      if (sidecarIds.length === 0) return [];
+      const rows = await db
+        .selectDistinct({ address: workflowRun.address })
+        .from(sidecar)
+        .innerJoin(
+          sidecarAllocation,
+          and(
+            eq(sidecarAllocation.sidecarId, sidecar.id),
+            eq(sidecarAllocation.status, "allocated"),
+          ),
+        )
+        .innerJoin(
+          workflowRun,
+          eq(workflowRun.anchorRunId, sidecarAllocation.anchorRunId),
+        )
+        .innerJoin(
+          principal,
+          and(
+            eq(principal.kind, "workflow"),
+            eq(principal.refId, workflowRun.id),
+            eq(principal.tenantId, workflowRun.tenantId),
+          ),
+        )
+        .innerJoin(
+          runToken,
+          and(
+            eq(runToken.principalId, principal.id),
+            isNull(runToken.sealedToken),
+          ),
+        )
+        .where(
+          and(
+            inArray(sidecar.id, [...sidecarIds]),
+            isNotNull(sidecar.custodianTenantId),
+            isNull(sidecar.retiredAt),
+            isNull(sidecar.reconnectWindowEndedAt),
+          ),
+        );
+      return rows.flatMap(({ address }) => (address === null ? [] : [address]));
     },
 
     /** The database's time, for `reopenReconnectWindow`. */
@@ -352,9 +411,9 @@ export function createSidecarRegistrationStore(db: DB["db"]) {
     },
 
     /**
-     * Retires a registered sidecar the caller may see and ends the reconnect
-     * window of its work, which will not come back on it. Returns false when
-     * there is no such sidecar.
+     * Retires a registered sidecar the caller may see, ends the reconnect
+     * window of its work, which will not come back on it, and drops its runs'
+     * token secrets. Returns false when there is no such sidecar.
      */
     async unregister(args: {
       readonly sidecarId: string;
@@ -388,6 +447,7 @@ export function createSidecarRegistrationStore(db: DB["db"]) {
         // Retired, the sidecar is no longer needed to confirm cleanup, and
         // the caller cannot unregister it again to retry.
         await wakeCleanupWaitingOnSidecar(tx, args.sidecarId);
+        await dropSidecarRunTokenSecrets(tx, args.sidecarId);
         return true;
       });
     },
