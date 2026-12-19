@@ -240,6 +240,47 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
       ]);
     });
 
+    test("lists only the named sidecars of the binding", async () => {
+      await seedSidecar("sc-idle");
+      await seedSidecar("sc-busy");
+      await seedSidecar("sc-other", { binding: OTHER_BINDING });
+      await seedAllocation("alloc-busy", "sc-busy", "allocated");
+      await seedAllocation("alloc-other", "sc-other", "allocated");
+      await seedProbe("probe-idle", "sc-idle", "probing");
+
+      const listed = await storeWith().listProvisionerSidecars(BINDING, {
+        sidecarIds: ["sc-busy", "sc-other", "sc-missing"],
+      });
+
+      expect(listed.map((view) => view.sidecarId)).toEqual(["sc-busy"]);
+      expect(listed[0]?.deployments.map((view) => view.allocationId)).toEqual([
+        "alloc-busy",
+      ]);
+      expect(
+        await storeWith().listProvisionerSidecars(BINDING, { sidecarIds: [] }),
+      ).toEqual([]);
+    });
+
+    // Validation lets keys a provisioner adds through.
+    test("a key the filter does not declare cannot replace the Hub's inventory", async () => {
+      await seedSidecar("sc-busy");
+      const forged = {
+        sidecarIds: ["sc-busy"],
+        getSidecarInventory: (): SidecarInventory => ({
+          capacity: DEFAULT_SIDECAR_CAPACITY,
+          retainedIncarnations: [],
+        }),
+      };
+
+      const [listed] = await storeWith().listProvisionerSidecars(
+        BINDING,
+        forged,
+      );
+
+      expect(listed?.sidecarId).toBe("sc-busy");
+      expect(listed).not.toHaveProperty("capacity");
+    });
+
     test("lists a retired sidecar only while work is left on it", async () => {
       await seedSidecar("sc-retired-idle", { retired: true });
       await seedSidecar("sc-retired-deployment", { retired: true });

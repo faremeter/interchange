@@ -134,6 +134,7 @@ export {
   type SidecarProvisionerAttempt,
   type SidecarProvisionerChoiceContext,
   type SidecarProvisionerChooser,
+  type ListSidecarsOptions,
   type SidecarProvisionerHost,
   type SidecarStoppedOptions,
   type SidecarStoppedResult,

@@ -1999,9 +1999,18 @@ function buildSidecarAllocationStore(
     /** See `listProvisionerSidecars`. */
     async listProvisionerSidecars(
       binding: SidecarProvisionerBinding,
+      filter: { readonly sidecarIds?: readonly string[] } = {},
     ): Promise<readonly SidecarView[]> {
+      // Copy only `sidecarIds`: keys a provisioner adds pass validation and must
+      // not override the Hub's options.
+      const { sidecarIds } = filter;
       return db.transaction(
-        (tx) => listProvisionerSidecars(tx, { ...options, binding }),
+        (tx) =>
+          listProvisionerSidecars(tx, {
+            ...options,
+            ...(sidecarIds === undefined ? {} : { sidecarIds }),
+            binding,
+          }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       );
     },

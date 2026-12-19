@@ -411,15 +411,24 @@ function launchedBy(allocationId: string, principalId: string | null) {
 
 /**
  * The sidecars minted for `binding` and what is on them: every one not retired,
- * and every retired one with work left. Call it in one snapshot, since adoption
- * moves a hold from a probe row to an allocation row in a single commit.
+ * and every retired one with work left, or only those of them `sidecarIds`
+ * names. Call it in one snapshot, since adoption moves a hold from a probe row
+ * to an allocation row in a single commit.
  */
 export async function listProvisionerSidecars(
   tx: DBExecutor,
   args: {
     readonly binding: SidecarProvisionerBinding;
+    readonly sidecarIds?: readonly string[];
   } & SidecarAllocationStoreOptions,
 ): Promise<readonly SidecarView[]> {
+  if (args.sidecarIds?.length === 0) return [];
+  const listed = and(
+    mintedFor(args.binding),
+    args.sidecarIds === undefined
+      ? undefined
+      : inArray(sidecar.id, [...args.sidecarIds]),
+  );
   const sidecarColumns = {
     id: sidecar.id,
     retiredAt: sidecar.retiredAt,
@@ -429,7 +438,7 @@ export async function listProvisionerSidecars(
   const notRetired = await tx
     .select(sidecarColumns)
     .from(sidecar)
-    .where(and(mintedFor(args.binding), isNull(sidecar.retiredAt)));
+    .where(and(listed, isNull(sidecar.retiredAt)));
   const deployments = await tx
     .select({
       sidecar: sidecarColumns,
@@ -462,7 +471,7 @@ export async function listProvisionerSidecars(
     )
     .where(
       and(
-        mintedFor(args.binding),
+        listed,
         inArray(sidecarAllocation.status, [...hostedSidecarAllocationStatuses]),
       ),
     );
@@ -482,7 +491,7 @@ export async function listProvisionerSidecars(
     .innerJoin(sidecar, eq(workflowProbe.sidecarId, sidecar.id))
     .where(
       and(
-        mintedFor(args.binding),
+        listed,
         inArray(workflowProbe.status, [...hostedWorkflowProbeStatuses]),
       ),
     );

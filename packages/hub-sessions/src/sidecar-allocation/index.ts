@@ -32,6 +32,7 @@ export {
   type SidecarCredentials,
   type SidecarIdentityUse,
   type SidecarProvisioner,
+  type ListSidecarsOptions,
   type SidecarProvisionerHost,
   type SidecarStoppedOptions,
   type SidecarStoppedResult,

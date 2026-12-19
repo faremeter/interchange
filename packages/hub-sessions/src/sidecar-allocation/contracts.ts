@@ -159,13 +159,19 @@ export const SidecarStoppedOptions = type({
 });
 export type SidecarStoppedOptions = typeof SidecarStoppedOptions.infer;
 
+export const ListSidecarsOptions = type({
+  "sidecarIds?": type("string > 0").array(),
+});
+export type ListSidecarsOptions = typeof ListSidecarsOptions.infer;
+
 /** Calls the Hub offers a provisioner through `attach`. */
 export interface SidecarProvisionerHost {
   /**
    * The sidecars minted under this provisioner's current binding and what is
    * on them, so a provisioner needs no record of its own: every sidecar not
    * retired, idle ones included, and every retired one with work left. Sidecars
-   * of an older binding are not listed, and may still run healthy work.
+   * of an older binding are not listed, and may still run healthy work. Pass
+   * `sidecarIds` to read only those of them.
    *
    * This is a hint for placement and for catching up after a restart, not a
    * reason to stop a sidecar. A worker missing from the list may have started
@@ -174,7 +180,7 @@ export interface SidecarProvisionerHost {
    * until then the list shows it as `provisioning` on the identity the request
    * offered.
    */
-  listSidecars(): Promise<readonly SidecarView[]>;
+  listSidecars(options?: ListSidecarsOptions): Promise<readonly SidecarView[]>;
   /**
    * Retires a sidecar only if nothing is left on it; stop a sidecar that may
    * host other work only on `retired`. Owed cleanup counts as work. A copy the

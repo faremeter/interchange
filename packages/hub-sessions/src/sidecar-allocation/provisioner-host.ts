@@ -8,7 +8,11 @@ import type {
 import { getLogger } from "@intx/log";
 import type { RetireIdleSidecarResult, SidecarView } from "@intx/types";
 
-import { SidecarStoppedOptions, type SidecarProvisioner } from "./contracts";
+import {
+  ListSidecarsOptions,
+  SidecarStoppedOptions,
+  type SidecarProvisioner,
+} from "./contracts";
 
 const logger = getLogger(["hub", "sidecar-allocation"]);
 
@@ -33,6 +37,7 @@ export type AttachSidecarProvisionersDeps = {
   }) => Promise<RetireIdleSidecarResult>;
   readonly listProvisionerSidecars: (
     binding: SidecarProvisionerBinding,
+    options: ListSidecarsOptions,
   ) => Promise<readonly SidecarView[]>;
   readonly isConnected: AllocationConnectionCheck;
 };
@@ -53,7 +58,14 @@ export function attachSidecarProvisioners({
       provisionerBindingFingerprint: provisioner.bindingFingerprint,
     };
     provisioner.attach?.({
-      listSidecars: () => listProvisionerSidecars(binding),
+      async listSidecars(rawOptions) {
+        const options = ListSidecarsOptions(rawOptions ?? {});
+        if (options instanceof type.errors)
+          throw new Error(
+            `Provisioner ${provisioner.id} sent an invalid listSidecars call: ${options.summary}`,
+          );
+        return listProvisionerSidecars(binding, options);
+      },
       async retireIfIdle(rawSidecarId) {
         const sidecarId = SidecarId(rawSidecarId);
         if (sidecarId instanceof type.errors)
