@@ -101,16 +101,17 @@ internally whether to create, isolate, share, or reuse their backing capacity.
 To place a probe or deployment on a sidecar it already runs, a provisioner
 answers `ensure` with that sidecar's id instead of starting capacity for the
 identity the request carries. The Hub accepts that sidecar only when it was
-minted for the same provisioner binding, whether or not it still hosts other
-work, and has not been retired; otherwise it rejects the placement with
-`sidecar_reuse_rejected`. The provisioner decides whether a sidecar with no work
-left keeps running idle for later work or stops. The Hub keeps an idle sidecar
-connected and routes nothing to it. A provisioner that keeps it running answers
-`cleanup: required`, and the Hub removes the deployment over that connection if
-it has not already. Stopping a sidecar in answer to a `destroy` must remove its
-restorable deployment state and report `cleanup: confirmed`; one that may host
-other work needs `retireIfIdle`, below, to answer `retired` first. A provider
-returning `cleanup: required` must keep a sidecar cleanup path available.
+minted for the same provisioner binding, has not been retired, and has a
+custodian that may run the work, whether or not it still hosts other work;
+otherwise it rejects the placement with `sidecar_reuse_rejected`. The
+provisioner decides whether a sidecar with no work left keeps running idle for
+later work or stops. The Hub keeps an idle sidecar connected and routes nothing
+to it. A provisioner that keeps it running answers `cleanup: required`, and the
+Hub removes the deployment over that connection if it has not already. Stopping
+a sidecar in answer to a `destroy` must remove its restorable deployment state
+and report `cleanup: confirmed`; one that may host other work needs
+`retireIfIdle`, below, to answer `retired` first. A provider returning
+`cleanup: required` must keep a sidecar cleanup path available.
 
 The Hub retires a sidecar identity once it learns that no sidecar runs with
 it: its `ensure` was rejected, a `destroy` confirmed cleanup, or its
@@ -524,6 +525,41 @@ failure records the cleanup reason on the still-live workflow. Dispatch abandonm
 caused by that failure records the cleanup error separately.
 Successful release after a reconnect clears the disconnect-timeout marker.
 Detailed cleanup history is kept in logs.
+
+## Sidecar custodians
+
+Every sidecar identity has a custodian: whoever controls the machine it runs
+on, and so can read the work the Hub sends it, including the plaintext secrets
+of every credential that work uses and the run's own Hub token, which lets
+them act with every grant the run holds. A sidecar the Hub minted for a
+provisioner's `ensure` belongs to the operator. A sidecar that a tenant or a
+principal runs themselves belongs to that tenant or principal. The custodian
+is fixed for the identity's life, because nothing the Hub already sent can be
+taken back.
+
+The Hub places on a sidecar only work its custodian may run:
+
+| Custodian | Work it may run                            |
+| --------- | ------------------------------------------ |
+| Operator  | Any                                        |
+| Tenant    | That tenant's deployments and probes       |
+| Principal | Deployments and probes the principal makes |
+
+A deployment whose grant requirements delegate its creator's authority
+(`source: "creator"`) runs on a sidecar of a tenant or a principal only when
+the creator deployed it, and only on the creator's own sidecar, so no one gains
+the creator's authority by running the work. The Hub reads the requirements
+from the deployment's frozen grant snapshot, which also covers requirements a
+probe on a sidecar of a tenant or a principal reported falsely. Requirements
+sourced from the invoker delegate the deployer's own authority. Grants added
+to a run directly reach the machine with the run's token, like any other.
+
+The reuse check enforces this, so a provisioner that names another custodian's
+sidecar is refused with `sidecar_reuse_rejected`.
+
+A probe that ran on a sidecar of a tenant or a principal is used for that
+deployment but is not published to the probe cache, because its custodian
+controls what the sidecar reported.
 
 ## Tenant policy
 

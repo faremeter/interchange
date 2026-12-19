@@ -14,6 +14,13 @@ import type { SidecarCapacity } from "@intx/types/sidecar";
 
 import type { DBExecutor } from "./client";
 import {
+  custodianMayRun,
+  describeCustodian,
+  readDeploymentWork,
+  sidecarCustodian,
+  type SidecarWork,
+} from "./sidecar-custodian";
+import {
   sidecar,
   sidecarAllocation,
   workflowProbe,
@@ -64,6 +71,15 @@ export type SidecarAllocationStoreOptions = {
   ) => SidecarInventory | undefined;
 };
 
+/**
+ * The work a placement puts on a sidecar: a deployment, whose launch spec
+ * names its deployer and the authority it delegates, or a probe and the
+ * principal deploying it.
+ */
+type SidecarPlacementWork =
+  | { readonly tenantId: string; readonly anchorRunId: string }
+  | { readonly tenantId: string; readonly principalId: string };
+
 /** Lock sidecars in ID order before locking the probe or allocation that moves. */
 export async function lockSidecars(
   tx: DBExecutor,
@@ -84,7 +100,8 @@ export async function lockSidecars(
  * provisioner cannot claim another backend's sidecar, and for an ensure that
  * carried the same adapter manifest: a sidecar reads its manifest only at
  * start, so work never joins one that loaded another manifest. The sidecar
- * may host nothing but must not be retired. Locks the sidecar row.
+ * may host nothing but must not be retired, and its custodian must be allowed
+ * to run the work. Locks the sidecar row.
  */
 export async function assertSidecarReusable(
   tx: DBExecutor,
@@ -92,6 +109,7 @@ export async function assertSidecarReusable(
     readonly sidecarId: string;
     readonly binding: SidecarProvisionerBinding;
     readonly adapterManifestDigest: string;
+    readonly placing: SidecarPlacementWork;
   },
 ): Promise<void> {
   const [row] = await tx
@@ -101,6 +119,8 @@ export async function assertSidecarReusable(
       provisionerBindingFingerprint: sidecar.provisionerBindingFingerprint,
       adapterManifestDigest: sidecar.adapterManifestDigest,
       retiredAt: sidecar.retiredAt,
+      custodianTenantId: sidecar.custodianTenantId,
+      custodianPrincipalId: sidecar.custodianPrincipalId,
     })
     .from(sidecar)
     .where(eq(sidecar.id, args.sidecarId))
@@ -131,6 +151,28 @@ export async function assertSidecarReusable(
       "it booted with another adapter manifest",
     );
   }
+  const custodian = sidecarCustodian(row);
+  if (custodian.kind === "operator") return;
+  if (!custodianMayRun(custodian, await placementWork(tx, args.placing))) {
+    throw new SidecarReuseRejectedError(
+      args.sidecarId,
+      `its custodian, ${describeCustodian(custodian)}, may not run this work`,
+    );
+  }
+}
+
+async function placementWork(
+  tx: DBExecutor,
+  placing: SidecarPlacementWork,
+): Promise<SidecarWork> {
+  if ("principalId" in placing) return placing;
+  const work = await readDeploymentWork(tx, placing);
+  if (work === undefined) {
+    throw new Error(
+      `Deployment ${placing.anchorRunId} has no launch specification`,
+    );
+  }
+  return work;
 }
 
 /**

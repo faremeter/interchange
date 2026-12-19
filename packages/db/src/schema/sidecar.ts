@@ -1,7 +1,16 @@
 import { sql } from "drizzle-orm";
-import { index, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  check,
+  index,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+} from "drizzle-orm/pg-core";
 
 import { bytea } from "./column-types";
+import { principal } from "./principals";
+import { tenant } from "./tenants";
 
 export const sidecar = pgTable(
   "sidecar",
@@ -28,6 +37,19 @@ export const sidecar = pgTable(
     // An opaque value from the provisioner, so it can tell from the Hub's
     // list alone whom an idle sidecar serves.
     scope: text("scope"),
+    // Who controls the machine (see `SidecarCustodian`): neither for the
+    // operator, the tenant alone for a tenant's sidecar, both for a
+    // principal's. Fixed for the identity's life, because what the Hub
+    // already sent it cannot be taken back. Deleting a principal custodian
+    // deletes the sidecar, since clearing it would hand the sidecar to the
+    // whole tenant.
+    custodianTenantId: text("custodian_tenant_id").references(() => tenant.id, {
+      onDelete: "restrict",
+    }),
+    custodianPrincipalId: text("custodian_principal_id").references(
+      () => principal.id,
+      { onDelete: "cascade" },
+    ),
     // Set once the Hub knows no sidecar runs with this identity. Migration 0110
     // also set it on every sidecar then hosting nothing current, some of which
     // may still have been running.
@@ -60,5 +82,9 @@ export const sidecar = pgTable(
         t.provisionerBindingFingerprint,
       )
       .where(sql`${t.retiredAt} is null`),
+    check(
+      "sidecar_custodian_principal_has_tenant",
+      sql`${t.custodianPrincipalId} is null or ${t.custodianTenantId} is not null`,
+    ),
   ],
 );

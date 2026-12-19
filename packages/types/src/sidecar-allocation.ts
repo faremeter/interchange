@@ -99,6 +99,21 @@ export type SidecarProbeView = {
   readonly externalRef?: string;
 };
 
+/**
+ * Who controls a sidecar's machine, and so may see the work the Hub sends it.
+ * The operator runs provisioned capacity and may run anything. A tenant's
+ * sidecar takes only that tenant's work, and a principal's only work that
+ * principal deploys.
+ */
+export type SidecarCustodian =
+  | { readonly kind: "operator" }
+  | { readonly kind: "tenant"; readonly tenantId: string }
+  | {
+      readonly kind: "principal";
+      readonly tenantId: string;
+      readonly principalId: string;
+    };
+
 /** One sidecar as the Hub's database records it. */
 export type SidecarView = {
   readonly sidecarId: string;

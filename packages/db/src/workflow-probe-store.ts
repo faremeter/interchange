@@ -200,6 +200,10 @@ export function createWorkflowProbeStore(db: DBHandle) {
                 probe.provisionerBindingFingerprint,
             },
             adapterManifestDigest: probe.adapterManifestDigest,
+            placing: {
+              tenantId: probe.tenantId,
+              principalId: probe.principalId,
+            },
           });
         }
         const [updated] = await tx

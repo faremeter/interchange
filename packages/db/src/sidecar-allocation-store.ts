@@ -1422,6 +1422,7 @@ function buildSidecarAllocationStore(
         provisionerBindingFingerprint: args.provisionerBindingFingerprint,
       },
       adapterManifestDigest: args.adapterManifestDigest,
+      placing: { tenantId: args.tenantId, anchorRunId: args.anchorRunId },
     });
     await assertSidecarHasRoom(tx, {
       ...options,
@@ -1806,6 +1807,10 @@ function buildSidecarAllocationStore(
             sidecarId: reusedSidecarId,
             binding: allocationBinding(allocation),
             adapterManifestDigest: allocation.adapterManifestDigest,
+            placing: {
+              tenantId: allocation.tenantId,
+              anchorRunId: allocation.anchorRunId,
+            },
           });
           await assertSidecarHasRoom(tx, {
             ...options,

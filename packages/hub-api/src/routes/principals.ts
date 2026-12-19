@@ -380,11 +380,11 @@ export function createPrincipalRoutes({
       //     exception: its run names it by `refId`, which no foreign key
       //     covers, and it holds the deployment's signing key. The handler
       //     refuses it with the same 409 while its run exists.
-      // Grants, role assignments, and principal keys cascade from the
-      // principal. An asset it created loses its creator, so the runs that
-      // delegate from it as creator are found before the delete and
-      // re-derived after it. The violation aborts the transaction, so it is
-      // mapped outside it.
+      // Grants, role assignments, principal keys and the principal's own
+      // sidecars cascade from the principal. An asset it created loses its
+      // creator, so the runs that delegate from it as creator are found
+      // before the delete and re-derived after it. The violation aborts the
+      // transaction, so it is mapped outside it.
       let deleted;
       try {
         deleted = await changeDelegatorGrants(

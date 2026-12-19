@@ -1151,7 +1151,7 @@ export async function installAndApproveWorkflowDefinition(
     probe,
     validate,
     // A refused probe is returned to the caller but never reused.
-    publishable: (result) => result.approval.ok,
+    passed: (result) => result.approval.ok,
   });
   return artifactId === undefined ? value : { ...value, artifactId };
 }

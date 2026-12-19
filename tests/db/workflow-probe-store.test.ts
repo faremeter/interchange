@@ -17,6 +17,7 @@ import {
 } from "@intx/test-harness/db-harness";
 import {
   seedAsset,
+  seedPrincipal,
   seedTenants,
   seedWorkflowRun,
 } from "@intx/test-harness/seed";
@@ -265,6 +266,39 @@ describe.skipIf(!harnessDbEnvAvailable())(
         status: "provisioning",
         sidecarId: "probe-second-minted",
       });
+    });
+
+    test("places a probe only on a principal's sidecar that its own deployer controls", async () => {
+      await seedPrincipal(h.db, { id: "prn_prober", tenantId: TENANT_ID });
+      await seedPrincipal(h.db, { id: "prn_other", tenantId: TENANT_ID });
+      const store = await bindProbe("probe-first");
+      await store.markProbing({ probeId: "probe-first" });
+      await h.db
+        .update(sidecar)
+        .set({
+          custodianTenantId: TENANT_ID,
+          custodianPrincipalId: "prn_other",
+        })
+        .where(eq(sidecar.id, "probe-first-minted"));
+      await bindProbe("probe-second");
+
+      await expect(
+        store.markProbing({
+          probeId: "probe-second",
+          sidecarId: "probe-first-minted",
+        }),
+      ).rejects.toThrow("its custodian, principal prn_other");
+
+      await h.db
+        .update(sidecar)
+        .set({ custodianPrincipalId: "prn_prober" })
+        .where(eq(sidecar.id, "probe-first-minted"));
+      expect(
+        await store.markProbing({
+          probeId: "probe-second",
+          sidecarId: "probe-first-minted",
+        }),
+      ).toMatchObject({ status: "probing" });
     });
   },
 );

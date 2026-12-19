@@ -60,8 +60,10 @@ export const workflowProbe = pgTable(
     provisionerBindingFingerprint: text(
       "provisioner_binding_fingerprint",
     ).notNull(),
+    // A finished probe outlives a sidecar deleted with its principal
+    // custodian.
     sidecarId: text("sidecar_id").references(() => sidecar.id, {
-      onDelete: "restrict",
+      onDelete: "set null",
     }),
     // The digest of the adapter manifest that the Hub sends in the ensure for
     // this probe. For a probe with a sidecar, it is the manifest that the

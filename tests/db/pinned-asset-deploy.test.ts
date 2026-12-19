@@ -253,6 +253,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         entry: "./workflow.ts",
         definitionAssetId: ASSET_ID,
         getProbeTarget: probeTarget,
+        probeShareable: () => true,
       });
       expect(probedAssets).toEqual([probed.commitSha]);
 
@@ -301,6 +302,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         pin: "@wf/pinned@^1.0.0",
         definitionAssetId: ASSET_ID,
         getProbeTarget: probeTarget,
+        probeShareable: () => true,
       });
       expect(probedAssets).toEqual([probed.commitSha]);
 
@@ -349,6 +351,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           entry: "./workflow.ts",
           definitionAssetId: ASSET_ID,
           getProbeTarget: probeTarget,
+          probeShareable: () => true,
         });
       await repoStore.writeTree(
         HUB,
@@ -392,6 +395,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           pin: "@wf/pinned@^1.0.0",
           definitionAssetId: ASSET_ID,
           getProbeTarget: probeTarget,
+          probeShareable: () => true,
         });
       const tip = await repoStore.writeTree(
         HUB,
@@ -433,6 +437,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           entry: "./workflow.ts",
           definitionAssetId: ASSET_ID,
           getProbeTarget: probeTarget,
+          probeShareable: () => true,
         });
 
       const reused = await install(first.service);

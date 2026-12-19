@@ -132,6 +132,8 @@ export type InstallAndApproveWorkflowSourceParams = {
   getProbeTarget(): Promise<AllocatedSidecarTarget>;
   /** Optional durable handoff invoked with the raw probe answer. */
   onProbeResult?: (result: WorkflowProbeResult) => Promise<void>;
+  /** Asked after a probe passes; only true lets other deployments reuse it. */
+  probeShareable: () => boolean;
 };
 
 // Deploys never read the grant snapshot; triggers read it from the launch spec.
@@ -982,6 +984,7 @@ export function createSessionService(
         tenantId: params.tenantId,
         store: createWorkflowDefinitionArtifactStore(dbHandle),
         lease: DEFAULT_PROBE_LEASE_TIMING,
+        shareable: params.probeShareable,
         registryKey:
           source.package.format === "source"
             ? `${registryName}:${requireRegistryConfig(registryName).url}`

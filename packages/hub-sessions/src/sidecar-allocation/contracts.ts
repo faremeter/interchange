@@ -85,7 +85,8 @@ export type SidecarOperationFailure = typeof SidecarOperationFailure.infer;
  * `sidecarId` names a sidecar this provisioner started for earlier work that
  * now also hosts this generation; omit it when the request's own identity is
  * used. The Hub accepts only a sidecar minted for the same provisioner binding
- * and adapter manifest that is not retired, whether or not it still hosts
+ * and adapter manifest that is not
+ * retired and whose custodian may run the work, whether or not it still hosts
  * other work. A rejected ensure, or a destroy that confirms cleanup, retires
  * the identity. A deployment also needs the sidecar to have fewer active
  * reservations than the capacity it advertised in hello. Copies

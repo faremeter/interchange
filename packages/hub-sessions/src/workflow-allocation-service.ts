@@ -11,6 +11,7 @@ import {
   resolveDeploymentLifecyclePolicy,
   canExecuteWorkflowRun,
   resolveSourcesByOfferingIds,
+  readSidecarCustodian,
   SidecarInventoryUnavailableError,
   SidecarReuseRejectedError,
   WORKFLOW_HISTORY_WAIT_MS,
@@ -940,6 +941,7 @@ export function createWorkflowAllocationService({
 
     try {
       let resultRecorded = false;
+      let probeShareable = false;
       const approved = await preparedDeployer.installAndApproveWorkflowSource({
         tenantId: args.tenantId,
         source: args.source,
@@ -959,7 +961,16 @@ export function createWorkflowAllocationService({
             );
           }
           resultRecorded = true;
+          if (probe.sidecarId === null) {
+            throw new Error(`Workflow probe ${probe.id} has no sidecar`);
+          }
+          // Only the operator's machines are trusted to report honestly; any
+          // other answer is relied on by this deployment alone.
+          probeShareable =
+            (await readSidecarCustodian(db, probe.sidecarId)).kind ===
+            "operator";
         },
+        probeShareable: () => probeShareable,
       });
       if (probeHolder.current !== null && !resultRecorded) {
         throw new Error(

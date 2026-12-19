@@ -447,6 +447,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
             probeTargets++;
             return target;
           },
+          probeShareable: () => true,
         });
       const first = await install();
       const second = await install();

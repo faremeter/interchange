@@ -108,6 +108,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           tenantId: TENANT_ID,
           registryKey: "npm",
           lease: LEASE,
+          shareable: () => true,
         },
       };
     }
@@ -274,6 +275,30 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(replacement.artifactId).toBeDefined();
       const [artifact] = await h.db.select().from(workflowDefinitionArtifact);
       expect(artifact?.result).toEqual(result);
+    });
+
+    test("a probe that may not be shared deploys but is never reused", async () => {
+      let probes = 0;
+      const sendProbe = async () => {
+        probes++;
+        return result;
+      };
+      const args = installArgs(sendProbe);
+      const unshared = {
+        ...args,
+        cache: { ...args.cache, shareable: () => false },
+      };
+      const first = await installAndApproveWorkflowDefinition(unshared);
+      expect(await h.db.select().from(workflowDefinitionRevision)).toHaveLength(
+        1,
+      );
+      const second = await installAndApproveWorkflowDefinition(
+        installArgs(sendProbe),
+      );
+      expect(first.approval.ok).toBe(true);
+      expect(first.artifactId).toBeUndefined();
+      expect(probes).toBe(2);
+      expect(second.artifactId).toBeDefined();
     });
 
     test("a validated probe still deploys when its artifact cannot be published", async () => {

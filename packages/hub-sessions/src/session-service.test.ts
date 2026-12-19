@@ -347,6 +347,7 @@ describe("installAndApproveWorkflowSource", () => {
         pin: "wf@1.0.0",
         definitionAssetId: "asset-tarball",
         getProbeTarget: () => Promise.reject(new Error("no probe here")),
+        probeShareable: () => true,
       }),
     ).rejects.toBe(stopped);
     expect(asked).toEqual([{ commitSha: "durable-sha", durable: true }]);

@@ -55,6 +55,7 @@ export function createProvisionedDeploymentStandIn(opts: {
           ...(args.pin !== undefined ? { pin: args.pin } : {}),
           definitionAssetId: args.definitionAssetId,
           getProbeTarget: async () => allocationTarget,
+          probeShareable: () => true,
         });
       if (!approved.approval.ok) {
         throw new Error(

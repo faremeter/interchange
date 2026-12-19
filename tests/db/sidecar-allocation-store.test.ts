@@ -47,6 +47,7 @@ import {
   workflowDefinition,
   workflowPendingProjection,
   workflowRun,
+  workflowRunLaunchSpec,
   runToken,
   type WorkflowRunCredentialRefs,
 } from "@intx/db/schema";
@@ -165,6 +166,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           approvedWireHash: "a".repeat(64),
           approvedGrants: [],
         },
+        grantSnapshot: { perStep: [], grantRequirements: [] },
         sourceOfferingIds: ["offering-primary"],
         defaultSourceOfferingId: "offering-primary",
       });
@@ -7500,6 +7502,192 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(settled).toMatchObject({
         failureCode: SIDECAR_DEPLOYMENT_STOPPED_FAILURE_CODE,
         failureMessage: "The child ended itself",
+      });
+    });
+
+    describe("sidecar custodians", () => {
+      async function seedCustodianSidecar(custodian: {
+        tenantId: string;
+        principalId?: string;
+      }) {
+        await h.db.insert(sidecar).values({
+          id: "sidecar-registered",
+          url: null,
+          tokenHashSha256: new TextEncoder().encode("sidecar-registered"),
+          provisionerId: "ec2-spot",
+          provisionerApiVersion: 2,
+          provisionerBindingFingerprint: "ec2-spot:test",
+          adapterManifestDigest: MANIFEST_DIGEST,
+          custodianTenantId: custodian.tenantId,
+          custodianPrincipalId: custodian.principalId ?? null,
+        });
+      }
+
+      // Returns the placement so a test can try it more than once.
+      async function bindForRegistered() {
+        const store = await bindFirstGeneration("alloc-first", ANCHOR_RUN_ID);
+        return () =>
+          store.markAllocated({
+            allocationId: "alloc-first",
+            generation: 1,
+            sidecarId: "sidecar-registered",
+          });
+      }
+
+      test("places a deployment on its deployer's own sidecar", async () => {
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: PRINCIPAL_ID,
+        });
+        const place = await bindForRegistered();
+        expect(await place()).toMatchObject({
+          sidecarId: "sidecar-registered",
+        });
+      });
+
+      test("refuses a deployment on another principal's sidecar", async () => {
+        await seedPrincipal(h.db, {
+          id: "prn-other",
+          tenantId: TENANT_ID,
+          kind: "user",
+          refId: "user-other",
+          status: "active",
+        });
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: "prn-other",
+        });
+        const place = await bindForRegistered();
+        await expect(place()).rejects.toThrow(
+          "its custodian, principal prn-other, may not run this work",
+        );
+      });
+
+      async function delegateCreatorAuthority(creatorPrincipalId: string) {
+        await seedAsset(h.db, {
+          id: "ast-delegating",
+          tenantId: TENANT_ID,
+          kind: "workflow",
+          name: "delegating",
+          creatorPrincipalId,
+        });
+        await h.db
+          .update(workflowDefinition)
+          .set({ assetId: "ast-delegating" })
+          .where(eq(workflowDefinition.id, DEFINITION_ID));
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({
+            grantSnapshot: {
+              perStep: [],
+              grantRequirements: [
+                { resource: "*", action: "*", source: "creator" },
+              ],
+            },
+          })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, ANCHOR_RUN_ID));
+      }
+
+      test("refuses a deployment delegating another principal's authority on its deployer's sidecar", async () => {
+        await seedPrincipal(h.db, {
+          id: "prn-creator",
+          tenantId: TENANT_ID,
+          kind: "user",
+          refId: "user-creator",
+          status: "active",
+        });
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: PRINCIPAL_ID,
+        });
+        await delegateCreatorAuthority("prn-creator");
+        const place = await bindForRegistered();
+        await expect(place()).rejects.toThrow(
+          `its custodian, principal ${PRINCIPAL_ID}, may not run this work`,
+        );
+      });
+
+      test("places a deployment delegating its creator's authority only on the creator's own sidecar", async () => {
+        await seedCustodianSidecar({ tenantId: TENANT_ID });
+        await delegateCreatorAuthority(PRINCIPAL_ID);
+        const place = await bindForRegistered();
+        await expect(place()).rejects.toBeInstanceOf(SidecarReuseRejectedError);
+        await h.db
+          .update(sidecar)
+          .set({ custodianPrincipalId: PRINCIPAL_ID })
+          .where(eq(sidecar.id, "sidecar-registered"));
+        expect(await place()).toMatchObject({
+          sidecarId: "sidecar-registered",
+        });
+      });
+
+      test("refuses a deployment without a grant snapshot on a sidecar not the operator's", async () => {
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: PRINCIPAL_ID,
+        });
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({ grantSnapshot: null })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, ANCHOR_RUN_ID));
+        const place = await bindForRegistered();
+        await expect(place()).rejects.toThrow(
+          `its custodian, principal ${PRINCIPAL_ID}, may not run this work`,
+        );
+      });
+
+      test("refuses to adopt a probe onto a sidecar whose custodian may not run the deployment", async () => {
+        await seedPrincipal(h.db, {
+          id: "prn-other",
+          tenantId: TENANT_ID,
+          kind: "user",
+          refId: "user-other",
+          status: "active",
+        });
+        await seedCustodianSidecar({
+          tenantId: TENANT_ID,
+          principalId: "prn-other",
+        });
+        await seedAnchor("anchor-adopted");
+        const store = createSidecarAllocationStore(h.db, {
+          getSidecarInventory: () => ({
+            capacity: DEFAULT_SIDECAR_CAPACITY,
+            retainedIncarnations: [],
+          }),
+        });
+
+        await expect(
+          store.createAdopted({
+            id: "probe-adopted",
+            anchorRunId: "anchor-adopted",
+            tenantId: TENANT_ID,
+            provisionerId: "ec2-spot",
+            provisionerApiVersion: 2,
+            provisionerBindingFingerprint: "ec2-spot:test",
+            adapterManifestDigest: MANIFEST_DIGEST,
+            maxDisconnectedMs: 900_000,
+            sidecarId: "sidecar-registered",
+            generation: 1,
+            connectDeadline: new Date(Date.now() + 60_000),
+          }),
+        ).rejects.toThrow(
+          "its custodian, principal prn-other, may not run this work",
+        );
+        expect(await store.findById("probe-adopted")).toBeNull();
+      });
+
+      test("places a deployment on its tenant's sidecar and refuses another tenant's", async () => {
+        await seedTenants(h.db, [{ id: "tnt-other" }]);
+        await seedCustodianSidecar({ tenantId: "tnt-other" });
+        const place = await bindForRegistered();
+        await expect(place()).rejects.toBeInstanceOf(SidecarReuseRejectedError);
+        await h.db
+          .update(sidecar)
+          .set({ custodianTenantId: TENANT_ID })
+          .where(eq(sidecar.id, "sidecar-registered"));
+        expect(await place()).toMatchObject({
+          sidecarId: "sidecar-registered",
+        });
       });
     });
   },

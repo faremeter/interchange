@@ -158,6 +158,7 @@ export {
   type ProvisionerSidecarRetirement,
   type SidecarProvisionerBinding,
 } from "./sidecar-reuse";
+export { readSidecarCustodian } from "./sidecar-custodian";
 export {
   createWorkflowProbeStore,
   type BindWorkflowProbeSidecarArgs,

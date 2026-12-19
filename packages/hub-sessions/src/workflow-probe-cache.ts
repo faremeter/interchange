@@ -27,6 +27,8 @@ export type WorkflowProbeCache = {
   readonly tenantId: string;
   readonly registryKey: string;
   readonly lease: WorkflowProbeLeaseTiming;
+  /** Asked after a probe passes; only true lets others reuse its result. */
+  readonly shareable: () => boolean;
 };
 
 const logger = getLogger(["hub-sessions", "workflow-probe-cache"]);
@@ -43,9 +45,9 @@ type WorkflowRevisionSelector = {
  * A database lease coordinates probes across Hub processes without holding a
  * transaction open during provisioning. Dependency ranges resolve once per
  * source revision, and a probe that does not pass deletes that revision so the
- * next request resolves them again. Only results that pass `publishable` are
- * stored, and `artifactId` is set only when the result came from, or was
- * published to, the cache.
+ * next request resolves them again. Only passing results that `shareable`
+ * allows are stored, and `artifactId` is set only when the result came from,
+ * or was published to, the cache.
  */
 export async function withCachedWorkflowProbe<T>(args: {
   cache: WorkflowProbeCache;
@@ -56,7 +58,7 @@ export async function withCachedWorkflowProbe<T>(args: {
     result: WorkflowProbeResult,
     closure: ToolPackageManifest,
   ): Promise<T>;
-  publishable(value: T): boolean;
+  passed(value: T): boolean;
 }): Promise<{ value: T; artifactId?: string }> {
   const { store, lease, tenantId, registryKey } = args.cache;
   const { revision } = args;
@@ -202,8 +204,12 @@ export async function withCachedWorkflowProbe<T>(args: {
     const result = await args.probe(closure);
     const value = await args.validate(result, closure);
     await stopRenewal();
-    if (!args.publishable(value)) {
+    if (!args.passed(value)) {
       await abandonRevision();
+      return { value };
+    }
+    if (!args.cache.shareable()) {
+      await abandon();
       return { value };
     }
     // Publication is an optimization. A validated result still deploys when

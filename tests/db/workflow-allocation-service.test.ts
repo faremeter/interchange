@@ -229,8 +229,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
     async function freeze(
       params: InstallAndApproveWorkflowSourceParams,
       capabilities: readonly SidecarCapabilityRule[] = [],
+      beforeProbeResult?: () => Promise<void>,
     ) {
       await params.getProbeTarget();
+      await beforeProbeResult?.();
       const result = probeResult(capabilities);
       await params.onProbeResult?.(result);
       await h.db
@@ -274,6 +276,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
     function probingService(args: {
       provisioners: readonly SidecarProvisioner[];
       chooser?: SidecarProvisionerChooser;
+      beforeProbeResult?: () => Promise<void>;
+      // Collects whether each probe's result may be shared.
+      shareable?: boolean[];
     }) {
       const plugins = createSidecarPluginRegistry({
         provisioners: args.provisioners,
@@ -287,7 +292,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         deploymentPlugins: plugins,
         probePlugins: plugins,
         preparedDeployer: {
-          installAndApproveWorkflowSource: (params) => freeze(params),
+          installAndApproveWorkflowSource: async (params) => {
+            const frozen = await freeze(params, [], args.beforeProbeResult);
+            args.shareable?.push(params.probeShareable());
+            return frozen;
+          },
           deployPreparedCodeSourcedWorkflow: async () => {
             throw new Error("pending allocation is not ready");
           },
@@ -398,6 +407,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
                     store: createWorkflowDefinitionArtifactStore(h.db),
                     registryKey: "npm",
                     lease: { leaseMs: 60_000, renewMs: 15_000, waitMs: 10 },
+                    shareable: params.probeShareable,
                   },
                 }),
               deployPreparedCodeSourcedWorkflow: async () => {
@@ -1963,6 +1973,38 @@ describe.skipIf(!harnessDbEnvAvailable())(
           anchorRunId: "run-placement-hint",
         }),
       ).toMatchObject(placement);
+    });
+
+    // Whether the probe result of a deploy whose sidecar has `custodian`
+    // may be shared.
+    async function probeShared(
+      custodian: { custodianTenantId: string } | null,
+    ): Promise<boolean[]> {
+      const shareable: boolean[] = [];
+      await probingService({
+        provisioners: [
+          makeProvisioner({ id: "sandbox", ensureCalls: [], destroyCalls: [] }),
+        ],
+        shareable,
+        beforeProbeResult: async () => {
+          if (custodian === null) return;
+          await h.db
+            .update(sidecar)
+            .set(custodian)
+            .where(eq(sidecar.id, "sc-probing-1"));
+        },
+      }).prepareProvisionedDeployment(prepareArgs("run-probe-shared"));
+      return shareable;
+    }
+
+    test("shares a probe result an operator's sidecar reported", async () => {
+      expect(await probeShared(null)).toEqual([true]);
+    });
+
+    test("keeps a probe result a tenant's sidecar reported to its own deployment", async () => {
+      expect(await probeShared({ custodianTenantId: TENANT_ID })).toEqual([
+        false,
+      ]);
     });
 
     describe("probe capacity after a failed ensure", () => {
