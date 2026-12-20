@@ -83,6 +83,8 @@ import {
   type ApprovedWorkflowDefinition,
   type DeployWorkflowDefinitionResult,
   type PreparedWorkflowDeployer,
+  WorkflowControlHistoryPendingError,
+  WorkflowControlTimeoutError,
 } from "@intx/hub-sessions";
 import {
   base64Encode,
@@ -128,6 +130,8 @@ import {
   provider,
   sidecar as sidecarTable,
   sidecarAllocation,
+  workflowRun,
+  isLiveWorkflowRunStatus,
 } from "@intx/db/schema";
 import { eq } from "drizzle-orm";
 import { stopServerBounded } from "@intx/test-harness/bun-server";
@@ -860,6 +864,10 @@ function unreceivedHistoryError(unreceived: readonly string[]): Error {
 // How long teardown waits, for all deployments together, for the Hub's tips
 // to meet the sidecars'.
 const HISTORY_SETTLE_MS = 10_000;
+
+// How long one terminal stop waits for the sidecar's answer before the
+// history close sends it again.
+const HISTORY_CLOSE_CONTROL_MS = 10_000;
 
 // The refusals a sender settles by adopting the Hub's tip.
 const OLD_TIP_REFUSALS: ReadonlySet<string> = new Set([
@@ -1742,13 +1750,29 @@ export type DeployFlowEnv = {
    */
   workflowDispatch: WorkflowDispatchRuntime;
   /**
-   * Wait until the Hub holds the history every deployment's sidecar
-   * committed, and throw when the Hub refused a pack or still lacks some.
-   * Teardown runs it too. A test that removes the Hub's rows mid-file, as a
-   * database reset does, runs it first, so a run's last pushes land before
-   * the rows go.
+   * Close the history of every deployment the Hub allocated, then throw when
+   * the Hub refused a pack or does not hold what a sidecar committed. The
+   * close waits until the Hub records the end of each deployment's anchor
+   * run, then stops the copy with the terminal stop production sends, which
+   * the Hub confirms only once it holds the copy's tips. After it returns, no
+   * deployment's copy pushes again, so a test that removes the Hub's rows
+   * mid-file, as a database reset does, runs it first. A run that does not
+   * end holds it until the runner's budget fails the test, so a test that
+   * leaves a run parked ends it before it resets.
    */
   assertHistoryReceived(): Promise<void>;
+  /**
+   * Close one deployment's history as `assertHistoryReceived` does: wait
+   * until the Hub records the end of its anchor run, then send the terminal
+   * stop, which the Hub confirms only once it holds the copy's tips. Returns
+   * at once for a deployment the Hub did not allocate or whose history is
+   * already closed, and, with `waitForEnd: false`, for one whose anchor run
+   * is still live.
+   */
+  closeDeploymentHistory(
+    anchorRunId: string,
+    opts?: { waitForEnd?: boolean },
+  ): Promise<void>;
   /**
    * The Hub's deploy of a prepared deployment, which writes through `db` as
    * the production session service does.
@@ -2284,7 +2308,88 @@ async function startDeployFlowEnvOnHub(args: {
     return problems;
   };
 
+  // Close a deployment's history, so its copy can push nothing after this
+  // returns. The anchor run's end, once the Hub records it, starts a drain in
+  // which the copy can still push what it commits after the end. The terminal
+  // stop that production's lifecycle sends then stops the copy and closes the
+  // history once the Hub holds the copy's tips. A deployment the Hub did not
+  // allocate, or whose history is closed, has nothing to close. Without
+  // `waitForEnd`, a deployment whose anchor run is still live is left open.
+  const closeDeploymentHistory = async (
+    anchorRunId: string,
+    { waitForEnd = true }: { waitForEnd?: boolean } = {},
+  ): Promise<void> => {
+    const [allocation] = await opts.db
+      .select({
+        id: sidecarAllocation.id,
+        status: sidecarAllocation.status,
+        generation: sidecarAllocation.generation,
+        historyClosedGeneration: sidecarAllocation.historyClosedGeneration,
+      })
+      .from(sidecarAllocation)
+      .where(eq(sidecarAllocation.anchorRunId, anchorRunId));
+    if (
+      allocation?.status !== "allocated" ||
+      allocation.historyClosedGeneration === allocation.generation
+    )
+      return;
+    // No signal reports the end's projection, so this reads the anchor row
+    // the terminal stop checks. A run that never ends holds the wait until
+    // the runner's budget fails it, and the teardown report names it.
+    const anchorEnded = async (): Promise<boolean> => {
+      const [anchor] = await opts.db
+        .select({ status: workflowRun.status })
+        .from(workflowRun)
+        .where(eq(workflowRun.id, anchorRunId));
+      return anchor !== undefined && !isLiveWorkflowRunStatus(anchor.status);
+    };
+    if (waitForEnd) {
+      await waitFor(anchorEnded, { diagnostics: sidecarDiagnostics });
+    } else if (!(await anchorEnded())) {
+      return;
+    }
+    const target = {
+      allocationId: allocation.id,
+      generation: allocation.generation,
+    };
+    await retrying(
+      `close the history of ${anchorRunId}`,
+      async (checkTornDown) => {
+        for (;;) {
+          checkTornDown();
+          try {
+            await hub.router.stopTerminalAllocation(
+              target,
+              HISTORY_CLOSE_CONTROL_MS,
+            );
+            return;
+          } catch (err) {
+            // The copy's last pushes have not landed yet, or the sidecar
+            // did not answer in time; production's lifecycle retries both.
+            if (
+              !(err instanceof WorkflowControlHistoryPendingError) &&
+              !(err instanceof WorkflowControlTimeoutError)
+            )
+              throw err;
+          }
+          await Bun.sleep(100);
+        }
+      },
+    );
+  };
+
+  // A copy the reap undeployed pushes nothing more, so its history needs no
+  // close here. Waiting for the reap keeps this close from asking a copy the
+  // reap is removing.
+  const closeDeploymentHistories = async (): Promise<void> => {
+    for (const handle of deployments.values()) {
+      if (await reaps.get(handle)) continue;
+      await closeDeploymentHistory(handle.anchorRunId);
+    }
+  };
+
   const assertHistoryReceived = async (): Promise<void> => {
+    await closeDeploymentHistories();
     const unreceived = await unreceivedHistory();
     if (unreceived.length > 0) throw unreceivedHistoryError(unreceived);
   };
@@ -2349,6 +2454,7 @@ async function startDeployFlowEnvOnHub(args: {
     db: opts.db,
     workflowDispatch: started.workflowDispatch,
     assertHistoryReceived,
+    closeDeploymentHistory,
     preparedDeployer: createSessionService({
       loadRunCredentials: opts.loadRunCredentials ?? (async () => null),
       sidecarRouter: hub.router,
@@ -2728,8 +2834,8 @@ export async function deployWorkflowSourceForTest(
   // Reap every tracked deployment whose run is already terminal before
   // standing up the new one: the new deploy proves the previous test is
   // done with those deployments, so their parked workflow-process children
-  // (~330MB each) are dead weight. Fire-and-forget via the production
-  // `agent.undeploy` path; see `reapTerminalDeployments`.
+  // (~330MB each) are dead weight. Fire-and-forget; see
+  // `reapTerminalDeployments`.
   reapTerminalDeployments(env);
 
   const deploymentDomain = opts.deploymentDomain ?? DEFAULT_DEPLOYMENT_DOMAIN;
@@ -2947,34 +3053,57 @@ export type { WorkflowRunEvent };
 // those parked children (e.g. child-workflow-roundtrip peaks at ~2.7GiB
 // with six parked children where the single-deployment baseline is ~1GiB).
 //
-// The fixture reaps a completed deployment through the production
-// `agent.undeploy` wire path (the same frame the hub sends for a real
-// undeploy) when a NEW deployment is registered. At that point every
-// previously-completed deployment is provably done -- each test deploys
-// its own workflow and no test re-triggers a completed deployment after a
-// later deploy in the same file -- so killing its child is unobservable to
-// test logic. The undeploy is fire-and-forget so the next deploy is never
-// delayed by the reap, and a failed/timed-out undeploy leaves the child
-// parked until teardown (the pre-existing behavior), so the reap is
-// strictly best-effort. Terminal marking happens only in the read helpers
-// below (a run whose LAST event is terminal is by definition finished);
-// an externally-registered handle that is never read is never reaped.
+// The fixture reaps a completed deployment when a NEW deployment is
+// registered. At that point every previously-completed deployment is
+// provably done -- each test deploys its own workflow and no test
+// re-triggers a completed deployment after a later deploy in the same file
+// -- so killing its child is unobservable to test logic. When a read saw
+// the anchor run itself end, the reap waits for the Hub to record that end
+// and closes the history first, as production stops a copy before it
+// undeploys it: an undeploy removes the copy's local history, so a history
+// still open would leave the Hub waiting out its drain for tips no copy can
+// report. A read also marks a deployment terminal when another of its runs
+// ends, while its anchor stays live, as an onTrigger deployment's does
+// between triggers; the reap then closes the history only if the anchor
+// has already ended, and does not wait for it. Either way it then sends the
+// production `agent.undeploy` frame. The reap is
+// fire-and-forget so the next deploy is never delayed by it, and a failed
+// close or undeploy leaves the child parked until teardown (the
+// pre-existing behavior), so the reap is strictly best-effort. Its promise
+// never rejects and says whether the copy was undeployed, so a history
+// close can wait for it. Terminal marking happens only in the read helpers
+// below (a run whose LAST event is terminal is by definition finished); an
+// externally-registered handle that is never read is never reaped.
 const terminalDeployments = new WeakMap<DeploymentHandle, boolean>();
-const reapedDeployments = new WeakSet<DeploymentHandle>();
+// Deployments whose anchor run is the run a read saw end, so the Hub records
+// the anchor's end and a reap can wait for it.
+const endedAnchors = new WeakSet<DeploymentHandle>();
+const reaps = new WeakMap<DeploymentHandle, Promise<boolean>>();
 
 function reapTerminalDeployments(env: DeployFlowEnv): void {
   for (const handle of env.deployments.values()) {
     if (terminalDeployments.get(handle) !== true) continue;
-    if (reapedDeployments.has(handle)) continue;
-    reapedDeployments.add(handle);
-    void env.hub.router
-      .sendAgentUndeploy(
-        handle.mailAddress,
-        "test fixture: deployment run complete; reaping parked child",
-      )
-      .catch(() => {
-        // Best-effort: leave the child parked until teardown.
-      });
+    if (reaps.has(handle)) continue;
+    reaps.set(handle, reapDeployment(env, handle));
+  }
+}
+
+async function reapDeployment(
+  env: DeployFlowEnv,
+  handle: DeploymentHandle,
+): Promise<boolean> {
+  try {
+    await env.closeDeploymentHistory(handle.anchorRunId, {
+      waitForEnd: endedAnchors.has(handle),
+    });
+    await env.hub.router.sendAgentUndeploy(
+      handle.mailAddress,
+      "test fixture: deployment run complete; reaping parked child",
+    );
+    return true;
+  } catch {
+    // Best-effort: leave the child parked until teardown.
+    return false;
   }
 }
 
@@ -3006,6 +3135,7 @@ export async function readWorkflowRunEvents(
   const last = events.at(-1);
   if (last !== undefined && classifyTerminalEvent(last.type).terminal) {
     terminalDeployments.set(handle, true);
+    if (runId === anchorRunId) endedAnchors.add(handle);
   }
   return events;
 }
@@ -3085,6 +3215,7 @@ export async function waitForWorkflowRunComplete(
         const handle = env.deployments.get(anchorRunId);
         if (handle !== undefined) {
           terminalDeployments.set(handle, true);
+          if (runId === anchorRunId) endedAnchors.add(handle);
         }
         return terminal;
       }
