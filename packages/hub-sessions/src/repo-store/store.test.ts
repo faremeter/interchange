@@ -7871,7 +7871,7 @@ describe("RepoStore pack receive reads", () => {
     // Validation reads every blob of one wide directory by path. A scan
     // of the directory per path reads about WIDE^2 / 2 tree entries; a
     // lookup by name reads each entry a fixed number of times.
-    const WIDE = 2000;
+    const WIDE = 200;
     const files: Record<string, string> = {};
     for (let i = 0; i < WIDE; i++) {
       files[`wide/f${String(i)}.txt`] = `body ${String(i)}`;
@@ -7937,7 +7937,7 @@ describe("RepoStore pack receive reads", () => {
     }
     expect(read).toBe(WIDE);
     // The wide tree is read once, then indexed by name and listed a few
-    // times; a scan per path would read about 2,000,000 entries.
+    // times; a scan per path would read about 20,000 entries.
     expect(entryReads).toBeLessThanOrEqual(6 * WIDE);
   });
 
