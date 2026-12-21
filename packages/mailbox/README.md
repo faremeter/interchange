@@ -21,7 +21,9 @@ import {
 const store = createInMemoryMailboxStore();
 const uid = store.append(rawMessageBytes, envelope, []);
 
-const hits = executeSearch("INBOX", store, { from: "alpha@local.interchange" });
+const hits = await executeSearch("INBOX", store, {
+  from: "alpha@local.interchange",
+});
 const message = await fetchFull({ uid, mailbox: "INBOX" }, store, getCrypto);
 ```
 

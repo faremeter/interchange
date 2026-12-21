@@ -15,6 +15,7 @@ assembly. The `AdapterManifest` schema lives in `@intx/types/adapter-manifest`.
 
 ```ts
 import { createReactorAssembly, createDefaultDirector } from "@intx/inference";
+import { createDefaultDependencies } from "@intx/inference/providers";
 
 const director = createDefaultDirector(
   systemPrompt,
@@ -25,12 +26,14 @@ const director = createDefaultDirector(
 const assembly = createReactorAssembly({
   sessionId,
   director,
-  source, // InferenceSource: id, provider, model, apiKey, baseURL
+  source, // InferenceSource: id, provider, model, credentialId, baseURL
+  readMaterial, // CredentialMaterialResolver — credentialId to secret
   toolRunner, // ToolRunner — dispatches the tool calls the director emits
   contextStore,
   onEvent: (event) => {
     // event: ReactorEmittedEvent — persist or forward
   },
+  deps: createDefaultDependencies(), // fetch and the adapter registry
 });
 
 assembly.reactor.start();

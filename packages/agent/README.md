@@ -21,6 +21,7 @@ If you want an agent that lives behind a mailbox instead, see
 import {
   createAgent,
   createDefaultDirectorRegistry,
+  createStaticCredentialResolver,
   defineAgent,
 } from "@intx/agent";
 import { permissiveAuthorize } from "@intx/agent/testing";
@@ -28,14 +29,15 @@ import { createIsogitStore } from "@intx/storage-isogit/node";
 
 // `apiKey` and `model` come from the caller's env / config; pick the
 // shape that fits the deployment. The snippet below uses literals so
-// it copy-pastes cleanly.
+// it copy-pastes cleanly. The source holds no secret: it names one by
+// `credentialId`, and `readCurrentMaterial` resolves that id at send time.
 const apiKey = process.env.ANTHROPIC_API_KEY ?? "";
 const model = "claude-sonnet-5";
 const source = {
   id: `anthropic:${model}`,
   provider: "anthropic",
   baseURL: "https://api.anthropic.com",
-  apiKey,
+  credentialId: "anthropic",
   model,
 };
 
@@ -53,14 +55,21 @@ const def = defineAgent({
 });
 
 const agent = await createAgent(def, {
-  source,
+  sources: [source],
+  defaultSource: source.id,
   storage,
   workdir,
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
+  readCurrentMaterial: createStaticCredentialResolver({
+    [source.credentialId]: apiKey,
+  }),
 });
 
-const { reply } = await agent.send("hello");
+const result = await agent.send("hello");
+if (result.type === "reply") {
+  console.log(result.reply);
+}
 await agent.close();
 ```
 
@@ -114,13 +123,35 @@ the director picks a name at construction and emits
 `caps.compact(name, reason)` when it wants the history rewritten.
 
 ```ts
+import type { Compactor } from "@intx/types/context-strategy";
+
+// Keep only the last ten turns.
+const tailOnly: Compactor = {
+  name: "tail-only",
+  version: "1",
+  apply: async (turns) => ({
+    output: turns.slice(-10),
+    record: {
+      strategy: "tail-only",
+      version: "1",
+      parameters: { keep: 10 },
+      reason: "director-request",
+      decisions: { dropped: Math.max(0, turns.length - 10) },
+    },
+  }),
+};
+
 const agent = await createAgent(def, {
-  source,
+  sources: [source],
+  defaultSource: source.id,
   storage,
   workdir,
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
-  compactors: { "tail-only": tailOnlyCompactor() },
+  readCurrentMaterial: createStaticCredentialResolver({
+    [source.credentialId]: apiKey,
+  }),
+  compactors: { "tail-only": tailOnly },
 });
 ```
 

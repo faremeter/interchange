@@ -155,10 +155,20 @@ this is its shape:
 import {
   createAgent,
   createDefaultDirectorRegistry,
+  createStaticCredentialResolver,
   defineAgent,
 } from "@intx/agent";
 import { permissiveAuthorize } from "@intx/agent/testing";
 import { createIsogitStore } from "@intx/storage-isogit/node";
+
+// The source names its secret by `credentialId`; it holds no API key.
+const source = {
+  id: "anthropic:claude-sonnet-5",
+  provider: "anthropic",
+  baseURL: "https://api.anthropic.com",
+  credentialId: "anthropic-env",
+  model: "claude-sonnet-5",
+};
 
 const def = defineAgent({
   id: "quickstart",
@@ -166,25 +176,33 @@ const def = defineAgent({
   tools: [],
   capabilities: [],
   inference: {
-    sources: [{ provider: "anthropic", model: "claude-sonnet-5" }],
+    sources: [{ provider: source.provider, model: source.model }],
   },
 });
 
 const agent = await createAgent(def, {
-  source, // resolved inference source: provider, model, and API key
+  sources: [source],
+  defaultSource: source.id,
   storage: await createIsogitStore(contextDir),
   workdir: contextDir,
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
+  readCurrentMaterial: createStaticCredentialResolver({
+    [source.credentialId]: apiKey, // your Anthropic API key
+  }),
 });
 
-const { reply } = await agent.send("Name three planets.");
-console.log(reply);
+const result = await agent.send("Name three planets.");
+if (result.type === "reply") {
+  console.log(result.reply);
+}
 await agent.close();
 ```
 
 `agent.send()` and `agent.close()` are the only two methods you have
-to know. The `contextDir` is a real git repository — re-run against
+to know. `send()` returns a result with `type: "reply"` and the reply
+text. It returns `type: "suspended"` when the turn stops on a gate
+before it replies. The `contextDir` is a real git repository — re-run against
 it and the conversation picks up where it left off. More runnable
 consumers live in [`examples/`](./examples/README.md).
 

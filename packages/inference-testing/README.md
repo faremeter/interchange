@@ -17,6 +17,7 @@ import { describe, test } from "bun:test";
 
 import { runInference } from "@intx/inference";
 import { expectEvents, setupHarness, wire } from "@intx/inference-testing";
+import type { InferenceEvent } from "@intx/types/inference-events";
 
 test("anthropic streams text and then completes", async () => {
   const harness = setupHarness();
@@ -51,7 +52,7 @@ test("anthropic streams text and then completes", async () => {
 
     // Run inference against the harness's `deps`. Collect events.
     let seq = 0;
-    const events = [];
+    const events: InferenceEvent[] = [];
     const iterator = runInference({
       turns: [
         { role: "user", content: [{ type: "text", text: "Hi" }], timestamp: 0 },
@@ -60,10 +61,12 @@ test("anthropic streams text and then completes", async () => {
         id: "anthropic:claude-test",
         provider: "anthropic",
         baseURL: "https://example",
-        apiKey: "key",
+        credentialId: "test",
         model: "claude-test",
       },
       nextSeq: () => seq++,
+      // Resolves the source's `credentialId` to the secret the adapter sends.
+      readMaterial: () => ({ secret: "key" }),
       deps: harness.deps,
     });
 
@@ -261,7 +264,7 @@ try {
     id: "anthropic:claude-test",
     provider: "anthropic",
     baseURL: "https://example",
-    apiKey: "key",
+    credentialId: "test",
     model: "claude-test",
   };
 
@@ -406,8 +409,16 @@ for await (const _ev of harness.runInference({
       timestamp: 0,
     },
   ],
-  source: { id, provider: "anthropic", baseURL, apiKey, model },
+  source: {
+    id,
+    provider: "anthropic",
+    baseURL,
+    credentialId: "anthropic",
+    model,
+  },
   nextSeq: () => ++seq,
+  // Without `readMaterial` the harness sends a placeholder secret.
+  readMaterial: () => ({ secret: apiKey }),
 })) {
   // drain or assert on events
 }
@@ -689,7 +700,13 @@ receives the buffered body text alongside the `Request`:
 const greetStream = harness.scenario.createStream();
 greetStream.enqueueAll(
   wire.completeResponse("openai", {
-    toolCalls: [{ name: "writeFile", args: { path: "greet.ts" } }],
+    toolCalls: [
+      {
+        callId: "call_greet",
+        name: "writeFile",
+        argsJSON: JSON.stringify({ path: "greet.ts" }),
+      },
+    ],
   }),
   { startAt: harness.clock.now() + 1 },
 );
@@ -701,7 +718,13 @@ harness.scenario.whenRequestBodyMatches(
 const formatStream = harness.scenario.createStream();
 formatStream.enqueueAll(
   wire.completeResponse("openai", {
-    toolCalls: [{ name: "writeFile", args: { path: "format.ts" } }],
+    toolCalls: [
+      {
+        callId: "call_format",
+        name: "writeFile",
+        argsJSON: JSON.stringify({ path: "format.ts" }),
+      },
+    ],
   }),
   { startAt: harness.clock.now() + 1 },
 );

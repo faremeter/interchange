@@ -10,7 +10,8 @@
 // data verbatim for audit and downstream consumers.
 //
 // What the example does NOT do, and why: the default director in
-// `@intx/harness` does not render structured payloads into
+// `@intx/inference` (registered by `@intx/agent` as
+// `@intx/agent/default`) does not render structured payloads into
 // the model's prompt (`createInboundTurn` in
 // packages/inference/src/turns.ts returns null when
 // `message.content` is empty, which is the case for structured

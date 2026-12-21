@@ -12,6 +12,7 @@ examples that need a transport-bearing agent.
 ```ts
 import {
   createDefaultDirectorRegistry,
+  createStaticCredentialResolver,
   defineAgent,
   defineTool,
 } from "@intx/agent";
@@ -45,11 +46,17 @@ const def = defineAgent({
 });
 
 const harness = await createHarness(def, {
-  source,
+  sources: [source],
+  defaultSource: source.id,
   storage: await createIsogitStore(workdir),
   workdir,
   authorize: permissiveAuthorize(),
   directors: createDefaultDirectorRegistry(),
+  // The source names its secret by `credentialId`; this resolver
+  // supplies the key at inference time.
+  readCurrentMaterial: createStaticCredentialResolver({
+    [source.credentialId]: apiKey,
+  }),
   transport,
   address: "agent@tenant.interchange.network",
 });
