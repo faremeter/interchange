@@ -29,9 +29,11 @@ curl -sS \
     "resource": "asset:*",
     "refPattern": "refs/heads/**",
     "actions": ["can_read", "can_push"],
-    "expiresAt": "2026-12-31T00:00:00Z"
+    "expiresAt": "<RFC 3339 time in the future>"
   }'
 ```
+
+Set `expiresAt` to a time at least 60 seconds in the future. The mint endpoint refuses an earlier time with `400` and the code `invalid_expires_at`.
 
 The response carries the plaintext secret exactly once:
 
@@ -45,12 +47,12 @@ The response carries the plaintext secret exactly once:
     "resource": "asset:*",
     "refPattern": "refs/heads/**",
     "actions": ["createPack", "resolveRef", "receivePack"],
-    "expiresAt": "2026-12-31T00:00:00Z"
+    "expiresAt": "<the expiresAt time, in UTC with milliseconds>"
   }
 }
 ```
 
-The `claims` echo the token's resolved grant. `resource`, `refPattern`, and `expiresAt` pass through from the request unchanged, while the `can_read`/`can_push` action aliases are expanded into the underlying `RepoAction` set (`can_read` → `createPack`, `resolveRef`; `can_push` → `receivePack`).
+The `claims` echo the token's resolved grant. `resource` and `refPattern` pass through from the request unchanged. The hub parses `expiresAt` and writes it back in UTC with milliseconds, so `2027-01-01T00:00:00Z` comes back as `2027-01-01T00:00:00.000Z`. The `can_read`/`can_push` action aliases are expanded into the underlying `RepoAction` set (`can_read` → `createPack`, `resolveRef`; `can_push` → `receivePack`).
 
 The secret is not persisted in plaintext on the server — only its SHA-256 digest. There is no recovery flow if you lose the secret; mint a new token and revoke the old one.
 
@@ -68,7 +70,7 @@ curl -sS \
     "resource": "asset:def_xxx",
     "refPattern": "refs/heads/main",
     "actions": ["can_read"],
-    "expiresAt": "2026-09-01T00:00:00Z"
+    "expiresAt": "<RFC 3339 time in the future>"
   }'
 ```
 
@@ -191,7 +193,7 @@ The token's `actions` claim names the `RepoAction`s the token is allowed to perf
 - `can_read` — equivalent to `["createPack", "resolveRef"]`. Lets the token clone and fetch.
 - `can_push` — equivalent to `["receivePack"]`. Lets the token push.
 
-You can also enumerate the underlying `RepoAction`s directly (`init`, `writeTree`, `receivePack`, `createPack`, `resolveRef`). The mint endpoint expands aliases to their underlying actions at insert time, so the stored row always carries canonical names.
+You can also enumerate the underlying `RepoAction`s directly (`receivePack`, `createPack`, `resolveRef`). The mint endpoint refuses `init` and `writeTree`: they are hub-internal actions that a token cannot hold. The mint endpoint expands aliases to their underlying actions at insert time, so the stored row always carries canonical names.
 
 For an asset clone token: `actions: ["can_read"]`. For a CI runner that builds and pushes: `actions: ["can_read", "can_push"]`.
 
@@ -245,9 +247,9 @@ A push whose pack the hub cannot read gets `unpack <error>` with `unpacker error
 
 ## Known limitations
 
-- **Shallow clones are not supported.** `git clone --depth=N` triggers `protocol error: unexpected 'shallow' line` because the hub does not implement the smart-HTTP shallow negotiation. Track the follow-on issue for the implementation; clone full for now.
+- **Shallow clones are not supported.** The hub does not implement the smart-HTTP shallow negotiation, and it does not advertise the `shallow` capability. A `git clone --depth=N` therefore fails. Clone the full history instead.
 - **Anonymous access is not supported.** Every smart-HTTP request must present a bearer token. There is no public-read mode.
-- **Pre-existing instances and definitions have no creator grants.** Instances and definitions created before the creator-grant seeding shipped do not carry an explicit creator grant on the asset. Operators working with that legacy data fall back to a tenant admin grant on the relevant resource. New instances and definitions seed the creator grant at creation and launch time, and need no special handling.
+- **Pre-existing definitions have no creator grants.** Definitions created before the creator-grant seeding shipped do not carry an explicit creator grant on the asset. Operators working with that legacy data fall back to a tenant admin grant on the relevant resource. New definitions seed the creator grant at creation time, and need no special handling.
 
 ## Operational caveats
 
