@@ -6,44 +6,119 @@ opsh::version::require v0.9.0
 
 REPODIR=$(git rev-parse --show-toplevel)
 
-[[ $# -gt 0 ]] || log::fatal "usage: add-package <name> [name ...]"
+[[ $# -eq 2 ]] || log::fatal "usage: add-package <name> <description>"
 
-for name in "$@"; do
-	[[ $name =~ ^[a-z][a-z0-9-]*$ ]] || log::fatal "invalid package name: $name"
+name=$1
+description=$2
 
-	pkgdir="$REPODIR/packages/$name"
-	[[ ! -d $pkgdir ]] || log::fatal "package already exists: $name"
+[[ $name =~ ^[a-z][a-z0-9-]*$ ]] || log::fatal "invalid package name: $name"
+[[ $description =~ [^[:space:]] ]] || log::fatal "the description must not be empty"
 
-	mkdir -p "$pkgdir/src"
+pkgdir="$REPODIR/packages/$name"
+[[ ! -d $pkgdir ]] || log::fatal "package already exists: $name"
 
-	cat > "$pkgdir/package.json" <<-EOF
-	{
-	  "name": "@intx/$name",
-	  "version": "0.0.0",
-	  "license": "LGPL-2.1-only",
-	  "type": "module",
-	  "exports": {
-	    ".": {
-	      "types": "./src/index.ts",
-	      "default": "./src/index.ts"
-	    }
-	  }
+rootconfig="$REPODIR/tsconfig.json"
+reference="{ \"path\": \"packages/$name\" }"
+! grep -qF "$reference" "$rootconfig" || log::fatal "tsconfig.json already references packages/$name"
+
+# The description is free text from the caller, so let bun encode it as a
+# JSON string rather than splice raw quotes and backslashes into the heredoc.
+# It goes through the environment because bun parses a leading "-" in any
+# command-line argument as one of its own flags.
+description_json=$(INTX_DESCRIPTION=$description bun -e 'process.stdout.write(JSON.stringify(process.env.INTX_DESCRIPTION))')
+
+# Insert the reference after the last plain packages/<name> entry, in the
+# same one-line form prettier keeps, so tsc -b type-checks the new package.
+updated=$(temp::file)
+awk -v entry="    $reference," '
+	{ lines[NR] = $0 }
+	/^    \{ "path": "packages\/[a-z0-9-]+" \},$/ { last = NR }
+	END {
+		if (last == 0) exit 1
+		for (i = 1; i <= NR; i++) {
+			print lines[i]
+			if (i == last) print entry
+		}
 	}
-	EOF
+' "$rootconfig" > "$updated" || log::fatal "found no packages/<name> entry in tsconfig.json references"
 
-	cat > "$pkgdir/tsconfig.json" <<-EOF
-	{
-	  "extends": "../../tsconfig.base.json",
-	  "include": ["src/**/*.ts"]
-	}
-	EOF
+lockfile="$REPODIR/bun.lock"
+original_config=$(temp::file)
+original_lock=$(temp::file)
+cat "$rootconfig" > "$original_config"
+cat "$lockfile" > "$original_lock"
 
-	cat > "$pkgdir/src/index.ts" <<-EOF
-	export {};
-	EOF
+# bun install links the workspace into node_modules/@intx. Remove that link
+# on rollback only if this run created it; -L also matches a dangling link.
+link="$REPODIR/node_modules/@intx/$name"
+link_existed=false
+if [[ -e $link || -L $link ]]; then
+	link_existed=true
+fi
 
-	log::info "created package @intx/$name"
-done
+complete=false
+
+scaffold::rollback() {
+	$complete && return 0
+	log::warn "removing the partial scaffold for $name"
+	rm -rf "$pkgdir"
+	$link_existed || rm -rf "$link"
+	cat "$original_config" > "$rootconfig"
+	cat "$original_lock" > "$lockfile"
+}
+
+exit::trigger scaffold::rollback
+
+mkdir -p "$pkgdir/src"
+
+# The manifest carries the shape that bin/exports-shape.ts and
+# bin/publish-metadata.ts require of every non-private package. sideEffects
+# starts as false because the scaffolded module installs nothing at import
+# time; change it when the package gains a module that does.
+cat > "$pkgdir/package.json" <<-EOF
+{
+  "name": "@intx/$name",
+  "description": $description_json,
+  "version": "0.0.0",
+  "license": "LGPL-2.1-only",
+  "type": "module",
+  "exports": {
+    ".": {
+      "intx-src": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  }
+}
+EOF
+
+cat > "$pkgdir/tsconfig.json" <<-EOF
+{
+  "extends": "../../tsconfig.base.json",
+  "include": ["src/**/*.ts"]
+}
+EOF
+
+cat > "$pkgdir/src/index.ts" <<-EOF
+export {};
+EOF
+
+log::info "created package @intx/$name"
+
+cat "$updated" > "$rootconfig"
+
+log::info "added packages/$name to tsconfig.json references"
 
 log::info "running bun install..."
 bun install
+
+complete=true
