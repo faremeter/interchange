@@ -12,9 +12,9 @@ The list came from one method, and the method is the reason the list is
 worth a file of its own. Someone authored a complete workflow against this
 API cold, with no guide, and recorded every fact they had to read source or
 test files to learn. The result is `examples/workflow-quickstart`. At the
-time that author wrote them down, none of the twenty-four entries below was
-stated in `README.md`, `CONVENTIONS.md`, `DEV.md`, `docs/`, or any package
-README. That is a fact about the day the list was made, not a standing claim
+time that author wrote them down, none of the twenty-four entries the list
+then held was stated in `README.md`, `CONVENTIONS.md`, `DEV.md`, `docs/`, or
+any package README. That is a fact about the day the list was made, not a standing claim
 about the tree.
 
 Two properties make the form below correct, and a rewrite must keep both:

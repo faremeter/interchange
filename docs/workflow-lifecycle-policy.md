@@ -116,7 +116,9 @@ deployment stays running and the Hub schedules its next check from the remaining
 wait. The same holds while the child's next timer is due within `standbyAfter`:
 the child would wake again before it stayed stopped that long, so a run that
 sleeps on a repeating timer is stopped only when the timer is at least
-`standbyAfter` away. Once every run has been quiet long enough, the status reads
+`standbyAfter` away. The Hub runs at most eight idle checks and automatic
+standbys at a time on one sidecar. A deployment over that limit waits for a
+later sweep. Once every run has been quiet long enough, the status reads
 `entering`, with `standby.reason` saying that every run waited long enough or
 why the Hub's last attempt was put off, while the sidecar checks once more with
 input held back and stops the child. The Hub records `standby` once it holds
@@ -597,6 +599,7 @@ from connected sidecars independently of provider availability and releases the
 provider hold through `SidecarProvisioner.destroy()`. Either an undeploy
 acknowledgement or confirmed provider destruction proves removal.
 These duration rules do not need a separate
-workflow-aware reaping plugin. Releasing the capacity of a deployment in
-standby and resuming it elsewhere remains separate work, especially when it
-depends on files held only on the sidecar.
+workflow-aware reaping plugin. A deployment in standby keeps its capacity. To
+release a deployment's capacity and resume it elsewhere, pause it with
+`releaseCapacity` and wake it later, as described above. Files held only on
+the old sidecar are not carried over.

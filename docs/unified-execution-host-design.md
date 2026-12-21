@@ -16,19 +16,25 @@
 
 ## 1. Problem and goals
 
-### Current state: two execution runtimes
+### State before the unification: two execution runtimes
 
-The sidecar today runs agents through **two separate execution runtimes** that
-do not share an implementation:
+This section records the state before the unification. The in-process
+harness runtime is retired: `provisionAgent` and
+`apps/sidecar/src/default-harness.ts` are deleted, and
+`packages/hub-agent/src/session-manager.ts` now holds only directory teardown.
+Every agent runs as a supervised workflow-process child (see §4).
+
+Before the unification, the sidecar ran agents through **two separate
+execution runtimes** that did not share an implementation:
 
 1. **The in-process harness runtime.** `provisionAgent` /
    `createSessionManager` in `packages/hub-agent/src/session-manager.ts`, paired
    with the concrete `HarnessBuilder` in `apps/sidecar/src/default-harness.ts`.
-   This builds a long-lived, mail-driven agent: a connector reactor
+   This built a long-lived, mail-driven agent: a connector reactor
    (`createHarness` in `packages/harness/src/harness.ts`) that owns its own
    `MessageTransport` subscription, holds multi-turn conversation state in
    memory, drains an INBOX continuously, and routes `connector.reply` events
-   back to the transport. This is the long-lived, mail-driven real-agent
+   back to the transport. This was the long-lived, mail-driven real-agent
    path — real tool composition, real inference, real multi-turn
    conversation.
 
@@ -37,7 +43,9 @@ do not share an implementation:
    (`packages/workflow-host/src/child/run-child.ts`) per deployment. The child
    provides durable, resumable, audited multi-step orchestration: an inbox
    claim-check substrate, a FIFO dispatch loop, per-message `runtimeRun`
-   invocations, `discoverInFlightRuns` resume, signal/drain/recycle machinery,
+   invocations, `discoverInFlightRuns`
+   (`packages/workflow-host/src/child/self-discovery.ts`) resume,
+   signal/drain/recycle machinery,
    and a single-writer workflow-run repo. Its step-invoker started as a stub
    returning `{ output: { reply: req.agent.id, turn: null } }` — no inference,
    no tools, the event firehose dropped. This design makes it real: the
@@ -92,9 +100,9 @@ capability ceiling.
   same composition serves the single-agent and multi-step cases.
 - **The in-process runtime is retired.** `provisionAgent` and
   `default-harness.ts`'s transport/reactor ownership are deleted, not
-  duplicated. `createSessionManager`'s deletion is deferred to the
-  not-yet-shipped Phase 5; today it survives, reduced to a thin repo-ops
-  layer over the agent repo store. Their tool/inference/reactor
+  duplicated. `createSessionManager` is not deleted: it survives as a thin
+  shim that does directory teardown over the agent repo store. The
+  multiplex half of Phase 5 is not built (§5). Their tool/inference/reactor
   _composition_ moves into the child and is reused.
 - **Identity is preserved.** A deploy keeps its run's
   `run_<hex>@<domain>` address; the key record, mail routing, grants, and
@@ -173,6 +181,13 @@ single writer is the rung-0 supervisor; every rung's writes proxy to it (§3d-bi
 addresses how that proxy works across a hardened boundary). The event firehose
 threads up through every rung to the hub timeline.
 
+The isolation-domain key in the picture is the §3f design and is not built.
+The built DeployRouter keys one supervisor, and so one child, per deployment
+address (`deployments` in
+`packages/workflow-host/src/deploy/workflow-host-wiring.ts`). The
+`SandboxBoundary` sub-child is not built either (§3d-bis): every rung below
+rung 0 runs in-process.
+
 ### How each workload flows through it
 
 **A single-agent deploy** (`run_<hex>@<domain>`):
@@ -181,19 +196,21 @@ threads up through every rung to the hub timeline.
    `agent.deploy`; the run's grants follow in `run.grants` frames (see §3g).
 2. The deploy carries a one-step workflow whose single step is the
    deployed agent. The DeployRouter routes it to the supervisor for the
-   address's isolation-domain.
+   deployment address. (The design keys the supervisor by the address's
+   isolation domain; that key is not built, §3f.)
 3. The supervisor registers the run address on the mail bus, spawns (or reuses)
    the child, and sends it the run's credentials snapshot, read from the run's
    grants file, in `authority.set`.
 4. Inbound mail lands at the supervisor, enters the inbox claim-check, and the
-   dispatch loop emits `trigger.fired`. The child opens a `runtimeRun` for the
+   dispatch loop emits `trigger.fire`. The child opens a `runtimeRun` for the
    one-step workflow; the **real step-invoker** instantiates the agent with
    tools + inference, delivers the message as the step input, and runs a real
    turn. The agent lives for one turn: the next turn builds it again and
    continues the conversation the last turn committed (§3b, §3c).
 5. Inference events flow up the event channel -> supervisor -> hub timeline.
    Conversation state is committed to the workflow-run substrate (§3a, §3c),
-   so kill+respawn resumes via `discoverInFlightRuns`.
+   so kill+respawn resumes the run via `discoverInFlightRuns`. A turn in
+   progress at the kill is lost (§3c).
 
 **A multi-step workflow** (`run_<hex>`): identical machinery. The
 supervisor owns mail at the deployment address; the dispatch loop drives
@@ -206,21 +223,21 @@ a top-level `map` fans out by running its inner step in place through the
 rung-0 child's real step-invoker (`runMap` calls `runStep` directly, not
 `spawnChild`), so each item is a real per-item agent today. A `childWorkflow`
 node instead routes through the spawn seam: the rung-0 child's `runtimeRun`
-reaches it and consults its declared isolation (§3f). If the node declares no
-stricter boundary, `spawnChild` resolves the child definition and runs it
-**in-process** under the same child (`createSidecarRunChild` recursing on
+reaches it. No node declares isolation yet (§3f), so `spawnChild` resolves
+the child definition and runs it **in-process** under the same child (`createSidecarRunChild` recursing on
 itself). The spawn, sub-namespace scoping, and recursion are real and
 exercised, and the child definition's per-step agent execution runs for real
 too: `childInvokeStep` builds a real tool-bearing agent through the
 source-tools invoker, resolves inference against per-child-step sources staged
 at deploy, and authorizes against grants capped to the child body's declared
-capabilities (INTR-310). If the
+capabilities (INTR-310). In the design, if the
 node declares a stricter granularity or sandbox boundary, the same `spawnChild`
 path launches a **sandboxed sub-child** through the `SandboxBoundary` seam
 (§3d-bis); that sub-child is itself a `runtimeRun` host with the same
 step-invoker, proxies its writes to the rung-0 single writer, and threads its
 events up to the hub timeline. The sub-child can recurse again. Depth is bounded
-only by the definitions' nesting and any operator ceiling (§6).
+by the definitions' nesting and by a fixed spawn-depth ceiling of 32
+(`MAX_CHILD_SPAWN_DEPTH` in `packages/workflow/src/runtime/child-depth.ts`).
 
 The workloads converge on one recursive host: one step-invoker, one durability
 model, one spawner shape at every rung. The single agent becomes "a one-step
@@ -256,8 +273,8 @@ transport subscription.**
 - Mail for _every_ address (single-agent and multi-step) lands at the
   supervisor and enters the durable inbox claim-check. The supervisor's
   dispatch loop is the only thing that pulls a message and turns it into a
-  `trigger.fired`.
-- For a single-agent deploy, each `trigger.fired` delivers the inbound
+  `trigger.fire`.
+- For a single-agent deploy, each `trigger.fire` delivers the inbound
   message as the step input to the step's agent via the step path
   (`agent.send`-shaped delivery inside the real step-invoker), not via the
   agent's own transport.
@@ -266,7 +283,8 @@ transport subscription.**
   conversation/connector state for the agent is committed under the
   workflow-run repo (the same substrate the run log uses), so it is durable
   and resumable. The connector router's `snapshot()` /`restore()` surface
-  (`packages/harness/src/harness.ts`) is reused, and the step's conversation
+  (`createConnectorRouter` in `packages/harness/src/connector-router.ts`) is
+  reused, and the step's conversation
   store (`packages/workflow-host/src/conversation-state.ts`) persists the
   snapshot with the conversation to the workflow-run substrate write path.
 - **Connector/reply semantics map onto the step path** as follows. Today the
@@ -374,9 +392,9 @@ workflows.** Where it lives, when it tears down, how recycle/drain interact:
 - **Where it lives.** A per-address warm-agent cache inside the child,
   keyed by the agent's identity (the single step's stepId/address). The cache
   holds the constructed `Agent` (tools loaded, plugins live, LSP subprocess
-  attached) across `trigger.fired`s. The cache lives in the child's address
+  attached) across `trigger.fire` frames. The cache lives in the child's address
   space, owned by the run-loop, not in the supervisor.
-- **When it's built.** Lazily on the first `trigger.fired` for the address
+- **When it's built.** Lazily on the first `trigger.fire` for the address
   (or eagerly at spawn for a hot path; lazy is the default to avoid paying
   tool construction before any mail arrives).
 - **When it's torn down.** On `agent.undeploy` (deployment teardown), on child
@@ -442,10 +460,15 @@ multi-step durability model:
   parked on an approval.
 - **Kill+respawn mid-conversation.** If the child dies mid-turn, the in-flight
   run's log lacks a terminal event; `discoverInFlightRuns`
-  (`packages/workflow-host/src/child/run-child.ts`) finds it on respawn and
+  (`packages/workflow-host/src/child/self-discovery.ts`) finds it on respawn and
   resumes via `runtimeRun(..., { resumeFromEvents })`. The resumed run replays
-  from its event log, and the step's next turn builds its agent again and
-  restores its conversation state from the substrate. This is strictly more
+  from its event log. Recovery does not invoke the crashed step again: it
+  records `StepFailed` with code `crash-mid-invocation` and
+  `retriesExhausted: true`, and routes to the step's `onFailure` step if it
+  declares one (`packages/workflow/src/runtime/recovery.ts`). The turn in
+  progress is lost. The conversation state that earlier turns settled stays
+  in the substrate, and a later invocation of the step builds its agent again
+  and restores that state. This is strictly more
   durable than the in-process runtime, which had no durable run log at all.
 
 **Commit granularity is per reactor commit, settled per turn (§3h).** While
@@ -469,8 +492,9 @@ which the child holds from the frozen source closure. `attachStepTools` and
 (`packages/workflow-host/src/child/step-tools.ts`) compose the plugin chain
 (posix reads `env.plugins`; the LSP plugin factory **spawns a subprocess**),
 capture each bundle's disposer, and hand the resulting `toolFactories` to
-`defineAgent`. The inert projection's `steps[].agent.toolFactories` are
-stripped to bare `{ id, requires }` metadata on serialization
+`defineAgent`. On serialization the inert projection replaces
+`steps[].agent.toolFactories` with `toolFactoryIds`, a list of bare
+`{ id, requires }` metadata
 (`packages/workflow/src/definition/workflow.ts`, `projectAgent`), so live
 factories do not ride the wire definition.
 
@@ -558,7 +582,10 @@ spawner through to the per-deployment supervisor:
   from the spawn env and returns a `SubprocessHandle` (`pid`, `controlWriter`,
   `controlReader`, `eventReader`, `kill`, `exited`). The in-tree default is
   `defaultSubprocessSpawner` (`createBunSubprocessSpawner(SIDECAR_WORKFLOW_CHILD_BINARY)`),
-  which calls `Bun.spawn([binaryPath], { stdio: [...], env })`. The deploy
+  which calls `Bun.spawn([binaryPath], { stdio: [...], env, detached: true })`.
+  The child leads its own process group. `kill` signals the whole group, and
+  the spawner kills the group again before `exited` settles, so a stop also
+  reaches the tool subprocesses the child started. The deploy
   router threads `multistepSubprocessSpawner` through
   `createSidecarDeployRouter`.
 
@@ -599,10 +626,12 @@ constraint of Decision 1. Because tools materialize and execute _in the child_
 (§3d), whatever boundary the child runs inside must contain the child's
 **entire tool runtime**:
 
-- The tarballs of the workflow's frozen closure — or network egress sufficient
-  to fetch them from the configured registries at materialization time.
-- The tarball cache (`createTarballCache`) and the tool instance dir, on a
-  filesystem the child can write.
+- The workflow's frozen closure, as the sidecar laid it out. The sidecar, not
+  the child, downloads the closure's tarballs into its tarball cache and lays
+  the closure out under its data dir
+  (`packages/workflow-host/src/deploy/node-deployment-closure-store.ts`). The
+  child only evaluates the laid-out closure, so the boundary must make that
+  directory readable to the child.
 - The LSP server binaries (and any other external tool binaries) the plugin
   chain spawns, present and executable in the boundary's filesystem/namespace.
 
@@ -610,20 +639,19 @@ Provisioning implications, stated concretely:
 
 - A **containerized** child needs an **image (or mounted volume)** carrying the
   tool runtime: the Bun runtime + `bin/workflow-child`, the LSP server
-  binaries, and either the pinned tarballs baked in or registry network egress
-  from the container. The substrate config keys
+  binaries, and the closure directory the sidecar laid out, mounted from the
+  sidecar's data dir. The substrate config keys
   (`SIDECAR_SUBSTRATE_CONFIG_KEYS`) and the IPC fds must reach the container.
 - A **namespaced** child needs the same artifacts present in its **rootfs**
   (via the overlay's lower layers or bind mounts): Bun, `bin/workflow-child`,
-  LSP binaries, tarball cache directory, registry egress if tarballs are not
-  pre-staged.
+  LSP binaries, and the closure directory the sidecar laid out.
 - The **plain subprocess** default inherits the sidecar host's filesystem, so
   the tool runtime is already present — which is why it is the default and why
   it imposes no provisioning work.
 
 A sandbox implementation that draws the boundary but leaves the tool runtime
-outside it produces a child that deploys but whose tools fail at materialization
-(missing tarballs) or invocation (missing LSP binary). The contract is: **draw
+outside it produces a child that deploys but whose tools fail at evaluation
+(missing closure files) or invocation (missing LSP binary). The contract is: **draw
 the boundary around the tool runtime, not just around the process.**
 
 **Sequencing — abstraction now, mechanism later.** The `SandboxBoundary`
@@ -732,7 +760,7 @@ them:
   channel was empty until events actually flowed; threading real events
   surfaced the framing requirement.)
 - Supervisor reads the event channel and the DeployRouter forwards via
-  `publishWorkflowInferenceEvent(frame.agentAddress, event)` in
+  `publishWorkflowInferenceEvent(agentAddress, generation, event, sessionId)` in
   `packages/workflow-host/src/deploy/workflow-host-wiring.ts`.
 - The hub fans the event to per-agent listeners -> the timeline.
 
@@ -771,6 +799,15 @@ recorded here as a deliberate API change rather than a one-line edit.
 > and deploy-time placement selects the cheapest boundary whose profile covers
 > the required floor, failing loudly when none fits. Per-node (spawn-rung)
 > placement and the security/isolation axis remain deferred.
+>
+> Placement per execution boundary is not built, but capability placement at
+> sidecar granularity is. A workflow declares `sidecarPlacement.capabilities`
+> rules that `require` or `block` a capability
+> (`packages/workflow/src/sidecar-capabilities.ts`). The Hub combines them with
+> tenant policy and matches them against the guarantees that each sidecar
+> provisioner declares
+> (`packages/hub-sessions/src/sidecar-allocation/deployment-policy.ts`). See
+> `docs/SIDECAR_PLACEMENT.md`.
 
 Today one child hosts one deployment: `deployments` keys one supervisor
 (thus one child) per deployment address in
@@ -1110,9 +1147,8 @@ definition is probed again.
 - `packages/hub-agent/src/session-manager.ts`: `provisionAgent`,
   `startSession`/`destroySession`/`abortSession` as the in-process execution
   surface, `restoreSessions`, `persistHubPublicKey`, `onAgentEvent` fan-out,
-  the mail-commit queue. `createSessionManager`'s deletion is deferred to
-  Phase 5; today it survives, reduced to directory teardown over the agent
-  repo store, and the
+  the mail-commit queue. `createSessionManager` is not deleted: it survives
+  as a shim that does directory teardown over the agent repo store, and the
   rest of the in-process-runtime surface is gone.
 - `apps/sidecar/src/default-harness.ts`: the **transport/reactor ownership** —
   the `createHarness` call that owns transport subscription, the connector
@@ -1145,12 +1181,17 @@ definition is probed again.
   already parses (`createSidecarStepBuildEnv`, `STEP_INFERENCE_SOURCES`).
 - The agent runtime: `@intx/agent` `defineAgent` / `createAgent`, the reactor,
   the connector router and its `snapshot()`/`restore()` surface from
-  `packages/harness/src/harness.ts` (reused for conversation state, repointed
+  `packages/harness/src/connector-router.ts` (reused for conversation state, repointed
   to the substrate per §3a).
 - Storage: an in-memory context store per invocation; the step's state lives in the deployment's workflow-run repo.
 - The entire supervisor/child orchestration, IPC, substrate-write bridge,
   scheduler, recycle/drain/terminal machinery — already real, unchanged in
-  shape.
+  shape. The supervisor's timing defaults are in
+  `packages/workflow-host/src/supervisor/supervisor-config.ts`: a crash
+  respawn waits 1 s, doubling to at most 30 s; three unexpected exits within
+  60 s latch the deployment as `crash-looping`; and a respawned child that
+  stays up for 60 s resets the counter and the backoff. The "Respawn policy"
+  section of `packages/workflow-host/README.md` describes them.
 - **The child-launch seam** (`SubprocessSpawner` / `SubprocessHandle` on
   `packages/workflow-host/src/supervisor/types.ts`; `defaultSubprocessSpawner`
   and `SIDECAR_WORKFLOW_CHILD_BINARY` in
@@ -1165,7 +1206,9 @@ definition is probed again.
 > (`WorkflowDefinition.isolation`, per-node `isolation`, the `SandboxBoundary`
 > strategy, and the isolation-domain multiplex key) is not built yet. See
 > §3d-bis and §3f for the refined capability-based-placement direction and the
-> shipped provisioned sidecar-allocation substrate.
+> shipped provisioned sidecar-allocation substrate. The require/block
+> capability placement at sidecar granularity is built (§3f,
+> `docs/SIDECAR_PLACEMENT.md`).
 
 - `WorkflowDefinition.isolation` (workflow-level) **and per-node `isolation`** on
   `StepPrimitive` / `ChildWorkflowPrimitive` / `MapPrimitive` and their
@@ -1195,10 +1238,11 @@ special case — or deleted where the in-process branch it served is gone:
 
 - The one-step definition is what the workflow package evaluates to; no
   `HarnessConfig` wrapper builds it.
-- `buildTrivialApprovalSet`: deleted. The single-step approval set is built
-  inline over `ApprovalSet` from `@intx/workflow-deploy` in
-  `packages/hub-sessions/src/session-service.ts`; it was not renamed to a
-  `buildSingleStepApprovalSet` helper.
+- `buildTrivialApprovalSet`: deleted, with no `buildSingleStepApprovalSet`
+  replacement. No code builds a separate single-step approval set: every
+  deploy, the single-step one included, takes the `ApprovalSet` that the
+  probe gate returns as `approvedSurface`
+  (`packages/hub-sessions/src/workflow-probe-gate.ts`).
 - `isTrivialDeploy` / `trivialBindings` / the trivial orchestrator branch:
   **deleted** — single-step deploys route through the multi-step branch, so no
   `isSingleStepDeploy` replacement was needed.
@@ -1214,9 +1258,10 @@ special case — or deleted where the in-process branch it served is gone:
 > **Build status.** Phases 1–4 have landed: the sidecar spawns a child that runs
 > a real agent with materialized tools, threads events up, builds the agent for
 > each turn, and persists conversation durably across turns and a respawn.
-> Phase 5's retirement of the in-process runtime has landed — `provisionAgent`,
-> the trivial deploy branch, and the `driveTrivialRunChain` projector are gone.
-> Phase 5's workflow-declared multiplex (isolation-domain keying) and
+> Phase 5 has two halves. Its retirement of the in-process runtime has landed —
+> `provisionAgent`, the trivial deploy branch, and the `driveTrivialRunChain`
+> projector are gone; `createSessionManager` survives only as a
+> directory-teardown shim. Phase 5's workflow-declared multiplex (isolation-domain keying) and
 > Phases 4b/4c (isolation declaration and the sandbox-boundary abstraction) are
 > not built yet; that work is refined into capability-based placement (see §3f).
 > Phase 6 (hardened per-rung boundaries) remains deferred.
@@ -1484,7 +1529,9 @@ seam. Forwarding is a function call up the stack, per §3d-bis, terminating in
 `publishWorkflowInferenceEvent` at the DeployRouter.
 
 **Recursion safety.** A monotone depth counter threads through the spawn seam and
-fails loud past a fixed ceiling. This is a **stack-safety bound**, not cycle
+fails loud past a fixed ceiling of 32 (`MAX_CHILD_SPAWN_DEPTH`,
+`packages/workflow/src/runtime/child-depth.ts`). A caller may lower the
+ceiling but cannot raise it. This is a **stack-safety bound**, not cycle
 detection: an authored cross-definition cycle is impossible under inline vendoring
 (every lifted `{ ref }` is a strict descendant), so there is nothing to detect —
 but a deeply nested authored chain can still overflow the shared rung-0 stack, and
@@ -1566,8 +1613,8 @@ INTR-209 end state; the hardened boundaries (Phase 6) are a follow-on.
    the plain-subprocess default, so it does **not** gate INTR-209. The _concrete_
    hardened boundaries carry a real, separately-scoped provisioning burden: a
    container/namespace child needs the **entire tool runtime inside the
-   boundary** (Bun + `bin/workflow-child` + LSP binaries + tarball cache +
-   registry egress or pre-staged tarballs). Flagged scope item: building the
+   boundary** (Bun + `bin/workflow-child` + LSP binaries + the closure
+   directory the sidecar laid out). Flagged scope item: building the
    `oci-container` boundary is image-pipeline + IPC-bridging work
    (the fd3 event channel crossing a container boundary is the sharpest part)
    that should be its own initiative, not folded into the unified-host build.
@@ -1764,6 +1811,11 @@ below mail and strictly below the rung-0 run; it reuses the existing
 
 ## 7. Verification and acceptance
 
+> **Planned / Not Yet Implemented.** Check classes 3 and 4 below depend on
+> the `isolation` declaration, the isolation-domain multiplex key and the
+> `SandboxBoundary` strategy. None of these exists, so the checks that use
+> them have no tests today.
+
 The unified host is proven by four classes of check:
 
 1. **Existing INTR-209 fixture, re-run on the unified host.** The green
@@ -1824,13 +1876,13 @@ are explicitly **not** a go-live gate for INTR-209.
 
 ## Appendix: stable reference index
 
-- In-process runtime (retired): `packages/hub-agent/src/session-manager.ts`
-  (`provisionAgent`, `startSession`, `restoreSessions`);
+- In-process runtime (retired): `provisionAgent`, `startSession` and
+  `restoreSessions`, deleted from `packages/hub-agent/src/session-manager.ts`;
   `packages/hub-agent/src/harness-builder.ts` (`BuildHarnessArgs`,
-  `HarnessBundle`).
+  `HarnessBundle`), deleted.
 - Survived, repurposed: `createSessionManager`
-  (`packages/hub-agent/src/session-manager.ts`, now a thin repo-ops layer over
-  the agent repo store).
+  (`packages/hub-agent/src/session-manager.ts`, now a directory-teardown shim
+  over the agent repo store).
 - Plugin-chain composition: `packages/workflow-host/src/child/step-tools.ts`
   (`createToolBearingAgentFactory`, `attachStepTools`).
 - Source-admission gate: the `assertSourceBuildable` dependency of
@@ -1850,8 +1902,9 @@ are explicitly **not** a go-live gate for INTR-209.
   (`WorkflowSupervisorBindings`, `SubprocessSpawner`, `SubprocessHandle`);
   `supervisor/recycle.ts`; `drain-controller.ts`.
 - Child: `packages/workflow-host/src/child/run-child.ts`
-  (`runWorkflowChild`, `loadVerifiedWorkflowDefinitionFromClosure`, `discoverInFlightRuns`,
-  event sender, `trigger.fired` handling).
+  (`runWorkflowChild`, `loadVerifiedWorkflowDefinitionFromClosure`, event
+  sender, `trigger.fire` handling); `packages/workflow-host/src/child/self-discovery.ts`
+  (`discoverInFlightRuns`).
 - Mail bus: `packages/workflow-host/src/mail-bus/hub-transport-adapter.ts`
   (`routeInbound`, `subscribeMailForAddress`).
 - Substrate factory: `packages/workflow-host/src/child/substrate-factory.ts`
@@ -1867,8 +1920,8 @@ are explicitly **not** a go-live gate for INTR-209.
   `@intx/workflow-deploy/child-grants`. Tests replace them through
   `SidecarRunChildDeps`.
 - Child binary (the child _is_ the sidecar binary): `apps/sidecar/bin/workflow-child`
-  (imports `runWorkflowChildFromProcessEnv`, `createSidecarSubstrateFactory` and
-  `SIDECAR_SUBSTRATE_CONFIG_KEYS` from `@intx/workflow-host/child`).
+  (imports `runWorkflowChildFromProcessEnv`, `createNodeSidecarSubstrateFactory`
+  and `SIDECAR_SUBSTRATE_CONFIG_KEYS` from `@intx/workflow-host/child`).
 - Deploy router: `packages/workflow-host/src/deploy/workflow-host-wiring.ts`
   (`createSidecarDeployRouter`, `deployMultiStep`, `deployments`,
   `publishWorkflowInferenceEvent` as an injected dependency). The workflow-run

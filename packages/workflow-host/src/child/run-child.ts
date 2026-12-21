@@ -27,7 +27,7 @@
 //      each one whose log lacks a terminal event.
 //   5. Emit `ready` on the control channel.
 //   6. Loop on control-channel frames:
-//        - `trigger.fired` -> first-fire the deployment's top-level run via
+//        - `trigger.fire` -> first-fire the deployment's top-level run via
 //          `runtimeRun` (the supervisor only sends this for an absent log).
 //        - `authority.set` -> replace the snapshot and the material.
 //        - `grants-updated` -> replace the credentialsSnapshot.
@@ -603,7 +603,7 @@ export interface SubstrateWriteResponseSink {
 export interface RunWorkflowChildResult {
   /** RunIds the child resumed at startup. */
   resumedRunIds: readonly string[];
-  /** RunIds the child started from `trigger.fired` after `ready`. */
+  /** RunIds the child started from `trigger.fire` after `ready`. */
   triggeredRunIds: readonly string[];
   /** Snapshot active at function return. */
   finalCredentialsSnapshot: CredentialsSnapshot | null;
@@ -1138,7 +1138,7 @@ export async function runWorkflowChildUnclaimed(
 
     // Self-discovery before announcing `ready`. The runtime body must
     // see every in-flight run before the supervisor starts forwarding
-    // `trigger.fired` frames; otherwise a fresh trigger could land
+    // `trigger.fire` frames; otherwise a fresh trigger could land
     // ahead of a resume and the runtime would commit a duplicate run
     // entry for the same id.
     const discovered = await discoverInFlightRuns({

@@ -91,6 +91,11 @@ environments; deployment configuration owns that requirement. Provisioner ids,
 binding fingerprints and adapter manifests do not partition the probe cache.
 The Hub still checks current placement policy for every deployment.
 
+A cache hit skips the probe sidecar but not the probe choice. The Hub asks the
+probe chooser for a probe provisioner before it reads the cache. A deploy
+therefore needs a probe provisioner that matches the probe policy, even when
+the cache holds the result, and fails if the chooser selects none.
+
 An omitted capability is unknown. It does not mean blocked. Provisioners decide
 internally whether to create, isolate, share, or reuse their backing capacity.
 To place a probe or deployment on a sidecar it already runs, a provisioner
@@ -551,10 +556,11 @@ await createHubServer({
 ```
 
 Probe rules are enforced independently from tenant policy and apply only to
-probe provisioner selection. They do not become workflow requirements. If the
-selected probe provisioner does not satisfy the final workflow requirements,
-the Hub destroys the probe capacity and creates the deployment through the
-final selected provisioner.
+probe provisioner selection. They do not become workflow requirements. After
+the probe, the deployment chooser selects the deployment provisioner. If that
+provisioner is not the probe's provisioner with the same API version and
+binding fingerprint, the Hub releases the probe capacity and creates the
+deployment through the selected provisioner.
 
 Probe and deployment provisioners are configured as separate lists. The same
 provisioner may appear in both lists, which permits the Hub to adopt matching
@@ -610,7 +616,9 @@ of failing it.
 When an `ensure` fails, the Hub records the failure and asks the chooser again.
 Returning a provisioner that already failed retries it, returning another one
 moves the work there, and returning `null` fails the probe or deployment with
-the last failure's code and message. The Hub matches requirements again before
+the last failure's code and message. A `null` from the first choice, before
+any `ensure` failed, fails the probe or deployment with
+`provisioner_declined`. The Hub matches requirements again before
 each choice, using the tenant policy as it is at that moment and the workflow
 requirements frozen at deploy, so the chooser only ever sees provisioners that
 match. If none match, the deployment fails with `provisioner_no_match`.
@@ -675,8 +683,9 @@ Limits:
 - A deployment chooser that throws, exceeds the operation timeout, or returns a
   provisioner outside the matching set fails the deployment with
   `sidecar_provisioner_choice_failed`, except for a wake, which leaves the
-  deployment paused (see [Choosing for a wake](#choosing-for-a-wake)). In the
-  deploy request the same error fails the request.
+  deployment paused (see [Choosing for a wake](#choosing-for-a-wake)). The same
+  chooser failure during the deploy request fails the request with
+  `sidecar_unavailable` instead.
 - An accepted `ensure` whose sidecar never connects, unavailable sidecar
   inventory, and a probe sidecar with no room for its deployment still fail
   without asking the chooser.
