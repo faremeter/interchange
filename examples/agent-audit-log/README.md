@@ -59,7 +59,7 @@ audit log (3 commit(s), newest first):
     files: .gitignore, cycle.json, metadata.json, turns.jsonl
   82a3df11  2026-05-18T05:54:58.100Z  checkpoint: inference-done
     files: .gitignore, cycle.json, metadata.json, turns.jsonl
-  19c0b7e0  2026-05-18T05:54:55.000Z  initial
+  19c0b7e0  2026-05-18T05:54:55.000Z  Initialize agent repository
     files: .gitignore
 
 To inspect further, run plain git inside <repo>/tmp/agent-audit-log/context:

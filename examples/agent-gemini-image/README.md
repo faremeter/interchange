@@ -47,6 +47,6 @@ the model emits determines the file extension; today's
   an explanatory stderr message. A successful response writes the
   image(s) and prints the count.
 - The `outputDir` and `fetch` overrides are exposed on the
-  `MainOptions` type (also exported alongside `main`) so an
-  integration test can redirect the file writes and replay a
-  captured fixture instead of hitting the live endpoint.
+  `MainOptions` type (also exported alongside `main`). A caller can
+  use them to redirect the file writes and replay a captured fixture
+  instead of the live endpoint.

@@ -100,11 +100,11 @@ analogue.
 ## Combine with audit
 
 After running the example, both directories are inspectable with
-plain git:
+plain git. From `examples/agent-rewind`:
 
 ```bash
-cd tmp/agent-rewind/context && git log --oneline
-cd tmp/agent-rewind/context-rewound && git log --oneline
+git -C ../../tmp/agent-rewind/context log --oneline
+git -C ../../tmp/agent-rewind/context-rewound log --oneline
 ```
 
 The first shows three commits (the initial commit plus one per send).
