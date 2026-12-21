@@ -15,13 +15,13 @@
     "@intx/agent": "workspace:*",
     "@intx/authz": "workspace:*",
     "@intx/log": "workspace:*",
+    "@intx/mime": "workspace:*",
     "@intx/types": "workspace:*"
   },
   "devDependencies": {
     "@intx/crypto": "workspace:*",
     "@intx/inference-testing": "workspace:*",
     "@intx/mail-memory": "workspace:*",
-    "@intx/mime": "workspace:*",
     "@intx/storage-isogit": "workspace:*",
     "arktype": "catalog:"
   },
