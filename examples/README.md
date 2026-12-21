@@ -5,7 +5,8 @@ repository. Each example is a workspace member with its own
 `package.json` and is gated by `make all` (lint, type-check, test)
 just like packages and apps — they are not throwaway scratch code,
 and they are expected to keep working as the packages they consume
-evolve.
+evolve. `agent-gemini-image`, `posix-demo`, and `ring-demo` have no
+tests; `make all` gates them on lint and type-check only.
 
 Most examples here target `@intx/agent`; `workflow-quickstart` targets
 `@intx/workflow`, and `agent-gemini-image` uses `@intx/inference`'s

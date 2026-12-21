@@ -31,6 +31,7 @@ end-to-end. Treat it as documentation that compiles.
 
 ```bash
 export ANTHROPIC_API_KEY=sk-...
+cd examples/coding-agent
 bun run start "list the markdown files in the repo root"
 ```
 
@@ -44,6 +45,12 @@ rm -rf ../../tmp/coding-agent
 
 The default working directory for tool calls is the repository root; pass
 `--cwd <path>` to change it.
+
+Other flags:
+
+- `--context-dir <path>` stores the conversation state in a different
+  directory.
+- `--model <name>` selects a different Anthropic model.
 
 ## Inference source
 
