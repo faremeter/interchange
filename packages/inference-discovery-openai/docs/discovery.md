@@ -27,14 +27,22 @@ The fixtures are the ground truth: where the docs and the wire
 disagree, the wire wins. This document is the narrative companion
 to those bytes.
 
+This note covers only the `opencode-zen` deployment. The `openai`,
+`openai-responses`, and `xai` corpora in this package have no
+narrative note. For those deployments, see the package README and the
+notes on their `SUPPORT_MATRIX` entries.
+
 The originally-committed corpus held captures across five models
 (`kimi-k2.6`, `glm-5.1`, `deepseek-v4-pro`, `qwen3.6-plus`,
 `mimo-v2-omni`). Later inventory expansions added structured-output
-coverage, kimi-k3 / kimi-k2.7-code / gpt-5.4-mini, and replaced the
-retired glm-5.1 / qwen3.6-plus / mimo-v2-omni line with glm-5.2 /
-qwen3.7-plus / mimo-v2.5 plus deepseek-v4-flash. The current matrix
-is the authoritative inventory; sections below for retired model ids
-remain as provenance for the original campaign.
+coverage, kimi-k3 / kimi-k2.7-code / gpt-5.4-mini, glm-5.2 /
+qwen3.7-plus / mimo-v2.5, and deepseek-v4-flash. The relay deprecated
+mimo-v2-omni, so the matrix no longer lists it. glm-5.1 and
+qwen3.6-plus are still in the matrix, and a later run re-captured
+their fixtures. The current matrix is the authoritative inventory.
+The glm-5.1, qwen3.6-plus, and mimo-v2-omni sections below describe
+the original captures; the current glm-5.1 and qwen3.6-plus fixtures
+can differ from them.
 The companion taxonomy document at
 `docs/INFERENCE.md` (the "Generalized Multimodal Taxonomy" section)
 generalises these observations into the cross-provider abstractions
@@ -158,9 +166,7 @@ natural-language answer with `finish_reason: "stop"`.
   between them. Text and vision get `message.reasoning` plus
   `reasoning_details`; function calling and reasoning get
   `message.reasoning_content`. A consumer that normalises reasoning
-  must read both names; this was the surprise that
-  `dispatch/intr-78-phase-2/3a-opencode_reasoning/output.yaml`
-  flagged as a correction to the upstream 1a probe note.
+  must read both names.
 - `tool_calls[].name` (top-level, distinct from `function.name`)
   appears with value `null` on this backend and is not part of the
   documented OpenAI shape. `tool_calls[].index` is present even on
@@ -200,7 +206,7 @@ output.
 The relay surfaces `glm-5.1` consistently across all four captured
 capabilities: every response carries `model: "frank/GLM-5.1"` and
 the same message envelope. The non-streaming text response
-((historical fixture path for `glm-5.1`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 returns a single choice with
 `message: {role, content, reasoning_content, name: null,
 tool_calls: []}`. `usage` includes an `estimated_cost: 0` field that
@@ -208,21 +214,21 @@ no other vendor in this corpus emits, plus
 `prompt_tokens_details.cache_write_tokens: null`.
 
 The function-calling single-turn response
-((historical fixture path for `glm-5.1`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 keeps the `message.name: null` slot and adds a non-empty
 `tool_calls` array. Each `tool_calls[]` entry omits the `index` key
 that the other tool-calling vendors include, and the `id` follows a
 short `call_<4-hex>` form (`call_6b0b`) rather than the longer
 opaque IDs the other vendors emit. The multi-turn turn-2 request
-((historical fixture path for `glm-5.1`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 echoes the assistant message verbatim, including the spurious
 `name: null` slot, and turn 2 succeeds with `finish_reason: "stop"`.
 
 The reasoning non-streaming response
-((historical fixture path for `glm-5.1`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 carries `message.reasoning_content` matching the documented thinking
 mode. The streaming counterpart
-((historical fixture path for `glm-5.1`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 emits `delta.reasoning_content` deltas without a `content` key
 during the reasoning phase, then transitions to `delta.content`
 deltas, and terminates with the same `data: [DONE]` plus trailing
@@ -255,8 +261,8 @@ non-streaming responses.
   the same, but the upstream-identifier metadata is not.
 - A historical `SUPPORT_MATRIX` entry for `glm-5.1` vision-input
   carried `outcome: "refused"` because the model's probe returned an
-  HTTP 200 textual refusal rather than describing the image. That
-  model id has since been retired from the matrix; no current fixture
+  HTTP 200 textual refusal rather than describing the image. The
+  current matrix has no vision-input row for `glm-5.1`, so no fixture
   exists for that pair.
 
 ## deepseek-v4-pro (DeepSeek)
@@ -296,10 +302,8 @@ includes an `index` integer and the `id` follows a long opaque form
 forwards the verbatim turn-1 assistant message — including
 `reasoning_content`, which the DeepSeek docs mandate — and turn 2
 returns a natural-language answer with `finish_reason: "stop"`. The
-verbatim-forwarding requirement was the load-bearing finding
-recorded in
-`dispatch/intr-78-phase-2/2a-opencode_function_calling/output.yaml`:
-the first multi-turn implementation passed only `{role, content,
+verbatim-forwarding requirement is load-bearing: the first
+multi-turn implementation passed only `{role, content,
 tool_calls}` on the assistant turn and received an HTTP 400
 "The `reasoning_content` in the thinking mode must be passed back to
 the API." The final implementation forwards the entire turn-1
@@ -371,7 +375,7 @@ differs from the OpenAI convention — `choices` appears before
 `id`, `cost` — but the field set is OpenAI-compatible.
 
 The non-streaming text response
-((historical fixture path for `qwen3.6-plus`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 returns `message: {content, reasoning_content, role}` with
 `reasoning_content` populated even on a single-word reply.
 `usage.completion_tokens_details` carries both
@@ -380,18 +384,18 @@ returns `message: {content, reasoning_content, role}` with
 breakdown (echoed as `image_tokens` in the vision capture).
 
 The function-calling single-turn response
-((historical fixture path for `qwen3.6-plus`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 adds a `tool_calls` array whose entries carry `index`, `id` (long
 opaque `call_<24-hex>`), `type`, and `function`. The multi-turn
 turn-2 request
-((historical fixture path for `qwen3.6-plus`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 forwards the verbatim turn-1 assistant message, and turn 2 returns
 a natural-language answer with `finish_reason: "stop"`.
 
 The reasoning non-streaming response
-((historical fixture path for `qwen3.6-plus`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 matches the documented shape. The streaming counterpart
-((historical fixture path for `qwen3.6-plus`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 emits `delta: {content: null, reasoning_content: "...", role:
 "assistant"}` for the first chunk, then varies between including
 `content: null` and omitting it across the rest of the reasoning
@@ -401,7 +405,7 @@ phase. The terminal chunk records
 `data: [DONE]\n\ndata: {"choices":[],"cost":"0"}`.
 
 The vision input response
-((historical fixture path for `qwen3.6-plus`, since retired from the matrix))
+(original capture; the current fixture is a later re-capture)
 accepts the OpenAI multimodal request shape — a `content` array
 with a `{type: "text"}` part and a `{type: "image_url", image_url:
 {url}}` part where the URL is a `data:image/jpeg;base64,...`
@@ -519,13 +523,7 @@ OpenAI Chat Completions SSE specification documents `[DONE]` as the
 terminator; the relay emits one further `data:` event after it.
 Consumers that stop reading at `[DONE]` will miss the trailer.
 Consumers that continue reading past `[DONE]` must tolerate a
-chunk with empty `choices` and a stringified `cost`. This corrects
-the upstream note from
-`dispatch/intr-78-phase-2/2a-opencode_function_calling/output.yaml`
-which had attributed the trailer only to `mimo-v2-omni` and
-`qwen3.6-plus`; the reasoning-content-streaming captures recorded in
-`dispatch/intr-78-phase-2/3a-opencode_reasoning/output.yaml` showed
-all five models emit it.
+chunk with empty `choices` and a stringified `cost`.
 
 **Reasoning surfaces are not uniform across the corpus, but they
 are uniform within each backend route.** Four of the five models
@@ -609,12 +607,12 @@ arrays in the response. Image cost is reported in
 sibling fields). `deepseek-v4-pro` is not vision-capable on this relay; its
 `SUPPORT_MATRIX` entry for vision-input is `http-error` and the
 discover CLI filters it out of the run set. `glm-5.1` historically
-carried a vision `refused` row and has since been retired from the
-matrix.
+carried a vision `refused` row; the current matrix has no vision row
+for it.
 
 **Authentication is `Authorization: Bearer <key>`.** Every
 captured request carries this header; in the fixtures the value is
-replaced with the literal string `<redacted>` and the redaction set
+replaced with the literal string `<REDACTED>` and the redaction set
 covers only the `authorization` header (case-insensitive). The
 relay does not accept the API key in the URL or in any other
 header.

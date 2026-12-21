@@ -30,10 +30,15 @@ re-run unchanged against it.
 ```ts
 import { createOpencodeZenPlugin } from "@intx/inference-discovery-openai";
 
-const plugin = createOpencodeZenPlugin({
-  apiKey: process.env.OPENCODE_API_KEY,
-  baseUrl: process.env.OPENCODE_BASE_URL,
-});
+const apiKey = process.env.OPENCODE_API_KEY;
+if (apiKey === undefined) {
+  throw new Error("OPENCODE_API_KEY is not set");
+}
+const baseUrl = process.env.OPENCODE_BASE_URL;
+if (baseUrl === undefined) {
+  throw new Error("OPENCODE_BASE_URL is not set");
+}
+const plugin = createOpencodeZenPlugin({ apiKey, baseUrl });
 // Hand off to runCapture from @intx/inference-discovery.
 ```
 
@@ -66,19 +71,32 @@ to `https://api.openai.com/v1`; the deployment reads only `OPENAI_API_KEY`.
 ```ts
 import { createOpenAIPlugin } from "@intx/inference-discovery-openai";
 
-const plugin = createOpenAIPlugin({ apiKey: process.env.OPENAI_API_KEY });
+const apiKey = process.env.OPENAI_API_KEY;
+if (apiKey === undefined) {
+  throw new Error("OPENAI_API_KEY is not set");
+}
+const plugin = createOpenAIPlugin({ apiKey });
 // Hand off to runCapture from @intx/inference-discovery.
 ```
 
-Models: `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`.
+Models: `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`,
+`gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.4`,
+`gpt-5.4-mini`, `gpt-5.4-nano`, `o1`, `o3`, `o3-mini`, `o4-mini`, `gpt-4`,
+`gpt-4-turbo`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-4o`,
+`gpt-4o-mini`.
 
-Each first-party model captures `plain-text`, `function-calling`,
-`function-calling-multi-turn`, `vision-input`, `document-input`, and
-`structured-output` (plus the streaming variants the OpenAI-protocol body
-builder emits). `reasoning-content` is marked `unsupported`: first-party
-`api.openai.com` Chat Completions responses carry no reasoning field for
-the gpt-5 series (OpenAI surfaces reasoning only via the Responses API,
-which this plug-in does not probe). The `function-calling-multi-turn`,
+Each first-party model except `gpt-4-turbo` and `gpt-4` captures
+`plain-text`, `function-calling`, `function-calling-multi-turn`,
+`vision-input`, `document-input`, and `structured-output` (plus the
+streaming variants the OpenAI-protocol body builder emits). `gpt-4-turbo`
+rejects `json_schema` structured output, so its `structured-output` rows
+are `unsupported`. `gpt-4` is text-only: it captures `plain-text`,
+`plain-text-streaming`, `function-calling`, and `function-calling-multi-turn`, and its
+`vision-input`, `document-input`, and `structured-output` rows are
+`unsupported`. `reasoning-content` is marked `unsupported` on every model:
+first-party `api.openai.com` Chat Completions responses carry no reasoning
+field, also for the o-series (OpenAI surfaces reasoning only via the
+Responses API, which this plug-in does not probe). The `function-calling-multi-turn`,
 `vision-input`, and `document-input` streaming variants carry no rows
 because the body builder does not build them — a rig gap, not a provider
 limitation.
@@ -100,9 +118,11 @@ alongside the Chat Completions deployments). The base URL is fixed to
 ```ts
 import { createOpenAIResponsesPlugin } from "@intx/inference-discovery-openai";
 
-const plugin = createOpenAIResponsesPlugin({
-  apiKey: process.env.OPENAI_API_KEY,
-});
+const apiKey = process.env.OPENAI_API_KEY;
+if (apiKey === undefined) {
+  throw new Error("OPENAI_API_KEY is not set");
+}
+const plugin = createOpenAIResponsesPlugin({ apiKey });
 // Hand off to runCapture from @intx/inference-discovery.
 ```
 
@@ -139,7 +159,11 @@ sessions into this package's `sessions/` tree). The base URL is fixed to
 ```ts
 import { createXaiPlugin } from "@intx/inference-discovery-openai";
 
-const plugin = createXaiPlugin({ apiKey: process.env.XAI_API_KEY });
+const apiKey = process.env.XAI_API_KEY;
+if (apiKey === undefined) {
+  throw new Error("XAI_API_KEY is not set");
+}
+const plugin = createXaiPlugin({ apiKey });
 // Hand off to runCapture from @intx/inference-discovery.
 ```
 
@@ -171,7 +195,8 @@ that imports the protocol-layer helpers, declares the provider
 name + model list + redaction policy, and exports a factory that
 returns a plug-in for the runtime.
 
-Then register the new plug-in in `bin/discover.ts` and add its
+Then register the new plug-in in `PLUGIN_REGISTRY` in
+`bin/lib/discover-registry.ts` and add its
 (model, capability) entries to `SUPPORT_MATRIX` in
 `@intx/inference-discovery/catalog`. Run `bin/discover --provider
 <new-name> --all` against a funded account to produce

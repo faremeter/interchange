@@ -40,27 +40,38 @@ import { createSomeProviderPlugin } from "@intx/inference-discovery-some-provide
 
 const plugin = createSomeProviderPlugin({ apiKey });
 
+const outDir = getSessionDir({
+  provider: plugin.name,
+  model: "some-model",
+  capability: "plain-text",
+  outcome: "captured",
+});
+if (outDir === null) {
+  throw new Error("this support entry does not produce a fixture");
+}
+
 await runCapture({
   plugin,
   model: "some-model",
   capability: "plain-text",
   intent: INTENTS["plain-text"],
-  outDir: getSessionDir({
-    provider: plugin.name,
-    model: "some-model",
-    capability: "plain-text",
-    outcome: "captured",
-  }),
+  outDir,
 });
 ```
 
+`getSessionDir` returns `null` for an entry that does not produce a
+fixture (any outcome other than `captured` or `misled`).
+
 `runCapture` walks the plug-in's capture-step generator, POSTs
 each step, detects SSE vs JSON by content-type, and writes four
-files into the step's subdirectory: `request.json` and
+files into the step's subdirectory, `exchanges/<n>/`, where `<n>`
+counts from 0 in execution order. `request.json` (or `request.bin`
+for a raw upload body, such as a Files API upload) and
 `response.{json,sse}` carry the bodies verbatim, while
 `request-headers.json` and `response-headers.json` carry the
 headers with the plug-in's redaction lists applied. After the
-generator exhausts it writes `manifest.json` at the run root.
+generator exhausts it writes `session.json` at the run root. A
+non-2xx step stops the run, and the runner writes no `session.json`.
 
 ## Catalog
 
@@ -127,5 +138,7 @@ pair in the matrix for the selected provider.
 - [`inference-discovery-openai/docs/discovery.md`](../inference-discovery-openai/docs/discovery.md) —
   observed-vs-documented narrative for the OpenCode Zen relay, with
   pointers into the captured corpus.
+- [`inference-discovery-anthropic/docs/discovery.md`](../inference-discovery-anthropic/docs/discovery.md) —
+  observed-vs-documented narrative for the Anthropic Messages API.
 - [`@intx/inference-testing`](../inference-testing/README.md) —
   consumes the fixtures this rig produces.

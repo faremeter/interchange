@@ -26,18 +26,21 @@ matrix disagree, the matrix wins.
 
 ## Models in scope
 
-Four first-party Anthropic models are exercised. The plug-in pins the
+Ten first-party Anthropic models are exercised. The plug-in pins the
 `anthropic-version: 2023-06-01` header on every request and authenticates
 with `x-api-key`. Per-capability beta flags
 (`anthropic-beta: files-api-2025-04-14`,
 `anthropic-beta: code-execution-2025-05-22`) live on the per-step
 headers map for the steps that need them, not in `buildAuthHeaders`.
 
-`claude-sonnet-5`, `claude-opus-5`, and `claude-fable-5` reject the
+`claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`,
+`claude-opus-4-7`, `claude-opus-4-6`, and `claude-sonnet-4-6` reject the
 classic `thinking: {type: "enabled", budget_tokens}` shape and require
 the adaptive shape `thinking: {type: "adaptive"}` paired with
 `output_config: {effort}`; the request builder selects the shape by
-model. `claude-haiku-4-5-20251001` still uses the classic shape.
+model (`ADAPTIVE_THINKING_MODELS`). `claude-haiku-4-5-20251001`,
+`claude-opus-4-5-20251101`, and `claude-sonnet-4-5-20250929` still use
+the classic shape.
 
 On the adaptive shape the rig sends `output_config: {effort: "max"}`
 deliberately: only `max` reliably elicits a thinking block to capture
@@ -48,12 +51,18 @@ production effort, which is the lower API default (see
 adaptive fixtures therefore carry `max`, not the production effort
 value. A guard test checks both the runtime and capture effort values.
 
-| Model                       | Tier      | Extended thinking | Vision | Document input | Code execution | Web search |
-| --------------------------- | --------- | ----------------- | ------ | -------------- | -------------- | ---------- |
-| `claude-fable-5`            | Flagship  | yes (adaptive)    | yes    | yes            | yes            | yes        |
-| `claude-opus-5`             | Flagship  | yes (adaptive)    | yes    | yes            | yes            | yes        |
-| `claude-sonnet-5`           | Workhorse | yes (adaptive)    | yes    | yes            | yes            | yes        |
-| `claude-haiku-4-5-20251001` | Cheap     | yes (budget)      | yes    | yes            | yes            | yes        |
+| Model                        | Tier      | Extended thinking | Vision | Document input | Code execution | Web search |
+| ---------------------------- | --------- | ----------------- | ------ | -------------- | -------------- | ---------- |
+| `claude-fable-5`             | Flagship  | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-opus-5`              | Flagship  | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-sonnet-5`            | Workhorse | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-haiku-4-5-20251001`  | Cheap     | yes (budget)      | yes    | yes            | yes            | yes        |
+| `claude-opus-4-8`            |           | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-opus-4-7`            |           | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-opus-4-6`            |           | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-opus-4-5-20251101`   |           | yes (budget)      | yes    | yes            | yes            | yes        |
+| `claude-sonnet-4-6`          |           | yes (adaptive)    | yes    | yes            | yes            | yes        |
+| `claude-sonnet-4-5-20250929` |           | yes (budget)      | yes    | yes            | yes            | yes        |
 
 Anthropic does not expose audio input, video input, or image output on
 any first-party model, so those entries land as `outcome: "unsupported"`
@@ -227,7 +236,8 @@ with `stop_reason: refusal` (Fable 5 — no fixture). Haiku on classic
 
 `SUPPORT_MATRIX` holds eight redacted-thinking rows (4 models × 2
 capabilities): two `captured` (Haiku), four `misled` (Sonnet 5 and
-Opus 5), two `refused` (Fable 5). The plug-in and SSE parser already
+Opus 5), two `refused` (Fable 5). The other six models have no
+redacted-thinking rows. The plug-in and SSE parser already
 treat `redacted_thinking` as one-shot at `content_block_start` and
 the turn-2 builder echoes assistant content verbatim, including
 redacted blocks.

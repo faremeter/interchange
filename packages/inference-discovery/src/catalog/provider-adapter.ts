@@ -1,6 +1,7 @@
-// The catalog names providers by brand (`SupportEntry.provider`,
-// `manifest.json`'s `provider`): `anthropic`, `openai`, `opencode-zen`,
-// `google-genai`. Two other per-brand facts live downstream of that name and
+// The catalog names providers by brand (`SupportEntry.provider`, the
+// `sessions/<provider>/` fixture directory): `anthropic`, `openai`,
+// `openai-responses`, `opencode-zen`, `xai`, `google-genai`. Two other
+// per-brand facts live downstream of that name and
 // are needed wherever a capture is produced or replayed:
 //
 //   - the adapter-registry key the replay harness drives `runInference`
