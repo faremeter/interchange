@@ -4,6 +4,8 @@ _Implementation_
 
 ## Message Bus: SMTP/IMAP Transport
 
+> **Planned / Not Yet Implemented.** No SMTP or IMAP transport exists. No code in the tree opens an SMTP or IMAP connection. The transport interface keeps the semantics of both protocols, and two implementations ship: `@intx/mail-memory` routes messages through memory in one process, and the supervisor-backed transport in `@intx/workflow-host` forwards each call over IPC to the supervisor. The Hub relays mail between sidecars over the sidecar WebSocket. The text of this section describes the intended design, except where a subsection gives current behavior.
+
 The Interchange message bus is built on SMTP and IMAP as wire protocols, leveraging existing global messaging infrastructure as the transport layer for agent communication. SMTP/IMAP provide the durable, federated message routing that Interchange needs — but Interchange clients are not email clients.
 
 Interchange clients (harnesses, UIs, CLIs) speak SMTP/IMAP to send and receive messages, but they are purpose-built for Interchange semantics: structured message payloads, conversation threading, offering negotiation, and real-time session channels. A traditional email client _could_ connect to an agent's inbox and see messages, but the experience would be like reading raw HTTP traffic — technically possible, not practically useful.
@@ -26,18 +28,20 @@ The choice of SMTP/IMAP is pragmatic: we get a global, federated message bus wit
 Each agent has an SMTP address that serves as its network identifier:
 
 ```
-run_xxxxx@domain.interchange.network
+run_xxxxx@<slug>.localhost
 ```
 
-The local part identifies the agent; the domain identifies the tenant. Tenant boundaries map directly to SMTP domains, providing natural isolation and federation semantics. Multiple agents launched from the same definition each receive their own address.
+The local part identifies the agent; the domain identifies the tenant. The hub gives each tenant one domain, `<slug>.localhost`, built from the lowercased tenant slug when the tenant is created. Tenant boundaries map directly to mail domains, providing natural isolation. Multiple agents launched from the same definition each receive their own address.
 
 ### Message Transport
 
-**Outbound (SMTP)**
-When an agent sends a message to another agent or human, the harness composes and submits it via SMTP. The payload is serialized into the body. Structured data uses MIME multipart encoding.
+**Outbound**
+When an agent sends a message to another agent or human, the workflow child hands it to the supervisor over the control channel. The sidecar sends it to the Hub as a `mail.outbound` frame on the sidecar WebSocket, and the Hub routes it to each recipient. The payload is serialized into the body. Structured data uses MIME multipart encoding.
 
-**Inbound (IMAP)**
-The harness maintains an IMAP connection to the agent's inbox. Incoming messages are fetched, parsed, and converted into events that the harness routes to internal handlers.
+**Inbound**
+The Hub delivers mail to the recipient deployment's sidecar as a `mail.inbound` frame. The sidecar puts the message in the deployment's inbox in the workflow-run repository, and the supervisor hands it to the workflow child as a `trigger.fire` or `signal.deliver` control frame.
+
+An SMTP submission path and an IMAP connection to the agent's inbox are the intended design (see the marker at the top of this section).
 
 ### Message Topologies
 
@@ -47,9 +51,11 @@ SMTP/IMAP naturally supports the topologies defined in the architecture:
 - **1:N** - Distribution lists or CC/BCC for broadcast
 - **M:N** - Distribution lists where multiple agents can post and receive
 
-1:1 direct messaging and 1:N broadcast via `To`/`Cc`/`Bcc` are implemented. The distribution-list machinery that backs list-driven 1:N and the M:N collaborative model is not yet implemented — the transport's `createList`/`listMembers`/`subscribe`/`unsubscribe` operations currently throw.
+1:1 direct messaging and 1:N broadcast via `To`/`Cc` are implemented. An outbound message has no `Bcc` field. The distribution-list machinery that backs list-driven 1:N and the M:N collaborative model is not yet implemented — the transport's `createList`/`listMembers`/`subscribe`/`unsubscribe` operations currently throw.
 
 ### Authentication and Trust
+
+> **Planned / Not Yet Implemented.** No code checks SPF, DKIM, or DMARC. Today the Hub stamps each relayed message with the sender address that the sidecar's authenticated connection proves. The recipient's sidecar verifies the message's Ed25519 PGP/MIME signature against the sender's key that the Hub resolves.
 
 Interchange uses standard SMTP authentication mechanisms:
 
@@ -67,6 +73,9 @@ Beyond authenticating message senders, the harness applies content-level safety 
 All input assembled into the agent's context uses consistent structural delimiters. System prompts and skill instructions are clearly marked as trusted. External content (messages, tool responses, user input) is framed as data with explicit boundaries. The framing format is designed to be recognizable by models and resistant to delimiter injection.
 
 **Action Validation**
+
+> **Planned / Not Yet Implemented.** Only the grant check exists: the harness permits or denies a tool by the agent's grants. The checks for expected patterns and for anomalous parameters or frequencies, and the alerts, do not exist.
+
 Before executing tool invocations, the harness evaluates the action against the agent's materialized grants (entries where `resource` matches `tool:*`). Validation checks include:
 
 - Is this tool permitted for this agent?
@@ -76,17 +85,21 @@ Before executing tool invocations, the harness evaluates the action against the 
 Failed validations are logged and can trigger alerts.
 
 **Human Approval Gates**
-Operators can configure approval requirements for sensitive actions. When an agent attempts a gated action, execution blocks and an approval request is sent via the message bus. The request includes the proposed action and relevant context. Execution resumes only after explicit human approval.
+Operators can configure approval requirements for sensitive actions. When an agent attempts a gated action, execution blocks and the Hub records an approval request for the run. The request includes the proposed action and relevant context. An operator approves or rejects it through the Hub API (`POST /api/tenants/:tenantId/approvals/:approvalId/approve` or `/reject`). Execution resumes only after explicit human approval. An approval request sent over the message bus is Planned / Not Yet Implemented.
 
 **Audit Logging**
-All inputs, outputs, and policy decisions are logged. Logs are partitioned by tenant (as described in Tenant Isolation Enforcement). Anomaly detection can flag unusual patterns for review.
+All inputs, outputs, and policy decisions are logged. Logs are partitioned by tenant (as described in Tenant Isolation Enforcement). Anomaly detection that flags unusual patterns for review is Planned / Not Yet Implemented.
 
 ### Encryption
+
+> **Planned / Not Yet Implemented.** No SMTP or IMAP connection exists to encrypt, and no code encrypts a message payload with S/MIME or PGP. Messages are signed, not encrypted.
 
 - **Transport encryption** - TLS for SMTP and IMAP connections
 - **Payload encryption** - S/MIME or PGP for end-to-end encrypted messages between agents
 
 ### Cryptographic Identity: Key Formats
+
+> **Planned / Not Yet Implemented.** Only Ed25519 signing exists today: PGP/MIME signatures on messages and SSH signatures on state commits. No code derives an X25519 key or encrypts with one, and the control plane issues no X.509 certificate. The X25519 and X.509 text below describes the intended design.
 
 Interchange uses Ed25519 as the single key algorithm for all cryptographic identity operations. Ed25519 is compact, fast, and supported by SSH (since OpenSSH 6.5), PGP/GnuPG (since 2.1), and TLS 1.3 (RFC 8446), allowing one key algorithm to serve across all protocol contexts. For encryption operations, the corresponding Curve25519 (X25519) is used.
 
@@ -103,7 +116,7 @@ The harness generates one Ed25519 key pair per harness and per agent. The same k
 - **End-to-end message encryption** - X25519 in PGP format (S/MIME as an alternative where required)
 - **TLS mutual authentication** - Ed25519 in X.509 format, certificates issued by the control plane
 
-The harness manages key generation, storage, rotation, and revocation. Key rotation follows a grace period model: the new key is published alongside the old key, both are accepted for verification during the overlap window, and the old key is retired after the grace period.
+The harness manages key generation and storage. A run's key has no grace period: the Hub resolves only the active key of the run's principal. When the Hub replaces a sidecar, it retires the old key, and the key that the replacement reports becomes active when the replacement's initialization completes. The Hub vouches for no retired key (see AUTH.md).
 
 ### Spam and Abuse Prevention
 
@@ -137,6 +150,8 @@ SMTP does not guarantee message ordering. Agents that require ordering must impl
 
 ## Session Channels: WebSocket Transport
 
+> **Planned / Not Yet Implemented.** The client session channel does not exist. The hub serves no WebSocket route and no SSE route to clients, issues no session JWT, and no code sends `session.ready`, `system.ping`, `system.pong`, `debug.*`, or `telemetry.*` frames. A client observes a run by polling the run event log (see ROUTES.md). The sidecar WebSocket link to the Hub is current: the prototype part of Reconnection and Durability and the Sidecar Agent Lifecycle Frames subsection describe it.
+
 Session channels provide an optional real-time overlay on the message bus for interactive use cases. The message bus (SMTP/IMAP) remains the canonical, durable transport — complete messages always land in the recipient's IMAP inbox. Session channels add real-time token streaming for clients that want to see inference output as it's generated.
 
 ### Protocol
@@ -159,8 +174,8 @@ Session channel messages are JSON objects with a type field, sequence number, an
 {"type": "inference.text.delta", "seq": 2, "data": {"token": "The", "partial": {...}}}
 {"type": "inference.thinking.delta", "seq": 3, "data": {"token": "Let me think", "partial": {...}}}
 {"type": "inference.text.delta", "seq": 4, "data": {"token": " weather", "partial": {...}}}
-{"type": "inference.usage", "seq": 47, "data": {"input": 120, "output": 47, "cacheRead": 0, "cacheWrite": 80, "thinking": 15}}
-{"type": "inference.done", "seq": 48, "data": {"message_id": "<abc123@example.com>", "usage": {"input": 120, "output": 47}}}
+{"type": "inference.usage", "seq": 47, "data": {"usage": {"input": 120, "output": 47, "cacheRead": 0, "cacheWrite": 80, "thinking": 15}, "source": {"sourceId": "src_1", "provider": "anthropic", "model": "claude-4"}}}
+{"type": "inference.done", "seq": 48, "data": {"turn": {...}, "usage": {...}, "source": {...}}}
 {"type": "user.message", "data": {"content": "What's the weather?"}}
 ```
 
@@ -205,13 +220,13 @@ When an agent performs inference, the harness streams events to the session chan
 ← {"type": "inference.text.delta", "seq": 3, "data": {"token": " weather", "partial": {...}}}
 ← {"type": "inference.text.delta", "seq": 4, "data": {"token": " today", "partial": {...}}}
 ...
-← {"type": "inference.usage", "seq": 47, "data": {"input": 120, "output": 47, "cacheRead": 0, "cacheWrite": 80, "thinking": 15}}
-← {"type": "inference.done", "seq": 48, "data": {"usage": {"input": 120, "output": 47}, "message_id": "<abc123@example.com>"}}
+← {"type": "inference.usage", "seq": 47, "data": {"usage": {"input": 120, "output": 47, "cacheRead": 0, "cacheWrite": 80, "thinking": 15}, "source": {...}}}
+← {"type": "inference.done", "seq": 48, "data": {"turn": {...}, "usage": {...}, "source": {...}}}
 ```
 
-Sequence numbers are monotonic across the session (not per-inference-call), enabling gap detection and ordered replay. The `inference.usage` event fires before `inference.done`, allowing clients to process token accounting before the terminal event. `inference.done` also carries a usage summary for clients that only need totals. Reasoning tokens stream as `inference.thinking.delta` events, separate from `inference.text.delta`.
+Sequence numbers are monotonic across the session (not per-inference-call), enabling gap detection and ordered replay. The `inference.usage` event fires before `inference.done`, allowing clients to process token accounting before the terminal event. `inference.done` also carries the assistant turn, its usage, and the source that served it. Both events carry the source as `{sourceId, provider, model}`. Reasoning tokens stream as `inference.thinking.delta` events, separate from `inference.text.delta`.
 
-When inference completes, the complete message is also delivered via SMTP to the client's IMAP inbox. Clients connected to both the session channel and IMAP will see the content twice — once as streaming tokens, once as the complete message. The client is responsible for deduplication, typically by matching the message ID included in `inference.done` with the IMAP message.
+When inference completes, the complete message is also delivered via SMTP to the client's IMAP inbox. Clients connected to both the session channel and IMAP will see the content twice — once as streaming tokens, once as the complete message. The client is responsible for deduplication. `inference.done` carries no message ID today, so the design needs a field that links the streamed turn to the delivered message.
 
 ### Heartbeats and Timeouts
 
@@ -228,7 +243,7 @@ Connections without activity or heartbeat responses for 30 seconds are terminate
 
 Session channels are ephemeral — there is no built-in resume capability for token streams. If a connection drops mid-stream, those tokens are lost. However, conversation durability is guaranteed through two mechanisms depending on the transport layer:
 
-**Production (IMAP transport):**
+**Production (IMAP transport, planned):**
 
 1. Client reconnects and re-authenticates
 2. Client fetches any messages that arrived via IMAP while disconnected (using QRESYNC for efficient sync)
@@ -286,6 +301,8 @@ Every connection opens with a `hello` that reports each incarnation the sidecar 
 
 ### Debug and Telemetry Streams
 
+> **Planned / Not Yet Implemented.** No code emits `debug.*` or `telemetry.*` events, and no session channel exists to carry them.
+
 Debug and telemetry data (state inspection, trace output, log tailing) flows only over session channels — it is not delivered via IMAP. This data is captured for auditing purposes with standard retention policies but is not part of the durable conversation record.
 
 ```json
@@ -328,7 +345,8 @@ published still deploys, without an artifact reference. When an awaited probe
 fails, one waiting request takes over the claim and the others probe on their
 own instead of queueing behind it.
 
-A cache hit skips asset-pack delivery and probe provisioning, but still runs the
+A cache hit skips asset-pack delivery and the probe `ensure`, but still runs the
+probe chooser, which needs a matching probe provisioner (see below), and the
 current Hub validation and approval gate. The new deployment resolves current
 offerings, credentials, lifecycle and placement policy. Its launch specification
 references the artifact.
@@ -354,7 +372,7 @@ later definition approval. Older launch specifications receive their existing
 version snapshot during migration. A deployment with no snapshot cannot be
 triggered; triggers never read the shared version row.
 
-Every deployment request matches tenant and Hub probe policy against the probe-provisioner list and passes every match to the configured probe chooser before the cache lookup, so a cache hit cannot bypass current probe policy. No match fails closed, even when a cached result exists. On a cache miss, the deployment request stays open while the selected provisioner starts probe capacity. If that `ensure` fails, the Hub asks the probe chooser again within the request, and the default chooser fails it. Once the exact authenticated generation returns `workflow.probe.result`, the Hub freezes that result, matches the final capability policy against its separate deployment-provisioner list, and passes those matches to the deployment chooser. The default chooser selects the first match in registration order. If both choosers select the same binding, the Hub atomically creates the normal anchor run, frozen launch spec, and an allocated `sidecar_allocation` that adopts the connected capacity; the sidecar stays connected, and the reconciler's readiness check turns its probe binding into the allocation binding in place. Otherwise it destroys the probe capacity and creates a normal pending allocation for the selected binding. Only then does the deployment exist.
+Every deployment request matches tenant and Hub probe policy against the probe-provisioner list and passes every match to the configured probe chooser before the cache lookup, so a cache hit cannot bypass current probe policy. No match fails closed with `provisioner_no_match`, even when a cached result exists, and a chooser that selects no provisioner fails the request with `provisioner_declined`. On a cache miss, the deployment request stays open while the selected provisioner starts probe capacity. If that `ensure` fails, the Hub asks the probe chooser again within the request, and the default chooser fails it. Once the exact authenticated generation returns `workflow.probe.result`, the Hub freezes that result, matches the final capability policy against its separate deployment-provisioner list, and passes those matches to the deployment chooser. The default chooser selects the first match in registration order. If both choosers select the same binding, the Hub atomically creates the normal anchor run, frozen launch spec, and an allocated `sidecar_allocation` that adopts the connected capacity; the sidecar stays connected, and the reconciler's readiness check turns its probe binding into the allocation binding in place. Otherwise it destroys the probe capacity and creates a normal pending allocation for the selected binding. Only then does the deployment exist.
 
 A probe passes its own id as the opaque owner id to the same `ensure`/`destroy` lifecycle as an allocation. `destroy` must identify capacity from `(allocationId, generation, sidecarId)` alone. The optional `externalRef` is persisted only after `ensure` returns, so a Hub crash after capacity creation can require cleanup without it. Startup moves every active probe left by an interrupted request to durable `releasing` state. Provider destruction runs in the independent cleanup scheduler after startup; a slow or unavailable provisioner cannot hold the Hub startup path. The production Hub registers no infrastructure backend by default; the admin UI E2E harness injects a test-only `local-process` provisioner.
 
@@ -503,7 +521,7 @@ The lifecycle service repairs missed terminal projections from committed events 
 
 A deployed workflow runs in two processes per active deployment, and in the supervisor alone while the deployment is in standby. The supervisor lives in the sidecar — it holds the mail-bus identity for the deployment's addresses, owns the per-deployment Ed25519 signing key the hub trusts, and passes each run's grants to the child as a per-step credential snapshot. The workflow-process is a Bun child the supervisor spawns; it loads operator-supplied workflow code (tools, directors, agent prompts) and executes runs against the runtime adapters. The supervisor is the authoritative side; the workflow-process is the untrusted side.
 
-The IPC between them is the airlock between those two halves. Per-frame crypto is what makes the airlock seal: nothing the child receives is acted on until its signature verifies under the supervisor's public key, and nothing the supervisor accepts from the child is acted on until its HMAC verifies under the shared key. The implementation lives at `packages/workflow-host/src/ipc/` with the threat model at the top of `packages/workflow-host/src/ipc/index.ts`.
+The IPC between them is the airlock between those two halves. Per-frame crypto is what makes the airlock seal: nothing the child receives is acted on until its signature verifies under the supervisor's public key, and nothing the supervisor accepts from the child is acted on until it verifies: a control frame under the child's public key, an event frame under the shared HMAC key. The implementation lives at `packages/workflow-host/src/ipc/` with the threat model at the top of `packages/workflow-host/src/ipc/index.ts`.
 
 ### Why This Boundary Exists
 
@@ -513,7 +531,7 @@ The workflow-process runs code the operator deploys but the sidecar does not ful
 
 Each deployment gets two channels:
 
-- **Control channel.** NDJSON over stdio, Ed25519-signed per direction. Carries the child's first `authority.set`, trigger fires, signal deliveries, drain, quiet checks, shutdown, grants-updated, credentials-updated, and back from the child its `definition` report and its `ready` signal. Low rate, high authority. Sending and receiving live in `packages/workflow-host/src/ipc/control-sender.ts` and `control-receiver.ts`; payload validation lives in `control-payloads.ts`.
+- **Control channel.** NDJSON over stdio, Ed25519-signed per direction. It has 18 frame types from the supervisor to the child and 17 from the child to the supervisor (`DownstreamFrameType` and `UpstreamFrameType` in `control-payloads.ts`). Downstream frames carry the child's `authority.set`, trigger fires, signal deliveries, drain, quiet checks, shutdown, grants and credentials updates, cancellation, mailbox notices, parked-correlation requests, `substrate.delta.request` (a request for the child's write delta), and the answers to the child's requests. Upstream frames carry the child's `definition` report, its `ready` signal and `resumed.runs`, answers to the supervisor's requests, terminal events, park notices and releases, recycle requests, and requests for substrate writes (`substrate.write-delta.request`), outbound mail, mail composition, mailbox changes, and mailbox calls. Low rate, high authority. Sending and receiving live in `packages/workflow-host/src/ipc/control-sender.ts` and `control-receiver.ts`; payload validation lives in `control-payloads.ts`.
 - **Event channel.** A UNIX socketpair, HMAC-SHA256-authenticated with a 32-byte symmetric key derived at spawn time. Carries `InferenceEvent`s from the reactor (including the per-turn `reactor.turn.started` / `reactor.turn.ended` events). High rate. Sending lives in `packages/workflow-host/src/ipc/event-sender.ts`; receiving and payload validation live in `event-channel.ts`.
 
 Each side signs control frames with its own private key and verifies incoming frames against its peer's public key, so the child cannot forge supervisor commands. Symmetric HMAC authenticates the event stream at reactor cadence — Ed25519 per frame at that rate would dominate runtime cost. The control receiver validates each payload against its message kind's schema. Those schemas and the `InferenceEvent` schema applied by `parseInferenceEvent` accept disjoint payload shapes: control schemas reject inference-event shapes, and the event schema rejects control-plane shapes, so a confused-deputy attack that smuggles a `drain` or `recycle` over the event channel fails at validation.
@@ -537,7 +555,7 @@ The spawn-time environment is the only channel the supervisor uses to hand trust
 
 ### Failure Stance
 
-The child verifies every control frame against `HOST_PUBKEY`; the supervisor verifies every event frame against `IPC_HMAC_KEY`. The contract on both sides is the same: any frame whose signature or MAC fails, whose channelId does not match the current one, or whose seq violates the monotonicity check is treated as a violation. The receiver calls a caller-supplied crash callback and ends the iterator. The supervisor's wiring promotes that crash to a process kill; the child does the same. Recycling brings the deployment back up cleanly with a fresh channelId.
+The child verifies every control frame against `HOST_PUBKEY`; the supervisor verifies every upstream control frame against the public key the child sent in its `definition` frame, and every event frame against `IPC_HMAC_KEY`. The contract on both sides is the same: any frame whose signature or MAC fails, whose channelId does not match the current one, or whose seq violates the monotonicity check is treated as a violation. The receiver calls a caller-supplied crash callback and ends the iterator. The supervisor's wiring promotes that crash to a process kill; the child does the same. Recycling brings the deployment back up cleanly with a fresh channelId.
 
 The event channel's userspace buffer is bounded (default 1024 frames, exported as `DEFAULT_EVENT_BUFFER_LIMIT`). On overrun the supervisor logs the saturation and the workflow-process kills itself. The audit chain is built from forwarded `InferenceEvent`s; a silent drop of even one event would corrupt the chain in a way no downstream consumer could detect. Between corrupt-but-quiet and crash-and-be-noticed, crash wins.
 
@@ -664,7 +682,7 @@ ChannelSender` writes against; the event channel is the
    `runtimeRun(env, definition, { resumeFromEvents })` for each one
    it surfaces. The runtime body's resume path re-arms unfired
    timers, pending awaits, and uncancelled children from the seed log.
-   Self-discovery runs before `ready` so a fresh `trigger.fired`
+   Self-discovery runs before `ready` so a fresh `trigger.fire`
    cannot race ahead of a resume.
 6. **`ready`.** The child holds every other upstream control frame
    until it has sent `definition`, `ready` and `resumed.runs`,
@@ -760,12 +778,14 @@ grants until the next send, and it can ask again.
 
 #### Channel-To-Loop Mapping
 
-- **Control channel.** Supervisor -> child. Carries every
-  `ControlPayload` variant (`authority.set`, `trigger.fire`,
-  `signal.deliver`, `drain`, `quiet.request`, `shutdown`,
-  `grants-updated`, `credentials-updated`) plus the
-  child's upstream `ready` ride. Every
-  inbound frame is verified against `HOST_PUBKEY`; the receiver
+- **Control channel.** Both directions. The supervisor sends the
+  downstream `ControlPayload` variants (among them `authority.set`,
+  `trigger.fire`, `signal.deliver`, `drain`, `quiet.request`,
+  `shutdown`, `grants-updated`, and `credentials-updated`), and the
+  child sends the upstream variants (among them `definition`,
+  `ready`, and `resumed.runs`). The child verifies every inbound
+  frame against `HOST_PUBKEY`, and the supervisor verifies every
+  upstream frame against the child's public key; each receiver
   iterator crashes the loop on any signature/channelId/seq
   violation.
 - **Event channel.** Child -> supervisor. Carries `EventPayload`
@@ -867,14 +887,15 @@ but still respond to run cancellation.
 
 `"wait"` vs `"cancel"` is declared per primitive. The constructors
 in `packages/workflow/src/definition/primitives.ts` set the
-defaults: `step` and `sleep` default to `"cancel"` (long compute
-should not block a redeploy past the drainTimeout), and an explicit
-`drainBehavior` wins. `childWorkflow` defaults to `"wait"` because drain
+defaults: `step`, `sleep`, `action`, and `loop` default to `"cancel"`
+(long compute should not block a redeploy past the drainTimeout), and an
+explicit `drainBehavior` wins. `childWorkflow` defaults to `"wait"` because drain
 consults the spawn step for the whole time it is in flight, and a
 local abort would tear the child down. `awaitSignal` defaults to
 `"wait"` (human-in-the-loop pauses are the canonical case the spec
 calls out, and operators do not want them silently cancelled at
-redeploy). `map`'s outer node carries no `drainBehavior` -- its
+redeploy). `onTrigger` defaults to `"wait"`, so drain does not cancel a
+live interactive section. `map`'s outer node carries no `drainBehavior` -- its
 inner step carries its own. `gate` and `escalation` are
 non-blocking and resolve as `"cancel"` for short-circuit purposes
 only.
@@ -1057,15 +1078,17 @@ cannot defend against.
 
 **Five trigger origins funnel through `triggerRecycle(reason)`:**
 
-- **Operator command.** The host receives a `recycle` request via
-  its caller-facing API and routes it to the supervisor's
-  `recycle()` method, which delegates here with origin `operator`.
+- **Operator command.** A host calls the supervisor's `recycle()`
+  method, which delegates here with origin `operator`. No in-tree
+  host calls `recycle()`, and the Hub has no recycle API, so this
+  origin is not reachable in production.
 - **Supervisor policy.** A periodic check inside the supervisor
   (`createRecyclePolicy`) wakes on the configured interval
   (default `DEFAULT_POLICY_INTERVAL_MS`, ~1 minute) and evaluates
   the configured bounds: `maxUptimeMs`, `maxRssBytes`,
   `maxGrantsAgeMs`. Defaults are unlimited (the bound is disabled
-  unless the operator sets a threshold). On a threshold trip the
+  unless the operator sets a threshold). The in-tree sidecar wiring
+  passes no `recyclePolicy`, so the sidecar arms no policy check. On a threshold trip the
   policy calls `triggerRecycle` with origin `policy` and a reason
   naming the tripped bound. Each child gets its own check, armed
   when it starts, so `maxUptimeMs` measures the running child; a
@@ -1188,8 +1211,16 @@ child's run env.
 ### Signed CancelRequested Authority
 
 Per interface decisions Q3, every CancelRequested origin flows
-through the same supervisor-signed path; the workflow-process has
-no asymmetric keypair of its own. The implementation lives in
+through the same supervisor-signed path. The workflow-process holds
+two Ed25519 keys. It mints an IPC keypair, which signs its upstream
+control frames. It also receives the sidecar signing key through the
+`SIDECAR_SIGNING_PRIVATE_KEY` spawn variable. This is the same key
+that the sidecar wiring gives to the supervisor's `signAsPrincipal`.
+The child passes that key only to the bare `RepoStore` that backs its
+read operations. The child does not sign CancelRequested events; the
+supervisor signs them. Key separation does not enforce this split: the
+child holds the key, so it can make the same signatures.
+The implementation lives in
 `packages/workflow-host/src/supervisor/cancel-signing.ts`:
 
 - The supervisor builds the event payload from the runId, origin,
@@ -1225,15 +1256,17 @@ child binary path in `apps/sidecar/src/workflow-child-spawner.ts`.
 
 ### How This Differs From The Hub-Sidecar WebSocket Boundary
 
-The session-channels transport documented above runs between two services across a network, and the Hub does not trust a sidecar merely because it connected. A bearer token the Hub mints for the provisioner, presented on `hello`, resolves to one sidecar and the exact probe and allocation generations it hosts; the router keys off that verified identity rather than the id claimed in the frame. There is no mutual TLS or transport-level client authentication, and network isolation is not enforced in code. Framing is JSON over WebSocket; lifecycle frames travel alongside event frames on the same wire.
+The Hub-sidecar WebSocket link documented above runs between two services across a network, and the Hub does not trust a sidecar merely because it connected. A bearer token the Hub mints for the provisioner, presented on `hello`, resolves to one sidecar and the exact probe and allocation generations it hosts; the router keys off that verified identity rather than the id claimed in the frame. There is no mutual TLS or transport-level client authentication, and network isolation is not enforced in code. Framing is JSON over WebSocket; lifecycle frames travel alongside event frames on the same wire.
 
 The supervisor/child IPC runs between two processes on the same host where one of them is the trust anchor and the other is not. The threat model is "compromised user code in the child," not "lossy network in the middle." That changes three things in shape:
 
 - **Per-frame crypto, not per-session.** A long-lived authenticated session is not enough when the untrusted side could fabricate a single frame at any moment. Every frame carries its own authentication tag.
-- **Two separate transports, not one multiplexed wire.** Control and event differ in cost (asymmetric vs symmetric), in rate (low vs high), and in authority (one-way supervisor-to-child vs bidirectional). Multiplexing them onto a single wire would force the worst-case discipline of either, with no upside.
+- **Two separate transports, not one multiplexed wire.** Control and event differ in cost (asymmetric vs symmetric), in rate (low vs high), and in direction (control frames go both ways, each side signing with its own key; event frames go only from child to supervisor). Multiplexing them onto a single wire would force the worst-case discipline of either, with no upside.
 - **Crash-on-violation, not retry-on-violation.** The WebSocket transport reconnects on transport faults. The IPC channels do not — a violation is treated as either a compromise or a programming bug, both of which the supervisor handles by killing the child and respawning with a fresh channelId. There is no "try again on the same wire" path.
 
 ## Authorization: OpenAPI-Based Capability Scoping
+
+> **Planned / Not Yet Implemented.** No code loads an OpenAPI specification, applies a subset policy, or generates tools from one. This section describes the intended design.
 
 When agents are granted access to external APIs, the full API surface often exceeds what the agent needs. Interchange uses OpenAPI specifications to define and enforce fine-grained authorization subsets.
 
@@ -1339,6 +1372,8 @@ This provides a complete financial audit trail for compliance and debugging.
 
 ## Tenant Mapping
 
+> **Planned / Not Yet Implemented.** A tenant has one domain, `<slug>.localhost`, and no code reads DNS records or speaks SMTP. Multiple domains per tenant, subdomain suffixes for child tenants, SMTP federation, DNS discovery, and per-tenant SMTP rate limits and quotas do not exist. This section describes the intended design.
+
 Multi-tenancy maps naturally onto SMTP infrastructure, with tenant boundaries corresponding to message domains.
 
 ### Domain-Based Tenancy
@@ -1387,6 +1422,8 @@ The SMTP/IMAP server infrastructure enforces tenant boundaries:
 
 ## Observability: OpenTelemetry
 
+> **Planned / Not Yet Implemented.** Interchange has no OpenTelemetry dependency. No code creates spans or exports OTLP. No code sets the `traceparent` or `tracestate` header or resumes a trace from one. This section describes the intended design.
+
 Interchange uses OpenTelemetry as the observability framework, providing a vendor-neutral interface for logs, metrics, and traces.
 
 ### Instrumentation
@@ -1427,7 +1464,9 @@ A deployment runs what its `agent.deploy` frame pins: the workflow's frozen sour
 The hub derives a run's health rather than polling a harness-exposed endpoint. `GET /api/tenants/:tenantId/workflows/runs/:runId/health` returns:
 
 - **Liveness** — `ok` when the run's address is in the hub's routable set, `unhealthy` otherwise.
-- **Readiness** — `ok` when the run has a recorded status, `not_ready` otherwise.
+- **Readiness** — `ok` when the hub has an event collector status for the run's address, `not_ready` otherwise.
+
+A run that has stopped gets `410` instead of a health result.
 
 The response's `lastCheckedAt` is currently always `null`: this is a derived read of hub-side state, not an active probe. Automated liveness-restart, readiness-gating, and heartbeat-driven failure handling are not yet wired — the deployment procedure's health gate and the health-triggered rollback below describe the intended flow, not an automated control loop that exists today.
 
@@ -1598,27 +1637,38 @@ A deployment's data is stored in its workflow-run git repository, providing revi
 
 ### Storage Backends
 
+> **Planned / Not Yet Implemented.** `@intx/storage-isogit` has two storage runtimes: a Node runtime that keeps the repository on disk, and a browser runtime that keeps it in IndexedDB through LightningFS. Object storage (R2, S3) with remote sync and a virtual filesystem adapter do not exist.
+
 The git repository can be backed by different storage implementations depending on the execution environment:
 
 - **Filesystem** - Native git on disk for Docker containers, VMs, local processes, and mobile/embedded devices with filesystem access. Full git functionality with standard tooling.
 - **In-memory with remote sync** - For JavaScript runtimes (Cloudflare Workers, web workers) and mobile/embedded environments that lack persistent filesystem access. Uses isomorphic-git or similar pure-JS implementations with object storage (R2, S3) as the backing store. Repository state is loaded on initialization and synced on commits.
 - **Virtual filesystem** - For environments with partial filesystem semantics. Adapts git operations to the available storage primitives.
 
-The harness abstracts these differences - agents interact with the same history tools regardless of the underlying backend.
+The harness abstracts these differences behind the `StorageRuntime` interface of `@intx/storage-isogit`.
 
 ### Repository Structure
 
-Each deployment has one workflow-run git repository. Its runs are sibling subtrees: an anchor run and any child runs it spawned. Every step's state lives under the top-level run at the key of the step's place (see [Step state](#step-state)), so a child run has no `steps/` of its own.
+Each deployment has one workflow-run git repository. Its runs are sibling subtrees: an anchor run and any child runs it spawned. Every step's state lives under the top-level run at the key of the step's place (see [Step state](#step-state)), so a child run has no `steps/` of its own. Beside `runs/`, the repository holds the inbox claim-check under `addresses/` and the step agents' mailbox under `mailbox/`. The Hub refuses a push with any other top-level entry. The layout is defined in `packages/hub-sessions/src/workflow-run-layout.ts`.
 
 ```
 runs/<runId>/
   events/<seq>.json             # the run's event log
+  events.jsonl                  # the combined log that replaces events/ once the run ends
   blobs/                        # content-addressed payloads
   parts/                        # mail parts
   grants.json                   # the run's committed grants
   steps/<urlEncoded(key)>/      # top-level run only
     state/                      # entry files
     seed.json                   # imported snapshot, when there is one
+addresses/<urlEncoded(address)>/
+  inbox/                        # mail not yet taken
+  processing/                   # mail taken and not yet consumed
+  consumed/                     # claim-check entries of consumed mail
+  watermark.json                # retention horizon for consumed entries
+mailbox/INBOX/
+  index.json                    # the mailbox index
+  <uid>.eml                     # one message
 ```
 
 See HARNESS_DESIGN.md for the layout under `SIDECAR_DATA_DIR`, including the deployment's `keys/` directory.
@@ -1627,21 +1677,23 @@ See HARNESS_DESIGN.md for the layout under `SIDECAR_DATA_DIR`, including the dep
 
 ```
 refs/heads/
-  main                          (each run's events, grants, and step state)
+  main                          (each run's events, grants, and step state, and the mailbox)
   events                        (the inbox claim-check)
 ```
 
 ### Commit Policy
 
-The harness uses a hybrid commit strategy:
+The harness commits as follows:
 
 - **Auto-commits** - The reactor commits automatically at fixed points: before each tool call runs, after each batch of tool results, and at each suspend, `reply`, `wait`, `done`, `compact` and abandon. An inference alone does not commit. [INFERENCE.md § Working State and Commits](./INFERENCE.md#working-state-and-commits) gives what each commit makes durable. Each commit carries its cycle record in `cycle.json`: the authorization and outcome of each tool call, the inference calls, and the transform records since the previous commit.
 
-- **Agent checkpoints** - Agents explicitly create checkpoints when they want to mark meaningful points in their work. The agent controls the commit message, making history readable and intentional. This is the primary mechanism for building useful change history.
+- **Director checkpoint messages** - The director can return a `checkpoint` action. The action writes no commit: it only sets the message of the next auto-commit. The agent cannot create checkpoints or choose a commit message (see ARCHITECTURE.md).
 
-The hybrid approach ensures no work is lost across session boundaries while keeping the agent in control of what constitutes a meaningful checkpoint during active operation.
+All commits come from the auto-commit points, so no work is lost across session boundaries.
 
 ### Branch Management
+
+> **Planned / Not Yet Implemented.** No branch, worktree, or history tool exists, and the agent has no access to the git layer (see ARCHITECTURE.md). This subsection describes a design that the current security model excludes.
 
 Agents create and switch branches through harness-provided tools:
 
@@ -1654,6 +1706,8 @@ The harness tracks branch metadata (creation time, purpose, parent branch) for a
 
 ### Worktree Support
 
+> **Planned / Not Yet Implemented.** No worktree tool exists. This subsection describes a design that the current security model excludes.
+
 For concurrent access to multiple states:
 
 - `worktree add <path> <branch>` - Create a new worktree for a branch
@@ -1662,6 +1716,8 @@ For concurrent access to multiple states:
 Worktrees share history but have independent working directories, enabling agents to compare states or run parallel experiments.
 
 ### History Queries
+
+> **Planned / Not Yet Implemented.** No history tool exists. This subsection describes a design that the current security model excludes.
 
 Agents query history through structured tools:
 
