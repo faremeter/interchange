@@ -15,7 +15,16 @@ agent repo metadata).
 
 - `@intx/db` -- driver-agnostic `DB`/`AnyPgDatabase` types, grant
   store, credential resolution, tenant hierarchy helpers, and the
-  `parseRow` functions.
+  `parseRow` functions. The root also exports the hub's stores:
+  principals and principal keys, run tokens, approvals, signal
+  correlations, workflow runs and their dispatch queue, launch specs
+  and pending projections, workflow definitions and their artifacts,
+  sidecar allocations, and workflow probes. It also holds the workflow
+  lifecycle policy and executability checks, the workflow history
+  drain, sender-key and local mail-party resolution, asset and model
+  catalog resolution, the credential-secret rekey and principal-key
+  backfill jobs, the Postgres error-code helpers, and the Drizzle
+  tables as the `schema` namespace.
 - `@intx/db/postgres` -- the `postgres-js` client (`createDB`), kept
   off the root so hosts using another Postgres driver do not load
   `postgres`.

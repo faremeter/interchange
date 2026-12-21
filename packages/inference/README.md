@@ -1,13 +1,25 @@
 # @intx/inference
 
 Provider-agnostic inference runtime. Adapters for Anthropic,
-OpenAI-compatible relays (including OpenCode Zen), and Google
-GenAI; SSE parsing; retry and error classification; message
-transforms; and the reactor harness that drives a turn from
-prompt to settled tool calls.
+OpenAI and OpenAI-compatible relays (including OpenCode Zen), the
+OpenAI Responses API, and Google GenAI; SSE parsing; retry and
+error classification; message transforms; and the reactor harness
+that drives a turn from prompt to settled tool calls.
 
-Consumed by `@intx/harness`, which composes the reactor with tool
-runners, directors, and runtime capabilities.
+Consumed by `@intx/agent`, which composes the reactor with tool
+runners and directors.
+
+The provider adapters live on `@intx/inference/providers`, not on the
+package root. That entry exports each adapter factory
+(`createAnthropicAdapter`, `createOpenAIAdapter`,
+`createOpenAIResponsesAdapter`, `createGoogleGenAIAdapter`) and its
+quirks schema. It also exports `createBuiltinRegistry`, which resolves
+the built-in providers; `createDefaultDependencies`, which binds
+`globalThis.fetch` and the production scheduler to that registry; and
+`loadAdapterRegistry`, which merges custom adapters from an
+`AdapterManifest` over the built-in ones.
+`@intx/inference/default-director` exports the default director without
+the rest of the package root.
 
 Hosts that only load adapter configuration can import `loadAdapterFactories`
 from `@intx/inference/manifest` without loading the reactor and inference
@@ -48,5 +60,6 @@ The package is the lower half of the agent stack: it knows how to
 talk to model providers, how to drive a multi-turn exchange to
 completion, and how to compose extensions (gates,
 correlation, authz) into the reactor pipeline. The higher-level
-agent surface — config validation, tool runners,
-runtime capabilities — lives in `@intx/harness`.
+agent surface — config validation and tool runners — lives in
+`@intx/agent`. `@intx/harness` adds the runtime capabilities and the
+mail transport over `@intx/agent`.

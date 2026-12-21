@@ -16,6 +16,17 @@ const tools = createPosixTools({
 
 Pass `plugins` to register extra tools, middleware, or dispose callbacks.
 
+## Sidecar bundle
+
+The `@intx/tools-posix/sidecar-bundle` entry exports `posix`, a
+`defineTool` factory with the id `@intx/tools-posix/sidecar-bundle`. A
+workflow agent lists it in its tool factories. The factory reads the
+working tree from `env.toolCwd` and the blob store from the env's
+`storage`. It passes each tool plugin in `env.plugins` to
+`createPosixTools`. The workflow child imports this entry from the
+compiled tool package; see
+[Tool packages](../../docs/PUBLISHING.md#tool-packages).
+
 ## Reading tool-output spills
 
 `createPosixTools` accepts an optional `blobReader` that resolves

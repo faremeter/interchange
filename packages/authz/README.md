@@ -64,6 +64,14 @@ evaluation is fail-closed.
   `ConditionRegistry` evaluates each condition, and `"pessimistic"`
   applies a conditioned `deny` or `ask` as if it held and skips a
   conditioned `allow`, for a check that has no request.
+- `authorizeAction` — decide an action against grants the caller has
+  already collected, and fail closed. It returns an `AuthorizeDecision`:
+  `ok: true` when the effect is `allow`, and `ok: false` with the reason
+  for a `deny`, an `ask`, or no matching grant.
+- `authorizeActionUntil` — decide an action like `authorizeAction` with
+  pessimistic conditions. When the grants allow it, the
+  `AuthorizeUntilDecision` also gives the instant at which grant expiry
+  ends that `allow`, or null when the `allow` has no end.
 - `evaluateCoordinateGrants` — pick the grant that decides a check in a
   coordinate namespace, given the namespace's `CoordGrammar` and the
   coordinates of the request. The winner is the grant with the highest
@@ -83,6 +91,13 @@ evaluation is fail-closed.
 - `toolConsumerEvaluator` — a `ConditionEvaluator` for credential
   consumers. Register it under the `tool` key to narrow a grant to one
   consumer identity.
+- `toolConsumer`, `actionConsumer`, `credentialBindingConsumer` — build
+  the consumer identity for a tool factory, for a workflow action
+  handler, or for the consumer a credential binding names. The launch
+  path and the runtime gate both derive the identity through these
+  builders.
+- `CREDENTIAL_USE_CONDITIONS` — the `ConditionRegistry` for
+  credential-use checks: `tool` only.
 - `HUB_CONDITION_REGISTRY` — the hub's standard `ConditionRegistry`,
   registering `time_window` and `tool`.
 - `RUN_CHILD_CONDITION_REGISTRY` — the `ConditionRegistry` a workflow
@@ -106,6 +121,8 @@ evaluation is fail-closed.
 - `matchPattern`, `patternSpecificity`, `grantSpecificity` — the
   colon-segmented wildcard matcher and the specificity scoring used to
   pick the winning grant.
-- Types: `AuthzResult`, `ConditionContext`, `ConditionEvaluator`,
-  `ConditionMode`, `ConditionRegistry`, `Effect`, `GrantConditionCheck`,
-  `GrantConditionTarget`, `GrantRule`, `GrantStore`, `MatchedGrant`.
+- Types: `AuthorizeDecision`, `AuthorizeOptions`,
+  `AuthorizeUntilDecision`, `AuthzResult`, `ConditionContext`,
+  `ConditionEvaluator`, `ConditionMode`, `ConditionRegistry`, `Effect`,
+  `EvalOptions`, `GrantConditionCheck`, `GrantConditionTarget`,
+  `GrantRule`, `GrantStore`, `MatchedGrant`.

@@ -15,8 +15,9 @@ if it satisfies all of the following:
    do not duplicate it here.
 3. It is not session-plane logic, HTTP-surface logic, or a database concern
    -- those have dedicated packages.
-4. It depends only on node built-in modules. External dependencies signal
-   that the code probably wants a more specific home.
+4. It depends only on node built-in modules and `@intx/types`. Other
+   dependencies signal that the code probably wants a more specific
+   home.
 
 If this package grows beyond a handful of small modules, that is a signal
 to find the real boundary, not to keep adding here.

@@ -39,3 +39,9 @@ logger.info`Sidecar ${sidecarId} registered`;
   `@logtape/hono` for HTTP request logging. Hono is an optional
   peer dependency; only import this entry point from packages that
   already pull Hono in.
+- `@intx/log/testing` — `createLogCapture` and the `LogCapture` and
+  `CapturedLogRecord` types. A `LogCapture` captures LogTape records
+  for one test file, so a test can await a log line instead of polling
+  for it. Wire `install`, `restore`, and `reset` to `beforeAll`,
+  `afterAll`, and `beforeEach`. Then call `waitForRecord` or
+  `waitForError` to wait for a record whose message contains a string.
