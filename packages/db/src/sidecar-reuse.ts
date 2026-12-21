@@ -242,10 +242,7 @@ async function lockSidecarMintedFor(
 
 /**
  * Retires a sidecar its provisioner reports stopped. Returns null, retiring
- * nothing, when no sidecar with that id was minted for `binding`. With
- * `endReconnectWindow`, it also records that the sidecar's work gets no
- * reconnect window: its allocated work without a live connection reaches its
- * connection deadline now, and work that disconnects later gets none either.
+ * nothing, when no sidecar with that id was minted for `binding`.
  */
 export async function retireProvisionerSidecar(
   tx: DBExecutor,
@@ -260,6 +257,60 @@ export async function retireProvisionerSidecar(
   if (!(await lockSidecarMintedFor(tx, args.sidecarId, args.binding)))
     return null;
   await retireSidecar(tx, { sidecarId: args.sidecarId, now: args.now });
+  if (args.endReconnectWindow)
+    return { connectedAllocationIds: await endReconnectWindow(tx, args) };
+  const { connected } = await lockCurrentWork(tx, args);
+  return { connectedAllocationIds: connected };
+}
+
+/**
+ * Records that a sidecar's work gets no reconnect window: its allocated work
+ * without a live connection reaches its connection deadline now, and work
+ * that disconnects later gets none either. Returns the allocated work still
+ * connected. The caller must already hold the sidecar's row lock: placements
+ * lock a sidecar before its work, and this locks the work first.
+ */
+export async function endReconnectWindow(
+  tx: DBExecutor,
+  args: {
+    readonly sidecarId: string;
+    readonly isConnected: AllocationConnectionCheck;
+    readonly now: Date | SQL;
+  },
+): Promise<readonly string[]> {
+  const { connected, disconnected } = await lockCurrentWork(tx, args);
+  await tx
+    .update(sidecar)
+    .set({ reconnectWindowEndedAt: args.now, updatedAt: args.now })
+    .where(
+      and(
+        eq(sidecar.id, args.sidecarId),
+        isNull(sidecar.reconnectWindowEndedAt),
+      ),
+    );
+  // Dropping the lease stops a reconciler still waiting on the old deadline,
+  // like a lost connection does.
+  if (disconnected.length > 0)
+    await tx
+      .update(sidecarAllocation)
+      .set({
+        connectDeadline: args.now,
+        nextAttemptAt: args.now,
+        reconciliationLeaseId: null,
+        reconciliationLeaseExpiresAt: null,
+        updatedAt: args.now,
+      })
+      .where(inArray(sidecarAllocation.id, disconnected));
+  return connected;
+}
+
+async function lockCurrentWork(
+  tx: DBExecutor,
+  args: {
+    readonly sidecarId: string;
+    readonly isConnected: AllocationConnectionCheck;
+  },
+): Promise<{ connected: string[]; disconnected: string[] }> {
   const allocated = await tx
     .select({
       allocationId: sidecarAllocation.id,
@@ -279,38 +330,13 @@ export async function retireProvisionerSidecar(
     .for("update");
   // The deadline cannot tell: work still initializing keeps one while
   // connected, and a drop the Hub has not recorded yet has none.
-  const connectedAllocationIds: string[] = [];
-  const disconnectedAllocationIds: string[] = [];
+  const connected: string[] = [];
+  const disconnected: string[] = [];
   for (const target of allocated)
-    (args.isConnected(target)
-      ? connectedAllocationIds
-      : disconnectedAllocationIds
-    ).push(target.allocationId);
-  if (args.endReconnectWindow) {
-    await tx
-      .update(sidecar)
-      .set({ reconnectWindowEndedAt: args.now, updatedAt: args.now })
-      .where(
-        and(
-          eq(sidecar.id, args.sidecarId),
-          isNull(sidecar.reconnectWindowEndedAt),
-        ),
-      );
-    // Dropping the lease stops a reconciler still waiting on the old
-    // deadline, like a lost connection does.
-    if (disconnectedAllocationIds.length > 0)
-      await tx
-        .update(sidecarAllocation)
-        .set({
-          connectDeadline: args.now,
-          nextAttemptAt: args.now,
-          reconciliationLeaseId: null,
-          reconciliationLeaseExpiresAt: null,
-          updatedAt: args.now,
-        })
-        .where(inArray(sidecarAllocation.id, disconnectedAllocationIds));
-  }
-  return { connectedAllocationIds };
+    (args.isConnected(target) ? connected : disconnected).push(
+      target.allocationId,
+    );
+  return { connected, disconnected };
 }
 
 /**
