@@ -86,11 +86,11 @@ The harness orchestrates five primary concerns:
 **Inference**
 The harness manages inference through a layered abstraction. Agent definitions declare which models they need; the control plane resolves these requirements at launch into an ordered list of model providers per model.
 
-The reactor director selects which model to use for each inference call (per-call, not per-session). The harness maps that model to the highest-priority available model provider, which determines everything needed for the call: protocol adapter, endpoint, and credentials. Different model providers for the same model may use entirely different protocols — one may speak the Anthropic API while another speaks an OpenAI-compatible API — so failover between model providers can mean switching the protocol adapter, not just the endpoint. The inference layer is stateless with respect to model provider selection; it executes against whatever configuration the harness provides.
+The director does not choose a model for each inference call: `InferenceOptions` has no model field. Each inference call uses the highest-priority available model provider in the agent's source list. The model provider determines everything needed for the call: protocol adapter, endpoint, and credentials. Different model providers for the same model may use entirely different protocols — one may speak the Anthropic API while another speaks an OpenAI-compatible API — so failover between model providers can mean switching the protocol adapter, not just the endpoint. The inference layer is stateless with respect to model provider selection; it executes against whatever configuration the harness provides.
 
 Model provider selection follows the priority order established at launch. The highest-priority source is active; on a source-specific failure — an authentication failure, a protocol mismatch, or a transient network, timeout, or rate-limit error the inference harness has already retried — the reactor fails over to the next source in the list. The error surfaces only once the list is exhausted. Source-invariant failures (a context-window overflow, a fatal request error, or an abort) do not trigger failover, since no other source would serve the call differently. Each new inference cycle restarts at the most-preferred source. v1 uses strict priority; equal-priority load-balancing and configurable selection strategies (weighted round-robin, latency-based) are a planned extension.
 
-The model provider list is not fixed for the agent's lifetime. The control plane can push model provider updates to a running deployment — adding newly available model providers, removing revoked ones, or adjusting priorities. The sidecar routes the update to the deployment's supervisor, which swaps the running agent's sources in place. The harness applies updates without interrupting in-flight inference calls; the updated list takes effect on the next selection.
+The model provider list is fixed for the life of the deployment. No frame changes the sources of a running deployment. To change the sources, redeploy the workflow.
 
 The agent is unaware of which model provider is serving a given inference call.
 
@@ -128,6 +128,9 @@ Agents subscribe to message buses with different topologies:
 Messages are routed through the Interchange network with delivery guarantees and observability. The message bus uses SMTP/IMAP as its wire protocol (see Implementation), but Interchange clients are not email clients — they are purpose-built for Interchange message semantics, structured payloads, and conversation threading.
 
 **Session Channels**
+
+> **Planned / Not Yet Implemented.** Session channels do not exist. Clients poll a run's events as a JSON log; see Channel Routing under Control Plane.
+
 Session channels provide an optional real-time overlay on top of the message bus. Session channels are a protocol-layer concept — the streaming transport between client and harness — distinct from the instance lifecycle exposed in the API. The message bus (SMTP/IMAP) is always the canonical, durable transport for conversations — every complete message lands in the recipient's inbox regardless of whether a session channel is open. Session channels add real-time streaming for clients that want to see tokens as they arrive rather than waiting for complete messages.
 
 When a client has a session channel open:
@@ -221,7 +224,7 @@ A deployment owns one addressable top-level run. Its stable run id is the deploy
 
 Placement can only be strengthened. Each ancestor policy is enforced independently, so a child tenant or workflow cannot override it with a narrower exception. The final provisioner binding is fixed after the workflow probe exposes its capability requirements. If no configured provisioner satisfies the effective policy, deployment fails closed and the probe allocation is released.
 
-A provisioned deployment never moves to new capacity. When its worker is lost, the Hub fails the deployment's live runs and releases its allocation: Hub-owned state does not include arbitrary files created in the sidecar or its isolation containers, and a worker that is only cut off from the Hub may still be running the deployment. A deployment its reconnected worker no longer holds is failed the same way rather than deployed again.
+A provisioned deployment moves to new capacity in two cases only. When its worker is lost and its committed run is parked, the Hub replaces the worker and restores the run from the committed log. A paused deployment that holds no capacity is placed again when it wakes. When the worker of any other deployment is lost, the Hub fails the deployment's live runs and releases its allocation: Hub-owned state does not include arbitrary files created in the sidecar or its isolation containers, and a worker that is only cut off from the Hub may still be running the deployment. A deployment its reconnected worker no longer holds is failed the same way rather than deployed again.
 
 Tenant and installed-workflow lifecycle policies set deployment lifetime, capacity retention, and how long a deployment's sidecar may stay disconnected. The Hub saves the effective policy at deployment creation, enforces deadlines, and releases terminal allocations through the provisioner. Provisioners own sidecar reuse policy. See [Workflow lifetime and capacity retention](./workflow-lifecycle-policy.md) for inheritance, cancellation, and release semantics.
 
@@ -237,7 +240,7 @@ The harness is a security boundary between the agent (untrusted code) and the pl
 
 This separation is fundamental to the security model. The harness enforces policy precisely because the agent cannot observe or influence the enforcement mechanism.
 
-On the stock sidecar every workflow child runs as the sidecar's OS user, so deployments that share a sidecar can read each other's keys and data. A provisioner that declares `isolation:workload` does not share sidecars; see [Sidecar placement](./SIDECAR_PLACEMENT.md).
+On the stock sidecar every workflow child runs as the sidecar's OS user, so deployments that share a sidecar can read each other's keys and data. A provisioner that declares `isolation:workload` promises not to share sidecars. The Hub does not check this promise; it relies on the provisioner. See [Sidecar placement](./SIDECAR_PLACEMENT.md).
 
 ### Cryptographic Identity
 
@@ -348,7 +351,9 @@ The control plane launches agents from definitions onto harnesses. When an agent
 The control plane is the source of truth for discovery. It maintains a two-tier registry within each tenant: agent definitions as catalog entries (potential offerings that can be launched on demand) and running agents as live providers (immediately invocable with run address and health status). The offerings endpoint returns both tiers, tagged with availability. The control plane also handles federation — publishing selected definitions and agents to other tenants and incorporating federated entries from trusted tenants into local discovery results.
 
 **Health Monitoring**
-The control plane continuously monitors harness and agent health. It polls health endpoints, processes heartbeat messages, and maintains the operational status of all components. Unhealthy agents are removed from discovery. Unhealthy harnesses trigger agent migration to healthy harnesses. Health data feeds into the observability layer for dashboards and alerting.
+The control plane tracks each harness through its sidecar's WebSocket connection to the Hub. It does not poll health endpoints or process heartbeat messages. A run's health endpoint (`GET /api/tenants/:tenantId/workflows/runs/:runId/health`) reports liveness from that connection and readiness from the run's event collector. When a sidecar disconnects and does not reconnect before its connect deadline, the Hub treats its worker as lost. It does not migrate running agents to healthy harnesses. It replaces the worker of a deployment whose committed run is parked, and fails the live runs of any other deployment (see [Sidecar Placement](#sidecar-placement)).
+
+> **Planned / Not Yet Implemented.** Health endpoint polling, heartbeat messages, removal of unhealthy agents from discovery, agent migration to healthy harnesses, and health data for dashboards and alerting do not exist.
 
 **Authorization Distribution**
 The control plane manages how authority flows to agents via harnesses. Agent definitions declare grant requirements with source annotations (tenant, creator, invoker). When an agent is launched, the control plane resolves each requirement against the appropriate source — tenant policies, the definition creator's grants, or the invoker's grants — validates that the source has the authority to delegate, and materializes the effective grant set on the agent's principal. The harness receives the materialized grants in `run.grants` frames and enforces them at runtime.
@@ -357,7 +362,7 @@ The control plane manages how authority flows to agents via harnesses. Agent def
 The control plane stores API keys, OAuth tokens, and other credentials that agents need to access external services. Operators configure integrations at the tenant or agent level; the control plane securely stores credentials and distributes them to harnesses at agent launch time. Agents never access credentials directly; the harness retrieves them from the control plane and injects them into outbound requests.
 
 **Model Provider Management**
-The control plane maintains the model provider catalog for each tenant — the set of model providers available and their configurations. Operators register model providers at the tenant level, specifying the model provider's name, endpoint, supported models (mapped to canonical model names), and authentication method (credential or wallet). The catalog follows the tenant hierarchy with the same shadowing semantics as credentials (see CREDENTIALS.md): child tenants inherit their parent's models, providers, and offerings, and can add new entries, disable an inherited entry for themselves and their descendants, or shadow an inherited entry with their own configuration, pricing, or restrictions. Resolution walks the tenant ancestor chain leaf-to-root; the nearest tenant to define an entry wins, and a disabled entry suppresses it for that tenant and its descendants. An offering's identity for inheritance is its canonical model name paired with its provider name, so disabling or shadowing a model or provider also disables or reroutes the inherited offerings that depend on it. The control plane also maintains the global model registry — canonical identifiers for well-known models — which tenants can extend with custom names for private or self-hosted models. The control plane resolves agent definitions' model requirements against this catalog at launch, producing the ordered model provider list shipped to the harness. The control plane monitors model provider health and can push model provider updates to running agents when model providers become unavailable or new ones are added, following the same push model as grant updates.
+The control plane maintains the model provider catalog for each tenant — the set of model providers available and their configurations. Operators register model providers at the tenant level, specifying the model provider's name, endpoint, supported models (mapped to canonical model names), and authentication method (credential or wallet). The catalog follows the tenant hierarchy with the same shadowing semantics as credentials (see CREDENTIALS.md): child tenants inherit their parent's models, providers, and offerings, and can add new entries, disable an inherited entry for themselves and their descendants, or shadow an inherited entry with their own configuration, pricing, or restrictions. Resolution walks the tenant ancestor chain leaf-to-root; the nearest tenant to define an entry wins, and a disabled entry suppresses it for that tenant and its descendants. An offering's identity for inheritance is its canonical model name paired with its provider name, so disabling or shadowing a model or provider also disables or reroutes the inherited offerings that depend on it. The control plane also maintains the global model registry — canonical identifiers for well-known models — which tenants can extend with custom names for private or self-hosted models. The control plane resolves agent definitions' model requirements against this catalog at launch, producing the ordered model provider list shipped to the harness. The model provider list of a running deployment does not change; a redeploy resolves a new list.
 
 **Capability Seeding**
 The capability set an offering advertises on its (provider, model) row is seeded one way from the inference discovery support matrix — the empirical record of what a model has demonstrated on the wire for a given provider. The default catalog derives an offering's wire capabilities from the matrix rather than hand-authoring them, and a CI guard holds the seed to that rule, so the matrix stays authoritative and operators do not curate wire capabilities into drift. The only hand-declared capabilities are the tags the matrix cannot prove because they are not observable on the wire — a model's long-context window and its prompt-caching support.
@@ -366,17 +371,20 @@ The capability set an offering advertises on its (provider, model) row is seeded
 The control plane manages the message bus infrastructure for each tenant. It configures routing rules, manages distribution lists, enforces rate limits, and handles cross-tenant federation for messaging. The message bus itself may be implemented as a separate service, but the control plane provides the configuration and policy layer.
 
 **Channel Routing**
+
+> **Planned / Not Yet Implemented.** Client session channels do not exist. Clients poll a run's events as a JSON log, and the Hub has no streaming endpoint for clients.
+
 For agents that support session channels, the control plane brokers connections between clients and harnesses. In production deployments, clients do not connect directly to harnesses — they connect to the control plane, which routes channel traffic to the appropriate harness. This keeps harnesses from needing public addresses and enables NAT traversal for harnesses running on mobile, embedded, or firewalled networks. Harnesses maintain a persistent outbound connection to the control plane; channel traffic tunnels through this connection when a client connects to an agent.
 
 Session channels are optional. Agents that do not require real-time streaming (background processors, batch workers, agent-to-agent workflows) operate purely through the message bus and do not expose streaming endpoints.
 
 Agent launch and channel attachment flow:
 
-1. Client authenticates with the control plane and deploys a workflow from a definition via `POST /workflows/deployments`
-2. Control plane validates the client's identity and authorization, resolves grant and credential requirements, and deploys the run to a sidecar
-3. Control plane returns the running agent with its address and public key
-4. Client opens a session channel to the run's SSE endpoint (`GET /workflows/runs/:runId/events`)
-5. Control plane routes the channel to the harness hosting the agent
+1. Client authenticates with the control plane and deploys a workflow from a definition via `POST /api/tenants/:tenantId/workflows/deployments`
+2. Control plane validates the client's identity and authorization, resolves grant and credential requirements, and creates a pending deployment
+3. Control plane returns the deployment record (`id`, `tenantId`, `definitionAssetId`, `status`, `createdAt`); provisioning and the deploy to a sidecar continue asynchronously
+4. Client polls the run's events at `GET /api/tenants/:tenantId/workflows/runs/:runId/events`, which returns a JSON log in seq order
+5. (Planned) Client opens a session channel, and the control plane routes it to the harness hosting the agent
 6. Harness enforces the materialized grants for the agent's lifetime
 
 In development environments, clients may connect directly to a locally-running harness, bypassing the control plane for convenience.
