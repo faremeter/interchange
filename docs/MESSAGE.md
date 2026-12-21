@@ -4,7 +4,9 @@ _Message Transport_
 
 Mail is the first-class communication primitive in Interchange. The hub stores raw MIME bytes at routing time. Clients interact with mail through the REST API, which serves parsed views following the JMAP Email object model (RFC 8621). Attachments are referenced by blob IDs and fetched separately via `GET /blobs/:blobId`. Direction is always from the agent's perspective: mail arriving at an agent is `inbound`; mail the agent sends is `outbound`.
 
-The wire protocol between agents is SMTP and IMAP. Agents send messages via SMTP and manage their inbox via IMAP. The transport layer is abstracted behind an interface that captures the full semantics of both protocols, allowing implementations to range from real SMTP/IMAP servers to in-process stubs that route messages through memory.
+The transport layer is abstracted behind an interface that models SMTP and IMAP semantics: agents send messages with SMTP semantics and manage their inbox with IMAP semantics. Two implementations ship. `@intx/mail-memory` routes messages through memory in one process. The supervisor-backed transport in `@intx/workflow-host` forwards each call over IPC to the workflow host supervisor. Neither implementation speaks SMTP or IMAP over a network.
+
+> **Planned / Not Yet Implemented.** SMTP and IMAP as the wire protocol between agents do not exist. No transport in the tree opens an SMTP or IMAP connection. The interface keeps the semantics of both protocols so that a network transport can implement it later.
 
 This document specifies the message format, the IMAP inbox model, and the transport interface. It is the contract between the harness (which uses the interface) and the transport implementations (which provide it).
 
@@ -13,10 +15,10 @@ This document specifies the message format, the IMAP inbox model, and the transp
 Every agent has an SMTP address as its network identity:
 
 ```
-run_xxxxx@tenant.interchange.network
+run_xxxxx@<slug>.localhost
 ```
 
-The local part identifies the agent within a tenant. The domain identifies the tenant. Tenant boundaries map directly to SMTP domains, providing natural isolation and federation semantics. DNS MX records route messages to the correct infrastructure. Each agent launched from a definition receives its own address, allowing multiple concurrent agents from the same definition.
+The local part identifies the agent within a tenant. The domain identifies the tenant. The hub gives each tenant one domain, `<slug>.localhost`, built from the lowercased tenant slug when the tenant is created. Tenant boundaries map directly to mail domains, providing natural isolation. No code reads DNS records: DNS MX routing and federation over SMTP are the intended design, not current behavior. Each agent launched from a definition receives its own address, allowing multiple concurrent agents from the same definition.
 
 Address format follows RFC 5322 addr-spec: `local-part "@" domain`. The local part is a dot-atom built from the RFC 5322 `atext` characters — letters, digits, dots, and the punctuation `atext` permits, which includes the underscore. No quoted strings. Every agent local part carries the `run_` prefix (see `parseRunAddress` in `@intx/types`). Not every Interchange address is an agent address: a user principal is addressed as `<refId>@<domain>`. Addresses are assigned at agent launch time and are unique within a tenant.
 
@@ -88,21 +90,23 @@ Every message carries standard RFC 5322 headers plus Interchange-specific header
 
 **Standard headers (RFC 5322):**
 
-| Header         | Usage                                                                                         |
-| -------------- | --------------------------------------------------------------------------------------------- |
-| `From`         | Sender's run address                                                                          |
-| `To`           | Recipient address(es). Multiple recipients for 1:N broadcast.                                 |
-| `Cc`           | Additional recipients (visible to all)                                                        |
-| `Date`         | Origination timestamp (RFC 5322 date-time format)                                             |
-| `Message-ID`   | Unique identifier: `<uuid@tenant.interchange.network>`                                        |
-| `In-Reply-To`  | Message-ID of the parent message (for threading)                                              |
-| `References`   | Ancestry chain                                                                                |
-| `Subject`      | Conversation topic or offering name                                                           |
-| `MIME-Version` | Always `1.0`                                                                                  |
-| `Content-Type` | Always `multipart/signed; ...` at the top level                                               |
-| `List-ID`      | Distribution list identifier for M:N conversations (RFC 2919). Present only on list messages. |
+| Header         | Usage                                                                                                            |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `From`         | Sender's run address                                                                                             |
+| `To`           | Recipient address(es). Multiple recipients for 1:N broadcast.                                                    |
+| `Cc`           | Additional recipients (visible to all)                                                                           |
+| `Date`         | Origination timestamp (RFC 5322 date-time format)                                                                |
+| `Message-ID`   | Unique identifier: `<uuid@<slug>.localhost>` for agent mail, `<sml_...@<slug>.localhost>` for mail the hub signs |
+| `In-Reply-To`  | Message-ID of the parent message (for threading)                                                                 |
+| `References`   | Ancestry chain                                                                                                   |
+| `Subject`      | Conversation topic or offering name                                                                              |
+| `MIME-Version` | Always `1.0`                                                                                                     |
+| `Content-Type` | Always `multipart/signed; ...` at the top level                                                                  |
+| `List-ID`      | Distribution list identifier for M:N conversations (RFC 2919). Present only on list messages.                    |
 
 **Trace context headers (W3C Trace Context):**
+
+> **Planned / Not Yet Implemented.** No code sets or reads `traceparent` or `tracestate`. The composer leaves both headers unset on every message. The text below describes the intended design.
 
 | Header        | Usage                                                                     |
 | ------------- | ------------------------------------------------------------------------- |
@@ -112,6 +116,8 @@ Every message carries standard RFC 5322 headers plus Interchange-specific header
 Distributed tracing across agent boundaries uses the W3C Trace Context standard (registered headers, supported by OpenTelemetry and most observability tools). The harness sets `traceparent` on every outbound message. The receiving harness extracts it and continues the trace span.
 
 **Interchange headers:**
+
+> **Planned / Not Yet Implemented.** The composer never emits `Interchange-Agent-ID`, `Interchange-Offering-ID`, or `Interchange-Schema-Version`. Their rows below describe the intended design. The payload's `version` field carries the schema version.
 
 | Header                       | Usage                                                                                                                                                                                                                                                                                                |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -172,7 +178,7 @@ The `Interchange-Type` header identifies every message's type for routing withou
 | `system.deregister`         | Agent shutting down             |
 | `system.credential.refresh` | Credential refresh notification |
 
-The schema version is carried in the `Interchange-Schema-Version` header for forward compatibility. Receivers that encounter an unknown schema version or unknown type treat the message as opaque data and surface it to the plugin for handling.
+The payload's `version` field carries the schema version for forward compatibility. Receivers that encounter an unknown schema version or unknown type treat the message as opaque data and surface it to the plugin for handling.
 
 > **Planned / Not Yet Implemented.** Per-type JSON schemas do not exist today. One validator covers every structured type: it checks that `type` is one of the values listed above and that `version` is a string, and accepts `body` as an open `Record<string, unknown>` whatever the type. The per-type bodies shown in Payload Structure below are the intended design, not a validated contract — nothing rejects a `payment.required` body that omits `amount`.
 
@@ -190,7 +196,7 @@ Structured messages use `application/vnd.interchange+json` with a common envelop
 }
 ```
 
-The `type` field matches the `Interchange-Type` header. The `version` field matches the `Interchange-Schema-Version` header. The `body` field varies by type. Examples:
+The `type` field matches the `Interchange-Type` header. The `version` field is the payload schema version; the composer always writes `"1"`. The `body` field varies by type. Examples:
 
 **offering.request:**
 
@@ -397,6 +403,8 @@ Standard IMAP system flags:
 
 Interchange-specific keywords (IMAP permits arbitrary keywords as flags):
 
+> **Planned / Not Yet Implemented.** Nothing sets `$Pending`, `$Correlated`, `$GateBlocked`, or `$SystemMessage`. Only two keywords exist in code: the workflow host supervisor sets `$Processed` on a message it dispatches, and `@intx/harness` sets `$FetchFailed` on a message whose fetch threw. No runtime component sets the other four keywords. An agent can still set any keyword, these four included, with the `mail_flag` tool.
+
 | Keyword          | Semantics                                                                         |
 | ---------------- | --------------------------------------------------------------------------------- |
 | `$Processed`     | Agent has fully processed this message (tool invocation complete, response sent)  |
@@ -459,7 +467,7 @@ The `BODYSTRUCTURE` fetch is particularly useful. It returns the MIME tree struc
 
 IMAP IDLE (RFC 9051, incorporated from RFC 2177) provides push notification for new messages. The client enters IDLE state and the server sends untagged `EXISTS` responses when new messages arrive. The client sends `DONE` to exit IDLE and resume normal command processing.
 
-For the harness, the IMAP connection enters IDLE when the reactor is waiting for events. New message delivery triggers an `EXISTS` notification, which the harness translates into a `message.received` event for the reactor.
+No IMAP connection exists today (see the note at the top of this document). The harness calls the transport's `watch()` instead (see Real-Time Notification below). New message delivery triggers an `exists` event, which the harness translates into a `message.received` event for the reactor.
 
 ### Modification Sequences (CONDSTORE)
 
@@ -506,7 +514,7 @@ unsubscribe(listAddress: string, subscriberAddress: string): Promise<void>
 
 ## Transport Interface
 
-The transport interface abstracts SMTP and IMAP behind a TypeScript API. Implementations provide the actual protocol handling; the harness uses the interface without knowing whether messages are traveling over the network or through memory.
+The transport interface abstracts SMTP and IMAP semantics behind a TypeScript API. Implementations provide the actual protocol handling; the harness uses the interface without knowing how messages travel. The two shipped implementations route messages through memory (`@intx/mail-memory`) or over IPC to the workflow host supervisor; neither uses the network.
 
 The interface splits into three concerns: outbound delivery, inbox management, and real-time notification.
 
@@ -526,7 +534,7 @@ A rejection naming no condition tells `mail.read` nothing about whether the mess
 send(message: OutboundMessage): Promise<SendReceipt>
 ```
 
-Composes the MIME structure (signed multipart with structured payload), delivers via SMTP, and returns a receipt containing the assigned Message-ID and delivery status.
+Composes the MIME structure (signed multipart with structured payload), delivers the message, and returns a receipt containing the assigned Message-ID and delivery status.
 
 The `OutboundMessage` carries:
 
@@ -537,7 +545,7 @@ The `OutboundMessage` carries:
 - Threading context (in-reply-to Message-ID, correlation ID)
 - Session and tenant context (from Interchange headers)
 
-The transport implementation handles MIME assembly, PGP signing (using the CryptoProvider), Content-Transfer-Encoding, SMTP submission, and appending a copy to the sender's `Sent` mailbox (IMAP APPEND). The harness provides the semantic content; the transport handles the wire format.
+The transport implementation handles MIME assembly, PGP signing (using the CryptoProvider), Content-Transfer-Encoding, delivery, and appending a copy to the sender's `Sent` mailbox (IMAP APPEND). The harness provides the semantic content; the transport handles the wire format.
 
 **Append:**
 
@@ -618,17 +626,17 @@ setFlags(ref: MessageRef, flags: string[]): Promise<void>
 clearFlags(ref: MessageRef, flags: string[]): Promise<void>
 ```
 
-Sets or clears system flags and custom keywords. Used by the harness to track processing state (`$Processed`, `$Pending`, `$Correlated`).
+Sets or clears system flags and custom keywords. `@intx/harness` calls `setFlags` to mark a message `\Seen` or `\Deleted`, and to mark it `$FetchFailed` when its fetch throws. The `mail_flag` tool calls `setFlags` and `clearFlags` for an agent. The workflow host supervisor does not use these methods: it adds `\Seen` and `$Processed` to a dispatched message directly in its mailbox store.
 
 **Message organization:**
 
 ```
 move(ref: MessageRef, toMailbox: string): Promise<void>
 copy(ref: MessageRef, toMailbox: string): Promise<void>
-expunge(mailbox: string): Promise<void>
+expunge(mailbox: string): Promise<{ expungedUids: number[] }>
 ```
 
-`move` relocates a message (IMAP MOVE, RFC 9051). `expunge` permanently removes messages flagged `\Deleted`.
+`move` relocates a message (IMAP MOVE, RFC 9051). `expunge` permanently removes messages flagged `\Deleted` and returns the UIDs it removed.
 
 ### Real-Time Notification
 
@@ -648,7 +656,7 @@ The callback receives typed events. The harness translates `exists` events into 
 
 Callbacks are always invoked asynchronously, even in the in-memory transport. Delivery during a `send()` call must not invoke the recipient's callback synchronously on the sender's call stack. This preserves the async delivery semantics of real IMAP IDLE and prevents re-entrant transport operations.
 
-**IMAP IDLE constraint:** Standard IMAP IDLE monitors only the currently selected mailbox. Watching multiple mailboxes requires multiple IMAP connections. The interface permits multiple concurrent `watch()` calls — the implementation is responsible for the underlying connection management. No transport that speaks SMTP or IMAP over a network ships today, so there is no connection pool to describe; `@intx/mail-memory` serves every `watch()` call from its in-process store and holds no connections at all.
+**IMAP IDLE constraint:** Standard IMAP IDLE monitors only the currently selected mailbox. Watching multiple mailboxes requires multiple IMAP connections. The interface permits multiple concurrent `watch()` calls — the implementation is responsible for the underlying connection management. No transport that speaks SMTP or IMAP over a network ships today, so there is no connection pool to describe. `@intx/mail-memory` serves `watch()` from its in-process store. The supervisor-backed transport of a workflow step agent registers the callback in the child process and forwards the `watch` call to the supervisor over IPC. The supervisor accepts only the run's inbox and sends a `mailbox.notify` frame when it commits a new arrival. Neither transport holds a network connection.
 
 ### Synchronization
 
@@ -660,9 +668,11 @@ Efficient reconnection using QRESYNC semantics. The harness provides its last kn
 
 - `vanished`: UIDs that were expunged since last sync
 - `changed`: messages whose flags changed since last sync
-- `new`: messages that arrived since last sync
+- `newMessages`: messages that arrived since last sync
 
-If UIDVALIDITY has changed (mailbox was recreated), the transport signals a full resync is required.
+If UIDVALIDITY has changed (mailbox was recreated), the transport sets `fullResyncRequired` to signal that a full resync is required.
+
+The supervisor-backed transport implements `sync()`. The in-memory transport throws on `sync()`.
 
 ## Mail Tools
 
@@ -863,7 +873,7 @@ When the response arrives, the reactor matches it against the registered correla
 
 ## In-Memory Transport
 
-For development, testing, and the initial prototype, an in-memory transport implements the full interface without network I/O. Messages are routed through memory within a single process.
+For development, testing, and the initial prototype, an in-memory transport implements the interface without network I/O. `sync()` and the distribution list operations are the exceptions: they throw. Messages are routed through memory within a single process.
 
 The in-memory transport maintains:
 
@@ -876,4 +886,4 @@ The in-memory transport maintains:
 
 Search, fetch, thread, flag, and move operations are array operations over the in-memory store. THREAD REFERENCES is implemented as the RFC 5256 algorithm over the stored messages. BODYSTRUCTURE is computed from the message's MIME metadata. Partial fetch returns the requested part from the parsed structure.
 
-The in-memory transport is not a mock. It implements the full interface with correct semantics — UID ordering, MODSEQ tracking, flag persistence, thread construction. The only difference from a real SMTP/IMAP transport is that messages do not traverse a network.
+The in-memory transport is not a mock. The operations it implements have correct semantics — UID ordering, MODSEQ tracking, flag persistence, thread construction. Messages do not traverse a network.
