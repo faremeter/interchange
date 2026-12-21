@@ -17,6 +17,12 @@ For the observed-vs-documented narrative of Anthropic's wire behaviour
 - `claude-opus-5`
 - `claude-fable-5`
 - `claude-haiku-4-5-20251001`
+- `claude-opus-4-8`
+- `claude-opus-4-7`
+- `claude-opus-4-6`
+- `claude-opus-4-5-20251101`
+- `claude-sonnet-4-6`
+- `claude-sonnet-4-5-20250929`
 
 The full per-capability list is in `SUPPORT_MATRIX` in
 `@intx/inference-discovery/catalog`.
@@ -26,7 +32,11 @@ The full per-capability list is in `SUPPORT_MATRIX` in
 ```ts
 import { createAnthropicPlugin } from "@intx/inference-discovery-anthropic";
 
-const plugin = createAnthropicPlugin({ apiKey: process.env.ANTHROPIC_API_KEY });
+const apiKey = process.env.ANTHROPIC_API_KEY;
+if (apiKey === undefined) {
+  throw new Error("ANTHROPIC_API_KEY is not set");
+}
+const plugin = createAnthropicPlugin({ apiKey });
 // Hand off to runCapture from @intx/inference-discovery.
 ```
 
@@ -51,8 +61,8 @@ runner writes the bundle:
   `files-api-reference-streaming`) — the plug-in first uploads the
   intent's media asset to the Anthropic files endpoint, then uses
   the returned file id to construct the messages body for the
-  second step. Each step writes its own `upload/` and `generate/`
-  subdirectory under the run root.
+  second step. The upload step writes `exchanges/0/` and the
+  messages step writes `exchanges/1/` under the run root.
 - **Multi-turn function calling**
   (`function-calling-multi-turn`,
   `function-calling-multi-turn-streaming`,
@@ -60,8 +70,8 @@ runner writes the bundle:
   `function-calling-with-thinking-streaming`) — turn 1 is sent as
   usual; the plug-in extracts the model's content blocks from the
   parsed response and sends a turn-2 body that echoes the
-  assistant turn verbatim and appends the tool result. Each turn
-  writes its own `turn-1/` and `turn-2/` subdirectory.
+  assistant turn verbatim and appends the tool result. Turn 1
+  writes `exchanges/0/` and turn 2 writes `exchanges/1/`.
 - **Redacted thinking**
   (`redacted-thinking`, `redacted-thinking-streaming`) — turn 1
   produces a redacted thinking block that turn 2 must echo back
