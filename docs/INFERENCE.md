@@ -12,7 +12,7 @@ The inference package (`@intx/inference`) is the provider-agnostic LLM layer tha
 
 **One event protocol.** The inference event stream is the session channel protocol. Events emitted by the inference layer are the same events that flow to session channel subscribers. There is no internal format that gets translated into an external format. One protocol, end to end.
 
-**Event-driven, not request-driven.** The agent reactor processes events from multiple sources — humans, other agents, the system, tool completions — and asks the director what to do next. It can suspend for external reasons (approval gates, payment, credential refresh) and resume from where it left off. Suspension is a first-class concept, not an error.
+**Event-driven, not request-driven.** The agent reactor processes events from multiple sources — humans, other agents, the system, tool completions — and asks the director what to do next. It can suspend for external reasons (an approval, or a correlated response from another agent or a human) and resume from where it left off. Suspension is a first-class concept, not an error.
 
 **Pluggable by default.** The reactor, tool execution, context management, and compaction are all director-driven. The inference package provides the machinery; consumers provide the policy. But the reactor enforces safety invariants regardless of director behavior — it validates actions, catches director exceptions, and prevents resource leaks.
 
@@ -25,25 +25,30 @@ This inverts the typical approach where each provider implements the full stream
 **Day-one providers:**
 
 - **Anthropic** — Messages API with streaming, extended thinking, prompt caching
-- **OpenAI-compatible** — Covers OpenAI, OpenRouter, OpenCode Go/Zen, and self-hosted endpoints (Ollama, vLLM)
+- **OpenAI-compatible** — Chat Completions. Covers OpenAI, OpenRouter, OpenCode Go/Zen, and self-hosted endpoints (Ollama, vLLM)
+- **OpenAI Responses** — The Responses API (`POST /responses` by default) for OpenAI and for other backends that speak the same protocol, for example Codex and xAI Grok. The adapter uses the same rate-limit header readers and effort mapping as the Chat Completions adapter. Per-source `quirks` (`ResponsesQuirks`) set the request path, extra headers, the system prompt role and shape, the content shape, the reasoning summary, the `maxEffort` wire value, the values of `store` and `stream` (the adapter always sends both), and whether the adapter sends `max_output_tokens` and `temperature`. A quirk cannot set the `authorization` header, and an unknown quirk key fails adapter construction. The adapter does not read `InferenceOptions.responseFormat` (see Structured Outputs).
 - **Google GenAI** — Gemini `streamGenerateContent` over SSE. The request builder translates the internal `ConversationTurn[]` format into Gemini's `contents`/`systemInstruction`/`tools`/`generationConfig` shape, including the three `MediaSource` variants (`base64` → `inlineData`, `file-reference` and `url` → `fileData`/`fileUri`), `tool_call`/`tool_result` round-trip (with a callId-to-name lookup built from prior assistant turns), `ThinkingBlock` round-trip with positional `thoughtSignature` pairing (signature on the block attaches to the next non-thinking part — typically a `functionCall` — matching the wire convention), and lowercase-to-uppercase `responseModalities`. The SSE response parser handles plain-text streaming, thinking streams, function-calling, image output, and code execution: per-part block-index allocation (consecutive same-kind parts coalesce; different-kind parts allocate a fresh index; each `functionCall`, `inlineData`, `executableCode`, and `codeExecutionResult` is its own atomic block), `thoughtSignature` on a follow-on part emits `inference.block.signature` against the preceding thinking block's index, `functionCall` parts emit `inference.tool_call.start` + a single `inference.tool_call.delta` carrying the full serialized args (Gemini delivers args complete, not fragmented), `inlineData` parts emit `inference.image_output` with the bytes wrapped as a base64 `ImageBlock`, and `executableCode`/`codeExecutionResult` parts emit `inference.code_execution.start`/`inference.code_execution.result` with a synthetic per-response `gemini-exec-<index>` request id back-pointed from the result block (Gemini's wire carries no explicit back-pointer; the parser enforces strict LIFO pairing with depth 1). The `language` field is passed through verbatim — Gemini emits SCREAMING_CASE (e.g. `"PYTHON"`) and cross-provider comparisons must account for that. Gemini's `outcome` enum maps to the normalized `status` field as `OUTCOME_OK → "ok"`, `OUTCOME_FAILED → "error"`, `OUTCOME_DEADLINE_EXCEEDED → "timeout"`; the raw enum is preserved on `providerOutcome`, and an unknown outcome surfaces as `protocol_mismatch`. A single `inference.usage` emission fires at the terminal event (the one carrying `finishReason`), mapping `promptTokenCount`/`candidatesTokenCount`/`thoughtsTokenCount`/`cachedContentTokenCount` onto `TokenUsage`'s `input`/`output`/`thinking`/`cacheRead`. Grounding is surfaced as citation events: a candidate's `groundingMetadata.groundingSupports` expands into one `inference.citation` event per `(support, chunk)` pair, with the citation's `citedText`/`textOffset` taken from the support's `segment` and the `source` taken from the referenced `groundingChunks[].web` entry (uri + title). Citations anchor to the current text block's index — grounding without a preceding text anchor surfaces as `protocol_mismatch`. Chunk kinds other than `web` (a future shape that has not yet appeared in the captured corpus) are skipped to avoid synthesizing a citation source from a field set the parser cannot map; an out-of-range chunk index in a support throws. `inference.error` mapping for non-`STOP` finish reasons is not yet wired into the parser; events carrying that wire shape either fall through with no internal emission or surface as `protocol_mismatch` via schema validation.
 
 ### Provider Registry
 
 Providers register as adapter pairs (request builder + response parser). Registration is a map keyed by provider identifier. Custom providers register the same way built-in providers do. No lazy loading ceremony, no class hierarchy.
 
+The built-in registry (`createBuiltinRegistry` in `@intx/inference/providers`) has six keys. `openai` and `openai-compatible` both select the Chat Completions adapter. `openai-responses` and `openai-compatible-responses` both select the Responses adapter. `anthropic` and `google-genai` select their own adapters.
+
 Operators declare custom adapters in `SIDECAR_ADAPTER_MANIFEST`. The value is a JSON array of `{ provider, specifier, export }` entries. Each specifier resolves to arbitrary code, so the manifest is operator configuration, never tenant data. The sidecar merges the manifest entries over the built-in registry, and that merged registry is the single authority. A `model_provider` catalog row names an adapter by its `plugin` key, which is a built-in key or a key that the manifest declares. A key starts with a lowercase letter or digit and contains only lowercase letters, digits, `.`, `_` and `-`. Thus a key can be part of the `inference.source:<plugin>:<model>` grant identifier without ambiguity. A key that the registry does not know fails deploy admission with a clear error, and the sidecar does not use a fallback. A manifest entry's `provider` follows the same key grammar. The hub and the sidecar both refuse to start with a manifest that has an entry outside the grammar, and the error names the entry and the rule. The hub does not use the manifest to resolve adapters. It sends the entries unchanged to every provisioned sidecar on the ensure request, and process provisioners give them to the sidecar as `SIDECAR_ADAPTER_MANIFEST`.
 
 ### Credential Injection
 
-Adapters never see the API key. The harness performs credential substitution between the adapter's `buildRequest` and `fetch`, scanning every header value for sentinel placeholders and replacing exact matches with material derived from `InferenceSource.apiKey`. Two sentinels are defined:
+Adapters never see the API key. The harness performs credential substitution between the adapter's `buildRequest` and `fetch`, scanning every header value for sentinel placeholders and replacing exact matches with the source's secret. The source holds no secret. It holds a `credentialId`, and the harness resolves the secret from the run's credential cell with a `CredentialMaterialResolver` (`readMaterial`) at send time. The harness reads the secret once per request, and only when a header carries a sentinel. Two sentinels are defined:
 
-- `CREDENTIAL_SENTINEL` — replaced with the API key verbatim. Use for headers like `x-api-key` (Anthropic) and `x-goog-api-key` (Google).
-- `BEARER_CREDENTIAL_SENTINEL` — replaced with `Bearer <apiKey>`. Use for `authorization` headers in providers that follow the Bearer convention (OpenAI and OpenAI-compatible).
+- `CREDENTIAL_SENTINEL` — replaced with the secret verbatim. Use for headers like `x-api-key` (Anthropic) and `x-goog-api-key` (Google).
+- `BEARER_CREDENTIAL_SENTINEL` — replaced with `Bearer <secret>`. Use for `authorization` headers in providers that follow the Bearer convention (OpenAI and OpenAI-compatible).
 
 A new provider declares its credential header by placing the appropriate sentinel as the header value in its `buildRequest`; no harness change is required. Both sentinels are exported from `@intx/inference` so third-party adapters — loaded from an `AdapterManifest` (`@intx/types/adapter-manifest`) via `loadAdapterRegistry` (`@intx/inference/providers`) — can use them directly. Match is exact: substring occurrences are not replaced.
 
 ### Capability Detection
+
+> **Planned / Not Yet Implemented.** The OpenAI-compatible adapter does not detect endpoint features, by base URL or by any other means. Each source states its differences in its `quirks` bag (`OpenAIQuirks`): `maxTokensField`, `reasoningFieldNames`, `forceAssistantReasoningContent`, and `maxEffort`. An absent quirk takes the strict protocol default, and an unknown quirk key fails adapter construction.
 
 Not all OpenAI-compatible endpoints support the same features. "Speaks the OpenAI protocol" is not a single capability — it's a family of overlapping feature sets.
 
@@ -96,11 +101,11 @@ inference.error           — Model call failed (carries error classification an
 inference.retry           — Retry-policy decision between attempts (carries failed attempt #, chosen delayMs, previous error)
 
 tool.start                — Tool execution begins
-tool.update               — Partial tool output (streaming tools)
+tool.update               — Partial tool output (streaming tools; planned, not emitted today)
 tool.done                 — Tool execution completed
 
 message.received          — Inbound message arrived (reactor-internal; not forwarded to session channel subscribers)
-message.queued            — Inbound message queued for later processing
+message.queued            — Inbound message queued for later processing (planned, not emitted today)
 message.correlated        — Inbound message matched to pending outbound
 
 connector.reply           — Agent reply sent to the conversation (carries content, checkpoint hash and turn ID)
@@ -117,6 +122,7 @@ fork.created              — New fork spawned (mode, fork ID, parent ID)
 fork.done                 — Fork completed (with result if child mode)
 fork.error                — Fork failed
 fork.aborted              — Fork was aborted
+                            (fork.* events are planned and not emitted today; see Forking)
 ```
 
 ### Usage Event Ordering
@@ -138,7 +144,7 @@ Every event carries a monotonic sequence number scoped to the session. The seque
 - Ordered replay from a buffer for late-joining subscribers
 - Total ordering of all session activity for audit
 
-Fork events carry both a session-scoped sequence number and a fork ID, so subscribers can route events to the correct conversation view.
+Fork events are planned (see Forking). In the design, they carry both a session-scoped sequence number and a fork ID, so subscribers can route events to the correct conversation view.
 
 ## Message Format
 
@@ -213,8 +219,8 @@ When conversations cross provider boundaries (model switch, agent handoff, sessi
 Transformations:
 
 - **SafetyRatingBlock** — prompt-level structured safety is output-only. Adapters rewrite each `safety_rating` block to text via `formatSafetyRatingText` when marshaling request history (Gemini, Anthropic, OpenAI). `transformMessages` applies the same rewrite when a caller invokes it for a model switch; today transform is not wired automatically into the reactor — adapter-side marshaling is the live path.
-- **Tool call ID normalization** — Provider ID formats vary (OpenAI Responses API generates 450+ character IDs with pipes; Anthropic has strict format requirements). IDs are normalized to a portable format with a bidirectional mapping for round-trip fidelity.
-- **Thinking block handling** — Encrypted/redacted reasoning blocks are valid only for the originating model. Stripped when replaying to a different provider.
+- **Tool call ID normalization** — Provider ID formats vary (OpenAI Responses API generates 450+ character IDs with pipes; Anthropic has strict format requirements). `createIDNormalizer` builds a bidirectional map from each provider ID to a portable `tc_` ID and back. Nothing outside its tests calls it today: no adapter, no reactor path, and not `transformMessages` normalizes tool call IDs.
+- **Thinking block handling** — Encrypted/redacted reasoning blocks are valid only for the originating model. `transformMessages` strips `thinking` blocks when the target model is different. It does not strip `redacted_thinking` blocks. The adapters handle those on marshal: the Anthropic adapter sends them verbatim, the OpenAI Chat Completions and OpenAI Responses adapters drop them, and the Google GenAI adapter throws.
 - **Thinking signature preservation** — Opaque signatures for multi-turn reasoning continuity are kept for same-model, dropped for cross-model.
 - **Citation block handling** — Citation blocks are server-emitted attribution metadata for content the model already produced; they are not part of the active conversation state subsequent turns need to make sense of, and not every provider's input wire shape accepts them. Dropped when serializing history to a target provider whose wire shape has no citation input; downstream consumers that need to preserve citation attribution across provider switches read the finalized turn's `content[]` directly rather than relying on echo-back through history.
 - **Orphaned tool call recovery** — Interrupted conversations show tool calls without results. Synthetic error results are injected so the target model sees a complete tool sequence.
@@ -262,6 +268,8 @@ Gemini enforces a JSON Schema subset that is narrower than OpenAI strict mode. C
 The adapter forwards the caller's schema verbatim. When Gemini rejects, the HTTP error surfaces verbatim through the existing error classifier rather than failing with an adapter-side message that may lag Google's evolving subset rules. OpenAI's `name` and `strict` flags have no Gemini equivalent and are ignored when present.
 
 **Anthropic**: no native structured-outputs API. The adapter raises at the marshaling boundary for `kind: "json"` and `kind: "json-schema"` rather than synthesizing a hidden tool wrapper. `kind: "text"` is a no-op, so a cross-provider call site can pass `{ kind: "text" }` uniformly without conditional logic.
+
+**OpenAI Responses**: the adapter does not read `responseFormat`. It sends no output-format field for any `kind`, and it gives no error or warning. A `json` or `json-schema` request to a Responses source gets the provider's default output.
 
 ### Refusal semantics
 
@@ -337,7 +345,7 @@ The harness (described in ARCHITECTURE.md) is the agent's runtime. The inference
 - Instantiates the reactor with a director, context store, provider configuration, and director policy
 - Delivers inbound messages from the message bus to the reactor
 - Routes reactor events to session channel subscribers
-- Manages the agent's credential lifecycle (the reactor requests credentials via gates; the harness fulfills them)
+- Manages the agent's credential lifecycle (the harness resolves each source's secret at send time; the reactor has no credential gate)
 - Handles agent lifecycle (startup, shutdown, health checks) — the reactor handles inference lifecycle
 
 The reactor does not own the message bus, the session channel, or the credential store. It owns the inference loop, tool execution, context management, and event emission. The harness is the integration layer.
@@ -370,20 +378,20 @@ Event arrives → Director decides → Reactor executes → Next event
 - `reactor.gate.cleared` — A suspension condition resolved (with gate result)
 - `resume.execute_tools` — An approval resolved and a parked tool call is being re-run (carries the calls the reactor is about to dispatch)
 - `resume.tool_result` — A parked call is answered with a synthesized result (an approval was rejected or timed out; carries the error tool result). The result is injected, not executed, so no `tool.done` follows
-- `abort` — The reactor should shut down (with reason)
+- `abort` — The reactor should shut down (with reason). The reactor handles this event itself and does not give it to the director
 
 **Actions** (things the reactor can do, as directed by the director):
 
-- `infer` — Call a model with a message history, model, and options
+- `infer` — Call a model with the message history and options. `InferenceOptions` has no model field: the model comes from the active inference source
 - `execute_tools` — Execute tool calls (sequential or parallel)
 - `suspend` — Wait for a gate to clear (approval, payment, credential, custom)
-- `fork` — Create a new reactor with copied context
+- `fork` — Create a new reactor with copied context (planned; see Forking. The reactor does not run it today)
 - `emit` — Send a custom event to session channel subscribers (see below)
-- `checkpoint` — Commit current state to the context store without suspending
+- `checkpoint` — Name the next commit. A `checkpoint` alone writes nothing (see [Working State and Commits](#working-state-and-commits))
 - `wait` — Return to the event loop without shutting down (idle until next event)
 - `done` — Reactor is finished (terminal, no further events processed)
 
-The reactor is a thin dispatch layer. It doesn't decide what to do — the director does. The reactor executes actions reliably: manages the streaming harness for inference, dispatches tool calls, handles suspension mechanics, manages fork lifecycle.
+The reactor is a thin dispatch layer. It doesn't decide what to do — the director does. The reactor executes actions reliably: manages the streaming harness for inference, dispatches tool calls, and handles suspension mechanics.
 
 ### Event Ordering
 
@@ -415,7 +423,7 @@ The director receives:
 - **state** — The current message history, active forks, pending gates, async operations, token accounting
 - **capabilities** — What the reactor can do (infer, execute tools, fork, suspend, emit, checkpoint, compact, wait, done)
 
-It returns one or more actions. Multiple actions execute concurrently where possible (parallel tool calls, fork + continue).
+It returns one or more actions. Multiple actions execute concurrently where possible (parallel tool calls).
 
 **If the director throws an exception**, the reactor catches it, emits `reactor.error` with the exception details, and initiates graceful shutdown. The director is user-provided code and must not be able to crash the reactor without a clean terminal event.
 
@@ -426,7 +434,7 @@ It returns one or more actions. Multiple actions execute concurrently where poss
 The reactor validates the action set returned by the director before executing:
 
 - **No conflicting actions** — At most one `infer` action. At most one `done`. `infer` + `done` is invalid.
-- **Fork is composable** — `fork` can appear alongside `infer` or `execute_tools` (fork happens concurrently).
+- **Fork is composable** — `fork` can appear alongside any other action, and fork IDs must be unique. The reactor does not run a `fork` today: it emits a non-fatal `reactor.error` (`Fork action is not supported in this build`) and runs the other actions (see [Forking](#forking)).
 - **Multiple tool executions collapse** — Multiple `execute_tools` actions are merged into a single parallel batch.
 - **Suspend is exclusive** — `suspend` cannot appear alongside `infer` or `execute_tools`. You either do work or you wait.
 - **Reply is terminal for the cycle** — At most one `reply` action. It carries a `content` string. The reactor flushes any pending cycle work, emits a `connector.reply` event carrying the content (and the current checkpoint hash, when one exists), then returns to the event loop to await the next inbound message. Because `reply` ends the cycle by handing content back to the connector, it cannot appear alongside `infer`, `execute_tools`, `done`, `suspend`, or `wait` — the reactor will not both reply and continue doing work or terminate in the same set. It composes with the always-composable actions (`fork`, `emit`, `checkpoint`), which fire before the reply is emitted.
@@ -438,9 +446,13 @@ Invalid action sets produce a `reactor.error` event with a diagnostic message. T
 
 ### Message Handling
 
-Inbound messages arrive at the reactor regardless of current state. Correlated messages (responses to pending outbound requests) are matched and resolved by the reactor before the director sees them (see Correlation). Non-correlated messages are delivered to the director as `message.received` events. The director decides how to handle them:
+Inbound messages arrive at the reactor regardless of current state. Correlated messages (responses to pending outbound requests) are matched and resolved by the reactor before the director sees them (see Correlation). Non-correlated messages are delivered to the director as `message.received` events. The reactor appends the message to the message history when it dequeues the event, before the director decides. The reactor awaits each inference call and tool batch, and it dequeues their completion events before inbound mail. A message that arrives mid-cycle waits in the queue until the cycle is quiet: the inference, any tool batch that follows, and any inference that those tool results start. The director decides when the model sees the message:
 
-**Queue** — Add to the message history for the next model call. The model sees the message when the current action completes. This is the simple case: a human sends a follow-up while the model is generating.
+**Infer** — Return `infer` at once. The default director does this.
+
+**Queue** — Return `wait`. The message stays in the history, and the next model call sees it. This is the simple case: a human sends a follow-up while the model is generating.
+
+> **Planned / Not Yet Implemented.** The three options below do not exist today. No action aborts an inference call in flight, the reactor does not run `fork`, and the director cannot drop a message, because the reactor appends it to the history before the director sees it.
 
 **Inject as steering** — Abort the current inference call, add the message to the history, and re-infer. The model sees the message immediately. Use case: an admin sends a priority redirect.
 
@@ -619,6 +631,8 @@ A director built after a respawn holds no batches. When a resumed call's batch i
 
 ### Forking
 
+> **Planned / Not Yet Implemented.** Forks do not exist today. The action validator accepts a `fork` action, but the reactor does not run it: it emits a non-fatal `reactor.error` (`Fork action is not supported in this build`). No code emits `fork.*` events, and `ReactorState.activeForks` stays empty.
+
 When the director returns a `fork` action, the reactor creates a new reactor instance. Two fork modes are supported:
 
 **Independent** — The new reactor gets a full copy of the message history up to the fork point. After that, the two reactors share nothing. Each has its own message history, its own director state, its own lifecycle, its own token accounting. In git terms, this is a branch that diverges immediately. The harness manages both reactors. Use case: handling a completely separate conversation.
@@ -650,9 +664,9 @@ The director has several options when it sees a pending result:
 
 **Suspend** — Enter a gate that waits for the correlated response. The reactor suspends but continues receiving messages. When the reactor resolves the correlation, it clears the gate and injects the resolution into the message history.
 
-**Continue** — Infer with partial results. The model sees "message sent, awaiting response" as the tool result and can do other work while waiting. When the reactor resolves the correlation later, it emits a `message.correlated` event and the director handles it normally (queue, inject, fork).
+**Continue** — Infer with partial results. The model sees "message sent, awaiting response" as the tool result and can do other work while waiting. When the reactor resolves the correlation later, it emits a `message.correlated` event and appends the response to the history, where the next model call sees it.
 
-**Fork** — Spawn a child fork that suspends at the gate while the parent continues working. When the reactor resolves the correlation, the child processes it and reports the result back to the parent.
+**Fork** (planned; see Forking) — Spawn a child fork that suspends at the gate while the parent continues working. When the reactor resolves the correlation, the child processes it and reports the result back to the parent.
 
 This pattern is uniform across all async operations: message passing, payment requests, approval gates, credential refresh. The tool does the immediate action; the reactor owns matching responses to pending correlations; the director manages the wait strategy.
 
@@ -700,7 +714,9 @@ Before executing an action, the reactor checks **gates**. A gate can pass or blo
 
 When a gate blocks, the reactor emits `reactor.gate.blocked` and suspends. It resumes when the gate clears (`reactor.gate.cleared`). Gates handle platform-level concerns:
 
-- **Approval** — Tool call requires human approval. The reactor suspends, the request flows through the message bus, resumes on approval or terminates on denial.
+> **Planned / Not Yet Implemented.** The payment, credential, budget, and child-completion gates exist only as `GateType` values. No shipped code raises them, and the reactor gives them no behavior of their own. A credential failure does not open a gate: the reactor fails over to the next inference source (see [Source Failover](#source-failover)).
+
+- **Approval** — Tool call requires human approval. The reactor suspends and the request flows through the message bus. On approval, the reactor re-runs the parked call. On a rejection or a timeout, the reactor answers the parked call with an error result (`resume.tool_result`), and the turn continues.
 - **Payment** — Next action requires payment. Suspends until wallet is funded.
 - **Credential** — Provider credential expired. Suspends while sidecar refreshes via control plane.
 - **Budget** — Cost/turn/token threshold exceeded. Director decides: compact, pause, or terminate.
@@ -745,7 +761,7 @@ Gates without timeouts are resource leaks. The reactor prevents them.
 
 Gates are checked before action execution, not polled. The reactor yields and is resumed by the gate's resolution mechanism.
 
-Inbound messages are still delivered to the director during gate suspension. The director can queue them, fork to handle them, or ignore them. Suspension doesn't mean deaf.
+Inbound messages are still delivered to the director during gate suspension. The reactor appends each one to the history, as at any other time (see Message Handling), and the director decides whether to infer now or wait. Suspension doesn't mean deaf.
 
 If multiple gates are active simultaneously (possible when the director suspends at a compound gate or multiple gates from different operations), they resolve independently. The reactor delivers `reactor.gate.cleared` events in the order gates clear. If two clear simultaneously, delivery order is unspecified but both are delivered.
 
@@ -753,17 +769,16 @@ If multiple gates are active simultaneously (possible when the director suspends
 
 **Suspend** and **checkpoint** are distinct operations:
 
-- **Checkpoint** commits the current reactor state (message history, async state, token accounting) to the context store without stopping the reactor. The reactor continues processing events after the commit completes.
-- **Suspend** stops the reactor at a gate. The reactor is idle until the gate clears. Suspension does not automatically checkpoint — if the director wants durability across process restarts, it should return `[checkpoint, suspend]` as a compound action.
+- **Checkpoint** sets the message of the next commit. It does not commit by itself: a `checkpoint` alone writes nothing, and its message waits for the next commit point. A commit point with no other work still writes when a `checkpoint` message is set (see [Working State and Commits](#working-state-and-commits)).
+- **Suspend** stops the turn at a gate. The turn is idle until the gate clears. Every suspend commits the gate and its pending operation before it emits `reactor.gate.blocked`, so the park survives a process restart. A `checkpoint` alongside a suspend only names that commit.
 
 When the reactor suspends, its resumable state is:
 
 - The message history
-- The pending action (what was about to happen when the gate blocked)
-- Active gates and their context (including timeouts)
-- Active forks and their state
-- Async operations (pending ops list, each with the turn ID of the turn that parked it)
-- Token accounting
+- The pending operations. Each one carries the turn ID of the turn that parked it, whether a gate parks it (`gated`), the gate ID and its absolute deadline when it has one. An ask-rail approval also carries the parked tool call.
+- The token usage totals
+
+The reactor does not persist gates as separate state. On a restart, it registers every loaded pending operation and re-arms a gate for each gated one, with the time that remains to its deadline.
 
 If this state has been checkpointed, the harness process can restart and the reactor can resume from the checkpoint. This supports the lifecycle patterns in ARCHITECTURE.md — agents that survive restarts, migrate between harnesses, or hibernate when idle.
 
@@ -771,17 +786,17 @@ If this state has been checkpointed, the harness process can restart and the rea
 
 When the reactor receives an `abort` event or the director returns `done` (note: `wait` does _not_ trigger shutdown — it returns to the event loop):
 
-1. The director receives the terminal event and returns cleanup actions
+1. The director gets no `abort` event and returns no cleanup actions. On an `abort`, the reactor ends the running turn `failed` (kind `aborted`) and starts the shutdown at once. On `done`, the reactor first commits the cycle and settles the turn
 2. In-flight inference calls are aborted (AbortSignal fires)
 3. In-flight tool executions are aborted (AbortSignal fires) — tools must handle this gracefully
 4. Active gates are cleared with `reason: "shutdown"`
-5. Child forks receive abort propagation (the director can override per-fork — independent forks may outlive their parent)
-6. The reactor emits `reactor.done` or `reactor.error` as the terminal event
+5. Child forks receive abort propagation (planned with forks; see Forking)
+6. The reactor emits `reactor.done` as the terminal event. A fatal path emits its `reactor.error` before the shutdown starts
 7. No further events are processed after the terminal event
 
 **Cleanup time limit**: the reactor enforces a maximum shutdown duration (configurable, default 30 seconds). If cleanup exceeds this, remaining operations are force-killed and the terminal event fires immediately.
 
-**Cleanup actions cannot trigger new gates.** If the director returns a `suspend` during shutdown, it is ignored. Shutdown is not interruptible.
+**No cleanup actions.** The director takes no part in the shutdown, so the shutdown cannot open a new gate. Shutdown is not interruptible.
 
 ### Keeping It Simple
 
@@ -803,27 +818,29 @@ The reactor director is the consumer's orchestration policy. One core director i
 
 The core director is a decision function. It receives an event and returns action(s):
 
-- On `message.received` — Decide: infer, fork, queue, ignore. Choose the model.
+- On `message.received` — Decide: infer now, or wait. The reactor has already appended the message to the history (see Message Handling).
 - On `inference.done` with tool calls — Decide: execute tools (which ones, sequential or parallel), or stop.
 - On `inference.done` without tool calls — Decide: reply, wait, or done.
-- On `inference.error` — Decide: retry, compact, switch model, or fail.
+- On `inference.error` — Decide: reply with the error, compact, or fail. The error arrives only after the harness retries and the reactor's source failover (see [Source Failover](#source-failover)). The default director replies with an error message.
 - On `tool.done` — Decide: infer again, execute more tools, wait, or done.
 - On `reactor.gate.cleared` — Resume the suspended action, or take a different action based on the gate result.
 - On `resume.execute_tools` — Execute the re-dispatched calls the reactor supplies (an approved approval re-running its parked call).
 - On `resume.tool_result` — Count the synthetic tool result the reactor already appended (an approval rejected or timed out) as the answer to its call, and re-infer when that answer completes the call's batch.
-- On `message.received` while suspended — Decide: queue, fork, or ignore.
+- On `message.received` while suspended — Decide: infer now, or wait, as for any other message.
 
 The director also provides:
 
 - **Tool execution** — The actual tool runner. Receives tool calls, returns results. How and where tools run is the consumer's problem.
 - **Gate definitions** — Which gates to check before which actions. Can be static or dynamic.
-- **Model selection** — Which model for each inference call. Per-call, not per-session. Enables cost-based routing, fallback, and capability matching.
-- **Fork policy** — How to initialize a new fork's director state. Called when a fork action is executed.
-- **Commit messages** — The reactor commits at fixed points (see [Working State and Commits](#working-state-and-commits)). The `checkpoint` action names the next commit, and forces it when the cycle has no other work.
+- **Model selection** (planned) — Which model for each inference call. Per-call, not per-session. Enables cost-based routing, fallback, and capability matching. This does not exist today: `InferenceOptions` has no model field, each call uses the model of the active inference source, and only source failover changes that source.
+- **Fork policy** (planned; see Forking) — How to initialize a new fork's director state. Called when a fork action is executed.
+- **Commit messages** — The reactor commits at fixed points (see [Working State and Commits](#working-state-and-commits)). The `checkpoint` action names the next commit. It does not commit by itself, but a commit point with no other work still writes when a `checkpoint` message is set.
 
 ### Extension Hooks
 
 Extensions layer on top of the core director without replacing it. Extensions are guard-style hooks that block or allow rather than mutate content. Content-mutating roles use the Transform / Compactor surface described in [Context Transforms and Compactors](#context-transforms-and-compactors) — the term `Extension` is reserved for hooks that gate.
+
+> **Planned / Not Yet Implemented.** Only the before-tool hook exists (`BeforeToolExtension`). `AfterToolExtension` is a type in `@intx/types` that the reactor never calls. The provider request intercept and message routing hooks do not exist.
 
 - **Before tool execution** — Can block a tool call with a reason (authorization, policy). The first extension that blocks wins — the chain short-circuits and the tool call produces an error result with the blocking reason. Later extensions in the chain do not see blocked calls. Any decision can carry the `ToolAuthorization` the extension resolved (resource, action, effect, the deciding grant and every matching grant); `createAuthzExtension` returns one for every effect. When `authorize` throws, the extension throws and returns no authorization. The `authorize` callback supplied to `createAuthzExtension` carries three arguments: `(resource, action, context: Ctx) => Promise<AuthzCallResult>`. The first two name what the model wants to do; the third is a generic per-call context that lets a higher-layer runtime (today: `@intx/workflow`) attach its own per-call vocabulary without leaking that vocabulary into the reactor or the agent harness. `AuthzExtensionOptions` is generic in `Ctx` with a default of `unknown`; the reactor's call site supplies `{} as Ctx` because it has no domain knowledge to construct anything else. Callers that want a populated context build it by closure: `@intx/workflow`'s per-step env wraps the workflow-level authorize so every authz call delegates with `{ stepId, attempt, runId }: AuthorizeContext` captured for the originating step. Bare callers (anything instantiating `createAgent` outside a workflow run) leave the third arg unused. The widening is type-level only — the existing call shape is preserved, and `permissiveAuthorize` from `@intx/agent/testing` accepts the third arg and ignores it.
 - **After tool execution** — Can modify tool result content, details, or error flag. Extensions run in order; each sees the output of the previous. Enables redaction, enrichment, or audit logging.
@@ -1007,6 +1024,8 @@ A workflow step stores the record of each commit in the entry that commit adds t
 
 Token usage is tracked per-message from provider usage reports. The context store maintains a running total of consumption alongside the message history.
 
+> **Planned / Not Yet Implemented.** The package has no token estimation. The reactor adds usage to its token accounting only from the `inference.done` of a completed call, so a failed or aborted call adds nothing.
+
 When usage data is unavailable (errored or aborted requests), the package falls back to character-based estimation (characters / 4) calibrated against the last successful response. This heuristic is imprecise — it undercounts for CJK text and overcounts for single-character-heavy code — but it provides a usable floor for compaction decisions and wallet accounting. Providers that return usage data on error responses are preferred.
 
 **Context length degrades performance.** Research (Liu et al., "Lost in the Middle," TACL 2024; arxiv 2510.05381) demonstrates that model performance degrades as context length increases, even when the model can perfectly retrieve all relevant information. The effect is task-dependent and model-dependent — frontier models on simple retrieval tasks show single-digit degradation, while smaller models on complex reasoning tasks show degradation exceeding 50%. The degradation follows a U-shaped curve: information at the beginning and end of context is retrieved most reliably; information in the middle suffers a roughly 20 percentage point accuracy drop relative to the ends. This is not purely a retrieval problem — it is a property of attention mechanisms under long inputs.
@@ -1019,7 +1038,7 @@ Compaction is invoked by the director via the `compact` action, which selects a 
 
 - **Capacity** — Context usage approaches the model's window limit. This is the standard trigger.
 - **Cost** — The per-request input token cost exceeds a threshold. A conversation spending $0.50/request on input tokens when it could spend $0.10 after compaction is wasting wallet balance. The cost threshold is configured by the tenant or agent policy.
-- **Overflow recovery** — The model rejects a request as too long. One automatic compaction attempt, then fail. No infinite loops.
+- **Overflow recovery** — The model rejects a request as too long. The reactor does not compact automatically, and no compactor ships. A `context_overflow` error does not fail over: it goes to the director, and the default director replies with an error message. A custom director can return `compact` with a compactor it registers.
 - **Quality** — Context length has crossed a threshold where model performance is measurably degraded. This is distinct from capacity (which triggers near the hard limit) and cost (which triggers on per-request spend). A quality trigger fires earlier, compacting proactively to maintain reasoning accuracy rather than waiting for the context to approach overflow. The threshold is model-dependent and configured by the agent policy.
 - **Explicit** — The director requests compaction directly.
 
@@ -1040,16 +1059,16 @@ Provider errors are classified into categories that determine the reactor's resp
 
 ### Error Categories
 
-- **Retryable** — Rate limits (429), server errors (500, 502, 503, 504), overload, network failures. Response: exponential backoff with retry.
-- **Context overflow** — Request exceeds the model's context window. Each provider phrases this differently (20+ known patterns). Response: trigger compaction, not retry.
-- **Credential failure** — Authentication rejected, token expired. Response: emit a credential gate, suspend the reactor for credential refresh. In a platform with managed credentials, expiry is expected and recoverable.
+- **Retryable** — Rate limits (429), server errors (500, 502, 503, 504), overload, network failures. Response: exponential backoff with retry, then failover to the next source.
+- **Context overflow** — Request exceeds the model's context window. Each provider phrases this differently (20+ known patterns). Response: no retry and no failover. The director gets the error. No compactor ships, so the default director replies with an error message.
+- **Credential failure** — Authentication rejected, token expired. Response: no retry. The reactor fails over to the next inference source. When no source is left, the director gets the error, and the default director replies with an error message. The reactor has no credential gate and does not suspend for a credential refresh.
 - **Quota exhausted** — Provider-level usage limit hit (distinct from transient rate limits). The `runInference` wrapper retries it mechanically (see Retry Behavior); once the wrapper gives up, the reactor fails over to the next inference source rather than re-running the exhausted one.
 - **Fatal** — Invalid request, unsupported model, malformed content. Response: fail immediately with diagnostic information.
 - **Aborted** — Caller cancelled via AbortSignal. Response: clean termination.
-- **Timeout** — Per-call inactivity or total wall-clock cap fired (see Per-Call Timeouts). The call produced no usable response. Response: treat as transient infrastructure failure and retry per director policy rather than as a model decision.
-- **Protocol mismatch** — Upstream emitted a chunk that violates the provider's streaming protocol: malformed JSON, schema validation failure, or an out-of-order event sequence; the offending chunk is preserved in `error.raw`. Response: fail rather than retry — retrying the same request won't fix the bytes.
+- **Timeout** — Per-call inactivity or total wall-clock cap fired (see Per-Call Timeouts). The call produced no usable response. Response: treat as transient infrastructure failure rather than as a model decision. The `runInference` wrapper retries it, then the reactor fails over to the next source.
+- **Protocol mismatch** — Upstream emitted a chunk that violates the provider's streaming protocol: malformed JSON, schema validation failure, or an out-of-order event sequence; the offending chunk is preserved in `error.raw`. Response: no retry — retrying the same request won't fix the bytes. The reactor fails over to the next source.
 
-The classifier inspects HTTP status codes, error response bodies, and provider-specific error message patterns. The classified error is delivered to the director as an `inference.error` event, and the director decides the response — retry, compact, switch model, suspend, or fail. The error categories inform the director's decision but do not hardcode the response.
+The classifier inspects HTTP status codes, error response bodies, and provider-specific error message patterns. The classified error is delivered to the director as an `inference.error` event only after the wrapper's retries and the reactor's source failover. The director then decides the response — reply, compact, or fail. The error categories inform the director's decision but do not hardcode the response.
 
 ### Retry Behavior
 
@@ -1073,6 +1092,31 @@ Mechanical retry for `quota_exhausted` is owned solely by this wrapper. The reac
 
 One consequence: a quota error now fails over immediately once the wrapper's attempts are spent. For a multi-source agent this is the intended behaviour — move to a healthy source rather than sit on a throttled one. For a single-source agent whose provider returns `quota_exhausted` without a `Retry-After`, the error surfaces after the wrapper's few short attempts instead of a long same-source wait; operators who need extended pacing for that case supply a custom `RetryPolicy` via `InferenceOptions.retryPolicy`.
 
+### Source Failover
+
+An agent has a priority-ordered list of inference sources (see ARCHITECTURE.md). The head of the list is the active source, and the tail is the failover chain. The reactor takes two optional hooks in its config: `failOverToNextSource` moves the active source to the next entry, and `resetToPreferredSource` moves it back to the head. Without these hooks, the reactor runs the single active source with no failover.
+
+Each inference cycle starts at the most-preferred source, so a failover in an earlier cycle does not demote the agent for good. The reactor runs one `runInference` pass per source. When the pass ends in an error, the reactor uses the error category:
+
+| Category                                                                             | Reactor response                                                                                            |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `retryable`, `timeout`, `quota_exhausted`, `credential_failure`, `protocol_mismatch` | Source-specific. Fail over to the next source. When no source is left, give the last error to the director. |
+| `context_overflow`, `fatal`, `aborted`                                               | Source-invariant. No other source serves the call differently. Give the error to the director at once.      |
+
+The wrapper has already spent its retries against the failed source, so the reactor adds no same-source retry. A failover clears any pacing delay that the failed source asked for (see Proactive Pacing).
+
+Subscribers see every pass. Each source's pass emits its own `inference.start`, so a cycle that fails over emits a second `inference.start`. The `inference.error` of a failed source also reaches subscribers. The director gets only one terminal event for the cycle: the `inference.done` of the source that served the call, or the last `inference.error`.
+
+### Proactive Pacing
+
+Some adapters read the provider's rate-limit headers on a successful response. When the headers show that a limit is used up, the adapter returns a delay, and the harness puts it on `inference.done` as `pacingDelayMs`:
+
+- **Anthropic** — The `anthropic-ratelimit-{requests,input-tokens,output-tokens,tokens}-remaining` and `-reset` headers. For each dimension whose remaining count is zero, the delay is the time until its reset. The adapter returns the longest delay.
+- **OpenAI Chat Completions and OpenAI Responses** — `x-ratelimit-remaining-requests` and `x-ratelimit-reset-requests`. When no requests remain, the delay is the reset duration.
+- **Google GenAI** — No pacing.
+
+The reactor waits `pacingDelayMs` on the injected scheduler before its next inference call, of any turn, and logs the wait. An abort during the wait (for example, an abandon of the turn) keeps the delay, so the next inference still waits. A failover to another source clears it.
+
 ## Per-Call Timeouts
 
 Every `runInference` call arms two timers: an inactivity timer reset on every chunk the harness receives from the wire, and a total wall-clock cap that starts at `fetch()`. When either timer fires, the harness aborts the underlying fetch's combined `AbortController` and emits an `inference.error` with category `"timeout"` and a message naming which timer fired and its threshold value. The combined controller wires together the caller-supplied signal (if any) and the harness's internal timeout signal, so a fetch implementation that respects `AbortSignal` sees both.
@@ -1092,7 +1136,7 @@ A timeout always classifies as `"timeout"`, never as `"aborted"` — even though
 
 AbortSignal is threaded through every async boundary: stream parsing, tool execution, retry delays, compaction, and the reactor itself.
 
-When abort fires, every layer produces clean termination: streams emit error events, tool executions return error results, gates resolve as denied, and the reactor exits with a terminal event. No resource leaks, no dangling promises.
+When abort fires, every layer produces clean termination: streams emit error events, tool executions return error results, gates clear with reason `shutdown`, and the reactor exits with a terminal event. No resource leaks, no dangling promises.
 
 ### Abort Reasons
 
@@ -1104,7 +1148,7 @@ Interchange has more abort sources than a single-user tool, and the reason deter
 - **Session timeout** — The session channel has been idle too long. Checkpoint and suspend.
 - **Credential revocation** — The creator revoked a capability. Stop exercising it immediately.
 
-The reactor receives abort as an `abort` event with a reason. The director returns the appropriate cleanup action: checkpoint and suspend, terminate immediately, or signal forks to abort.
+The reactor receives abort as an `abort` event with a reason (`AbortReason`). The reactor does not give the event to the director, and it does not use the reason to choose a cleanup. Every abort ends the running turn `failed` and shuts the reactor down (see Shutdown). Cleanup that depends on the reason, such as a checkpoint and suspend, is planned.
 
 ## Token Accounting
 
@@ -1118,9 +1162,9 @@ Every inference call reports full token breakdown:
 
 The inference package reports raw counts and emits them as `inference.usage` events. Cost calculation is the wallet system's responsibility — the inference layer does not know token prices.
 
-When a request fails or aborts before returning usage data, the package emits estimated counts. The wallet must be able to account for every request, successful or not. Provider billing does not forgive failed requests, and neither should the accounting layer.
+When a request fails or aborts before returning usage data, the package is to emit estimated counts. This estimation is planned and does not exist today (see Context Window Tracking). The wallet must be able to account for every request, successful or not. Provider billing does not forgive failed requests, and neither should the accounting layer.
 
-Token accounting is per-reactor. When a reactor forks, each fork tracks its own usage independently (starting from zero). The parent can query aggregate usage across itself and its children via the state object.
+Token accounting is per-reactor. With forks (planned; see Forking), each fork is to track its own usage independently (starting from zero), and the parent is to query aggregate usage across itself and its children via the state object.
 
 ## Prompt Caching
 
@@ -1170,7 +1214,7 @@ The failure collapse pattern (described in Tool Interaction Patterns) is the fav
 
 Cache entries are only available after the first response begins. Parallel requests sent simultaneously cannot share a fresh cache — each pays full input price for the shared prefix. Sequential requests benefit from caching because each subsequent request finds the prefix already cached.
 
-This affects the fork architecture. When the reactor forks, each fork makes independent inference calls. If forks share the same tool definitions and system prompt (typical), the prefix cache is shared automatically — these are content-addressed, not session-addressed. But if two forks send requests concurrently, only one benefits from a cache write by the other.
+This affects the planned fork architecture (see Forking). When the reactor forks, each fork makes independent inference calls. If forks share the same tool definitions and system prompt (typical), the prefix cache is shared automatically — these are content-addressed, not session-addressed. But if two forks send requests concurrently, only one benefits from a cache write by the other.
 
 For cost-sensitive deployments, sequential subagent invocations that share a prefix are cheaper than parallel invocations. The tradeoff is latency vs. cost.
 
@@ -1217,9 +1261,11 @@ Thinking content flows through the event stream as `inference.thinking.delta` ev
 
 Opaque signatures for multi-turn reasoning continuity are preserved per-message and handled by cross-provider transformation (kept for same-model, stripped for cross-model).
 
-Redacted thinking blocks (provider chose not to expose reasoning) are preserved for same-model replay but dropped during cross-provider transformation.
+Redacted thinking blocks (provider chose not to expose reasoning) stay in the history. `transformMessages` does not strip them. On marshal, the Anthropic adapter sends them verbatim, the OpenAI Chat Completions and OpenAI Responses adapters drop them, and the Google GenAI adapter throws.
 
 ## Test Provider
+
+> **Planned / Not Yet Implemented.** No test provider adapter exists. Tests use `@intx/inference-testing` instead: it replaces `fetch` with scripted provider wire bytes on a virtual clock and runs them through the real adapters and the streaming harness. It has no token estimation, gate simulation, or message injection.
 
 The package includes a deterministic test provider that faithfully implements the provider adapter contract without making network calls.
 
