@@ -4,13 +4,13 @@ Design philosophy and conventions for the Interchange control plane REST API. Th
 
 ## Scope
 
-This API is the control plane's HTTP interface for human users and client applications (web, mobile). Clients authenticate, discover agents, deploy instances, send messages, manage wallets, and observe system state through this API.
+This API is the control plane's HTTP interface for human users and client applications (web, mobile). Clients authenticate, manage workflow definitions, deploy workflows, send mail to runs, manage wallets, and observe system state through this API.
 
 This API is not:
 
 - **The harness's internal API.** Harnesses talk to the control plane via a separate persistent connection.
 - **Agent-to-agent communication.** That goes through SMTP/IMAP.
-- **The instance channel protocol.** That uses WebSocket with an SSE fallback (documented below since WebSocket semantics are not fully expressible in OpenAPI).
+- **The agent channel protocol.** That is a planned WebSocket channel. It does not exist yet, and the hub serves no SSE route (see Agent Channel Protocol below, which records the design because WebSocket semantics are not fully expressible in OpenAPI).
 
 ## Path Structure
 
@@ -18,7 +18,7 @@ Every route falls into one of three scopes:
 
 - **`/api/tenants/:tenantId/...`** -- Tenant-scoped operations. All reads and writes within a tenant. The segment `self` in place of the tenant id names the tenant that the caller's credential belongs to; see "Tenant Context" in AUTH.md.
 - **`/api/me/...`** -- User-scoped, cross-tenant reads. Dashboard views aggregating across all tenants the user belongs to.
-- **`/api/...`** -- Global operations. Auth, tenant creation, system health, model catalog. Creating a tenant under a parent is the one global operation that checks a grant, in the parent tenant.
+- **`/api/...`** -- Global operations: auth (`/api/auth/*`) and tenant creation (`POST /api/tenants`). The health check is `GET /status`, outside `/api`. The model catalog is tenant-scoped (`/api/tenants/:tenantId/catalog/...`). Creating a tenant under a parent is the one global operation that checks a grant, in the parent tenant.
 
 ### Why tenant is always in the path
 
@@ -31,7 +31,7 @@ Tenant context is encoded in the URL, not in a header. This was a deliberate cho
 
 The `self` segment is the one exception. A `self` URL does not show its tenant, because the tenant comes from the credential, so the same URL names a different tenant for each credential. The segment exists for a caller, such as a workflow run, that holds a credential for one tenant but not the tenant id. A credential that belongs to no one tenant, such as a session, gets no tenant from `self`.
 
-The tradeoff is longer URLs. `/api/tenants/tnt_abc/agents/agt_xyz` is more verbose than `/api/agents/agt_xyz`. This is acceptable -- IDs are globally unique and URLs are for machines, not humans.
+The tradeoff is longer URLs. `/api/tenants/tnt_abc/workflows/runs/run_xyz` is more verbose than `/api/workflows/runs/run_xyz`. This is acceptable -- IDs are globally unique and URLs are for machines, not humans.
 
 ### Why running agents and definitions are separate route groups
 
@@ -39,7 +39,7 @@ Workflow runs live under `/workflows/runs`; workflow definitions — the first-c
 
 Keeping them separate means listing a tenant's runs does not require knowing definition IDs, and a definition can be retired while its historical runs stay queryable. Runs are first-class tenant resources alongside wallets, credentials, and approvals.
 
-Runtime state — data, history, branches, health, logs, metrics — lives on run paths (`/workflows/runs/:runId/...`), not on definition paths. This follows from the model: runtime state belongs to the run, not the blueprint. Most of these runtime-state routes are defined but not yet implemented: the data, history, and branches handlers (`agent-data.ts`) and the logs, metrics, and traces handlers (`observability.ts`) currently return `501`. Only the health read is wired, and it is a derived read of hub-side state rather than an active probe (see the Health Protocol in IMPLEMENTATION.md).
+Runtime state belongs to the run, not the blueprint, so it does not live on definition paths. The wired runtime-state reads live on run paths (`/workflows/runs/:runId/...`): the event log (`/events` and `/turns`), the lifecycle state (`/lifecycle`), the step state (`/steps/:stepId/state`), and health (`/health`). The health read is a derived read of hub-side state rather than an active probe (see the Health Protocol in IMPLEMENTATION.md). The data, history, branches, logs, and metrics routes are stubs that return `501`, and they do not live on run paths. The data, history, and branches handlers (`agent-data.ts`) mount under `/api/tenants/:tenantId/agents/:agentId/...`. The logs and metrics handlers (`observability.ts`) mount at `/api/tenants/:tenantId/agents/:agentId/logs` and `.../metrics`, and the traces handlers mount at `/api/tenants/:tenantId/traces`.
 
 ### Why cross-tenant reads are separate endpoints
 
@@ -53,7 +53,13 @@ Cross-tenant `/api/me/...` endpoints exist for the dashboard resources — runni
 
 ### Authentication
 
-All endpoints except `/status` and `/openapi.json` require authentication via better-auth session token (cookie or `Authorization: Bearer`).
+A request authenticates in one of these ways:
+
+- **Session cookie.** A better-auth session cookie authenticates the routes under `/api/me` and `/api/tenants`. The hub does not accept a session token in an `Authorization: Bearer` header.
+- **Workflow run token.** A run calls routes under `/api/tenants/:tenantId` with `Authorization: Bearer itx_run_...`. The request acts as the run principal. See "Workflow run tokens" in `docs/AUTH.md`.
+- **Git token.** The smart-HTTP git routes take only a hub-issued git token (`itx_pat_` or `itx_svc_`). See Smart-HTTP Git Endpoints below.
+
+These routes need no credential: `/status`, `/openapi.json`, and the better-auth routes under `/api/auth/*`. The harness connection, which this document scopes out, has its own authentication.
 
 ### Principal resolution
 
@@ -65,34 +71,38 @@ All IDs are globally unique with typed prefixes:
 
 - `tnt_` -- tenant
 - `prn_` -- principal
-- `agt_` -- agent definition
+- `wfd_` -- workflow definition
 - `rol_` -- role
 - `ofr_` -- offering
 - `run_` -- workflow run
 - `ses_` -- session (internal, not exposed in the API)
-- `mail_` -- session mail record
-- `turn_` -- inference turn
-- `wal_` -- wallet
+- `sml_` -- session mail record
+- `itn_` -- inference turn
+- `wlt_` -- wallet
 - `crd_` -- credential
 - `apr_` -- approval
 
-IDs embed timestamps for natural ordering. Prefixes make it impossible to confuse a session ID for an agent ID in logs, URLs, or bug reports.
+An ID is its prefix followed by 16 random bytes in hex. One exception: the principal ID of a workflow run is not random. It is `prn_` followed by the first 16 bytes of `SHA-256(tenantId "\0" runId)` in hex, so each attempt to start the same run gets the same principal ID. An ID carries no timestamp, so IDs do not sort by creation time. Prefixes make it impossible to confuse a session ID for a run ID in logs, URLs, or bug reports.
 
 ### Pagination
 
-All list endpoints use cursor-based pagination: `?cursor=X&limit=N`. Cursors are opaque strings. The response includes `nextCursor` (null when no more results). Default limit is 50, maximum is 100.
+Most list endpoints use cursor-based pagination: `?cursor=X&limit=N`. Cursors are opaque strings. The response is `{ data, nextCursor }`, and `nextCursor` is null when no more results exist. Default limit is 50, maximum is 100.
+
+Some list endpoints are not paginated. They take no cursor and return every result in one response. Examples are `GET .../workflows/deployments`, `GET .../assets`, `GET .../models`, `GET .../workflows/runs/:runId/offerings`, `GET /api/me/sessions`, and `GET /api/me/approvals`, which return a plain array. The generated route reference (`docs/API.md`) gives the response shape of each endpoint.
 
 Cursor-based pagination avoids the consistency problems of offset-based pagination (inserted/deleted rows shifting pages) and is efficient for the underlying queries.
 
 ### Error envelope
 
-All errors follow a consistent shape:
+Errors from the route handlers follow a consistent shape:
 
 ```json
 { "error": { "code": "not_found", "message": "Agent not found" } }
 ```
 
 Error codes are machine-readable strings (not HTTP status codes). The message is human-readable. HTTP status codes are used correctly (400 for validation, 403 for authorization, 404 for not found, 501 for unimplemented stubs) but the error code in the body provides finer granularity.
+
+A request body that fails validation is the exception. Most routes validate the body with the default validator, which answers `400` with its own shape, `{ "data": ..., "error": [...], "success": false }`, not the envelope. The `error` field lists the validation issues. Only the deploy route (`POST .../workflows/deployments`) puts a body validation failure in the envelope, with the code `invalid_request`.
 
 ### Validation
 
@@ -133,7 +143,7 @@ One route group exposes the wire, and a second mints the tokens that authenticat
 Every smart-HTTP URL the hub exposes terminates the repo segment with `.git`. The suffix is what distinguishes a smart-HTTP request from an arbitrary tenant or instance sub-path:
 
 - `/api/tenants/tnt_abc/assets/skill/my-skill.git/info/refs` — smart-HTTP.
-- `/api/tenants/tnt_abc/workflows/runs/run_xyz/events` — SSE, not git.
+- `/api/tenants/tnt_abc/workflows/runs/run_xyz/events` — JSON, not git.
 
 This matches stock git's convention: `git clone` URLs end in `.git`, and the URL is the primary key by which it lives in `.git/config`.
 
@@ -168,44 +178,45 @@ As with the other groups, the exhaustive per-endpoint request and response shape
 
 Mail is the first-class communication primitive. The hub stores raw MIME bytes at routing time and serves parsed views following the JMAP Email object model (RFC 8621).
 
-`POST .../workflows/runs/:runId/mail` delivers a signed conversation message to the run through the same trigger as `POST .../workflows/:runId/mail`. The hub signs a user's `content` with the user's hub-held key, or verifies and relays a message the caller signed itself (`rawMessage`); see Mail send grants in AUTH.md. The agent's response does not come back in the HTTP response. Instead, it streams over the agent's channel (WebSocket or SSE).
+`POST .../workflows/runs/:runId/mail` delivers a signed conversation message to the run through the same trigger as `POST .../workflows/:runId/mail`. The hub signs a user's `content` with the user's hub-held key, or verifies and relays a message the caller signed itself (`rawMessage`); see Mail send grants in AUTH.md. The agent's response does not come back in the HTTP response. The hub has no streaming channel for it either (see Agent Channel Protocol below). A client follows the run's progress by polling the run's event log at `GET .../workflows/runs/:runId/events`.
 
-`GET .../workflows/runs/:runId/mail` returns cursor-paginated JMAP Email objects for the run, in reverse chronological order.
+`GET .../workflows/runs/:runId/mail` is a stub. It returns `501` with the code `not_implemented` for every run, because the hub has no durable mail archive for workflow runs yet.
 
-`GET .../workflows/runs/:runId/turns` returns cursor-paginated inference turns with their parts. One turn per inference cycle. Turns capture the agent's internal reasoning trace separately from the mail record.
+`GET .../workflows/runs/:runId/turns` returns the same response as `GET .../workflows/runs/:runId/events`: the run's whole committed event log in `seq` order, with no pagination. It does not return inference turns or their parts.
 
-`GET .../blobs/:blobId` returns raw bytes for a MIME attachment part. Blob IDs are embedded in JMAP Email responses by the mail parsing layer, using the format `blob_<mailId>_<partPath>` where `partPath` is an IMAP-style section specifier (e.g. `1.3`). The caller must hold `read` access on the containing run.
+`GET .../blobs/:blobId` returns raw bytes for a MIME attachment part. Blob IDs use the format `blob_<mailId>_<partPath>`, where `partPath` is an IMAP-style section specifier (e.g. `1.3`). The caller must hold `read` access on the run that owns the mail. The mail parsing layer puts blob IDs in JMAP Email objects, but no route returns those objects today, because the run mail route returns `501`. A client therefore has no route that gives it a blob ID.
 
-This "fire-and-forget via REST, stream via channel" pattern matches the architecture's "persist first, stream second" principle. The durable record (mail in the database) is always ahead of or equal to the stream. If the client disconnects, nothing is lost -- they catch up by fetching mail via the REST endpoint.
+This "fire-and-forget via REST" pattern follows the architecture's "persist first, stream second" principle. The hub has no stream today, so a client follows a run by polling its event log. The planned catch-up path, a fetch of mail through `GET .../mail`, returns `501` today.
 
 ## Agent Channel Protocol
 
+> **Planned / Not Yet Implemented.** The hub has no real-time agent channel: it serves no WebSocket route and no SSE route to clients. This marker covers the channel text in this section. It does not cover the Run Event Log, which is a wired route. A client observes a run by polling that event log.
+
 The agent channel is a real-time overlay for interactive use cases. It is not fully expressible in the OpenAPI spec, so the protocol details are documented here.
 
-### SSE Event Stream
+### Run Event Log
 
-The current implementation uses Server-Sent Events at `GET .../api/tenants/:tenantId/workflows/runs/:runId/events`. Client-to-server messages use the REST `POST .../mail` endpoint.
+`GET /api/tenants/:tenantId/workflows/runs/:runId/events` returns a JSON response, not a stream. Client-to-server messages use the REST `POST .../mail` endpoint.
 
-Event format: JSON objects with a `type` field and `data` payload.
+The response holds the run id and the run's whole committed event log in `seq` order. Each event has a `seq`, a `type`, and a `body`. The types are run step and lifecycle events, such as `RunStarted`, `StepStarted`, `StepCompleted`, `SignalAwaited`, and `RunCompleted`.
 
 ```json
-{"type": "inference.start", "data": {"model": "claude-sonnet-5"}}
-{"type": "inference.text.delta", "data": {"token": "Hello"}}
-{"type": "inference.thinking.delta", "data": {"token": "Let me think..."}}
-{"type": "inference.tool_call.start", "data": {"name": "web_search", "callId": "call_xyz"}}
-{"type": "inference.done", "data": {"message": {...}, "usage": {...}}}
-{"type": "tool.start", "data": {"callId": "call_xyz"}}
-{"type": "tool.done", "data": {"result": {"callId": "call_xyz", "content": "..."}}}
-{"type": "connector.reply", "data": {}}
-{"type": "reactor.done", "data": {}}
-{"type": "reactor.error", "data": {"error": "...", "fatal": true}}
+{
+  "runId": "run_...",
+  "events": [
+    { "seq": 1, "type": "RunStarted", "body": {} },
+    { "seq": 2, "type": "StepStarted", "body": {} }
+  ]
+}
 ```
 
-Reconnection: Agent channels are ephemeral. On disconnect, the client reconnects and fetches missed mail via the REST `GET .../mail` endpoint. No token-level resume -- tokens are ephemeral previews of content that is persisted as complete mail records.
+The example leaves out the content of each event's `body`. Every call returns the full log. A client that polls for live updates deduplicates on `seq`. A run that has not been triggered yet returns an empty list.
+
+Reconnection: the hub has no channel, so a client has nothing to reconnect. It polls the event log again.
 
 ### WebSocket Agent Channel (Future)
 
-The architecture specifies a WebSocket agent channel at `wss://.../api/tenants/:tenantId/workflows/runs/:runId/stream` with JWT authentication. This is not yet implemented. The SSE endpoint serves all current user-facing streaming needs.
+The architecture specifies a WebSocket agent channel at `wss://.../api/tenants/:tenantId/workflows/runs/:runId/stream` with JWT authentication. This is not yet implemented. No SSE endpoint exists either: a client observes a run by polling the run event log.
 
 ### Debug and Telemetry Streams
 
