@@ -7,8 +7,9 @@ consumes anything that fits these shapes; this file fixes the shapes.
 ## Tool-package convention
 
 A package that contributes tools exports `AnnotatedToolFactory` values,
-built via `defineTool({ id, requires?, definitions, factory })`. A workflow
-definition imports them and lists them in an agent's `toolFactories`:
+built via `defineTool({ id, requires?, definitions, credentials?,
+factory })`. A workflow definition imports them and lists them in an
+agent's `toolFactories`:
 
 ```ts
 import { defineTool } from "@intx/agent";
@@ -36,6 +37,15 @@ export const fetch = defineTool({
 `definitions` statically declares the tool names the factory
 contributes so callers (e.g. the deploy-time capability walk) can
 enumerate them without instantiating the factory.
+
+`credentials` declares the credential handles the factory's tools
+resolve, as `[{ handle, scopes? }, ...]`. A handle follows the
+`ToolCredentialHandle` grammar in `@intx/types/package-json`, and the
+handles must be unique; `defineTool` throws on an invalid list. Deploy
+refuses a declared handle that no credential binding names for this
+factory. The reserved hub handle `interchange.hub` is the exception,
+because deploy binds it itself. See `docs/CREDENTIALS.md` for the
+binding model.
 
 A package may export one or many factories. Each factory's `id` must be
 package-namespaced (`@vendor/pkg/name` or `pkg/name`); `defineTool`

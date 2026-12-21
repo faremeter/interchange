@@ -1,9 +1,11 @@
 # @intx/tools-mail
 
 Mail tool runner for the agent harness. Exposes `mail_send`,
-`mail_reply`, `mail_search`, `mail_read`, and `mail_wait` against
-the `MessageTransport` resolved from the harness's
-`RuntimeCapabilities` registry.
+`mail_reply`, `mail_search`, `mail_read`, `mail_wait`, `mail_flag`,
+and `mail_expunge` against the `MessageTransport` resolved from the
+harness's `RuntimeCapabilities` registry. `mail_flag` sets or clears
+IMAP flags on a message, and `mail_expunge` removes every INBOX
+message flagged `\Deleted`.
 
 Consumed by `apps/sidecar` and the demo examples; the harness
 package's `defineMailTools` wraps this runner as an
@@ -25,6 +27,17 @@ const def = defineAgent({ ..., tools: [mailFactory, posixFactory] });
 The transport is resolved once at handler-init and held for the
 deploy lifetime; the handlers do not re-consult capabilities on
 each call.
+
+## Sidecar bundle
+
+The `@intx/tools-mail/sidecar-bundle` entry exports `mail`, a
+`defineTool` factory with the id `@intx/tools-mail/sidecar-bundle`. A
+workflow agent lists it in its tool factories. The factory declares
+`capabilities` and `address` in `requires`, but it reads only
+`env.capabilities`. It passes that value to `createMailTools` to build
+the runner. The workflow child imports this entry from the compiled
+tool package; see
+[Tool packages](../../docs/PUBLISHING.md#tool-packages).
 
 ## Attachments
 

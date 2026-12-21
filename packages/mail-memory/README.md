@@ -7,10 +7,14 @@ transport handle that signs outbound mail with the provided
 `CryptoProvider` and delivers inbound mail straight to the
 recipient's INBOX.
 
-Consumed by examples, tests, and the in-process `@intx/agent`
-runtime. The on-the-wire format matches `@intx/mime` so a fixture
-captured here can be replayed against a real transport without
-modification.
+Consumed by examples and tests, and in production by
+`apps/sidecar`, which runs it in `relayOnly` mode to sign
+outbound mail and hand every recipient to the hub link.
+`@intx/hub-agent` and `@intx/workflow-host` use its
+`HubTransport` type, and `@intx/workflow-host` also uses
+`inboundMessageToRaw`. The on-the-wire format matches
+`@intx/mime` so a fixture captured here can be replayed against a
+real transport without modification.
 
 ```ts
 import { createInMemoryTransport } from "@intx/mail-memory";

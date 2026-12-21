@@ -15,7 +15,7 @@ feed agent events back to the HTTP layer for observability.
 `sidecarRouter`, `agentRepoStore`, `loadRunCredentials`, and optional
 `sidecarAllocationRouter`, `db`, and `toolPackageRegistries`.
 `createHubSessionOrchestrator` takes a
-`HubSessionOrchestratorDeps` of `events`, `router`, `db`, and
+`HubSessionOrchestratorDeps` of `events`, `router`, and
 `eventCollectors`. See the
 exported types in `src/session-service.ts` and
 `src/hub-session-orchestrator.ts` for the authoritative shapes;
@@ -67,6 +67,47 @@ authoritative type shapes.
   mail's sender may send to. `@intx/hub-api` implements it against the
   database.
 
+### Workflow deployments and dispatch
+
+- `createWorkflowAllocationService` / `WorkflowAllocationService`,
+  `persistWorkflowDeployment`, `WorkflowProvisioningError` — places a
+  deployment on a provisioned sidecar and writes the rows the
+  deployment holds before its allocation.
+- `createWorkflowLifecycleService` / `WorkflowLifecycleService` —
+  drives the standby, wake, and idle checks of live deployments.
+- `createWorkflowDispatchService` / `WorkflowDispatchService`,
+  `attachWorkflowDispatchAcknowledgements`, and
+  `createWorkflowDispatchRuntime` / `WorkflowDispatchRuntime` — the
+  durable dispatch of Hub-owned workflow triggers onto provisioned
+  sidecars. The database row is the delivery authority.
+- `createWorkflowDispatchProjection`, `settleQueuedMailFromGit`, and
+  `createWorkflowHistoryReceiveTracker` — settle dispatch rows from the
+  evidence in workflow-run Git history.
+- `installAndApproveWorkflowDefinition`, `createDbFrozenApprovalWriter`
+  — the install and approval gate for a code-sourced workflow
+  definition. It works over the inert projection and grant set that a
+  sidecar probe returns, and runs no author code on the hub.
+- `restoreWorkflowRunToAllocation`, `readWorkflowRunRefTips`, and
+  `describeUnreceivedWorkflowHistory` — restore a deployment's history
+  to its allocation.
+- `createParkedRunClassifier`, `ensureWorkflowDefinitionForAsset`, and
+  `workflowSourceRepoKind` — supporting checks and lookups for
+  deployments.
+
+### Sidecar allocation
+
+- `createSidecarPluginRegistry`, `attachSidecarProvisioners`,
+  `chooseFirstSidecarProvisioner`, and the `SidecarProvisioner` family
+  of types — the provisioner plug-in contract and registry.
+- `createSidecarAllocationReconciler`, `createReconciliationScheduler`
+  — the reconciler that claims due allocations and asks a provisioner
+  to ensure or destroy their sidecars, and the scheduler that polls it
+  for due work.
+- `createDeploymentCapabilityPolicyResolver`, `adapterManifestDigest`
+  — the capability policy and adapter manifest checks of a placement.
+- `createSidecarTokenAuthenticator`, `createSidecarCredentialResolver`
+  — authenticate a connecting sidecar and resolve its credentials.
+
 ### Event collection
 
 - `createEventCollectorRegistry` / `EventCollectorRegistry` —
@@ -101,6 +142,9 @@ authoritative type shapes.
 
 ### Workflow-run substrate
 
+- `workflowKindHandler`, `workflowAuthorize` — the `workflow` asset
+  kind handler. A workflow asset is a codebase with a top-level
+  `package.json`.
 - `workflowRunKindHandler`, `createWorkflowRunReader`, and the
   `WORKFLOW_RUN_*` path constants — the workflow-run repo kind
   handler, its reader, and the on-disk layout constants for the
@@ -125,3 +169,13 @@ authoritative type shapes.
   credentials that were deleted or revoked since they were read.
 - `recheckDeliveredCredentials` — after a deploy commits, revokes the
   removed credentials it delivered and re-sends the rotated ones.
+- `pushCredentialRevoke` — after a credential is deleted or revoked,
+  evicts it from every live deployment in the tenant and its
+  descendants.
+- `pushCredentialReconcile` — on reconnect, re-sends a deployment's
+  current credentials and revokes the ones removed while its sidecar
+  was disconnected.
+- `createRunCredentialsLoader` — loads the hub credentials of a
+  deployment's run.
+- `pushRunGrants` — sends each deployment address its run's committed
+  grants.

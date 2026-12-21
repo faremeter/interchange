@@ -21,9 +21,12 @@ packages whose tails collide distinguishable on disk.
 - **Asset name**: lowercase-kebab, addressable by REST and resolvable
   via the tenant-inheritance walker. Operators choose the name.
 - **Contents**: `tarballs/<basename>-<version>.tgz` files at the root
-  of the `tarballs/` directory. Filenames must match the
-  `<basename>-<version>.tgz` pattern the `package-registry` kind
-  handler validates at push time. Each tarball's `package.json` is
+  of the `tarballs/` directory. The `<basename>-<version>` form is a
+  naming convention; the kind handler does not check it. At push time
+  the `package-registry` kind handler checks each filename against
+  `TARBALL_FILENAME_PATTERN`: the name ends in `.tgz`, starts with a
+  letter, a digit, `_`, `@`, or `+`, and holds only letters, digits,
+  and `_`, `.`, `@`, `+`, `-`. Each tarball's `package.json` is
   parsed and validated by the kind handler against the workspace's
   `PackageJSON` schema before the push is accepted.
 - **Mount path on the sidecar**: `source-assets/<assetId>/`
@@ -69,9 +72,12 @@ root on the sidecar to locate the bytes.
 
 Materialization takes a `Map<assetId, mountPath>`, for example
 `ast_tool_registry` to `source-assets/ast_tool_registry/`. It uses
-the map to resolve every `kind: "asset"` entry — looking up the mount
-path by `source.assetId`, then joining it with `source.package.path`
-against the workspace's asset root.
+the map to resolve every `kind: "asset"` entry whose `format` is
+`"tarball"` — looking up the mount path by `source.assetId`, then
+joining it with `source.package.path` against the workspace's asset
+root. A `"source"` entry does not use this map. Materialization
+resolves it through a separate map from asset id to git directory
+(`gitDirs`) and checks out its subtree from that repository.
 
 ## Per-instance apply state on the sidecar
 

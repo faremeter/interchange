@@ -26,3 +26,14 @@ const tools = createPosixTools({
   plugins: [createLSPPlugin({ cwd, minSeverity: 2 })],
 });
 ```
+
+## Sidecar bundle
+
+The `@intx/tools-lsp/sidecar-bundle` entry exports `lsp`, a
+`definePlugin` factory with the id `@intx/tools-lsp/sidecar-bundle`.
+The workflow child puts the plugin it builds in `env.plugins`, and the
+`@intx/tools-posix` sidecar bundle passes it to `createPosixTools`. The
+plugin declares the `lsp` tool so that the deploy-time capability walk
+can authorize it without a start of the language server. The workflow
+child imports this entry from the compiled tool package; see
+[Tool packages](../../docs/PUBLISHING.md#tool-packages).

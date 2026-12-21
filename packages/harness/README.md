@@ -6,8 +6,9 @@ forwarding, and connector-state persistence layered on top of the
 agent's context store. The reactor is wrapped exactly once -- inside
 `@intx/agent`'s `createAgent` -- and the harness composes around that.
 
-Consumed by `apps/sidecar` for sidecar-hosted agents and by demo
-examples that need a transport-bearing agent.
+Consumed by `@intx/workflow-host`, which builds the workflow-process
+children that `apps/sidecar` runs, and by demo examples that need a
+transport-bearing agent.
 
 ```ts
 import {
@@ -75,3 +76,34 @@ The narrowed `Harness` surface is `close()`, `setSource(source)`,
 INBOX. Tool composition flows through `defineMailTools` and
 `defineTool` from `@intx/agent`; the agent's own `resolveTools`
 aggregates definitions and dispatches calls.
+
+## Other exports
+
+The package root also exports the pieces `@intx/workflow-host` uses to
+wire a workflow step. They work without `createHarness`.
+
+- `createConnectorRouter`, `sendConnectorReply`,
+  `NoActiveConnectorThreadError`, `TurnAnswersNoMailError` -- the
+  connector router, which decides whether an inbound message starts
+  the agent's connector thread, continues it, or passes through, and
+  the drain that sends a connector reply and reports its
+  `ReplySettlement`.
+- `createHarnessRuntimeCapabilities` -- builds the
+  `RuntimeCapabilities` that tool packages consume (`mail.transport`
+  and `mail.signer`) from a transport and a signer.
+- `createCredentialProviderRegistry`, `createHttpCredentialProvider`,
+  `builtinCredentialProviders` -- the registry of credential provider
+  plug-ins, and the built-in HTTP bearer provider. The HTTP provider
+  pins the request origin and does not follow redirects.
+- `createCredentialCapability`, `reconcileDeclaredCredentials` -- the
+  consumer-gated `credentials` capability for one consumer, and the
+  launch-time check that every declared credential handle has a
+  binding.
+- `buildCredentialCapabilities`, `buildConsumerCredentialCapability`
+  -- build the credential capabilities for a step's tool factories, or
+  for one consumer identity.
+- `createActionCredentialsFactory` -- builds the credential capability
+  for a workflow action handler, once per invocation.
+- `createInferenceCredentialResolver` -- resolves an inference
+  credential's current secret by `credentialId`, and fails closed when
+  the credential is absent.

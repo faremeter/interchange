@@ -287,10 +287,10 @@ not yet in the tree.
       workflow-process child (the in-process runtime has been retired)
 - [x] **Sidecar orchestration** — hub-managed agents that keep running
       across a reconnect, without a redeploy
-- [x] **Inference** — Anthropic and OpenAI-compatible adapters plus
-      Google Gemini, streaming, compaction, the director system, and
-      per-call provider failover, backed by a provider wire-capture rig
-      with deterministic replay tests
+- [x] **Inference** — Anthropic, OpenAI-compatible, OpenAI Responses,
+      and Google Gemini adapters, streaming, compaction, the director
+      system, and per-call provider failover, backed by a provider
+      wire-capture rig with deterministic replay tests
 - [x] **Admin UI** — React 19 + TanStack Router tenant-management
       console
 - [x] **Web Crypto migration** — the portability foundation that
@@ -383,10 +383,11 @@ introspection over the type definitions in
 
 ### Inference discovery
 
-A wire-capture rig records real upstream responses from Gemini
-and the OpenCode Zen relay's five models across text, multimodal,
-function calling, and reasoning capabilities; the captured bytes
-back deterministic tests in
+A wire-capture rig records real upstream responses across text,
+multimodal, function calling, and reasoning capabilities. Provider
+plug-ins cover Anthropic, Google Gemini, and OpenAI-protocol
+deployments: OpenAI, OpenAI Responses, xAI, and the OpenCode Zen
+relay's nine models. The captured bytes back deterministic tests in
 [`@intx/inference-testing`](./packages/inference-testing). See
 [`@intx/inference-discovery`](./packages/inference-discovery) for
 the runtime and CLI, and

@@ -32,3 +32,14 @@ if (completed) {
   // completed.pack is the reassembled packfile bytes.
 }
 ```
+
+`createPackSender` owns the whole send side of the protocol. Its
+`send(opts)` chunks the pack, emits the `repo.pack.push` frames and the
+`repo.pack.done` frame through the `sendFrame` sink in
+`PackSenderDeps`, and resolves when the matching `repo.pack.ack`
+arrives. Route each inbound ack and reject frame to `handleAck` or
+`handleReject`. A `repo.pack.reject` rejects the transfer with a
+`PackRejectedError`, which carries the reason and the ref tip the
+receiver holds. `cancelAll(reason)` rejects every transfer in flight,
+for example when the connection closes. `@intx/hub-agent` uses the
+sender for its workflow-run pack push.

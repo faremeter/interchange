@@ -873,6 +873,3 @@ captured at creation, so per-fetch state never leaks across calls. Tests
 that need per-fetch abort isolation can attach an `AbortController` to
 `scenario.abortAt` / `scenario.abortAfter` or use `harness.abortBefore`
 to cancel pending chunks on a specific stream.
-
-For deeper architectural detail see the dispatch plans in
-`dispatch/intr-60-inference-testing/`.
