@@ -285,7 +285,7 @@ if (!skipAdminUI) {
     "admin-ui",
     "\x1b[36m", // cyan
     ["bunx", "vite", "--port", "5173"],
-    sharedEnv,
+    { ...sharedEnv, ADMIN_UI_HUB_ORIGIN: hubURL },
     resolve(ROOT, "apps/admin-ui"),
   );
   watchProcess("admin-ui", adminUIProc);

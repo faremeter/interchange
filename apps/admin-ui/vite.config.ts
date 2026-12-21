@@ -3,10 +3,10 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig } from "vite";
 
-// ADMIN_UI_HUB_ORIGIN drives only the preview proxy (the e2e harness
-// points it at a per-run hub port). The dev server proxy stays
-// hardcoded so a stale env var in a dev shell cannot silently redirect
-// `make dev` away from the local hub.
+// ADMIN_UI_HUB_ORIGIN points the dev and preview proxies at the hub.
+// bin/dev.ts sets it from the hub's PORT, and the e2e harness sets it
+// to a per-run hub. Both launchers set it explicitly, so a stale value
+// in the shell does not reach them.
 const hubOrigin = process.env["ADMIN_UI_HUB_ORIGIN"] ?? "http://localhost:3000";
 
 export default defineConfig({
@@ -26,12 +26,12 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://localhost:3000",
+        target: hubOrigin,
         changeOrigin: true,
-        headers: { origin: "http://localhost:3000" },
+        headers: { origin: hubOrigin },
       },
       "/ws": {
-        target: "http://localhost:3000",
+        target: hubOrigin,
         ws: true,
       },
     },
