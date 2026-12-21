@@ -49,6 +49,7 @@ export {
   createWorkflowSupervisor,
   StandbyAbandonedError,
   StandbyDeferredError,
+  StandbyNotIdleError,
   StandbyRefusedError,
   isErrnoNotFound,
   commitCancelRequested,
