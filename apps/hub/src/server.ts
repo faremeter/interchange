@@ -70,7 +70,7 @@ import {
   makeDurableRoot,
 } from "@intx/storage-isogit/node";
 
-import { resolveHubApiOrigin } from "./hub-api-origin";
+import { resolveHubApiOrigin, sidecarWebSocketURLAt } from "./hub-api-origin";
 
 export type CreateHubServerOpts = {
   /** Provisioners eligible to host frozen workflow deployments. */
@@ -446,9 +446,10 @@ export async function createHubServer({
       ? { chooser: probeSidecarProvisionerChooser }
       : {}),
   });
+  // Run tokens already make every sidecar reach the Hub at its API origin.
   const hubSidecarWebSocketUrl =
     process.env["HUB_SIDECAR_WEBSOCKET_URL"] ??
-    `ws://127.0.0.1:${String(port)}/api/sidecars/ws`;
+    sidecarWebSocketURLAt(hubApiOrigin);
   // Forwarded verbatim on every sidecar ensure request; the sidecar's
   // adapter registry stays the authority that resolves entries and admits
   // plugin values. An absent declaration is left absent so the request

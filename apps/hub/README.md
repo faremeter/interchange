@@ -23,7 +23,7 @@ overrides the 10 MiB tool-package upload cap, and `PORT` sets the
 listen port (default 3000). `HUB_PROBE_TIMEOUT_MS` sets the time the
 sidecar router waits for one workflow probe (default 60000).
 `HUB_SIDECAR_WEBSOCKET_URL` sets the WebSocket URL that the hub gives to
-sidecar provisioners (default `ws://127.0.0.1:${PORT}/api/sidecars/ws`). The optional `WORKFLOW_DEFAULT_*` variables
+sidecar provisioners (default `/api/sidecars/ws` at `HUB_API_ORIGIN`). The optional `WORKFLOW_DEFAULT_*` variables
 set the platform defaults for workflow lifetime, capacity retention and
 the disconnect limit; see `docs/workflow-lifecycle-policy.md`.
 
