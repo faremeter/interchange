@@ -16,7 +16,7 @@ source "$OPSH_VENDORED"
 opsh::version::require v0.9.0
 lib::import step-runner
 
-REQUIRED_BUN_VERSION=1.2.0
+REQUIRED_BUN_VERSION=1.4.0
 REQUIRED_GIT_VERSION=2.34.0
 
 explain-githooks() {
