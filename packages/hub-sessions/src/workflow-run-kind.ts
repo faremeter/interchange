@@ -469,12 +469,12 @@ const CONSUMED_FILENAME_RE = /^(.+)\.json$/;
  *   - `address`: decoded canonical address (not URL-encoded).
  *   - `rawMessage`: base64 of the inbound mail's raw MIME bytes,
  *     inlined so the workflow-process child can read its step input at
- *     `trigger.fired` time. The supervisor is the sole
+ *     `trigger.fire` time. The supervisor is the sole
  *     mail owner under the unified-execution host (§3a); it has no
  *     separate durable byte store the child can read, so the bytes ride
  *     the claim-check envelope itself. Present whenever the supervisor
  *     enqueued the entry. The bytes survive the inbox→processing transition verbatim
- *     (the dequeue copies the entry bytes), so a `trigger.fired` for a
+ *     (the dequeue copies the entry bytes), so a `trigger.fire` for a
  *     processing entry can always recover the input.
  */
 const ClaimCheckEnvelope = type({
@@ -4160,7 +4160,7 @@ export type EnqueueInboxArgs = {
   /**
    * Base64 of the inbound mail's raw MIME bytes. Inlined on the
    * claim-check envelope so the workflow-process child can recover its
-   * step input at `trigger.fired` time (§3a -- the
+   * step input at `trigger.fire` time (§3a -- the
    * supervisor is the sole mail owner and has no separate durable byte
    * store the child reads).
    */
@@ -4534,9 +4534,9 @@ export type ReadProcessingEntryResult = {
  *
  * This is the read half of mailbox ownership (§3a): the supervisor's
  * dispatch loop moves an inbox entry to processing and forwards a
- * `trigger.fired{messageId}` to the workflow-process child; the child
- * calls this to recover the inbound message bytes that become its step
- * input.
+ * `trigger.fire` frame that names the entry's `mailIdentity` to the
+ * workflow-process child; the child calls this to recover the inbound
+ * message bytes that become its step input.
  *
  * The read is a flat working-tree read of
  * `addresses/<seg>/processing/`. The substrate materializes each
@@ -4544,7 +4544,7 @@ export type ReadProcessingEntryResult = {
  * delta write removes each deleted path and writes each put after
  * validation passes), so a read issued after `dequeueToProcessing`
  * committed -- which is exactly when the supervisor forwards
- * `trigger.fired` -- observes the processing entry. Reading the working tree (rather than walking the
+ * `trigger.fire` -- observes the processing entry. Reading the working tree (rather than walking the
  * committed git tree) matches the workflow-process child's sibling
  * read of `runs/<runId>/events/`. Because the
  * read issues no commit it cannot race the supervisor's `markConsumed`
