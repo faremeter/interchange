@@ -224,8 +224,9 @@ export function createCredentialRoutes({
         );
 
         // A personal credential (principalId set) grants its owner durable
-        // `use` authority on creation so the owner can launch agents with
-        // their own credential without a separate manual grant. Org
+        // `use` authority on creation. No launch path reads this grant today:
+        // launch resolves only tenant-owned credentials, so a personal
+        // credential cannot back a launch. Org
         // credentials (principalId null) are covered by tenant-owner role
         // inheritance and explicit administrative role grants, so they get
         // no auto-grant here.

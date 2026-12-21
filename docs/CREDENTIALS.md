@@ -18,7 +18,7 @@ A provider represents any third-party service that agents interact with. GitHub,
 
 Every credential belongs to a provider. There are no provider-less credentials. Even internal services or custom integrations are modeled as providers because the provider definition is what tells the system how to handle the credential (refresh behavior, authentication method, scope model).
 
-Providers have a `plugin` field that references the code module responsible for provider-specific behavior. An API key provider uses a simple plugin that knows the credential is static. An OAuth provider plugin handles the authorization code flow, token exchange, and refresh. Provider-specific quirks (PKCE support, non-standard token formats, custom scope semantics) are encapsulated in the plugin.
+Providers have a `plugin` field that names the integration the provider drives. The harness uses it as a provider key to choose the code that shapes a delivered credential for use (see "How the Provider Plugin Field Maps"). An OAuth provider plugin that handles the authorization code flow, token exchange, and refresh is Planned / Not Yet Implemented. In that design, provider-specific quirks (PKCE support, non-standard token formats, custom scope semantics) are encapsulated in the plugin.
 
 Providers are tenant-scoped and inherit through the tenant hierarchy. A parent tenant can define a "github" provider, and all child tenants inherit that definition unless they shadow it with their own "github" provider. This lets organizations define their integrations once and have them available to all sub-teams.
 
@@ -46,7 +46,9 @@ This means organizational credentials can be stored at the parent tenant and aut
 
 A credential can optionally be owned by a specific principal within the tenant. This distinguishes between organizational credentials (shared across the tenant, no principal owner) and personal credentials (owned by a specific user or agent).
 
-When the principal owner is null, the credential is an organizational credential managed by tenant administrators. When the principal owner is set, the credential belongs to that specific principal -- typically created through an OAuth flow where a user authorized Interchange to act on their behalf with a third-party service.
+When the principal owner is null, the credential is an organizational credential managed by tenant administrators. When the principal owner is set, the credential belongs to that specific principal. Today a personal credential is created through the credential create route with `principalId` set. An OAuth flow where a user authorizes Interchange to act on their behalf with a third-party service is Planned / Not Yet Implemented (see "OAuth2 Implementation and better-auth").
+
+The create route also stores a `credential:{id}` / `use` / `allow` grant for the owner of a personal credential, with `origin = 'creator'`. The grant has no effect today: no launch path resolves a principal-owned credential (see "Credential-Use Authorization"). A tenant-owned credential gets no such grant.
 
 This distinction matters at resolution time when determining which credential to use based on the agent definition's source specification.
 
@@ -56,9 +58,9 @@ Credential names are unique within a tenant. This enables name-based resolution 
 
 ### Scopes
 
-All credentials can carry scope information, not just OAuth tokens. For OAuth tokens, scopes are populated automatically from the token response. For API keys and other credential types, scopes are specified by the administrator when creating the credential. This allows the control plane to match credential requirements accurately regardless of credential type.
+All credentials can carry scope information, not just OAuth tokens. The administrator specifies scopes when creating the credential, for every credential type. Scopes populated automatically from an OAuth token response are Planned / Not Yet Implemented, because no OAuth flow exists. This allows the control plane to match credential requirements accurately regardless of credential type.
 
-If an agent requires specific scopes and a credential doesn't declare any, the credential doesn't match. Administrators should specify scopes on API keys when those keys have limited permissions.
+The resolver matches scopes only when a requirement names them. Then a credential that does not declare every required scope, or declares no scopes, does not match. A credential binding carries no scopes, so no scope filter applies to bindings today. Administrators should specify scopes on API keys when those keys have limited permissions.
 
 ### Status and Lifecycle
 
@@ -109,7 +111,7 @@ The control plane resolves each **credential binding** at launch by the algorith
 When the control plane launches an agent into a harness, it processes each credential binding:
 
 1. Resolve the provider by name, walking up the tenant hierarchy
-2. Find credentials matching the provider, source (principal filter), and scopes
+2. Find active credentials matching the provider. A binding's `locator` is always `tenant`, so only tenant-owned credentials (`principalId IS NULL`) match. A binding carries no scopes, so no scope filter applies
 3. If a name is specified, narrow to that name
 4. If multiple credentials still match, the launch fails -- the administrator must resolve the ambiguity
 5. Authorize use: a **tenant-owned** credential (`principalId IS NULL`) is authorized by ownership within the hierarchy — the walk-up in step 1–2 already proves it — and the launch stamps a `credential:{id}` / `use` grant with `origin = 'system'` directly (scoped to the binding's consumer). A **principal-owned** credential is not a tenant resource: it is not usable through a shared catalog offering or a credential binding today, and owner-delegated use is Planned / Not Yet Implemented
@@ -158,9 +160,9 @@ For providers: resolution is by name. A child tenant's "github" provider shadows
 
 For OAuth clients: resolution is by provider. If a child tenant doesn't have an OAuth client for a given provider, the parent's client is used.
 
-For credentials: the live model-source gate resolves a specific credential by ID through this walk-up — the first tenant in the hierarchy with a matching credential wins. Matching a binding's requirement by provider, source, scopes, and optional name is the credential-binding resolution now wired at launch (see "Resolution at Launch Time"); general credential-requirement resolution outside the binding mechanism is not yet built.
+For credentials: the live model-source gate resolves a specific credential by ID through this walk-up — the first tenant in the hierarchy with a matching credential wins. Matching a binding by provider and optional name among tenant-owned credentials is the credential-binding resolution now wired at launch (see "Resolution at Launch Time"); general credential-requirement resolution outside the binding mechanism is not yet built.
 
-This model is consistent with the architecture document's statement that child tenants inherit policies from their parent. The walk-up resolution extends this inheritance to integration configuration and credentials.
+The walk-up resolution gives child tenants inheritance of integration configuration and credentials. Grants do not inherit through the hierarchy; see [AUTH.md](./AUTH.md).
 
 ## Credential Updates and Refresh
 
@@ -212,9 +214,11 @@ This is not two separate mechanisms but two uses of the same bidirectional chann
 
 Credential access is governed by the existing grant-based authorization system. Grants determine which principals can use which credentials. The agent definition references credentials by capability, but the grant system validates access by credential ID after resolution.
 
-The key constraint is that a definition creator cannot grant an agent access to credentials the creator doesn't have access to themselves. For a **principal-owned** credential this is the setuid delegation check at launch: the resolved `credential:{id}` / `use` requirement is validated against the binding authority's own grants (see "Resolution at Launch Time"). A **tenant-owned** credential needs no such delegation — it is authorized by tenant ownership within the hierarchy (see "Credential-Use Authorization"), so any agent launched in the owning subtree may use it, uniformly for the inference layer and for tools. Invoker-_brought_ credential material remains Planned / Not Yet Implemented.
+The intended constraint is that a definition creator cannot grant an agent access to credentials the creator doesn't have access to themselves. For a **principal-owned** credential this would be a setuid delegation check at launch, which validates the resolved `credential:{id}` / `use` requirement against the binding authority's own grants. That check is Planned / Not Yet Implemented: no launch path resolves a principal-owned credential today, so such a credential fails closed (see "Resolution at Launch Time"). A **tenant-owned** credential needs no such delegation — it is authorized by tenant ownership within the hierarchy (see "Credential-Use Authorization"), so any agent launched in the owning subtree may use it, uniformly for the inference layer and for tools. Invoker-_brought_ credential material remains Planned / Not Yet Implemented.
 
 ## OAuth2 Implementation and better-auth
+
+**Planned / Not Yet Implemented.** The OAuth2 integration flow in this section is a future design. No code drives an authorization flow, exchanges a code for a token, or uses a better-auth social provider for integration credentials. The hub stores the provider's `authorizationUrl` and `tokenUrl` and the tenant's OAuth clients, but nothing reads them to run a flow. Today an administrator creates every credential through the credential create route.
 
 Interchange uses better-auth for user authentication (signing into Interchange itself). The credential system uses better-auth's infrastructure for a different purpose: OAuth2 integration flows that obtain tokens for agents to use with third-party services.
 
@@ -230,7 +234,7 @@ The credential system uses these provider objects directly as standalone OAuth2 
 
 ### How the Provider Plugin Field Maps
 
-The `plugin` field on the provider table determines which implementation handles the OAuth2 flow:
+The `plugin` field on the provider table is a provider key today. The hub copies it onto each credential material it delivers, and the harness looks it up in its provider registry to choose the code that shapes the credential for use. No code maps it to a better-auth social provider, and no code treats `"oauth2"` or `"api-key"` as special values. The mapping below is the planned design.
 
 For well-known providers, the plugin field maps to a better-auth social provider factory. A provider with `plugin: "github"` uses the GitHub provider from `@better-auth/core/social-providers`, which knows GitHub's authorization endpoint, token endpoint, default scopes, and API quirks. The same applies for Google, Slack, Linear, Discord, Notion, Figma, Atlassian, Dropbox, and the rest of better-auth's provider catalog.
 
@@ -256,7 +260,7 @@ For reactive refresh (when a harness reports a 401), the same path applies: the 
 
 ## Encryption at Rest
 
-Credential secrets are encrypted at rest: the credential `secret` and `refresh_secret` columns and the OAuth client's `client_secret` column are stored as AES-256-GCM ciphertext, never plaintext. Each ciphertext is bound to its row id and column as authenticated data, so a ciphertext cannot be transplanted between rows or columns and still decrypt. Encryption happens at the write boundary and decryption at the single point of use (an inference source's `apiKey`); the decrypt is strict, so a value that is not a ciphertext fails closed rather than being delivered as a key.
+Credential secrets are encrypted at rest: the credential `secret` and `refresh_secret` columns and the OAuth client's `client_secret` column are stored as AES-256-GCM ciphertext, never plaintext. Each ciphertext is bound to its row id and column as authenticated data, so a ciphertext cannot be transplanted between rows or columns and still decrypt. Encryption happens at the write boundary. Decryption happens only where the hub builds credential material for delivery: `buildSource` in `model-source-resolution.ts`, and `resolveInferenceMaterials`, `reresolveCurrentMaterials`, and `buildCredentialDelivery` in `credential-resolution.ts` (all in `@intx/db`). The decrypted secret rides the credential-material cell, not a source's config. The decrypt is strict, so a value that is not a ciphertext fails closed rather than being delivered as a key.
 
 Encryption is a pluggable seam, the `CredentialCipher`. The built-in implementation encrypts under a single operator-provided key, `CREDENTIAL_ENCRYPTION_KEY` (32 bytes, hex); the hub refuses to start without it. A future KMS or envelope-encryption plugin implements the same seam and can keep key material inside the KMS without touching any call site.
 

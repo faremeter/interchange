@@ -180,7 +180,7 @@ async function buildSource(
   // filter in resolveModelSources still reads the raw row's `capabilities`
   // for its `.includes` check; that read-only comparison cannot be corrupted
   // into a wrong routing decision, so it is left as-is.
-  // Decrypt the stored secret at the one point it is used. Strict: a
+  // Decrypt the stored secret for this source. Strict: a
   // non-ciphertext value (a row not yet re-keyed, or a write that failed to
   // encrypt) throws rather than delivering a bad key -- fail closed. The secret
   // rides the credential-material cell (keyed by `credentialId`), NOT the source

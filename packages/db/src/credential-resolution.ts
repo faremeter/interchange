@@ -138,7 +138,7 @@ export async function resolveDeliverableCredential(
  * secret under the SAME authority `buildSource` uses
  * (`resolveDeliverableCredential`) -- the credential must exist, be reachable in
  * the tenant's ancestor chain, be tenant-owned (`principalId IS NULL`), and be
- * active -- then decrypts it at the single point of use. `providerKey`/`origin`
+ * active -- then decrypts it. `providerKey`/`origin`
  * come from the credential's own provider row (`provider.plugin` /
  * `provider.apiBaseUrl`), so the material describes the credential itself,
  * independent of any caller-supplied source fields.
@@ -628,8 +628,8 @@ export async function buildCredentialDelivery(args: {
       consumer,
     });
     if (!materials.has(credentialId)) {
-      // Decrypt at the single point of use. A decrypt failure propagates and
-      // fails the caller closed; there is no placeholder secret.
+      // Decrypt once per credentialId. A decrypt failure propagates and fails
+      // the caller closed; there is no placeholder secret.
       materials.set(credentialId, {
         credentialId,
         providerKey: resolved.provider.plugin,

@@ -17,11 +17,10 @@ export type GrantStore = {
   /**
    * Like `collectGrants`, but unions the principal's grants across the tenant
    * ancestor chain (the acting tenant plus every ancestor up to the root)
-   * rather than a single tenant. Only the source-resolution credential-use
-   * check uses this: it mirrors the ancestor-chain reach of credential
-   * resolution so a `credential:{id}` / `use` grant stamped with an inherited
-   * credential's own (ancestor) tenant still authorizes use. The general RBAC
-   * path stays on the single-tenant `collectGrants`.
+   * rather than a single tenant. No production path calls it: credential use
+   * is authorized by tenant ownership through the ancestor walk-up, not by a
+   * chained grant lookup. The general RBAC path stays on the single-tenant
+   * `collectGrants`.
    */
   collectGrantsInChain(
     principalId: string,

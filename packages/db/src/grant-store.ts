@@ -67,13 +67,11 @@ export function createGrantStore(db: DBExecutor): GrantStore {
     },
 
     // Union the principal's grants across the tenant ancestor chain — the
-    // acting tenant plus every ancestor up to the root. Mirrors the
-    // ancestor-chain resolution credential lookup already performs, so a
-    // `credential:{id}` / `use` grant stamped with an ancestor tenant (as the
-    // mint path and 0037 backfill do) still authorizes use of a credential
-    // inherited down the chain. Kept distinct from the single-tenant
-    // `collectGrants` so only the source-resolution credential-use check
-    // widens to the chain; the general RBAC path stays single-tenant.
+    // acting tenant plus every ancestor up to the root. Kept distinct from
+    // the single-tenant `collectGrants` so the general RBAC path stays
+    // single-tenant. No production path calls it: credential use is
+    // authorized by tenant ownership through the ancestor walk-up, not by a
+    // chained grant lookup.
     async collectGrantsInChain(principalId, tenantId) {
       const chain = await getAncestorChain(db, tenantId);
       return collectGrantsScoped(
