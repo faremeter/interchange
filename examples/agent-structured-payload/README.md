@@ -105,7 +105,8 @@ A few things to notice:
 ## Why `deliver` and not `send`?
 
 `send(message)` waits for `connector.reply`. The default director
-in `@intx/harness` calls `infer()` whenever a
+in `@intx/inference`, which `@intx/agent` registers as
+`@intx/agent/default`, calls `infer()` whenever a
 `message.received` event arrives, regardless of whether the message
 carries text content or a structured payload, so `send` would happily
 park waiting for a reply.

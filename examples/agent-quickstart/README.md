@@ -63,15 +63,19 @@ The `main()` function in `src/cli.ts` does five things in order:
    `env`, defaults the model to `claude-sonnet-5`, and synthesizes an
    `id` of `${provider}:${model}`); on incomplete env it writes a
    friendly help message to stderr and returns `null`, otherwise it
-   returns the resolved `InferenceSource`. Tests bypass env resolution
+   returns `{ source, material }`: the resolved `InferenceSource` and
+   the credential material that `createStaticCredentialResolver` turns
+   into the agent's `readCurrentMaterial`. Tests bypass env resolution
    by supplying `sourceOverride`.
 3. **Construct the agent.** `contextDir` is the only piece of state
    the example owns; the isogit-backed context store materialises
    inside it on first use. `tools: []` keeps the surface honest — a
    plain conversation has nothing to call.
-4. **Send the prompt.** `agent.send()` resolves once the reactor
-   reaches `connector.reply`, returning both the text and the full
-   `ConversationTurn` that produced it.
+4. **Send the prompt.** `agent.send()` resolves to a `SendResult`:
+   either `{ type: "reply" }` with the reply text and the full
+   `ConversationTurn`, or `{ type: "suspended" }` when the turn parks
+   on a gate. The example prints the reply and treats a suspension as
+   an error.
 5. **Close.** `agent.close()` aborts the reactor, drains the send
    queue, waits for any in-flight commits to flush, and releases the
    contextDir singleton lock so the next process can open the same

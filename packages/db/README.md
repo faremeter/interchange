@@ -29,12 +29,22 @@ import { createDB } from "@intx/db/postgres";
 import { workflowRun } from "@intx/db/schema";
 import { eq } from "drizzle-orm";
 
-const { db } = createDB(process.env);
+const { db } = createDB({
+  host: "localhost",
+  port: 5432,
+  user: process.env["DB_USER"] ?? "postgres",
+  password: process.env["DB_PASSWORD"] ?? "postgres",
+  database: "interchange",
+});
 
 const row = await db.query.workflowRun.findFirst({
   where: eq(workflowRun.id, runId),
 });
 ```
+
+`createDB` validates its argument against `DBConfig`. It throws when a
+required field (`host`, `port`, `user`, `password`, `database`) is
+missing or has the wrong type. `port` is a number, not a string.
 
 The `parseRow` functions (`parseWorkflowDefinitionRow`, `parseGrantRow`,
 and so on) validate each table's `jsonb` columns once and return fully
