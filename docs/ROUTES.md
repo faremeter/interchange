@@ -35,7 +35,7 @@ The tradeoff is longer URLs. `/api/tenants/tnt_abc/workflows/runs/run_xyz` is mo
 
 ### Why running agents and definitions are separate route groups
 
-Workflow runs live under `/workflows/runs`; workflow definitions — the first-class blueprint model — are managed under `/workflows/definitions`. They are separate route groups because they are different resource types: a run is a live executing entity with state, an address, a principal, and offerings, while a definition is a catalog blueprint carrying versioning and rollback.
+Workflow runs live under `/workflows/runs`; workflow definitions — the first-class blueprint model — are managed under `/workflows/definitions`. They are separate route groups because they are different resource types: a run is a live executing entity with state, an address, a principal, and offerings, while a definition is a catalog blueprint with versions.
 
 Keeping them separate means listing a tenant's runs does not require knowing definition IDs, and a definition can be retired while its historical runs stay queryable. Runs are first-class tenant resources alongside wallets, credentials, and approvals.
 

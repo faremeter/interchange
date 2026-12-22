@@ -71,10 +71,8 @@ type Def = {
 };
 
 type MockDBOpts = {
-  // Definition returned inside rollback's transaction (undefined -> 404).
+  // The definition in the URL tenant (undefined -> 404).
   definition?: Def | undefined;
-  // Target version row found inside the transaction (undefined -> 400).
-  targetVersion?: { version: string } | undefined;
   // Rows the versions list returns.
   versions?: Record<string, unknown>[] | undefined;
 };
@@ -96,28 +94,6 @@ function makeDef(overrides: Partial<Def> = {}): Def {
 }
 
 function createMockDB(opts: MockDBOpts) {
-  function updateChain() {
-    return {
-      set: () => ({
-        where: () => {
-          const result = Promise.resolve();
-          return Object.assign(result, {
-            returning: () =>
-              Promise.resolve([makeDef({ currentVersion: "1" })]),
-          });
-        },
-      }),
-    };
-  }
-
-  const txLike = {
-    query: {
-      workflowDefinition: { findFirst: async () => opts.definition },
-      workflowDefinitionVersion: { findFirst: async () => opts.targetVersion },
-    },
-    update: updateChain,
-  };
-
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- drizzle PgDatabase type cannot be structurally satisfied in tests
   return {
     query: {
@@ -142,8 +118,6 @@ function createMockDB(opts: MockDBOpts) {
         findMany: async () => opts.versions ?? [],
       },
     },
-    transaction: async (fn: (tx: typeof txLike) => Promise<unknown>) =>
-      fn(txLike),
   } as unknown as Parameters<typeof createApp>[0]["db"];
 }
 
@@ -303,51 +277,6 @@ describe("GET /workflows/definitions/:definitionId/versions", () => {
   test("403 without a read grant", async () => {
     const app = createTestApp({ db: { versions: [] }, grants: [] });
     const res = await app.request(`${defsURL}/${DEF_ID}/versions`);
-    expect(res.status).toBe(403);
-  });
-});
-
-describe("POST /workflows/definitions/:definitionId/rollback", () => {
-  async function rollback(app: ReturnType<typeof createTestApp>) {
-    return app.request(`${defsURL}/${DEF_ID}/rollback`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ version: "1" }),
-    });
-  }
-
-  test("rolls back and returns the updated definition", async () => {
-    const app = createTestApp({
-      db: { definition: makeDef(), targetVersion: { version: "1" } },
-    });
-    const res = await rollback(app);
-    expect(res.status).toBe(200);
-    const body: unknown = await res.json();
-    expect(body).toMatchObject({ id: DEF_ID, currentVersion: "1" });
-  });
-
-  test("404 when the definition does not exist", async () => {
-    const app = createTestApp({
-      db: { definition: undefined, targetVersion: { version: "1" } },
-    });
-    const res = await rollback(app);
-    expect(res.status).toBe(404);
-  });
-
-  test("400 when the target version does not exist", async () => {
-    const app = createTestApp({
-      db: { definition: makeDef(), targetVersion: undefined },
-    });
-    const res = await rollback(app);
-    expect(res.status).toBe(400);
-  });
-
-  test("403 without a manage grant", async () => {
-    const app = createTestApp({
-      db: { definition: makeDef(), targetVersion: { version: "1" } },
-      grants: [makeGrant({ action: "read" })],
-    });
-    const res = await rollback(app);
     expect(res.status).toBe(403);
   });
 });

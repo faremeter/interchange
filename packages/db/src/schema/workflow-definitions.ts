@@ -115,8 +115,8 @@ export const workflowDefinitionVersion = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
-    // Unique per definition so rollback-by-version resolves to one row. The
-    // mirror source `agent_version` omits this; the fresh table constrains it.
+    // Two concurrent deploys of a new definition both insert version "1"; this
+    // makes the second a no-op.
     unique("workflow_definition_version_definition_version").on(
       t.definitionId,
       t.version,

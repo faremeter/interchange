@@ -392,7 +392,7 @@ export function mountHubRoutes(
     }),
   );
 
-  // Definition version/rollback management needs neither the asset service
+  // Reading and configuring definitions needs neither the asset service
   // nor the repo store, so it mounts unconditionally -- definition management
   // stays available even when the gated `/workflows` deploy surface is off.
   // Registered before that surface as a defensive measure: the concrete

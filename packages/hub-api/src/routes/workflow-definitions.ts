@@ -11,7 +11,6 @@ import {
 import {
   parseWorkflowDefinitionRow,
   parseWorkflowDefinitionVersionRow,
-  createWorkflowDefinitionStore,
   TenantConfigInvalidError,
   validateLifecyclePolicyEdit,
 } from "@intx/db";
@@ -21,7 +20,6 @@ import {
   WorkflowDefinitionVersion,
   ErrorResponse,
   WorkflowDefinitionResponse,
-  WorkflowRollbackRequest,
   UpdateWorkflowDefinitionLifecycle,
   paginatedSchema,
 } from "@intx/types";
@@ -54,7 +52,6 @@ export function createWorkflowDefinitionRoutes({
   conditionRegistry,
 }: CreateWorkflowDefinitionRoutesDeps): Hono<TenantEnv> {
   const app = new Hono<TenantEnv>();
-  const definitionStore = createWorkflowDefinitionStore(db);
 
   app.get(
     "/",
@@ -139,7 +136,7 @@ export function createWorkflowDefinitionRoutes({
       // grant check authorizes the resource id but not its tenant, so
       // without this a principal could read another tenant's definition
       // versions by id. A miss -- wrong tenant or no such definition -- is
-      // a 404, matching the rollback sibling.
+      // a 404.
       const definition = await db.query.workflowDefinition.findFirst({
         where: and(
           eq(workflowDefinition.id, definitionId),
@@ -326,54 +323,6 @@ export function createWorkflowDefinitionRoutes({
         lifecycle,
         createdAt: ts(updated.createdAt),
         updatedAt: ts(updated.updatedAt),
-      });
-    },
-  );
-
-  app.post(
-    "/:definitionId/rollback",
-    requireGrant(idResource("workflow-definition", "definitionId"), "manage"),
-    describeRoute({
-      tags: ["Workflow Definitions"],
-      summary: "Roll back to a previous version",
-      description:
-        "Activates the specified version and stops the current one; repoints currentVersion.",
-      responses: {
-        200: jsonResponse("Rollback applied", WorkflowDefinitionResponse),
-        400: jsonResponse("Invalid version", ErrorResponse),
-        404: jsonResponse("Definition not found", ErrorResponse),
-      },
-    }),
-    validator("json", WorkflowRollbackRequest),
-    async (c) => {
-      const tenantCtx = c.get("tenant");
-      const definitionId = c.req.param("definitionId");
-      const body = c.req.valid("json");
-
-      const result = await definitionStore.rollback(
-        tenantCtx.id,
-        definitionId,
-        body.version,
-      );
-
-      if (!result.ok) {
-        if (result.reason === "definition_not_found") {
-          return errorResponse(c, "not_found", "Definition not found");
-        }
-        return errorResponse(c, "bad_request", "Target version not found");
-      }
-
-      const def = result.definition;
-      return c.json({
-        id: def.id,
-        tenantId: def.tenantId,
-        name: def.name,
-        description: def.description ?? null,
-        currentVersion: def.currentVersion,
-        lifecycle: def.lifecyclePolicy,
-        status: def.status,
-        createdAt: ts(def.createdAt),
-        updatedAt: ts(def.updatedAt),
       });
     },
   );

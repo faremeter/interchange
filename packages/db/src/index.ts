@@ -196,10 +196,8 @@ export {
   type WorkflowDefinitionArtifactStore,
 } from "./workflow-definition-artifact-store";
 export {
-  createWorkflowDefinitionStore,
   loadDeploymentGrantSnapshot,
   resolveDefinitionIdForAsset,
-  type WorkflowDefinitionRollbackResult,
   type WorkflowDefinitionSelector,
 } from "./workflow-definition-store";
 export {

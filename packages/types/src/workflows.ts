@@ -49,11 +49,6 @@ export const WorkflowDefinitionResponse = type({
   updatedAt: "string",
 });
 
-// Rollback a definition to a prior version.
-export const WorkflowRollbackRequest = type({
-  version: "string",
-});
-
 export const UpdateWorkflowDefinitionLifecycle = type({
   lifecycle: WorkflowLifecyclePolicy,
 }).onUndeclaredKey("reject");

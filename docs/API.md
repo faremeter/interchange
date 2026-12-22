@@ -57,7 +57,6 @@
 | GET | /api/tenants/:tenantId/workflows/definitions | List workflow definitions |
 | GET | /api/tenants/:tenantId/workflows/definitions/:definitionId/versions | List definition versions |
 | PATCH | /api/tenants/:tenantId/workflows/definitions/:definitionId/lifecycle | Update workflow lifecycle policy |
-| POST | /api/tenants/:tenantId/workflows/definitions/:definitionId/rollback | Roll back to a previous version |
 | POST | /api/tenants/:tenantId/workflows/deployments | Deploy a workflow |
 | GET | /api/tenants/:tenantId/workflows/deployments | List workflow deployments |
 | POST | /api/tenants/:tenantId/workflows/:runId/signals | Deliver a signal to a workflow run |
@@ -693,17 +692,6 @@ Body: UpdateWorkflowDefinitionLifecycle
 403: ErrorResponse -- Caller cannot manage every revision of the workflow
 404: ErrorResponse -- Definition not found
 409: ErrorResponse -- The workflow's revisions changed during the update, or a stored tenant config it inherits is invalid
-
-### POST /api/tenants/:tenantId/workflows/definitions/:definitionId/rollback
-Roll back to a previous version
-
-Activates the specified version and stops the current one; repoints currentVersion.
-
-Body: WorkflowRollbackRequest
-
-200: WorkflowDefinitionResponse -- Rollback applied
-400: ErrorResponse -- Invalid version
-404: ErrorResponse -- Definition not found
 
 ## Workflows
 
@@ -1970,10 +1958,6 @@ Source: packages/types/src/workflow-lifecycle.ts
 **policy.maxLifetime**: How long a deployment may live before the Hub stops it. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `7d` unless the Hub's environment sets another.
 **policy.standbyAfter**: How long every run must wait only on input from outside before the Hub puts the deployment in standby. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be at least `10s`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.
 **standby**: Null once the run is terminal. `state` is `awake` while the workflow child runs and no standby is asked for, `entering` until the sidecar stops the child, whether a standby request or the policy's `standbyAfter` asked for it, `standby` once the Hub holds the history it left, and `waking` until the child runs again. A pause goes through `pausing` to `paused`, where only a wake request runs the child again and input waits on the Hub. A paused deployment that kept its copy wakes through `waking` like one in standby. One whose capacity was released has its copy removed, leaving the allocation `unlinked`, and its wake is `resuming` until the deployment runs on the capacity the provisioner chooser placed it on, or back to `paused` when it could not be placed. `wakeAt` is the earliest pending timer of a child in standby, which wakes for it by itself, or of a paused one, which fires it only once a wake runs the child. `reason` says why the state last changed other than as requested: the sidecar refused a standby, pause or wake request, a wake could not place a paused deployment, something other than a wake request woke the child in standby, such as mail or a restart that found new history, the sidecar reported the child running, it reported the child in standby though no standby was asked for, the Hub put the child in standby automatically because every run had waited for the policy's `standbyAfter`, a cancellation ended the standby, or the deployment moved to replacement capacity. While a request or an automatic standby is pending it says why the Hub's last attempt was put off. When none was, it is null for a request, which includes a sidecar that is not connected and history still on its way to the Hub, and a request stays pending for as long as that takes; for an automatic standby it says that every run waited long enough for the Hub to start it.
-
-### WorkflowRollbackRequest
-`{ version: string }`
-Source: packages/types/src/workflows.ts
 
 ### WorkflowRunEventsResponse
 `{ events: { body: { [string]: unknown }, seq: number, type: string }[], runId: string }`
