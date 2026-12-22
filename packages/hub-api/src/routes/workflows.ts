@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import { describeRoute, validator } from "hono-openapi";
@@ -51,6 +51,7 @@ import {
 import { generateId } from "@intx/hub-common";
 import { WorkflowDefinitionInvalidError } from "@intx/workflow-deploy";
 import { formatRunAddress } from "@intx/types/agent-address";
+import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 
 import type { TenantEnv } from "../context";
 import { errorResponse, tenantConfigErrorResponse } from "../error-response";
@@ -160,6 +161,30 @@ function formatAllocationStatus(row: {
   }
 }
 
+// An install or gate rejection, or an unapproved or mis-ordered source chain,
+// is a client or definition error, not a sidecar-reachability failure.
+function provisioningErrorResponse(c: Context, err: unknown): Response {
+  if (err instanceof WorkflowDefinitionInvalidError) {
+    return errorResponse(c, "invalid_workflow", err.message);
+  }
+  if (err instanceof TenantConfigInvalidError) {
+    return tenantConfigErrorResponse(c, err);
+  }
+  if (err instanceof WorkflowProvisioningError) {
+    // Imported state the Hub could not store is its own failure; every other
+    // provisioning error is a conflict with the request.
+    if (err.code === "step_state_unwritable") {
+      return errorResponse(c, err.code, err.message);
+    }
+    return c.json({ error: { code: err.code, message: err.message } }, 409);
+  }
+  return errorResponse(
+    c,
+    "sidecar_unavailable",
+    err instanceof Error ? err.message : "Failed to deploy workflow",
+  );
+}
+
 // A deployment exists iff its anchor run does -- the workflow_run whose id is
 // the deployment id, carrying its routing identity. `anchorRunId` is
 // non-null on a deployment-anchored run, distinguishing it from a folded-agent
@@ -225,6 +250,49 @@ export function createWorkflowRoutes({
     ...(workflowDispatch !== undefined ? { workflowDispatch } : {}),
     repoStore,
   });
+
+  // The definition asset a deploy names, or the response refusing it. The
+  // deployment anchors its frozen `workflow_definition` to the asset it
+  // sources from, whichever kind the package format lives in. A
+  // registry-sourced definition has no backing asset, so the route does not
+  // support it yet.
+  async function resolveDefinitionAsset(
+    c: Context<TenantEnv>,
+    source: WorkflowDefinitionSource,
+  ): Promise<{ id: string } | Response> {
+    if (source.kind !== "asset") {
+      return errorResponse(
+        c,
+        "unsupported_source",
+        "Registry-sourced workflow deploys are not yet supported on this route",
+      );
+    }
+    const denied = await denyUnlessBodyGrant({
+      c,
+      authorizeGrant,
+      resource: `asset:${source.assetId}`,
+      action: "read",
+    });
+    if (denied !== null) return denied;
+    const assetRow = await db.query.asset.findFirst({
+      where: and(
+        eq(asset.id, source.assetId),
+        eq(asset.tenantId, c.get("tenant").id),
+      ),
+    });
+    if (!assetRow) {
+      return errorResponse(c, "not_found", "Definition asset not found");
+    }
+    const expectedKind = workflowSourceRepoKind(source);
+    if (assetRow.kind !== expectedKind) {
+      return errorResponse(
+        c,
+        "asset_kind_mismatch",
+        `A ${source.package.format}-format workflow source must name a ${expectedKind} asset; ${assetRow.id} is a ${assetRow.kind} asset`,
+      );
+    }
+    return { id: assetRow.id };
+  }
 
   async function readRunLifecycle(
     anchorRunId: string,
@@ -328,46 +396,8 @@ export function createWorkflowRoutes({
       const tenant = c.get("tenant");
       const body = c.req.valid("json");
 
-      // The deployment anchors its frozen `workflow_definition` to the asset
-      // it sources from, whichever kind the package format lives in. A
-      // registry-sourced deploy has no backing asset for the definition, so
-      // this route does not support it yet.
-      if (body.source.kind !== "asset") {
-        return errorResponse(
-          c,
-          "unsupported_source",
-          "Registry-sourced workflow deploys are not yet supported on this route",
-        );
-      }
-      const definitionAssetId = body.source.assetId;
-
-      const denied = await denyUnlessBodyGrant({
-        c,
-        authorizeGrant,
-        resource: `asset:${definitionAssetId}`,
-        action: "read",
-      });
-      if (denied !== null) {
-        return denied;
-      }
-
-      const assetRow = await db.query.asset.findFirst({
-        where: and(
-          eq(asset.id, definitionAssetId),
-          eq(asset.tenantId, tenant.id),
-        ),
-      });
-      if (!assetRow) {
-        return errorResponse(c, "not_found", "Definition asset not found");
-      }
-      const expectedKind = workflowSourceRepoKind(body.source);
-      if (assetRow.kind !== expectedKind) {
-        return errorResponse(
-          c,
-          "asset_kind_mismatch",
-          `A ${body.source.package.format}-format workflow source must name a ${expectedKind} asset; ${assetRow.id} is a ${assetRow.kind} asset`,
-        );
-      }
+      const assetRow = await resolveDefinitionAsset(c, body.source);
+      if (assetRow instanceof Response) return assetRow;
 
       if (workflowAllocationService === undefined) {
         return errorResponse(
@@ -406,30 +436,7 @@ export function createWorkflowRoutes({
         deployedId = prepared.anchorRunId;
         deploymentStatus = prepared.status;
       } catch (err) {
-        // An install/gate rejection or an unapproved/mis-ordered source chain
-        // is a client/definition error, not a sidecar-reachability failure.
-        if (err instanceof WorkflowDefinitionInvalidError) {
-          return errorResponse(c, "invalid_workflow", err.message);
-        }
-        if (err instanceof TenantConfigInvalidError) {
-          return tenantConfigErrorResponse(c, err);
-        }
-        if (err instanceof WorkflowProvisioningError) {
-          // Imported state the Hub could not store is its own failure; every
-          // other provisioning error is a conflict with this deployment.
-          if (err.code === "step_state_unwritable") {
-            return errorResponse(c, err.code, err.message);
-          }
-          return c.json(
-            { error: { code: err.code, message: err.message } },
-            409,
-          );
-        }
-        return errorResponse(
-          c,
-          "sidecar_unavailable",
-          err instanceof Error ? err.message : "Failed to deploy workflow",
-        );
+        return provisioningErrorResponse(c, err);
       }
 
       // The pending deployment was persisted; reading back the anchor run is
