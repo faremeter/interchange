@@ -907,9 +907,17 @@ export async function gateAndFreezeProbeResult(
   // surfaced must appear in the operator's approved set; any miss fails the
   // gate closed. Under `approve-probed` there is no set to gate against -- the
   // probe's surface IS the approved set -- so nothing is ever unapproved.
+  // A run mints its rows from the per-step record, which an untrusted sidecar
+  // can make differ from the flat list, so both are gated.
+  const reportedGrants = [
+    ...new Set([
+      ...probeResult.grants,
+      ...probeResult.grantWalkSnapshot.perStep.flatMap((step) => step.grants),
+    ]),
+  ];
   const unapprovedGrants = isApproveProbed(approvals)
     ? []
-    : probeResult.grants.filter((grant) => !approvals.grants.has(grant));
+    : reportedGrants.filter((grant) => !approvals.grants.has(grant));
   if (unapprovedGrants.length > 0) {
     return { ok: false, reason: "grants_not_approved", unapprovedGrants };
   }
@@ -943,7 +951,7 @@ export async function gateAndFreezeProbeResult(
   // surface under both policies, so the record the hand-off and any audit read
   // describes every kind of authority the freeze will mint.
   const approvedGrants: readonly ApprovalItem[] = [
-    ...probeResult.grants,
+    ...reportedGrants,
     ...declaredRequirements,
   ];
   const { definitionId } = await persist({

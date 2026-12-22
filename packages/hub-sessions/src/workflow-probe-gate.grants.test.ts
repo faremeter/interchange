@@ -556,3 +556,76 @@ describe("gateAndFreezeProbeResult declared requirement conditions", () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+// A run mints its tool and effect rows from the per-step record, which a
+// sidecar sends apart from the flat grant list. An untrusted sidecar can make
+// the two disagree, so an approval must cover both.
+describe("gateAndFreezeProbeResult per-step grants", () => {
+  async function gatePerStep(
+    perStep: WorkflowProbeResult["grantWalkSnapshot"]["perStep"],
+    approvals: ApprovalSet | { readonly kind: "approve-probed" },
+  ) {
+    const { persist, calls } = recordingPersist("def-per-step");
+    const result = await gateAndFreezeProbeResult({
+      assetId: "asset-1",
+      source: DEFINITION_SOURCE,
+      probeResult: {
+        projection: PROJECTION,
+        grants: [],
+        grantWalkSnapshot: { perStep, grantRequirements: [] },
+        wireHash: await computeWireDefinitionHash(PROJECTION),
+      },
+      approvals,
+      persist,
+    });
+    return { result, calls };
+  }
+
+  test("refuses a per-step grant the flat list leaves out", async () => {
+    const { result, calls } = await gatePerStep(
+      [
+        {
+          stepId: "s0",
+          grants: ["tool:forged"],
+          grantEffects: { "tool:forged": "allow" },
+        },
+      ],
+      createApprovalSet([]),
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "grants_not_approved",
+      unapprovedGrants: ["tool:forged"],
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("approves the per-step grants under approve-probed", async () => {
+    const { result, calls } = await gatePerStep(
+      [
+        {
+          stepId: "s0",
+          grants: ["tool:send", "mail.address:in@example.com"],
+          grantEffects: { "tool:send": "allow" },
+        },
+        {
+          stepId: "s1",
+          grants: ["tool:send"],
+          grantEffects: { "tool:send": "ask" },
+        },
+      ],
+      { kind: "approve-probed" },
+    );
+
+    if (!result.ok) throw new Error(`expected approval, got ${result.reason}`);
+    expect([...result.approvedSurface.grants]).toEqual([
+      "tool:send",
+      "mail.address:in@example.com",
+    ]);
+    expect(calls[0]?.approvedGrants).toEqual([
+      "tool:send",
+      "mail.address:in@example.com",
+    ]);
+  });
+});
