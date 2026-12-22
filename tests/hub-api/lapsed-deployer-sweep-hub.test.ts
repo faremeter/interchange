@@ -1,18 +1,11 @@
 // The production hub runs the lapsed deployer sweep. A deployment whose
 // deployer is no longer active holds an invoker row that the sweep removes,
-// and the hub's first pass runs when it starts. The schema is migrated and
-// seeded before the real hub is spawned on it.
-
+// and the hub's first pass runs when it starts.
 import { afterEach, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 
-import { createDB } from "@intx/db/postgres";
-import { dropSchema, runMigrations } from "@intx/db/migrate";
+import type { DB } from "@intx/db/postgres";
 import { grant, principal, workflowDefinition } from "@intx/db/schema";
-import {
-  loadHarnessDbConfig,
-  randomSchemaName,
-} from "@intx/test-harness/db-harness";
 import {
   seedAsset,
   seedGrant,
@@ -22,7 +15,8 @@ import {
   seedWorkflowRunLaunchSpec,
 } from "@intx/test-harness/seed";
 
-import { harnessHubEnvAvailable, startHub } from "./lib/git-harness";
+import { harnessHubEnvAvailable } from "./lib/git-harness";
+import { startSeededHub, waitForSweep } from "./lib/seeded-hub";
 
 const TENANT = "tnt_sweep";
 const CREATOR = "prn_creator";
@@ -33,17 +27,13 @@ const VAULT = { resource: "secret:vault", action: "use" } as const;
 const cleanups: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) {
-    await cleanup();
-  }
+  for (const cleanup of cleanups.splice(0)) await cleanup();
 });
-
-type Db = ReturnType<typeof createDB>["db"];
 
 // A live deployment with an invoker requirement whose run holds the
 // unexpired invoker row the requirement produced. Returns the run principal.
 async function seedDeployment(
-  db: Db,
+  db: DB["db"],
   anchorRunId: string,
   deployer: string,
 ): Promise<string> {
@@ -99,18 +89,7 @@ describe.skipIf(!harnessHubEnvAvailable())(
   "the hub's lapsed deployer sweep",
   () => {
     test("removes the invoker row of a deployment whose deployer is not active", async () => {
-      const config = loadHarnessDbConfig();
-      const schema = randomSchemaName();
-      await runMigrations(config, { schema });
-      const handle = createDB({ ...config, schema });
-      cleanups.push(async () => {
-        await handle.close();
-      });
-      const { db } = handle;
-
-      let lapsedRun: string;
-      let activeRun: string;
-      try {
+      const { db, seeded, stop } = await startSeededHub(async (db) => {
         await seedTenants(db, [{ id: TENANT }]);
         for (const id of [CREATOR, LAPSED_DEPLOYER, ACTIVE_DEPLOYER]) {
           await seedPrincipal(db, {
@@ -130,16 +109,12 @@ describe.skipIf(!harnessHubEnvAvailable())(
           .update(principal)
           .set({ status: "deactivated" })
           .where(eq(principal.id, LAPSED_DEPLOYER));
-        lapsedRun = await seedDeployment(db, "run_lapsed", LAPSED_DEPLOYER);
-        activeRun = await seedDeployment(db, "run_active", ACTIVE_DEPLOYER);
-      } catch (e) {
-        await dropSchema(config, { schema });
-        throw e;
-      }
-
-      // The hub drops the schema when it stops.
-      const hub = await startHub({ dbSchemaName: schema, migrated: true });
-      cleanups.push(hub.stop);
+        return {
+          lapsedRun: await seedDeployment(db, "run_lapsed", LAPSED_DEPLOYER),
+          activeRun: await seedDeployment(db, "run_active", ACTIVE_DEPLOYER),
+        };
+      });
+      cleanups.push(stop);
 
       const rowsOf = async (principalId: string) =>
         (
@@ -149,16 +124,13 @@ describe.skipIf(!harnessHubEnvAvailable())(
             .where(eq(grant.principalId, principalId))
         ).map((r) => r.id);
 
-      const deadline = Date.now() + 20_000;
-      while ((await rowsOf(lapsedRun)).length > 0) {
-        if (Date.now() > deadline) {
-          throw new Error("the hub's sweep did not remove the lapsed row");
-        }
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
+      await waitForSweep(
+        async () => (await rowsOf(seeded.lapsedRun)).length === 0,
+        "the hub's sweep did not remove the lapsed row",
+      );
 
-      expect(await rowsOf(lapsedRun)).toEqual([]);
-      expect(await rowsOf(activeRun)).toEqual(["grt_run_active_vault"]);
+      expect(await rowsOf(seeded.lapsedRun)).toEqual([]);
+      expect(await rowsOf(seeded.activeRun)).toEqual(["grt_run_active_vault"]);
     });
   },
 );
