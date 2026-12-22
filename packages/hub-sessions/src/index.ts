@@ -32,6 +32,7 @@ export {
   type InstallAndApproveResult,
   type ProbeGateResult,
   type ProbeApprovalPolicy,
+  type ReviewedDefinitionVersion,
   type ApproveProbedGrants,
 } from "./workflow-probe-gate";
 export { committedReadsToSourceTree } from "./committed-source-tree";
@@ -175,6 +176,8 @@ export {
   persistWorkflowDeployment,
   type ApprovedWorkflowDefinition,
   type PrepareProvisionedWorkflowDeploymentArgs,
+  type ProbeWorkflowArgs,
+  type WorkflowProbeAnswer,
   type PreparedProvisionedWorkflowDeployment,
   type WorkflowAllocationService,
   type WorkflowAllocationServiceDeps,

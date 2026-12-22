@@ -260,11 +260,14 @@ principal may register a sidecar on a machine of their own (see
 whoever controls the machine reads every secret the Hub delivers, the run's
 Hub token included, and can run any code with them: the closure pin and the
 re-verify barrier run on that machine too. A forged probe from it can also
-declare any grant requirement, bind any credential the tenant owns or inherits,
-or give any tool or action a Hub token, and the Hub then sends those secrets
-and tokens to the machine. `approve-probed` freezes what it reports. Work there
-can do whatever its grants allow, so the Hub keeps from it the authority a run
-holds only because its code is pinned:
+declare any grant requirement, leave out a `deny`, bind any credential the
+tenant owns or inherits, or give any tool or action a Hub token, and the Hub
+then sends those secrets and tokens to the machine. `approve-probed` freezes
+what it reports, unless the deployment names the
+[definition version](SIDECAR_PLACEMENT.md#reviewing-a-probe-before-deploying)
+its caller reviewed: then a probe that reports anything else is refused. Work
+there can do whatever its grants allow, so the Hub keeps from it the authority
+a run holds only because its code is pinned:
 
 - Each deployment there acts for one person: the user who deployed it, or,
   when a run deployed it, the person that run's own deployment acts for. Only

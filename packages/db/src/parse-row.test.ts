@@ -408,6 +408,7 @@ describe("parseWorkflowDefinitionRow", () => {
       grantRequirements: null,
       modelRequirements: null,
       credentialBindings: null,
+      hubConsumers: null,
       lifecyclePolicy: null,
       currentVersion: "1",
       status: "deployed",

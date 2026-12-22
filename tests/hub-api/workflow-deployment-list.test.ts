@@ -10,7 +10,9 @@ import {
 import { createInMemoryGrantStore } from "@intx/authz";
 import { createApp, type GetSession } from "@intx/hub-api";
 import {
+  createDbFrozenApprovalWriter,
   createSidecarEmitter,
+  ensureWorkflowDefinitionForAsset,
   type AssetService,
   type EventCollectorRegistry,
   type RepoStore,
@@ -18,7 +20,12 @@ import {
   type SidecarRouter,
 } from "@intx/hub-sessions";
 import type { GrantRule } from "@intx/types/authz";
-import { workflowDefinition, workflowRun } from "@intx/db/schema";
+import { eq } from "drizzle-orm";
+import {
+  workflowDefinition,
+  workflowDefinitionVersion,
+  workflowRun,
+} from "@intx/db/schema";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -360,6 +367,93 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
       const { res } = await fetchList(buildApp());
       expect(res.status).toBe(500);
+    });
+  },
+);
+
+describe.skipIf(!harnessDbEnvAvailable())(
+  "GET /workflows/probes/:definitionVersionId",
+  () => {
+    const OTHER_TENANT_ID = "tnt_wfl_other";
+    const REQUIREMENT = {
+      resource: "asset:*",
+      action: "read",
+      source: "invoker",
+    } as const;
+    const BINDING = {
+      package: "pkg-fetch",
+      handle: "github",
+      provider: "github",
+      locator: "tenant",
+    } as const;
+
+    function saveProbed(assetId: string) {
+      return createDbFrozenApprovalWriter(h.db)({
+        assetId,
+        approvedWireHash: "a".repeat(64),
+        approvedGrants: [],
+        grantSnapshot: {
+          perStep: [
+            {
+              stepId: "s0",
+              grants: ["tool:fetch"],
+              grantEffects: { "tool:fetch": "ask" },
+            },
+          ],
+          grantRequirements: [REQUIREMENT],
+        },
+        credentialBindings: [BINDING],
+        hubConsumers: ["action:push"],
+      });
+    }
+
+    async function fetchVersion(id: string): Promise<Response> {
+      return buildApp().request(
+        `/api/tenants/${TENANT_ID}/workflows/probes/${id}`,
+      );
+    }
+
+    test("returns what a probe of the tenant reported, and no other tenant's or unprobed version", async () => {
+      await seedTenants(h.db, [{ id: OTHER_TENANT_ID }]);
+      await seedAsset(h.db, {
+        id: "ast_other",
+        tenantId: OTHER_TENANT_ID,
+        kind: "workflow",
+        name: "other",
+      });
+      const own = await saveProbed(ASSET_ID);
+      const other = await saveProbed("ast_other");
+      const unprobed = await ensureWorkflowDefinitionForAsset(h.db, {
+        assetId: ASSET_ID,
+        wireHash: "b".repeat(64),
+      });
+      const [unprobedVersion] = await h.db
+        .select({ id: workflowDefinitionVersion.id })
+        .from(workflowDefinitionVersion)
+        .where(
+          eq(workflowDefinitionVersion.definitionId, unprobed.definitionId),
+        );
+
+      const found = await fetchVersion(own.definitionVersionId);
+      expect(found.status).toBe(200);
+      expect(await found.json()).toEqual({
+        definitionVersionId: own.definitionVersionId,
+        definitionId: own.definitionId,
+        version: "1",
+        grants: ["tool:fetch"],
+        toolEffects: { "tool:fetch": "ask" },
+        grantRequirements: [REQUIREMENT],
+        credentialBindings: [BINDING],
+        hubConsumers: ["action:push"],
+        createdAt: expect.any(String),
+      });
+      for (const id of [
+        other.definitionVersionId,
+        unprobedVersion?.id ?? "",
+        "wdv_missing",
+      ]) {
+        expect((await fetchVersion(id)).status).toBe(404);
+      }
     });
   },
 );

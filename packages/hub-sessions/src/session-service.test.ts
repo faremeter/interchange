@@ -347,6 +347,7 @@ describe("installAndApproveWorkflowSource", () => {
         entry: "workflow.js",
         pin: "wf@1.0.0",
         definitionAssetId: "asset-tarball",
+        approvals: { kind: "approve-probed" },
         getProbeTarget: () => Promise.reject(new Error("no probe here")),
         probeShareable: () => true,
         claimProbeCache: true,
@@ -517,7 +518,10 @@ describe("source-ref deploy", () => {
         wireHash,
       },
       approvals: createApprovalSet(grants),
-      persist: async () => ({ definitionId: "def-composed" }),
+      persist: async () => ({
+        definitionId: "def-composed",
+        definitionVersionId: "ver-1",
+      }),
     });
     const closure: ToolPackageManifest = {
       schemaVersion: "1",
@@ -2089,7 +2093,10 @@ describe("source-ref deploy", () => {
         wireHash: await computeWireDefinitionHash(projection),
       },
       approvals: createApprovalSet(grants),
-      persist: async () => ({ definitionId: "def-composed" }),
+      persist: async () => ({
+        definitionId: "def-composed",
+        definitionVersionId: "ver-1",
+      }),
     });
     if (!approval.ok) throw new Error("expected approval");
 
@@ -2249,7 +2256,10 @@ describe("source-ref deploy", () => {
         wireHash: await computeWireDefinitionHash(projection),
       },
       approvals: createApprovalSet(grants),
-      persist: async () => ({ definitionId: "def-composed-body" }),
+      persist: async () => ({
+        definitionId: "def-composed-body",
+        definitionVersionId: "ver-1",
+      }),
     });
     if (!approval.ok) throw new Error("expected approval");
 
@@ -2441,7 +2451,10 @@ describe("source-ref deploy", () => {
         wireHash,
       },
       approvals: createApprovalSet(grants),
-      persist: async () => ({ definitionId: "def-composed-body" }),
+      persist: async () => ({
+        definitionId: "def-composed-body",
+        definitionVersionId: "ver-1",
+      }),
     });
     const closure: ToolPackageManifest = {
       schemaVersion: "1",
@@ -2515,7 +2528,10 @@ describe("source-ref deploy", () => {
         wireHash,
       },
       approvals: createApprovalSet(grants),
-      persist: async () => ({ definitionId: "def-composed-loop-body" }),
+      persist: async () => ({
+        definitionId: "def-composed-loop-body",
+        definitionVersionId: "ver-1",
+      }),
     });
     const closure: ToolPackageManifest = {
       schemaVersion: "1",
@@ -2576,7 +2592,10 @@ describe("source-ref deploy", () => {
         wireHash,
       },
       approvals: createApprovalSet(grants),
-      persist: async () => ({ definitionId: "def-composed-empty-body" }),
+      persist: async () => ({
+        definitionId: "def-composed-empty-body",
+        definitionVersionId: "ver-1",
+      }),
     });
     const closure: ToolPackageManifest = {
       schemaVersion: "1",

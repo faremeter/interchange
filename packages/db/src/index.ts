@@ -197,7 +197,10 @@ export {
 } from "./workflow-definition-artifact-store";
 export {
   loadDeploymentGrantSnapshot,
+  loadProbedDefinitionVersion,
+  recordWorkflowDefinitionDeployed,
   resolveDefinitionIdForAsset,
+  type ProbedWorkflowDefinitionVersion,
   type WorkflowDefinitionSelector,
 } from "./workflow-definition-store";
 export {

@@ -14,14 +14,16 @@ import path from "node:path";
 
 import { generateKeyPair } from "@intx/crypto";
 import { createSidecarAllocationStore } from "@intx/db";
-import { sidecarAllocation } from "@intx/db/schema";
+import { sidecarAllocation, workflowDefinition } from "@intx/db/schema";
 import {
   createAgentRepoStore,
   createSessionService,
   createSidecarRouter,
   DEFAULT_ASSET_REF,
   type InstallAndApproveResult,
+  type ProbeApprovalPolicy,
 } from "@intx/hub-sessions";
+import type { GrantWalkSnapshot } from "@intx/types";
 import type { HarnessConfig } from "@intx/types/inference-config";
 import type { AgentDeployFrame } from "@intx/types/sidecar";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
@@ -252,6 +254,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         source,
         entry: "./workflow.ts",
         definitionAssetId: ASSET_ID,
+        approvals: { kind: "approve-probed" },
         getProbeTarget: probeTarget,
         probeShareable: () => true,
         claimProbeCache: true,
@@ -302,6 +305,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
         entry: "./workflow.mjs",
         pin: "@wf/pinned@^1.0.0",
         definitionAssetId: ASSET_ID,
+        approvals: { kind: "approve-probed" },
         getProbeTarget: probeTarget,
         probeShareable: () => true,
         claimProbeCache: true,
@@ -352,6 +356,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           source,
           entry: "./workflow.ts",
           definitionAssetId: ASSET_ID,
+          approvals: { kind: "approve-probed" },
           getProbeTarget: probeTarget,
           probeShareable: () => true,
           claimProbeCache: true,
@@ -397,6 +402,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           entry: "./workflow.mjs",
           pin: "@wf/pinned@^1.0.0",
           definitionAssetId: ASSET_ID,
+          approvals: { kind: "approve-probed" },
           getProbeTarget: probeTarget,
           probeShareable: () => true,
           claimProbeCache: true,
@@ -440,6 +446,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           },
           entry: "./workflow.ts",
           definitionAssetId: ASSET_ID,
+          approvals: { kind: "approve-probed" },
           getProbeTarget: probeTarget,
           probeShareable: () => true,
           claimProbeCache: true,
@@ -454,6 +461,70 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(moved.probedAssets).toHaveLength(1);
       expect(reprobed.artifactId).toBeDefined();
       expect(reprobed.artifactId).not.toBe(reused.artifactId);
+    });
+
+    test("an install of a reviewed version whose probe reports other grants fails and saves nothing", async () => {
+      await seedAsset(h.db, {
+        id: ASSET_ID,
+        tenantId: TENANT_ID,
+        kind: "workflow",
+        name: "pinned",
+      });
+      const { repoStore, service, router } = await createHarness();
+      const probed = await repoStore.writeTree(
+        HUB,
+        { kind: "workflow", id: ASSET_ID },
+        DEFAULT_ASSET_REF,
+        sourceTree("probed", "probed"),
+      );
+      const wireHash = await computeWireDefinitionHash(PROJECTION);
+      const snapshot = (effect: "allow" | "ask"): GrantWalkSnapshot => ({
+        perStep: [
+          {
+            stepId: "s0",
+            grants: ["tool:fetch"],
+            grantEffects: { "tool:fetch": effect },
+          },
+        ],
+        grantRequirements: [],
+      });
+      router.sendProbeToAllocation = async () => ({
+        projection: PROJECTION,
+        wireHash,
+        grants: ["tool:fetch"],
+        grantWalkSnapshot: snapshot("allow"),
+      });
+      const install = (approvals: ProbeApprovalPolicy) =>
+        service.installAndApproveWorkflowSource({
+          tenantId: TENANT_ID,
+          source: {
+            kind: "asset",
+            assetId: ASSET_ID,
+            package: { format: "source", commitSha: probed.commitSha },
+          },
+          entry: "./workflow.ts",
+          definitionAssetId: ASSET_ID,
+          approvals,
+          getProbeTarget: probeTarget,
+          probeShareable: () => true,
+          claimProbeCache: true,
+        });
+
+      await expect(
+        install({
+          kind: "reviewed-version",
+          wireHash,
+          grantSnapshot: snapshot("ask"),
+        }),
+      ).rejects.toMatchObject({ code: "definition_version_mismatch" });
+      expect(await h.db.select().from(workflowDefinition)).toEqual([]);
+
+      const installed = await install({
+        kind: "reviewed-version",
+        wireHash,
+        grantSnapshot: snapshot("allow"),
+      });
+      expect(installed.approval.ok).toBe(true);
     });
   },
 );

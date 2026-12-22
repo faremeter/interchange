@@ -59,6 +59,7 @@ function child(id: string, steps: Record<string, unknown>) {
 
 const persist: PersistFrozenApprovalFn = async () => ({
   definitionId: "def-1",
+  definitionVersionId: "ver-1",
 });
 
 async function gate(definition: WorkflowProjectionDefinition) {

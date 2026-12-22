@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { type } from "arktype";
-import { GrantWalkSnapshot } from "./grant-snapshot";
+import { GrantWalkSnapshot, sameGrantWalkSnapshot } from "./grant-snapshot";
 
 function representativeSnapshot() {
   return {
@@ -90,5 +90,43 @@ describe("GrantWalkSnapshot validator", () => {
   test("rejects a missing perStep field", () => {
     const result = GrantWalkSnapshot({ grantRequirements: [] });
     expect(result instanceof type.errors).toBe(true);
+  });
+});
+
+describe("sameGrantWalkSnapshot", () => {
+  const TOOL_STEPS = [
+    { stepId: "a", grants: ["tool:x"], grantEffects: { "tool:x": "deny" } },
+    { stepId: "b", grants: ["tool:x"], grantEffects: { "tool:x": "allow" } },
+  ];
+
+  test("ignores the order of keys, of a step's grants and of requirements", () => {
+    const snapshot = GrantWalkSnapshot.assert(representativeSnapshot());
+    const reordered = GrantWalkSnapshot.assert({
+      grantRequirements: snapshot.grantRequirements
+        .map((requirement) =>
+          Object.fromEntries(Object.entries(requirement).reverse()),
+        )
+        .reverse(),
+      perStep: snapshot.perStep.map((step) => ({
+        grantEffects: Object.fromEntries(
+          Object.entries(step.grantEffects).reverse(),
+        ),
+        grants: [...step.grants].reverse(),
+        stepId: step.stepId,
+      })),
+    });
+    expect(sameGrantWalkSnapshot(snapshot, reordered)).toBe(true);
+  });
+
+  test("tells apart step orders, since the first step can decide an effect", () => {
+    const snapshot = GrantWalkSnapshot.assert({
+      perStep: TOOL_STEPS,
+      grantRequirements: [],
+    });
+    const swapped = GrantWalkSnapshot.assert({
+      perStep: [...TOOL_STEPS].reverse(),
+      grantRequirements: [],
+    });
+    expect(sameGrantWalkSnapshot(snapshot, swapped)).toBe(false);
   });
 });

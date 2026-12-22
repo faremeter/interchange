@@ -18,6 +18,7 @@
 import { type } from "arktype";
 
 import { grantEffects, GrantRequirement, type GrantEffect } from "./grants";
+import { canonicalJsonStringify } from "./wire-definition-hash";
 
 const Effect = type.enumerated(...grantEffects);
 
@@ -35,6 +36,31 @@ export const GrantWalkSnapshot = type({
 });
 
 export type GrantWalkSnapshot = typeof GrantWalkSnapshot.infer;
+
+/**
+ * Whether two snapshots give a run the same grants. The order of object keys,
+ * which jsonb does not keep, of a step's grants and of the requirements is
+ * ignored. The order of the steps is not: when steps disagree on a tool's
+ * effect, the first one can decide it.
+ */
+export function sameGrantWalkSnapshot(
+  left: GrantWalkSnapshot,
+  right: GrantWalkSnapshot,
+): boolean {
+  return canonicalGrantWalk(left) === canonicalGrantWalk(right);
+}
+
+function canonicalGrantWalk(snapshot: GrantWalkSnapshot): string {
+  return canonicalJsonStringify({
+    perStep: snapshot.perStep.map((step) => ({
+      ...step,
+      grants: [...step.grants].sort(),
+    })),
+    grantRequirements: snapshot.grantRequirements
+      .map(canonicalJsonStringify)
+      .sort(),
+  });
+}
 
 /**
  * Serialize the un-flattened capability walk into a plain-data

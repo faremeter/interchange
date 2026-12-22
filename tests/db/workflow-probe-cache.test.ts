@@ -732,6 +732,31 @@ describe.skipIf(!harnessDbEnvAvailable())(
       });
     });
 
+    test("a probe that only differs from its caller's reviewed version is still reused", async () => {
+      let probes = 0;
+      const probe = async () => {
+        probes++;
+        return result;
+      };
+      const refused = await installAndApproveWorkflowDefinition({
+        ...installArgs(probe),
+        approvals: {
+          kind: "reviewed-version",
+          wireHash: "0".repeat(64),
+          grantSnapshot: result.grantWalkSnapshot,
+        },
+      });
+      const approved = await installAndApproveWorkflowDefinition(
+        installArgs(probe),
+      );
+      expect(refused.approval).toMatchObject({
+        ok: false,
+        reason: "reviewed_version_mismatch",
+      });
+      expect(approved.approval.ok).toBe(true);
+      expect(probes).toBe(1);
+    });
+
     test("expired owners cannot publish or remove a successor's result", async () => {
       const completed = await installAndApproveWorkflowDefinition(
         installArgs(async () => result),

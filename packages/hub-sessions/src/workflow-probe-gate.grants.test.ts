@@ -32,6 +32,7 @@ import {
   gateAndFreezeProbeResult,
   type FrozenApproval,
   type PersistFrozenApprovalFn,
+  type ReviewedDefinitionVersion,
 } from "./workflow-probe-gate";
 import type { WorkflowProbeResult } from "./ws/sidecar-contracts";
 
@@ -98,7 +99,7 @@ function recordingPersist(definitionId: string): {
   const calls: FrozenApproval[] = [];
   const persist: PersistFrozenApprovalFn = async (approval) => {
     calls.push(approval);
-    return { definitionId };
+    return { definitionId, definitionVersionId: "ver-1" };
   };
   return { persist, calls };
 }
@@ -563,7 +564,14 @@ describe("gateAndFreezeProbeResult declared requirement conditions", () => {
 describe("gateAndFreezeProbeResult per-step grants", () => {
   async function gatePerStep(
     perStep: WorkflowProbeResult["grantWalkSnapshot"]["perStep"],
-    approvals: ApprovalSet | { readonly kind: "approve-probed" },
+    approvals:
+      | ApprovalSet
+      | ReviewedDefinitionVersion
+      | { readonly kind: "approve-probed" },
+    reported: {
+      readonly grants?: readonly string[];
+      readonly grantRequirements?: readonly GrantRequirement[];
+    } = {},
   ) {
     const { persist, calls } = recordingPersist("def-per-step");
     const result = await gateAndFreezeProbeResult({
@@ -571,8 +579,11 @@ describe("gateAndFreezeProbeResult per-step grants", () => {
       source: DEFINITION_SOURCE,
       probeResult: {
         projection: PROJECTION,
-        grants: [],
-        grantWalkSnapshot: { perStep, grantRequirements: [] },
+        grants: [...(reported.grants ?? [])],
+        grantWalkSnapshot: {
+          perStep,
+          grantRequirements: [...(reported.grantRequirements ?? [])],
+        },
         wireHash: await computeWireDefinitionHash(PROJECTION),
       },
       approvals,
@@ -599,6 +610,129 @@ describe("gateAndFreezeProbeResult per-step grants", () => {
       unapprovedGrants: ["tool:forged"],
     });
     expect(calls).toEqual([]);
+  });
+
+  describe("against a reviewed definition version", () => {
+    const FLOOR: GrantRequirement = {
+      resource: "asset:ast_secret",
+      action: "read",
+      effect: "deny",
+      source: "creator",
+    };
+    const PER_STEP = [
+      {
+        stepId: "s0",
+        grants: ["tool:send", "tool:read"],
+        grantEffects: { "tool:send": "ask", "tool:read": "allow" },
+      },
+    ] as const;
+
+    function perStep(
+      effects: Readonly<Record<string, "allow" | "ask" | "deny">>,
+    ) {
+      return [
+        {
+          stepId: "s0",
+          grants: Object.keys(effects),
+          grantEffects: { ...effects },
+        },
+      ];
+    }
+
+    async function reviewed(
+      projection: unknown = PROJECTION,
+    ): Promise<ReviewedDefinitionVersion> {
+      return {
+        kind: "reviewed-version",
+        wireHash: await computeWireDefinitionHash(projection),
+        grantSnapshot: {
+          perStep: PER_STEP.map((step) => ({
+            ...step,
+            grants: [...step.grants],
+          })),
+          grantRequirements: [FLOOR],
+        },
+      };
+    }
+
+    test("passes a probe that reports it again", async () => {
+      const { result, calls } = await gatePerStep(
+        perStep({ "tool:read": "allow", "tool:send": "ask" }),
+        await reviewed(),
+        { grants: ["tool:read"], grantRequirements: [FLOOR] },
+      );
+
+      expect(result.ok).toBe(true);
+      expect(calls).toHaveLength(1);
+    });
+
+    test.each([
+      [
+        "a looser tool effect",
+        perStep({ "tool:send": "allow", "tool:read": "allow" }),
+        { grantRequirements: [FLOOR] },
+      ],
+      [
+        "a stricter tool effect",
+        perStep({ "tool:send": "ask", "tool:read": "ask" }),
+        { grantRequirements: [FLOOR] },
+      ],
+      [
+        "another tool",
+        perStep({
+          "tool:send": "ask",
+          "tool:read": "allow",
+          "tool:forged": "allow",
+        }),
+        { grantRequirements: [FLOOR] },
+      ],
+      [
+        "a missing tool",
+        perStep({ "tool:read": "allow" }),
+        { grantRequirements: [FLOOR] },
+      ],
+      [
+        "a missing deny requirement",
+        perStep({ "tool:send": "ask", "tool:read": "allow" }),
+        {},
+      ],
+      [
+        "a grant only the flat list holds",
+        perStep({ "tool:send": "ask", "tool:read": "allow" }),
+        {
+          grants: ["inference.source:anthropic:opus"],
+          grantRequirements: [FLOOR],
+        },
+      ],
+    ] as const)("refuses %s", async (_, steps, reported) => {
+      const { result, calls } = await gatePerStep(
+        steps.map((step) => ({ ...step, grants: [...step.grants] })),
+        await reviewed(),
+        reported,
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        reason: "reviewed_version_mismatch",
+        differs: "grants",
+      });
+      expect(calls).toEqual([]);
+    });
+
+    test("refuses another definition with the same grants", async () => {
+      const { result, calls } = await gatePerStep(
+        perStep({ "tool:send": "ask", "tool:read": "allow" }),
+        await reviewed({ ...PROJECTION, id: "wf-other" }),
+        { grantRequirements: [FLOOR] },
+      );
+
+      expect(result).toEqual({
+        ok: false,
+        reason: "reviewed_version_mismatch",
+        differs: "definition",
+      });
+      expect(calls).toEqual([]);
+    });
   });
 
   test("approves the per-step grants under approve-probed", async () => {

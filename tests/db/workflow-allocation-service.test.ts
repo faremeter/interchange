@@ -14,6 +14,7 @@ import {
   createWorkflowProbeStore,
   createWorkflowRunLaunchSpecStore,
   createWorkflowDefinitionArtifactStore,
+  loadProbedDefinitionVersion,
   SidecarInventoryUnavailableError,
 } from "@intx/db";
 import {
@@ -24,42 +25,53 @@ import {
   sidecarAllocation,
   tenant,
   workflowDefinition,
+  workflowDefinitionVersion,
   workflowProbe,
   workflowRun,
   workflowRunLaunchSpec,
 } from "@intx/db/schema";
 import { deriveRunPrincipalId } from "@intx/hub-common";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
+  createDbFrozenApprovalWriter,
   createDeploymentForResolver,
   createSidecarCredentialResolver,
   createSidecarPluginRegistry,
   createSidecarRouter,
   createWorkflowAllocationService,
+  ensureWorkflowDefinitionForAsset,
   installAndApproveWorkflowDefinition,
   SessionLaunchError,
   WorkflowProvisioningError,
   workflowRunStepSeedPath,
   type InstallAndApproveWorkflowSourceParams,
+  type ProbeApprovalPolicy,
   type SidecarProvisioner,
   type SidecarProvisionerChooser,
 } from "@intx/hub-sessions";
 import {
   adapterManifestDigest,
   credentialAad,
+  type CredentialBinding,
   type GrantRequirement,
+  type GrantWalkSnapshot,
   type SidecarCapabilityRule,
   type StepStateSnapshot,
   type WorkflowLifecycleDefaults,
 } from "@intx/types";
 import type { WorkflowDefinitionAssetSource } from "@intx/types/workflow-sources";
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
+import { HUB_CREDENTIAL_HANDLE } from "@intx/types/credential-delivery";
 import {
   DEFAULT_SIDECAR_CAPACITY,
   DeploymentRejectedError,
   type WorkflowProjectionDefinition,
 } from "@intx/types/sidecar";
-import { createApprovalSet } from "@intx/workflow-deploy";
+import {
+  approvalSetFromItems,
+  collectHubConsumers,
+  createApprovalSet,
+} from "@intx/workflow-deploy";
 import {
   createTestDb,
   harnessDbEnvAvailable,
@@ -91,6 +103,7 @@ const TENANT_ID = "tnt-workflow-probe";
 const PRINCIPAL_ID = "prn-workflow-probe";
 const ASSET_ID = "ast-workflow-probe";
 const DEFINITION_ID = "wfd-workflow-probe";
+const DEFINITION_VERSION_ID = "wdv-workflow-probe";
 const OFFERING_ID = "mof-workflow-probe";
 const CREDENTIAL_ID = "cred-workflow-probe";
 const CREDENTIAL_SECRET = "probe-test-secret";
@@ -110,6 +123,14 @@ const SOURCE: WorkflowDefinitionAssetSource = {
     format: "source",
     commitSha: "c0ffee".padEnd(40, "0"),
   },
+};
+
+// What a probe answers beyond the empty workflow `probeResult` describes.
+type ReportedProbe = {
+  readonly perStep: GrantWalkSnapshot["perStep"];
+  readonly grantRequirements: GrantWalkSnapshot["grantRequirements"];
+  readonly credentialBindings: readonly CredentialBinding[];
+  readonly steps: Pick<WorkflowProjectionDefinition, "stepOrder" | "steps">;
 };
 
 type ProbeSharing = { readonly shareable: boolean; readonly claim: boolean };
@@ -254,10 +275,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
           name: "workflow-probe-definition",
         })
         .onConflictDoNothing({ target: workflowDefinition.id });
+      await h.db
+        .insert(workflowDefinitionVersion)
+        .values({
+          id: DEFINITION_VERSION_ID,
+          definitionId: DEFINITION_ID,
+          version: "1",
+        })
+        .onConflictDoNothing({ target: workflowDefinitionVersion.id });
       return {
         approval: {
           ok: true as const,
           definitionId: DEFINITION_ID,
+          definitionVersionId: DEFINITION_VERSION_ID,
           approvedWireHash: result.wireHash,
           approvedSurface: createApprovalSet([]),
           projection: result.projection,
@@ -296,6 +326,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // Collects how each deploy may share its probe through the cache.
       sharing?: ProbeSharing[];
       sidecarMayHostWork?: (sidecarId: string) => Promise<boolean>;
+      // Answers each probe, whose definition is then saved as production does.
+      reported?: () => ReportedProbe;
+      // Collects what each install allows its probe to report.
+      approvals?: ProbeApprovalPolicy[];
     }) {
       const plugins = createSidecarPluginRegistry({
         provisioners: args.provisioners,
@@ -323,7 +357,40 @@ describe.skipIf(!harnessDbEnvAvailable())(
               shareable: params.probeShareable(),
               claim: params.claimProbeCache,
             });
-            return frozen;
+            args.approvals?.push(params.approvals);
+            if (args.reported === undefined) return frozen;
+            const reported = args.reported();
+            const projection = {
+              ...frozen.projection,
+              ...reported.steps,
+              credentialBindings: [...reported.credentialBindings],
+            };
+            const grantSnapshot = {
+              perStep: reported.perStep,
+              grantRequirements: reported.grantRequirements,
+            };
+            const approvedGrants = [
+              ...reported.perStep.flatMap((step) => step.grants),
+              ...reported.grantRequirements,
+            ];
+            return {
+              ...frozen,
+              approval: {
+                ...frozen.approval,
+                ...(await createDbFrozenApprovalWriter(h.db)({
+                  assetId: params.definitionAssetId,
+                  approvedWireHash: frozen.approval.approvedWireHash,
+                  approvedGrants,
+                  grantSnapshot,
+                  credentialBindings: reported.credentialBindings,
+                  hubConsumers: collectHubConsumers(projection),
+                })),
+                approvedSurface: approvalSetFromItems(approvedGrants),
+                projection,
+              },
+              projection,
+              grantSnapshot,
+            };
           },
           deployPreparedCodeSourcedWorkflow: async () => {
             throw new Error("pending allocation is not ready");
@@ -2188,6 +2255,319 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await probeSharing({ custodianTenantId: TENANT_ID })).toEqual([
         { shareable: false, claim: true },
       ]);
+    });
+
+    describe("a probe without a deployment", () => {
+      const REQUIREMENT: GrantRequirement = {
+        resource: "asset:*",
+        action: "read",
+        source: "invoker",
+      };
+      const BINDING: CredentialBinding = {
+        package: "pkg-fetch",
+        handle: "github",
+        provider: "github",
+        locator: "tenant",
+      };
+      const REPORTED: ReportedProbe = {
+        perStep: [
+          {
+            stepId: "push",
+            grants: ["tool:fetch"],
+            grantEffects: { "tool:fetch": "ask" },
+          },
+        ],
+        grantRequirements: [REQUIREMENT],
+        credentialBindings: [BINDING],
+        steps: {
+          stepOrder: ["push"],
+          steps: {
+            push: {
+              kind: "action",
+              id: "push",
+              handler: "push",
+              effect: { requires: ["call"] },
+              drainBehavior: "cancel",
+              credentials: [HUB_CREDENTIAL_HANDLE],
+            },
+          },
+        },
+      };
+      // The same definition, with the tool no longer asking for approval.
+      const LOOSER: ReportedProbe = {
+        ...REPORTED,
+        perStep: [
+          {
+            stepId: "push",
+            grants: ["tool:fetch"],
+            grantEffects: { "tool:fetch": "allow" },
+          },
+        ],
+      };
+      const PROBE_ARGS = {
+        tenantId: TENANT_ID,
+        source: SOURCE,
+        entry: "./workflow.mjs",
+        definitionAssetId: ASSET_ID,
+        sourceAuthorityPrincipalId: PRINCIPAL_ID,
+      } as const;
+
+      function sandbox() {
+        return makeProvisioner({
+          id: "sandbox",
+          ensureCalls: [],
+          destroyCalls: [],
+        });
+      }
+
+      async function definitionState(definitionId: string) {
+        const [definition] = await h.db
+          .select({
+            status: workflowDefinition.status,
+            currentVersion: workflowDefinition.currentVersion,
+          })
+          .from(workflowDefinition)
+          .where(eq(workflowDefinition.id, definitionId));
+        const active = await h.db
+          .select({ version: workflowDefinitionVersion.version })
+          .from(workflowDefinitionVersion)
+          .where(
+            and(
+              eq(workflowDefinitionVersion.definitionId, definitionId),
+              eq(workflowDefinitionVersion.status, "active"),
+            ),
+          );
+        return { ...definition, active: active.map((row) => row.version) };
+      }
+
+      test.each([
+        [null, { kind: "operator" }],
+        [
+          { custodianTenantId: TENANT_ID },
+          { kind: "tenant", tenantId: TENANT_ID },
+        ],
+        [
+          { custodianTenantId: TENANT_ID, custodianPrincipalId: PRINCIPAL_ID },
+          {
+            kind: "principal",
+            tenantId: TENANT_ID,
+            principalId: PRINCIPAL_ID,
+          },
+        ],
+      ] as const)(
+        "saves the definition it reported, says who answered, and deploys nothing (%p)",
+        async (custodian, answeredBy) => {
+          const destroyCalls: unknown[] = [];
+          const contexts: unknown[] = [];
+          const provisioner = makeProvisioner({
+            id: "sandbox",
+            ensureCalls: [],
+            destroyCalls,
+          });
+          const service = probingService({
+            provisioners: [provisioner],
+            chooser: (_candidates, { signal: _signal, ...context }) => {
+              contexts.push(context);
+              return provisioner;
+            },
+            reported: () => REPORTED,
+            beforeProbeResult: async () => {
+              if (custodian === null) return;
+              await h.db
+                .update(sidecar)
+                .set(custodian)
+                .where(eq(sidecar.id, "sc-probing-1"));
+            },
+          });
+
+          const answer = await service.probeWorkflow(PROBE_ARGS);
+
+          expect(answer).toMatchObject({
+            version: {
+              assetId: ASSET_ID,
+              version: "1",
+              grantSnapshot: {
+                perStep: REPORTED.perStep,
+                grantRequirements: [REQUIREMENT],
+              },
+              credentialBindings: [BINDING],
+              hubConsumers: ["action:push"],
+            },
+            answeredBy,
+          });
+          expect(
+            await loadProbedDefinitionVersion(
+              h.db,
+              TENANT_ID,
+              answer.version.id,
+            ),
+          ).toEqual(answer.version);
+          expect(await definitionState(answer.version.definitionId)).toEqual({
+            status: "probed",
+            currentVersion: "1",
+            active: ["1"],
+          });
+          expect(contexts).toEqual([
+            {
+              purpose: "probe",
+              tenantId: TENANT_ID,
+              principalId: PRINCIPAL_ID,
+              attempts: [],
+            },
+          ]);
+          expect(destroyCalls).toHaveLength(1);
+          expect(
+            await h.db
+              .select({ status: workflowProbe.status })
+              .from(workflowProbe),
+          ).toEqual([{ status: "succeeded" }]);
+          expect(await h.db.select().from(workflowRun)).toEqual([]);
+        },
+      );
+
+      test("a later probe that reports other grants leaves the reviewed version as it was", async () => {
+        let reported = REPORTED;
+        const service = probingService({
+          provisioners: [sandbox()],
+          reported: () => reported,
+        });
+
+        const reviewed = await service.probeWorkflow(PROBE_ARGS);
+        reported = LOOSER;
+        const later = await service.probeWorkflow(PROBE_ARGS);
+        await service.prepareProvisionedDeployment(prepareArgs("run-looser"));
+        reported = REPORTED;
+        const repeated = await service.probeWorkflow(PROBE_ARGS);
+
+        expect(later.version).toMatchObject({
+          definitionId: reviewed.version.definitionId,
+          version: "2",
+          grantSnapshot: { perStep: LOOSER.perStep },
+        });
+        expect(
+          await loadProbedDefinitionVersion(
+            h.db,
+            TENANT_ID,
+            reviewed.version.id,
+          ),
+        ).toEqual(reviewed.version);
+        expect(repeated.version).toEqual(reviewed.version);
+      });
+
+      test("a deployment naming a version lets its probe report only that version", async () => {
+        const approvals: ProbeApprovalPolicy[] = [];
+        const service = probingService({
+          provisioners: [sandbox()],
+          reported: () => REPORTED,
+          approvals,
+        });
+
+        const { version } = await service.probeWorkflow(PROBE_ARGS);
+        await service.prepareProvisionedDeployment({
+          ...prepareArgs("run-reviewed"),
+          definitionVersionId: version.id,
+        });
+        await service.prepareProvisionedDeployment(
+          prepareArgs("run-unreviewed"),
+        );
+
+        const approveProbed = { kind: "approve-probed" } as const;
+        expect(approvals).toEqual([
+          approveProbed,
+          {
+            kind: "reviewed-version",
+            wireHash: version.wireHash,
+            grantSnapshot: version.grantSnapshot,
+          },
+          approveProbed,
+        ]);
+      });
+
+      test("a deployment makes its version the current one", async () => {
+        let reported = REPORTED;
+        const service = probingService({
+          provisioners: [sandbox()],
+          reported: () => reported,
+        });
+        const { version } = await service.probeWorkflow(PROBE_ARGS);
+        reported = LOOSER;
+        await service.probeWorkflow(PROBE_ARGS);
+        expect(await definitionState(version.definitionId)).toEqual({
+          status: "probed",
+          currentVersion: "1",
+          active: ["1"],
+        });
+
+        await service.prepareProvisionedDeployment(prepareArgs("run-second"));
+        expect(await definitionState(version.definitionId)).toEqual({
+          status: "deployed",
+          currentVersion: "2",
+          active: ["2"],
+        });
+
+        reported = REPORTED;
+        await service.prepareProvisionedDeployment(prepareArgs("run-first"));
+        expect(await definitionState(version.definitionId)).toEqual({
+          status: "deployed",
+          currentVersion: "1",
+          active: ["1"],
+        });
+      });
+
+      test("refuses a version it cannot find or that is of another asset, before probing", async () => {
+        const OTHER_TENANT = "tnt-other-probe";
+        await seedTenants(h.db, [{ id: OTHER_TENANT }]);
+        for (const [id, tenantId] of [
+          ["ast-other", TENANT_ID],
+          ["ast-other-tenant", OTHER_TENANT],
+        ] as const) {
+          await seedAsset(h.db, { id, tenantId, kind: "workflow", name: id });
+        }
+        const save = async (assetId: string) => {
+          const { definitionVersionId } = await createDbFrozenApprovalWriter(
+            h.db,
+          )({
+            assetId,
+            approvedWireHash: "a".repeat(64),
+            approvedGrants: [],
+            grantSnapshot: { perStep: [], grantRequirements: [] },
+            credentialBindings: [],
+            hubConsumers: [],
+          });
+          return definitionVersionId;
+        };
+        const otherAsset = await save("ast-other");
+        const otherTenant = await save("ast-other-tenant");
+        const { definitionId } = await ensureWorkflowDefinitionForAsset(h.db, {
+          assetId: ASSET_ID,
+          wireHash: "b".repeat(64),
+        });
+        const unprobed = await h.db.query.workflowDefinitionVersion.findFirst({
+          where: eq(workflowDefinitionVersion.definitionId, definitionId),
+        });
+        if (unprobed === undefined) throw new Error("version not created");
+        const ensureCalls: unknown[] = [];
+        const service = probingService({
+          provisioners: [
+            makeProvisioner({ id: "sandbox", ensureCalls, destroyCalls: [] }),
+          ],
+        });
+
+        for (const [definitionVersionId, code] of [
+          ["wdv-missing", "definition_version_not_found"],
+          [otherTenant, "definition_version_not_found"],
+          [unprobed.id, "definition_version_not_found"],
+          [otherAsset, "definition_version_mismatch"],
+        ] as const) {
+          await expect(
+            service.prepareProvisionedDeployment({
+              ...prepareArgs(`run-${definitionVersionId}`),
+              definitionVersionId,
+            }),
+          ).rejects.toMatchObject({ code });
+        }
+        expect(ensureCalls).toEqual([]);
+      });
     });
 
     describe("a deployment onto registered sidecars", () => {

@@ -99,7 +99,7 @@ describe("gateAndFreezeProbeResult mail.send namespace", () => {
       approvals: { kind: "approve-probed" },
       persist: async () => {
         persisted += 1;
-        return { definitionId: "def-1" };
+        return { definitionId: "def-1", definitionVersionId: "ver-1" };
       },
     });
 

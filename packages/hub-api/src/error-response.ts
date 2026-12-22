@@ -32,6 +32,7 @@ const STATUS_BY_CODE: Readonly<Record<string, ContentfulStatusCode>> = {
   anchor_run_missing: 500,
   step_state_unreadable: 500,
   step_state_unwritable: 500,
+  definition_version_not_found: 404,
   reserved_signal_name: 400,
   reserved_signal_id: 400,
   unaddressable_run: 400,

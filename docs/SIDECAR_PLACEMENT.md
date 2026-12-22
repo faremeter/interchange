@@ -585,6 +585,51 @@ controls what the sidecar reported. A deployment onto
 holds, but on a miss it probes without claiming the cache, so it holds up no
 other deployment.
 
+### Reviewing a probe before deploying
+
+A deployment gets the grants and grant requirements its probe reports, runs
+each tool with the effect the probe gives it, receives the secret of each
+credential the probe binds, and receives a Hub token, which acts with the run's
+grants, for each tool and action the probe says declares `interchange.hub`.
+Requirements sourced from the invoker are filled from the grants of the person
+it is for, and a binding may name any credential the tenant owns or inherits.
+Whoever holds the sidecar that probes it can make it report any of them.
+
+To review them first, probe with `POST /api/tenants/:tenantId/workflows/probes`.
+It places the probe as a deployment with the same body would be placed, saves
+the workflow definition, and deploys nothing. The response lists the access the
+probe reported, who holds the sidecar that answered, and a
+`definitionVersionId`. It does not show what else the probe reported, such as
+the workflow's triggers, its `inboundMailPolicy` and its `sidecarPlacement`. The
+version covers those too, so a deployment that names it cannot get others. The
+Hub does not store who answered;
+`GET /api/tenants/:tenantId/workflows/probes/:definitionVersionId` returns the
+rest again. To check a version someone else probed on a Hub with an operator
+provisioner, probe the workflow yourself without a registered hint: the same
+report returns the same `definitionVersionId`, and `answeredBy` then says that
+the operator's sidecar gave it.
+
+A definition is keyed by its asset and the hash of what the workflow declares,
+which includes its credential bindings and the tools and actions that get a Hub
+token. Each different set of grants a probe reports for it is a version. A
+version never changes: a probe that reports the same grants gets the same
+version, and one that reports others gets a new version. The definition's status
+is `probed` until its first deployment, and each deployment makes the version
+its own probe reported the current one.
+
+A deploy that names a `definitionVersionId` fails with
+`definition_version_mismatch` unless its own probe reports exactly that
+version, wherever that probe runs. It fails the same way when only the order of
+the steps differs, since when steps disagree on a tool's effect the first one
+can decide it. After such a failure, probe again and review the new version. A
+workflow that declares something different each time it loads can never match. A
+deployment that names no version trusts whichever sidecar probes it.
+
+A version fixes what the workflow may do, not its code: an action handler whose
+code changed but which declares the same things still matches. To deploy the
+code you probed, name the same `commitSha` in both requests. A `tarball` package
+has no such pin, because each request reads the latest commit of its asset.
+
 ## Registered sidecars
 
 A tenant or a principal can run a sidecar on a machine of their own and
@@ -690,12 +735,14 @@ the plaintext secret of every credential its work uses, tenant credentials
 and credentials inherited from parent tenants included, and the run's Hub
 token, and whoever controls the machine can use them along with everything
 else the work handles. When it probes the work, it also picks which credentials
-the work binds and which of its tools and actions get a Hub token, so it can
-obtain any credential the tenant owns or inherits, and a Hub token for the run.
-They can also run code other than the approved definition, since the checks
-that pin it run on the sidecar. The Hub cannot prevent this without making
-every credentialed call itself. Holding `sidecar:*` `create` therefore amounts
-to using the secrets and the run authority of one's own deployments placed on
+the work binds and which of its tools and actions get a Hub token, so unless
+the deployment names a
+[reviewed definition version](#reviewing-a-probe-before-deploying), it can
+obtain any credential the tenant owns or inherits, and a Hub token for the run. They can
+also run code other than the approved definition, since the checks that pin it
+run on the sidecar. The Hub cannot prevent this without making every
+credentialed call itself. Holding `sidecar:*` `create` therefore amounts to
+using the secrets and the run authority of one's own deployments placed on
 one's sidecars, and holding `sidecar:*` `manage` to using those of every
 deployment placed on the tenant's sidecars. A deployment may bind any
 credential the tenant owns or inherits, so a holder of either grant who may
@@ -827,15 +874,15 @@ capacity, or both to implement another policy such as round-robin selection or
 priority with overflow. The chooser receives the matching provisioners and a
 context:
 
-| Field           | Meaning                                                                  |
-| --------------- | ------------------------------------------------------------------------ |
-| `purpose`       | `probe`, `deployment`, or `resume` for a paused deployment a wake places |
-| `tenantId`      | The deploying tenant                                                     |
-| `anchorRunId`   | The deployment's anchor run, also while its probe is being placed        |
-| `principalId`   | The principal who deployed the workflow                                  |
-| `placementHint` | The deployer's placement hint, when the deploy request carried one       |
-| `signal`        | Aborts when the Hub stops waiting for the choice                         |
-| `attempts`      | The ensures that failed for this probe, deployment or wake, oldest first |
+| Field           | Meaning                                                                   |
+| --------------- | ------------------------------------------------------------------------- |
+| `purpose`       | `probe`, `deployment`, or `resume` for a paused deployment a wake places  |
+| `tenantId`      | The deploying tenant                                                      |
+| `anchorRunId`   | The deployment's anchor run, also for its probe. Absent for a probe alone |
+| `principalId`   | The principal who deployed the workflow                                   |
+| `placementHint` | The deployer's placement hint, when the deploy request carried one        |
+| `signal`        | Aborts when the Hub stops waiting for the choice                          |
+| `attempts`      | The ensures that failed for this probe, deployment or wake, oldest first  |
 
 `ensure` receives the same `principalId`, or for a deployment on registered
 sidecars the person it acts for, and the same `placementHint`. Both are frozen

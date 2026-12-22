@@ -344,9 +344,10 @@ Its id hashes the revision id with the internal `WORKFLOW_PROBE_CACHE_VERSION`
 in `workflow-probe-cache.ts`. Asset-sourced deployments reuse these artifacts
 automatically. Bump the version when probe behavior or the stored result shape
 changes. A completed artifact is immutable. Pending artifacts use renewable
-database leases so concurrent Hub requests share a probe and a crashed owner
-can be replaced. Lease ownership is checked when publishing; failed and refused
-probes, and probes that ran on a sidecar of a tenant or a principal, never
+database leases so concurrent Hub requests share a probe and a crashed owner can
+be replaced. Lease ownership is checked when publishing; failed probes, probes
+refused for anything other than differing from the definition version the caller
+reviewed, and probes that ran on a sidecar of a tenant or a principal never
 publish a reusable result. A validated result that cannot be published still
 deploys, without an artifact reference. When an awaited probe fails, one waiting
 request takes over the claim and the others probe on their own, each with a
@@ -374,10 +375,10 @@ because a case-insensitive filesystem can fold one of them into this namespace.
 Retained commits and completed artifacts are not expired automatically.
 
 Each launch specification freezes the grant snapshot from its deployment's
-probe. HTTP and mail triggers read that deployment's snapshot rather than a
-later definition approval. Older launch specifications receive their existing
-version snapshot during migration. A deployment with no snapshot cannot be
-triggered; triggers never read the shared version row.
+probe. HTTP and mail triggers read that deployment's snapshot and never a
+definition version, so a later probe does not change a running deployment. Older
+launch specifications receive their existing version snapshot during migration.
+A deployment with no snapshot cannot be triggered.
 
 Every deployment request matches tenant and Hub probe policy against the probe-provisioner list and passes every match to the configured probe chooser before the cache lookup, so a cache hit cannot bypass current probe policy. No match fails closed with `provisioner_no_match`, even when a cached result exists, and a chooser that selects no provisioner fails the request with `provisioner_declined`. On a cache miss, the deployment request stays open while the selected provisioner starts probe capacity. If that `ensure` fails, the Hub asks the probe chooser again within the request, and the default chooser fails it. Once the exact authenticated generation returns `workflow.probe.result`, the Hub freezes that result, matches the final capability policy against its separate deployment-provisioner list, and passes those matches to the deployment chooser. The default chooser selects the first match in registration order. If both choosers select the same binding, the Hub atomically creates the normal anchor run, frozen launch spec, and an allocated `sidecar_allocation` that adopts the connected capacity; the sidecar stays connected, and the reconciler's readiness check turns its probe binding into the allocation binding in place. Otherwise it destroys the probe capacity and creates a normal pending allocation for the selected binding. Only then does the deployment exist. When the placement hint asks for a registered sidecar, the built-in `registered` provisioner is the only candidate at both steps, matched without the probe rules and chosen as the default chooser would, without asking the configured choosers.
 

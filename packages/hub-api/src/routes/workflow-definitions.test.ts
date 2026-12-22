@@ -63,7 +63,7 @@ type Def = {
   name: string;
   description: string | null;
   currentVersion: string;
-  status: "deployed" | "stopped";
+  status: "probed" | "deployed" | "stopped";
   grantRequirements: null;
   modelRequirements: null;
   createdAt: Date;
@@ -220,6 +220,16 @@ describe("GET /workflows/definitions/:definitionId/versions", () => {
             definitionId: DEF_ID,
             version: "2",
             status: "active",
+            grantSnapshot: {
+              perStep: [
+                {
+                  stepId: "s0",
+                  grants: ["tool:fetch"],
+                  grantEffects: { "tool:fetch": "ask" },
+                },
+              ],
+              grantRequirements: [],
+            },
             createdAt: new Date("2025-01-02"),
           },
         ],
@@ -232,8 +242,21 @@ describe("GET /workflows/definitions/:definitionId/versions", () => {
     const body: unknown = await res.json();
     expect(body).toMatchObject({
       data: [
-        { version: "1", status: "inactive" },
-        { version: "2", status: "active" },
+        {
+          id: "wdv_1",
+          version: "1",
+          status: "inactive",
+          createdAt: "2025-01-01T00:00:00.000Z",
+        },
+        {
+          id: "wdv_2",
+          version: "2",
+          status: "active",
+          grants: ["tool:fetch"],
+          toolEffects: { "tool:fetch": "ask" },
+          grantRequirements: [],
+          createdAt: "2025-01-02T00:00:00.000Z",
+        },
       ],
     });
   });

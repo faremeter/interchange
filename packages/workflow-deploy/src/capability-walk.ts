@@ -215,25 +215,18 @@ const EFFECT_GRANT_PREFIX = "effect:";
 export function runtimeGrantRules(
   snapshot: Pick<GrantWalkSnapshot, "perStep">,
 ): RuntimeGrantRule[] {
+  const toolEffects = toolGrantEffects(snapshot);
   const effectByResource = new Map<string, GrantEffect>();
   for (const step of snapshot.perStep) {
-    const grantEffects = new Map<string, GrantEffect>(
-      Object.entries(step.grantEffects),
-    );
     for (const grant of step.grants) {
       if (grant.startsWith(TOOL_GRANT_PREFIX)) {
-        const effect = grantEffects.get(grant);
-        if (effect === undefined) {
+        const effect = toolEffects.get(grant);
+        if (effect === undefined || step.grantEffects[grant] === undefined) {
           throw new Error(
             `runtimeGrantRules: tool grant ${JSON.stringify(grant)} has no grantEffects entry; the grant-walk snapshot must carry an effect for every tool grant`,
           );
         }
-        const existing = effectByResource.get(grant);
-        if (existing === "ask" || effect === "ask") {
-          effectByResource.set(grant, "ask");
-        } else if (existing === undefined) {
-          effectByResource.set(grant, effect);
-        }
+        effectByResource.set(grant, effect);
       } else if (grant.startsWith(EFFECT_GRANT_PREFIX)) {
         if (!effectByResource.has(grant)) {
           effectByResource.set(grant, "allow");
@@ -249,6 +242,26 @@ export function runtimeGrantRules(
     conditions: null,
     expiresAt: null,
   }));
+}
+
+/**
+ * The effect each tool grant of `snapshot` runs with, as `runtimeGrantRules`
+ * mints it: `ask` when any step asks, otherwise the first step's. A tool grant
+ * no step gives an effect is left out.
+ */
+export function toolGrantEffects(
+  snapshot: Pick<GrantWalkSnapshot, "perStep">,
+): Map<string, GrantEffect> {
+  const effects = new Map<string, GrantEffect>();
+  for (const step of snapshot.perStep) {
+    for (const grant of step.grants) {
+      if (!grant.startsWith(TOOL_GRANT_PREFIX)) continue;
+      const effect = step.grantEffects[grant];
+      if (effect === undefined) continue;
+      if (effect === "ask" || !effects.has(grant)) effects.set(grant, effect);
+    }
+  }
+  return effects;
 }
 
 /**

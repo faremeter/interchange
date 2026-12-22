@@ -9,8 +9,11 @@ import {
 
 import { eq } from "drizzle-orm";
 
-import { createDbFrozenApprovalWriter } from "@intx/hub-sessions";
-import type { GrantWalkSnapshot } from "@intx/types";
+import {
+  createDbFrozenApprovalWriter,
+  ensureWorkflowDefinitionForAsset,
+} from "@intx/hub-sessions";
+import type { CredentialBinding, GrantWalkSnapshot } from "@intx/types";
 import { workflowDefinition, workflowDefinitionVersion } from "@intx/db/schema";
 import {
   createTestDb,
@@ -36,17 +39,34 @@ const SNAPSHOT: GrantWalkSnapshot = {
   grantRequirements: [],
 };
 
-// The freeze writer's two statements -- projecting the definition and stamping
-// the approved hash onto its version row -- must commit as one. Its gate-level
-// callers substitute a mock `persist`, so this is the only coverage of the real
-// DB writer.
-//
-// The writer's rowcount guard (throw unless exactly one row is stamped) is not
-// exercised here on purpose: `ensureWorkflowDefinitionForAsset` always ensures a
-// version-`FROZEN_VERSION` row before the stamp, so through the real writer the
-// update always matches exactly one. The guard is defense against the
-// hand-coupled `FROZEN_VERSION` constant drifting from the version the ensure
-// helper projects -- a code-level divergence, not a reachable data state.
+// The same definition, with its tool asking for approval.
+const ASKING: GrantWalkSnapshot = {
+  ...SNAPSHOT,
+  perStep: [
+    {
+      stepId: "work",
+      grants: ["tool:read_file"],
+      grantEffects: { "tool:read_file": "ask" },
+    },
+  ],
+};
+const BINDING: CredentialBinding = {
+  action: "push",
+  handle: "gh",
+  provider: "github",
+  locator: "tenant",
+};
+const APPROVAL = {
+  assetId: ASSET,
+  approvedWireHash: HASH,
+  approvedGrants: [],
+  grantSnapshot: SNAPSHOT,
+  credentialBindings: [BINDING],
+  hubConsumers: ["action:push"],
+} as const;
+
+// The freeze writer's gate-level callers substitute a mock `persist`, so this
+// is the only direct coverage of the real DB writer.
 describe.skipIf(!harnessDbEnvAvailable())(
   "createDbFrozenApprovalWriter (real DB)",
   () => {
@@ -81,12 +101,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     test("projects the definition and stamps its version row in one transaction", async () => {
       const writer = createDbFrozenApprovalWriter(h.db);
-      const { definitionId } = await writer({
-        assetId: ASSET,
-        approvedWireHash: HASH,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
-      });
+      const { definitionId } = await writer(APPROVAL);
 
       // The ensure step created a definition keyed by (asset, wireHash) AND the
       // hash landed on its version row: both writes are present, so the freeze
@@ -98,7 +113,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .where(eq(workflowDefinition.assetId, ASSET));
       expect(defs).toHaveLength(1);
       expect(defs[0]?.id).toBe(definitionId);
-      expect(defs[0]?.wireHash).toBe(HASH);
+      expect(defs[0]).toMatchObject({
+        wireHash: HASH,
+        status: "probed",
+        credentialBindings: [BINDING],
+        hubConsumers: ["action:push"],
+      });
 
       const versions = await h.db
         .select()
@@ -107,8 +127,6 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(versions).toHaveLength(1);
       expect(versions[0]?.version).toBe("1");
       expect(versions[0]?.approvedWireHash).toBe(HASH);
-      // The grant-walk snapshot is stamped onto the same version row in the same
-      // transaction, so the run path reads it back to materialize grants.
       expect(versions[0]?.grantSnapshot).toEqual(SNAPSHOT);
     });
 
@@ -118,17 +136,10 @@ describe.skipIf(!harnessDbEnvAvailable())(
       // each member projecting to its own wire hash.
       const writer = createDbFrozenApprovalWriter(h.db);
       const otherHash = "b".repeat(64);
-      const first = await writer({
-        assetId: ASSET,
-        approvedWireHash: HASH,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
-      });
+      const first = await writer(APPROVAL);
       const second = await writer({
-        assetId: ASSET,
+        ...APPROVAL,
         approvedWireHash: otherHash,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
       });
 
       expect(second.definitionId).not.toBe(first.definitionId);
@@ -152,18 +163,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         creatorPrincipalId: CREATOR,
       });
       const writer = createDbFrozenApprovalWriter(h.db);
-      const first = await writer({
-        assetId: ASSET,
-        approvedWireHash: HASH,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
-      });
-      const second = await writer({
-        assetId: otherAsset,
-        approvedWireHash: HASH,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
-      });
+      const first = await writer(APPROVAL);
+      const second = await writer({ ...APPROVAL, assetId: otherAsset });
 
       expect(second.definitionId).not.toBe(first.definitionId);
       const forFirst = await h.db
@@ -180,18 +181,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     test("re-freezing the same asset+hash is idempotent and keeps the stamp", async () => {
       const writer = createDbFrozenApprovalWriter(h.db);
-      const first = await writer({
-        assetId: ASSET,
-        approvedWireHash: HASH,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
-      });
-      const second = await writer({
-        assetId: ASSET,
-        approvedWireHash: HASH,
-        approvedGrants: [],
-        grantSnapshot: SNAPSHOT,
-      });
+      const first = await writer(APPROVAL);
+      const second = await writer(APPROVAL);
 
       // The (asset, wireHash) selector resolves to the same definition, so a
       // repeat freeze neither forks a second definition nor a second version
@@ -210,6 +201,97 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .where(eq(workflowDefinitionVersion.definitionId, first.definitionId));
       expect(versions).toHaveLength(1);
       expect(versions[0]?.approvedWireHash).toBe(HASH);
+    });
+
+    test("other grants for a frozen definition add an inactive version and leave the first as it was", async () => {
+      const writer = createDbFrozenApprovalWriter(h.db);
+      const first = await writer(APPROVAL);
+      const second = await writer({ ...APPROVAL, grantSnapshot: ASKING });
+      const again = await writer(APPROVAL);
+
+      expect(second.definitionId).toBe(first.definitionId);
+      expect(again.definitionVersionId).toBe(first.definitionVersionId);
+      const versions = await h.db
+        .select({
+          id: workflowDefinitionVersion.id,
+          version: workflowDefinitionVersion.version,
+          status: workflowDefinitionVersion.status,
+          approvedWireHash: workflowDefinitionVersion.approvedWireHash,
+          grantSnapshot: workflowDefinitionVersion.grantSnapshot,
+        })
+        .from(workflowDefinitionVersion)
+        .orderBy(workflowDefinitionVersion.version);
+      expect(versions).toEqual([
+        {
+          id: first.definitionVersionId,
+          version: "1",
+          status: "active",
+          approvedWireHash: HASH,
+          grantSnapshot: SNAPSHOT,
+        },
+        {
+          id: second.definitionVersionId,
+          version: "2",
+          status: "inactive",
+          approvedWireHash: HASH,
+          grantSnapshot: ASKING,
+        },
+      ]);
+    });
+
+    test("concurrent freezes with different grants each get a version", async () => {
+      const writer = createDbFrozenApprovalWriter(h.db);
+      const steps = ["a", "b", "c", "d"];
+      const frozen = await Promise.all(
+        [...steps, ...steps].map((stepId) =>
+          writer({
+            ...APPROVAL,
+            grantSnapshot: {
+              perStep: [{ stepId, grants: [], grantEffects: {} }],
+              grantRequirements: [],
+            },
+          }),
+        ),
+      );
+
+      expect(new Set(frozen.map((f) => f.definitionId)).size).toBe(1);
+      const versions = await h.db
+        .select({ version: workflowDefinitionVersion.version })
+        .from(workflowDefinitionVersion)
+        .orderBy(workflowDefinitionVersion.version);
+      expect(versions.map((row) => row.version)).toEqual(["1", "2", "3", "4"]);
+      expect(new Set(frozen.map((f) => f.definitionVersionId)).size).toBe(4);
+    });
+
+    test("fills in a definition saved before any probe and keeps its status", async () => {
+      const { definitionId } = await ensureWorkflowDefinitionForAsset(h.db, {
+        assetId: ASSET,
+        wireHash: HASH,
+      });
+      const savedAt = new Date("2020-01-01T00:00:00Z");
+      await h.db.update(workflowDefinitionVersion).set({ createdAt: savedAt });
+      const frozen = await createDbFrozenApprovalWriter(h.db)(APPROVAL);
+
+      expect(frozen.definitionId).toBe(definitionId);
+      expect(await h.db.select().from(workflowDefinition)).toMatchObject([
+        {
+          status: "deployed",
+          credentialBindings: [BINDING],
+          hubConsumers: ["action:push"],
+        },
+      ]);
+      const versions = await h.db.select().from(workflowDefinitionVersion);
+      expect(versions).toMatchObject([
+        {
+          id: frozen.definitionVersionId,
+          version: "1",
+          approvedWireHash: HASH,
+          grantSnapshot: SNAPSHOT,
+        },
+      ]);
+      expect(versions[0]?.createdAt.getTime()).toBeGreaterThan(
+        savedAt.getTime(),
+      );
     });
   },
 );

@@ -13,8 +13,16 @@ import {
   type TestDb,
 } from "@intx/test-harness/db-harness";
 import { seedPrincipal, seedTenants } from "@intx/test-harness/seed";
-import { asset, workflowDefinition } from "@intx/db/schema";
-import { resolveDefinitionIdForAsset } from "@intx/db";
+import {
+  asset,
+  workflowDefinition,
+  workflowDefinitionVersion,
+} from "@intx/db/schema";
+import {
+  recordWorkflowDefinitionDeployed,
+  resolveDefinitionIdForAsset,
+} from "@intx/db";
+import { eq } from "drizzle-orm";
 
 describe.skipIf(!harnessDbEnvAvailable())(
   "workflow definition store (real DB)",
@@ -31,6 +39,58 @@ describe.skipIf(!harnessDbEnvAvailable())(
 
     beforeEach(async () => {
       await h.reset();
+    });
+
+    async function seedDefinition(): Promise<void> {
+      await seedTenants(h.db, [{ id: "tnt_root" }]);
+      await h.db.insert(workflowDefinition).values({
+        id: "wfd_1",
+        tenantId: "tnt_root",
+        name: "def",
+        currentVersion: "2",
+      });
+      await h.db.insert(workflowDefinitionVersion).values([
+        {
+          id: "wdv_1",
+          definitionId: "wfd_1",
+          version: "1",
+          status: "inactive",
+        },
+        {
+          id: "wdv_2",
+          definitionId: "wfd_1",
+          version: "2",
+          status: "active",
+        },
+      ]);
+    }
+
+    test("concurrent deployments of two versions leave one active version, the current one", async () => {
+      await seedDefinition();
+      const deploy = (definitionVersionId: string) =>
+        h.db.transaction((tx) =>
+          recordWorkflowDefinitionDeployed(tx, {
+            definitionId: "wfd_1",
+            definitionVersionId,
+          }),
+        );
+
+      await Promise.all([
+        deploy("wdv_1"),
+        deploy("wdv_2"),
+        deploy("wdv_1"),
+        deploy("wdv_2"),
+      ]);
+
+      const def = await h.db.query.workflowDefinition.findFirst({
+        where: eq(workflowDefinition.id, "wfd_1"),
+      });
+      const active = await h.db.query.workflowDefinitionVersion.findMany({
+        where: eq(workflowDefinitionVersion.status, "active"),
+      });
+      expect(active.map((row) => row.version)).toEqual([
+        def?.currentVersion ?? "",
+      ]);
     });
 
     test("resolveDefinitionIdForAsset resolves a folded selector and nulls a miss", async () => {

@@ -28,10 +28,11 @@
 //   8. Gate the advisory grant set AND the definition's declared grant
 //      requirements against the approval policy: an operator `ApprovalSet`
 //      requires every grant the probe surfaced and every requirement it
-//      declared to be approved or the gate fails, while `approve-probed`
-//      approves exactly what the probe surfaced.
-//   9. Freeze the approved wire hash onto the definition version row, keyed by
-//      the definition's selector, and return the frozen approved grant set.
+//      declared to be approved or the gate fails, a reviewed definition
+//      version must be exactly what the probe reported, while
+//      `approve-probed` approves exactly what the probe surfaced.
+//   9. Freeze the approved wire hash and grants onto a version row of the
+//      definition the selector keys, and return the frozen approved grant set.
 //
 // The frozen approved set is the single source of truth for the definition's
 // grants: the deploy path materializes deploy grants as a SUBSET of it. The
@@ -40,7 +41,7 @@
 // internal cache version.
 
 import { type } from "arktype";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 
 import {
   CREDENTIAL_USE_CONDITIONS_CHECK,
@@ -49,13 +50,16 @@ import {
   validateGrantConditions,
 } from "@intx/authz";
 import type { DBExecutor } from "@intx/db";
-import { workflowDefinitionVersion } from "@intx/db/schema";
+import { workflowDefinition, workflowDefinitionVersion } from "@intx/db/schema";
+import { generateId } from "@intx/hub-common";
 import {
+  GrantWalkSnapshot,
   misplacesSelfRunResource,
+  sameGrantWalkSnapshot,
   SELF_RUN_RESOURCE,
   type ApprovalItem,
+  type CredentialBinding,
   type GrantRequirement,
-  type GrantWalkSnapshot,
 } from "@intx/types";
 import type {
   PackumentFetcher,
@@ -87,6 +91,7 @@ import {
 import {
   approvalSetFromItems,
   checkCredentialBindings,
+  collectHubConsumers,
   collectMailAcceptGrants,
   describeCredentialBindingViolation,
   inertNestedBodies,
@@ -115,19 +120,14 @@ type WorkflowProbeRouter = {
   sendProbe(args: SendProbeArgs): Promise<WorkflowProbeResult>;
 };
 
-// The version `ensureWorkflowDefinitionForAsset` projects for a fresh
-// definition, and therefore the row the approval freeze targets. Kept in step
-// with the ensure helper: if that helper ever projects a different initial
-// version, this must follow.
-const FROZEN_VERSION = "1";
-
 /**
  * The frozen record an approval writes: the definition's asset selector, the
  * approved wire hash (the freeze anchor), the approved surface, and the
  * grant-walk snapshot. The approved surface comes from the probe's capability
  * walk, which the wire hash does not cover, and rides the deploy hand-off in
- * memory; the snapshot is persisted onto the version row as the catalog
- * approval. Runs read the copy frozen into their deployment's launch spec.
+ * memory; the snapshot is persisted onto a version row. Runs read the copy
+ * frozen into their deployment's launch spec. `credentialBindings` and
+ * `hubConsumers` come from the projection, so the wire hash fixes them.
  *
  * `approvedGrants` carries both kinds of approved item: the walk's grant-shape
  * strings and the definition's declared grant requirements. The requirements
@@ -142,16 +142,18 @@ export type FrozenApproval = {
   readonly approvedWireHash: string;
   readonly approvedGrants: readonly ApprovalItem[];
   readonly grantSnapshot: GrantWalkSnapshot;
+  readonly credentialBindings: readonly CredentialBinding[];
+  readonly hubConsumers: readonly string[];
 };
 
 /**
- * Persists a frozen approval and returns the definition it was recorded
- * against. Bound to a `DBExecutor` in production via
+ * Persists a frozen approval and returns the definition and version it was
+ * recorded against. Bound to a `DBExecutor` in production via
  * `createDbFrozenApprovalWriter`; a test double records the call.
  */
 export type PersistFrozenApprovalFn = (
   approval: FrozenApproval,
-) => Promise<{ definitionId: string }>;
+) => Promise<{ definitionId: string; definitionVersionId: string }>;
 
 /**
  * The outcome of gating and freezing a probe result. `ok: true` is the frozen
@@ -159,9 +161,10 @@ export type PersistFrozenApprovalFn = (
  * fail-closed paths: unsupported creator provenance from a package-registry
  * tarball, a shipped hash that does not match the hub recompute
  * (tamper-evidence), advisory grants the operator did not approve, declared
- * grant requirements the operator did not approve, a trigger type the runtime
- * does not implement, a grant requirement inside a reserved namespace, a
- * `mail.accept` walk marker the projection's `mailAccept` does not produce,
+ * grant requirements the operator did not approve, a report other than the
+ * reviewed definition version, a trigger type the runtime does not implement, a
+ * grant requirement inside a reserved namespace, a `mail.accept` walk marker
+ * the projection's `mailAccept` does not produce,
  * credential bindings that cannot be delivered, a declared grant requirement
  * whose conditions a run cannot evaluate, and an executable step the grant
  * walk left no record for.
@@ -170,6 +173,7 @@ export type ProbeGateResult =
   | {
       readonly ok: true;
       readonly definitionId: string;
+      readonly definitionVersionId: string;
       readonly approvedWireHash: string;
       readonly approvedSurface: ApprovalSet;
       /**
@@ -199,6 +203,12 @@ export type ProbeGateResult =
        * see exactly which authority the definition asked to delegate.
        */
       readonly unapprovedGrantRequirements: readonly GrantRequirement[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "reviewed_version_mismatch";
+      /** What the probe reported differently from the reviewed version. */
+      readonly differs: "definition" | "grants";
     }
   | {
       readonly ok: false;
@@ -357,6 +367,10 @@ export function describeProbeGateRefusal(refusal: ProbeGateRefusal): string {
       return `grants_not_approved: ${refusal.unapprovedGrants.join(", ")}`;
     case "grant_requirements_not_approved":
       return `grant_requirements_not_approved: ${refusal.unapprovedGrantRequirements.map(describeGrantRequirement).join("; ")}`;
+    case "reviewed_version_mismatch":
+      return refusal.differs === "definition"
+        ? "reviewed_version_mismatch: the probe reported another definition than the reviewed version's"
+        : "reviewed_version_mismatch: the probe reported other grants than the reviewed version's";
     case "creator_requirements_unsupported_for_package_registry_tarball":
       return `creator_requirements_unsupported_for_package_registry_tarball: a workflow from a package-registry tarball cannot declare creator-sourced grant requirements, because the hub does not know who published the package; declared: ${refusal.creatorGrantRequirements.map(describeGrantRequirement).join("; ")}`;
     case "unimplemented_trigger":
@@ -385,48 +399,90 @@ export function describeProbeGateRefusal(refusal: ProbeGateRefusal): string {
 /**
  * Build the production persistence step of the freeze. Records identity through
  * the selector-keyed ensure helper (a definition keyed by `(assetId,
- * wireHash)`) and writes the approved wire hash and the grant-walk snapshot onto
- * that definition's version row in one transaction. The grant SET is not written
- * to a version-row column; it travels with the returned frozen approval. The
- * version snapshot remains the catalog approval. New deployments retain their
- * own immutable snapshot so another approval cannot change their grant shape.
+ * wireHash)`) and keeps the grant-walk snapshot on a version row of that
+ * definition. A version already frozen never changes: the same grants resolve
+ * to it, and other grants add an inactive version, so the version a caller
+ * reviewed keeps what they saw. The grant SET is not written to a version-row
+ * column; it travels with the returned frozen approval.
  */
 export function createDbFrozenApprovalWriter(
   db: DBExecutor,
 ): PersistFrozenApprovalFn {
-  return async ({ assetId, approvedWireHash, grantSnapshot }) => {
-    // Ensure-then-stamp is one freeze: a crash between the two would persist a
-    // version row with a NULL `approvedWireHash`, which the schema treats as
-    // the legitimate "not yet approved" state -- indistinguishable from an
-    // un-approved definition. Wrap both writes in one transaction so the freeze
-    // is all-or-nothing.
-    return db.transaction(async (tx) => {
-      const { definitionId } = await ensureWorkflowDefinitionForAsset(tx, {
-        assetId,
-        wireHash: approvedWireHash,
-      });
-      // `FROZEN_VERSION` is hand-coupled to the version the ensure helper
-      // projects; if that coupling ever drifts, the update would silently stamp
-      // zero rows and no hash would persist. Assert exactly one row so a drift
-      // fails loud instead of open.
-      const stamped = await tx
-        .update(workflowDefinitionVersion)
-        .set({ approvedWireHash, grantSnapshot })
+  return async (approval) =>
+    // One transaction, so a crash never leaves a new definition without its
+    // approved version. It also holds the asset lock the ensure helper takes,
+    // which keeps concurrent freezes from choosing the same version number.
+    db.transaction(async (tx) => {
+      const { definitionId } = await ensureWorkflowDefinitionForAsset(
+        tx,
+        { assetId: approval.assetId, wireHash: approval.approvedWireHash },
+        "probed",
+      );
+      await tx
+        .update(workflowDefinition)
+        .set({
+          credentialBindings: approval.credentialBindings,
+          hubConsumers: approval.hubConsumers,
+        })
         .where(
           and(
-            eq(workflowDefinitionVersion.definitionId, definitionId),
-            eq(workflowDefinitionVersion.version, FROZEN_VERSION),
+            eq(workflowDefinition.id, definitionId),
+            or(
+              isNull(workflowDefinition.credentialBindings),
+              isNull(workflowDefinition.hubConsumers),
+            ),
           ),
-        )
-        .returning({ id: workflowDefinitionVersion.id });
-      if (stamped.length !== 1) {
-        throw new Error(
-          `createDbFrozenApprovalWriter: expected to stamp exactly one ${FROZEN_VERSION} version row for definition ${definitionId}, but updated ${String(stamped.length)}`,
         );
-      }
-      return { definitionId };
+      return {
+        definitionId,
+        definitionVersionId: await freezeVersion(tx, definitionId, approval),
+      };
     });
-  };
+}
+
+async function freezeVersion(
+  tx: DBExecutor,
+  definitionId: string,
+  { approvedWireHash, grantSnapshot }: FrozenApproval,
+): Promise<string> {
+  const versions = await tx
+    .select({
+      id: workflowDefinitionVersion.id,
+      version: workflowDefinitionVersion.version,
+      grantSnapshot: workflowDefinitionVersion.grantSnapshot,
+    })
+    .from(workflowDefinitionVersion)
+    .where(eq(workflowDefinitionVersion.definitionId, definitionId));
+  const same = versions.find(
+    (version) =>
+      GrantWalkSnapshot.allows(version.grantSnapshot) &&
+      sameGrantWalkSnapshot(version.grantSnapshot, grantSnapshot),
+  );
+  if (same !== undefined) return same.id;
+
+  // The ensure helper creates version "1" before anything reported its grants.
+  const unfilled = versions.find((version) => version.grantSnapshot === null);
+  if (unfilled !== undefined) {
+    await tx
+      .update(workflowDefinitionVersion)
+      .set({ approvedWireHash, grantSnapshot, createdAt: sql`now()` })
+      .where(eq(workflowDefinitionVersion.id, unfilled.id));
+    return unfilled.id;
+  }
+
+  const id = generateId("workflowDefinitionVersion");
+  const numbers = versions
+    .map((version) => Number(version.version))
+    .filter(Number.isSafeInteger);
+  await tx.insert(workflowDefinitionVersion).values({
+    id,
+    definitionId,
+    version: String(Math.max(0, ...numbers) + 1),
+    status: "inactive",
+    approvedWireHash,
+    grantSnapshot,
+  });
+  return id;
 }
 
 /**
@@ -443,18 +499,27 @@ export function createDbFrozenApprovalWriter(
 export type ApproveProbedGrants = { readonly kind: "approve-probed" };
 
 /**
- * How the gate turns the probe's advertised surface into an approved one.
- * Either an explicit operator `ApprovalSet` -- every advertised grant and every
- * declared grant requirement must appear in it or the gate fails closed -- or
- * `approve-probed`, which approves exactly the surface the probe reported.
+ * A definition version its caller reviewed. The probe must report exactly it:
+ * the same wire hash, which also fixes the credential bindings and who gets a
+ * Hub token, and the same grants.
  */
-export type ProbeApprovalPolicy = ApprovalSet | ApproveProbedGrants;
+export type ReviewedDefinitionVersion = {
+  readonly kind: "reviewed-version";
+  readonly wireHash: string;
+  readonly grantSnapshot: GrantWalkSnapshot;
+};
 
-function isApproveProbed(
-  policy: ProbeApprovalPolicy,
-): policy is ApproveProbedGrants {
-  return policy.kind === "approve-probed";
-}
+/**
+ * How the gate turns the probe's advertised surface into an approved one: an
+ * operator `ApprovalSet`, which must hold every advertised grant and declared
+ * grant requirement or the gate fails closed; a reviewed definition version,
+ * which the probe must report again unchanged; or `approve-probed`, which
+ * approves exactly what the probe reported.
+ */
+export type ProbeApprovalPolicy =
+  | ApprovalSet
+  | ReviewedDefinitionVersion
+  | ApproveProbedGrants;
 
 /**
  * Trigger types the definition vocabulary declares but the runtime does not
@@ -653,11 +718,6 @@ export type GateAndFreezeArgs = {
   readonly source: WorkflowDefinitionSource;
   /** The sidecar's inert probe answer: projection, advisory grants, shipped hash. */
   readonly probeResult: WorkflowProbeResult;
-  /**
-   * The approval policy. An `ApprovalSet` gates the advisory set and the
-   * declared grant requirements against the operator-approved items;
-   * `approve-probed` approves exactly the surface the probe reported.
-   */
   readonly approvals: ProbeApprovalPolicy;
   /** Persistence step for the freeze; `createDbFrozenApprovalWriter` in production. */
   readonly persist: PersistFrozenApprovalFn;
@@ -915,9 +975,37 @@ export async function gateAndFreezeProbeResult(
       ...probeResult.grantWalkSnapshot.perStep.flatMap((step) => step.grants),
     ]),
   ];
-  const unapprovedGrants = isApproveProbed(approvals)
-    ? []
-    : reportedGrants.filter((grant) => !approvals.grants.has(grant));
+  if (approvals.kind === "reviewed-version") {
+    if (recomputedWireHash !== approvals.wireHash) {
+      return {
+        ok: false,
+        reason: "reviewed_version_mismatch",
+        differs: "definition",
+      };
+    }
+    const reviewedGrants = new Set(
+      approvals.grantSnapshot.perStep.flatMap((step) => step.grants),
+    );
+    if (
+      !sameGrantWalkSnapshot(
+        probeResult.grantWalkSnapshot,
+        approvals.grantSnapshot,
+      ) ||
+      !reportedGrants.every((grant) => reviewedGrants.has(grant))
+    ) {
+      return {
+        ok: false,
+        reason: "reviewed_version_mismatch",
+        differs: "grants",
+      };
+    }
+  }
+
+  const approvedSet = approvals.kind === "approval-set" ? approvals : undefined;
+  const unapprovedGrants =
+    approvedSet === undefined
+      ? []
+      : reportedGrants.filter((grant) => !approvedSet.grants.has(grant));
   if (unapprovedGrants.length > 0) {
     return { ok: false, reason: "grants_not_approved", unapprovedGrants };
   }
@@ -931,11 +1019,13 @@ export async function gateAndFreezeProbeResult(
   // the probe's surface IS the approved surface, so there is nothing to gate
   // against and the requirements ride into the approval below.
   const declaredRequirements = probeResult.grantWalkSnapshot.grantRequirements;
-  const unapprovedGrantRequirements = isApproveProbed(approvals)
-    ? []
-    : declaredRequirements.filter(
-        (requirement) => !isApprovedGrantRequirement(approvals, requirement),
-      );
+  const unapprovedGrantRequirements =
+    approvedSet === undefined
+      ? []
+      : declaredRequirements.filter(
+          (requirement) =>
+            !isApprovedGrantRequirement(approvedSet, requirement),
+        );
   if (unapprovedGrantRequirements.length > 0) {
     return {
       ok: false,
@@ -948,22 +1038,25 @@ export async function gateAndFreezeProbeResult(
   // of it now operator-approved), pinned to the recomputed hash. Persisting the
   // hash is the freeze; the approved surface is returned for the deploy
   // hand-off. The declared requirements join the walk's grant strings in that
-  // surface under both policies, so the record the hand-off and any audit read
+  // surface under every policy, so the record the hand-off and any audit read
   // describes every kind of authority the freeze will mint.
   const approvedGrants: readonly ApprovalItem[] = [
     ...reportedGrants,
     ...declaredRequirements,
   ];
-  const { definitionId } = await persist({
+  const { definitionId, definitionVersionId } = await persist({
     assetId,
     approvedWireHash: recomputedWireHash,
     approvedGrants,
     grantSnapshot: probeResult.grantWalkSnapshot,
+    credentialBindings: probeResult.projection.credentialBindings ?? [],
+    hubConsumers: collectHubConsumers(probeResult.projection),
   });
 
   return {
     ok: true,
     definitionId,
+    definitionVersionId,
     approvedWireHash: recomputedWireHash,
     approvedSurface: approvalSetFromItems(approvedGrants),
     projection: probeResult.projection,
@@ -975,11 +1068,6 @@ type InstallAndApproveCommonArgs = {
   readonly entry: string;
   /** The definition asset: a workflow source tree or package-registry tarball. */
   readonly assetId: string;
-  /**
-   * The approval policy threaded to the gate: an operator `ApprovalSet` to gate
-   * the advisory set against, or `approve-probed` to approve exactly the
-   * surface the probe reports.
-   */
   readonly approvals: ProbeApprovalPolicy;
   /** The sidecar router carrying the probe transport. */
   readonly router: WorkflowProbeRouter;
@@ -1092,11 +1180,6 @@ export type InstallAndApproveResult = {
  * resolve the frozen closure, probe the sidecar, then gate and freeze the
  * result. This is production glue, not test-only wiring.
  *
- * The operator-approval decision is an input (`approvals`): the caller supplies
- * either the `ApprovalSet` the operator approved, which the gate holds the
- * advisory set to, or `approve-probed` to approve exactly the surface the probe
- * reports.
- *
  * Returns the gate outcome alongside the inert projection and the frozen
  * closure so the deploy hand-off consumes them verbatim rather than re-probing
  * or re-resolving.
@@ -1158,8 +1241,12 @@ export async function installAndApproveWorkflowDefinition(
     resolveClosure: () => resolveInstallClosure(args),
     probe,
     validate,
-    // A refused probe is returned to the caller but never reused.
-    passed: (result) => result.approval.ok,
+    // A refused probe is returned to the caller but never reused. One that
+    // only differs from the version this caller reviewed answered correctly,
+    // so others may.
+    passed: (result) =>
+      result.approval.ok ||
+      result.approval.reason === "reviewed_version_mismatch",
   });
   return artifactId === undefined ? value : { ...value, artifactId };
 }

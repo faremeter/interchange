@@ -93,7 +93,9 @@ pull in the shapes they need:
   and the repository substrate.
 - `@intx/types/grant-snapshot` — `GrantWalkSnapshot`, the per-step grant
   declarations and workflow grant requirements serialized for deployment,
-  and `serializeGrantWalk`, which builds it from a capability walk.
+  `serializeGrantWalk`, which builds it from a capability walk, and
+  `sameGrantWalkSnapshot`, which tells whether two give a run the same
+  grants.
 - `@intx/types/grant-wire` — the `WireGrantRule` validator for grants
   that round-trip through JSON.
 - `@intx/types/tool-packages` — schemas for the tool-package

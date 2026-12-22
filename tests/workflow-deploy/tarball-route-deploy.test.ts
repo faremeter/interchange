@@ -443,6 +443,7 @@ describe.skipIf(!harnessDbEnvAvailable())(
           entry: WORKFLOW_ENTRY,
           pin,
           definitionAssetId: SOURCE_ASSET_ID,
+          approvals: { kind: "approve-probed" },
           getProbeTarget: async () => {
             probeTargets++;
             return target;

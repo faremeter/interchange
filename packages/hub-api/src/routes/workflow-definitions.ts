@@ -26,7 +26,7 @@ import {
 
 import type { TenantEnv } from "../context";
 import { errorResponse, tenantConfigErrorResponse } from "../error-response";
-import { ts } from "../format";
+import { formatGrantSnapshot, ts } from "../format";
 import { idResource } from "../middleware/grant";
 import type { RequireGrant } from "../middleware/grant";
 import {
@@ -118,7 +118,8 @@ export function createWorkflowDefinitionRoutes({
     describeRoute({
       tags: ["Workflow Definitions"],
       summary: "List definition versions",
-      description: "Lists all versions of a workflow definition with status.",
+      description:
+        "Lists all versions of a workflow definition with status. Each version holds the grants a probe reported for the definition; probes that reported different grants made different versions. The credentials and Hub access are the same in every version, and `GET /api/tenants/:tenantId/workflows/probes/:definitionVersionId` returns them.",
       parameters: [...pageParameters],
       responses: {
         200: jsonResponse(
@@ -177,8 +178,12 @@ export function createWorkflowDefinitionRoutes({
       const items = rows.map((v) => {
         const parsed = parseWorkflowDefinitionVersionRow(v);
         return {
+          id: parsed.id,
           version: parsed.version,
           status: parsed.status,
+          ...(parsed.grantSnapshot !== null
+            ? formatGrantSnapshot(parsed.grantSnapshot)
+            : {}),
           createdAt: ts(parsed.createdAt),
         };
       });

@@ -20,6 +20,7 @@ import {
 import {
   base64Decode,
   ErrorResponse,
+  ProbeWorkflowResponse,
   signalName,
   WorkflowDeploymentResponse,
   WorkflowRunEventsResponse,
@@ -1297,6 +1298,135 @@ describe("POST /workflows/deployments", () => {
 
     expect(res.status).toBe(201);
     expect(prepared[0]?.stepState).toEqual({ intake: snapshot });
+  });
+
+  test("probes a workflow and returns the definition version it saved", async () => {
+    const probed: Parameters<
+      Required<WorkflowAllocationService>["probeWorkflow"]
+    >[0][] = [];
+    const requirement = {
+      resource: "asset:*",
+      action: "read",
+      source: "invoker",
+    } as const;
+    const binding = {
+      package: "pkg-fetch",
+      handle: "github",
+      provider: "github",
+      locator: "tenant",
+    } as const;
+    const source = {
+      kind: "asset",
+      assetId: ASSET_ID,
+      package: { format: "source", commitSha: DEPLOY_COMMIT },
+    } as const;
+    const app = createTestApp({
+      grants: deployCreateGrants(),
+      workflowAllocationService: {
+        probeWorkflow: async (args) => {
+          probed.push(args);
+          return {
+            version: {
+              id: "wdv_test",
+              definitionId: "wfd_test",
+              assetId: ASSET_ID,
+              wireHash: "a".repeat(64),
+              version: "2",
+              grantSnapshot: {
+                perStep: [
+                  {
+                    stepId: "s0",
+                    grants: ["tool:fetch"],
+                    grantEffects: { "tool:fetch": "allow" },
+                  },
+                  {
+                    stepId: "s1",
+                    grants: ["tool:fetch", "effect:call"],
+                    grantEffects: { "tool:fetch": "ask" },
+                  },
+                ],
+                grantRequirements: [requirement],
+              },
+              credentialBindings: [binding],
+              hubConsumers: ["tool:fetch"],
+              createdAt: new Date("2026-01-01T00:00:00.000Z"),
+            },
+            answeredBy: {
+              kind: "principal",
+              tenantId: TENANT_ID,
+              principalId: PRINCIPAL_ID,
+            },
+          };
+        },
+        prepareProvisionedDeployment: async () => {
+          throw new Error("a probe must not deploy");
+        },
+        deployReadyAllocation: async () => null,
+      },
+    });
+
+    const res = await app.fetch(
+      authedPost(`${base()}/probes`, {
+        source,
+        entry: DEPLOY_ENTRY,
+        placementHint: "registered",
+      }),
+    );
+
+    expect(res.status).toBe(201);
+    expect(assertBody(ProbeWorkflowResponse, await res.json())).toEqual({
+      definitionVersionId: "wdv_test",
+      definitionId: "wfd_test",
+      version: "2",
+      grants: ["tool:fetch", "effect:call"],
+      toolEffects: { "tool:fetch": "ask" },
+      grantRequirements: [requirement],
+      credentialBindings: [binding],
+      hubConsumers: ["tool:fetch"],
+      answeredBy: "principal",
+      answeredByPrincipalId: PRINCIPAL_ID,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(probed).toEqual([
+      {
+        tenantId: TENANT_ID,
+        source,
+        entry: DEPLOY_ENTRY,
+        definitionAssetId: ASSET_ID,
+        sourceAuthorityPrincipalId: PRINCIPAL_ID,
+        placementHint: "registered",
+      },
+    ]);
+  });
+
+  test("hands a definition version to deployment preparation, and reports a missing one as not found", async () => {
+    const prepared: Parameters<
+      WorkflowAllocationService["prepareProvisionedDeployment"]
+    >[0][] = [];
+    const app = createTestApp({
+      grants: deployCreateGrants(),
+      workflowAllocationService: {
+        prepareProvisionedDeployment: async (args) => {
+          prepared.push(args);
+          throw new WorkflowProvisioningError(
+            "definition_version_not_found",
+            "Probed definition version wdv_missing not found",
+          );
+        },
+        deployReadyAllocation: async () => null,
+      },
+    });
+
+    const res = await app.fetch(
+      authedPost(
+        `${base()}/deployments`,
+        sourceDeployBody({ definitionVersionId: "wdv_missing" }),
+      ),
+    );
+
+    expect(res.status).toBe(404);
+    expect(await errorCode(res)).toBe("definition_version_not_found");
+    expect(prepared[0]?.definitionVersionId).toBe("wdv_missing");
   });
 
   test("rejects step state that is not a snapshot at the request boundary", async () => {

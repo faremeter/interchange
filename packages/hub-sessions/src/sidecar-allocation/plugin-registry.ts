@@ -43,8 +43,11 @@ export type SidecarProvisionerChoiceContext = {
    */
   readonly purpose: "probe" | "deployment" | "resume";
   readonly tenantId: string;
-  /** The deployment's anchor run, also when its probe is being placed. */
-  readonly anchorRunId: string;
+  /**
+   * The deployment's anchor run, also when its probe is being placed. Absent
+   * for a probe no deployment follows.
+   */
+  readonly anchorRunId?: string;
   /**
    * The principal who deployed the workflow, which may be a run. Work that
    * asks for registered sidecars never reaches the chooser.

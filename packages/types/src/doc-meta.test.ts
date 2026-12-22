@@ -14,7 +14,7 @@ import { RegisterSidecarRequest } from "./sidecar-registration";
 import { StepStateSnapshot } from "./step-state-snapshot";
 import { CreateWallet } from "./wallets";
 import { RecoverWorkflowCapacityRequest } from "./workflow-lifecycle";
-import { DeployWorkflowRequest } from "./workflows";
+import { DeployWorkflowRequest, ProbeWorkflowRequest } from "./workflows";
 
 const deployBody = {
   source: { kind: "registry", registry: "npm" },
@@ -176,6 +176,25 @@ describe("doc meta", () => {
       }),
       constraint: "labels must be at most length 16",
       doc: "Labels a placement hint",
+    },
+    {
+      name: "DeployWorkflowRequest.definitionVersionId",
+      result: DeployWorkflowRequest({
+        ...deployBody,
+        definitionVersionId: "",
+      }),
+      constraint: "definitionVersionId must be non-empty",
+      doc: "A definition version a probe",
+    },
+    {
+      name: "ProbeWorkflowRequest.placementHint",
+      result: ProbeWorkflowRequest({
+        source: deployBody.source,
+        entry: deployBody.entry,
+        placementHint: "",
+      }),
+      constraint: "placementHint must be non-empty",
+      doc: "Where the probe should run",
     },
   ];
 

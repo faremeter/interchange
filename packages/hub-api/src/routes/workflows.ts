@@ -16,9 +16,11 @@ import {
 import {
   TenantConfigInvalidError,
   WorkflowRunDispatchPayloadConflictError,
+  loadProbedDefinitionVersion,
   type DB,
   type GrantStoreFactory,
   type PrincipalKeyStore,
+  type ProbedWorkflowDefinitionVersion,
   type RunTokenStore,
 } from "@intx/db";
 import {
@@ -30,6 +32,9 @@ import {
   isSidecarAllocationDispatchable,
   DeliverSignalRequest,
   DeployWorkflowRequest,
+  ProbedDefinitionVersionResponse,
+  ProbeWorkflowRequest,
+  ProbeWorkflowResponse,
   SendMailRequest,
   WorkflowDeploymentResponse,
   WorkflowRunEventsResponse,
@@ -65,7 +70,7 @@ import {
   lockDispatchableAllocation,
   lockWorkflowRunState,
 } from "../run-grant-materialization";
-import { ts } from "../format";
+import { formatGrantSnapshot, ts } from "../format";
 import { formatRunEvent } from "./run-events-view";
 import {
   readDurableWorkflowRunLifecycle,
@@ -161,6 +166,20 @@ function formatAllocationStatus(row: {
   }
 }
 
+function formatProbedVersion(
+  version: ProbedWorkflowDefinitionVersion,
+): ProbedDefinitionVersionResponse {
+  return {
+    definitionVersionId: version.id,
+    definitionId: version.definitionId,
+    version: version.version,
+    ...formatGrantSnapshot(version.grantSnapshot),
+    credentialBindings: [...version.credentialBindings],
+    hubConsumers: [...version.hubConsumers],
+    createdAt: ts(version.createdAt),
+  };
+}
+
 // An install or gate rejection, or an unapproved or mis-ordered source chain,
 // is a client or definition error, not a sidecar-reachability failure.
 function provisioningErrorResponse(c: Context, err: unknown): Response {
@@ -171,9 +190,13 @@ function provisioningErrorResponse(c: Context, err: unknown): Response {
     return tenantConfigErrorResponse(c, err);
   }
   if (err instanceof WorkflowProvisioningError) {
-    // Imported state the Hub could not store is its own failure; every other
-    // provisioning error is a conflict with the request.
-    if (err.code === "step_state_unwritable") {
+    // Imported state the Hub could not store is its own failure, and a
+    // missing definition version is not found; every other provisioning error
+    // is a conflict with the request.
+    if (
+      err.code === "step_state_unwritable" ||
+      err.code === "definition_version_not_found"
+    ) {
       return errorResponse(c, err.code, err.message);
     }
     return c.json({ error: { code: err.code, message: err.message } }, 409);
@@ -251,11 +274,11 @@ export function createWorkflowRoutes({
     repoStore,
   });
 
-  // The definition asset a deploy names, or the response refusing it. The
-  // deployment anchors its frozen `workflow_definition` to the asset it
+  // The definition asset a probe or deploy names, or the response refusing it.
+  // The deployment anchors its frozen `workflow_definition` to the asset it
   // sources from, whichever kind the package format lives in. A
-  // registry-sourced definition has no backing asset, so the route does not
-  // support it yet.
+  // registry-sourced definition has no backing asset, so neither route
+  // supports it yet.
   async function resolveDefinitionAsset(
     c: Context<TenantEnv>,
     source: WorkflowDefinitionSource,
@@ -264,7 +287,7 @@ export function createWorkflowRoutes({
       return errorResponse(
         c,
         "unsupported_source",
-        "Registry-sourced workflow deploys are not yet supported on this route",
+        "Registry-sourced workflow sources are not yet supported on this route",
       );
     }
     const denied = await denyUnlessBodyGrant({
@@ -310,7 +333,7 @@ export function createWorkflowRoutes({
       tags: ["Workflows"],
       summary: "Deploy a workflow",
       description:
-        "Installs, gates, and freezes a code-sourced workflow definition from its `source`/`entry`, reusing a validated probe for an unchanged source revision under the current internal probe cache version, then creates a pending provisioned deployment. Provisioning continues asynchronously; the response returns the deployment record. An optional `stepState` map starts agent steps from state exported off any earlier run, keyed by the ids of the workflow's top-level agent steps, or by `<section>.<step>` for an agent step in the inline body of a top-level onTrigger section, such as `section.reply`, each with a URL-encoded form of at most 255 bytes; each step starts from its snapshot until it has committed state of its own. A snapshot continues only on the model that produced it: the Hub refuses one with an assistant turn from any model other than the one the step is pinned to, or with one that records no model, since it does not convert a conversation between models. It closes tool calls left without a result, turns safety-rating blocks into text, and drops assistant turns with no content. It refuses a snapshot whose tool results do not follow their calls, or that repeats a tool call or a tool result, and one that carries a reply thread: an imported step starts without one, so it replies only to senders that mailed its own deployment. It also refuses a snapshot with a system turn, since an imported step keeps the system prompt its deployment approved, and one with a key the snapshot format does not declare. It refuses a key that names a step in a loop body, a map item, a step more than one level down, a section that is not an onTrigger step, a step in a `{ ref }` body, or a body step that is not an agent step. A body step's snapshot must come from the model the body step is pinned to. A conversation exported from a top-level step can be imported at a body step, so a deployment rewritten as an onTrigger section keeps its conversation. The body is limited to 44 MiB.",
+        "Installs, gates, and freezes a code-sourced workflow definition from its `source`/`entry`, reusing a validated probe for an unchanged source revision under the current internal probe cache version, then creates a pending provisioned deployment. Provisioning continues asynchronously; the response returns the deployment record. The deployment gets the grants, grant requirements, credential bindings and Hub access its probe reports. A sidecar can report anything, so to give the deployment only the access you reviewed, probe first with `POST /api/tenants/:tenantId/workflows/probes` and pass the `definitionVersionId` it returns. That fixes what the workflow may do, not its code: to deploy the code you probed, name the same `commitSha` in both requests. An optional `stepState` map starts agent steps from state exported off any earlier run, keyed by the ids of the workflow's top-level agent steps, or by `<section>.<step>` for an agent step in the inline body of a top-level onTrigger section, such as `section.reply`, each with a URL-encoded form of at most 255 bytes; each step starts from its snapshot until it has committed state of its own. A snapshot continues only on the model that produced it: the Hub refuses one with an assistant turn from any model other than the one the step is pinned to, or with one that records no model, since it does not convert a conversation between models. It closes tool calls left without a result, turns safety-rating blocks into text, and drops assistant turns with no content. It refuses a snapshot whose tool results do not follow their calls, or that repeats a tool call or a tool result, and one that carries a reply thread: an imported step starts without one, so it replies only to senders that mailed its own deployment. It also refuses a snapshot with a system turn, since an imported step keeps the system prompt its deployment approved, and one with a key the snapshot format does not declare. It refuses a key that names a step in a loop body, a map item, a step more than one level down, a section that is not an onTrigger step, a step in a `{ ref }` body, or a body step that is not an agent step. A body step's snapshot must come from the model the body step is pinned to. A conversation exported from a top-level step can be imported at a body step, so a deployment rewritten as an onTrigger section keeps its conversation. The body is limited to 44 MiB.",
       responses: {
         201: jsonResponse(
           "Workflow deployment accepted for provisioning",
@@ -324,9 +347,12 @@ export function createWorkflowRoutes({
           "Caller lacks the read grant on the definition asset",
           ErrorResponse,
         ),
-        404: jsonResponse("Definition asset not found", ErrorResponse),
+        404: jsonResponse(
+          "Definition asset or probed definition version not found (`definition_version_not_found`)",
+          ErrorResponse,
+        ),
         409: jsonResponse(
-          "Asset kind does not match the source's package format, workflow definition, source offering chain, or stored tenant config invalid, step state names a step that is not a top-level agent step of the workflow or an agent step in a top-level onTrigger section's inline body, or cannot seed the step it names, workflow provisioning unavailable, provisioner selection failed, or a placement hint asks for registered sidecars where the work may not run (`registered_sidecar_not_allowed`)",
+          "Asset kind does not match the source's package format, workflow definition, source offering chain, or stored tenant config invalid, step state names a step that is not a top-level agent step of the workflow or an agent step in a top-level onTrigger section's inline body, or cannot seed the step it names, workflow provisioning unavailable, provisioner selection failed, a placement hint asks for registered sidecars where the work may not run (`registered_sidecar_not_allowed`), or the named definition version is of another asset or not what the probe reported (`definition_version_mismatch`)",
           ErrorResponse,
         ),
         413: jsonResponse("Request body too large", ErrorResponse),
@@ -432,6 +458,9 @@ export function createWorkflowRoutes({
             ...(body.placementHint !== undefined
               ? { placementHint: body.placementHint }
               : {}),
+            ...(body.definitionVersionId !== undefined
+              ? { definitionVersionId: body.definitionVersionId }
+              : {}),
           });
         deployedId = prepared.anchorRunId;
         deploymentStatus = prepared.status;
@@ -467,6 +496,103 @@ export function createWorkflowRoutes({
         );
       }
       return c.json(formatDeployment(row, deploymentStatus), 201);
+    },
+  );
+
+  app.post(
+    "/probes",
+    requireGrant("workflow:*", "create"),
+    describeRoute({
+      tags: ["Workflows"],
+      summary: "Probe a workflow",
+      description:
+        "Probes a code-sourced workflow definition from its `source`/`entry` on a sidecar placed as a deployment with the same body would be, and saves the definition with what the probe reported it needs. It deploys nothing. The response lists the access the workflow gets, not its triggers, `inboundMailPolicy` or `sidecarPlacement`; the definition version covers those too. That version never changes: a later probe that reports the same returns it again, and one that reports other grants gets a version of its own. Pass `definitionVersionId` to a deploy to make it fail unless its own probe reports exactly this version. A sidecar can report anything, so `answeredBy` names who held the one that answered.",
+      responses: {
+        201: jsonResponse("Probed definition version", ProbeWorkflowResponse),
+        400: jsonResponse("Request body invalid", ErrorResponse),
+        403: jsonResponse(
+          "Caller lacks the read grant on the definition asset",
+          ErrorResponse,
+        ),
+        404: jsonResponse("Definition asset not found", ErrorResponse),
+        409: jsonResponse(
+          "Asset kind does not match the source's package format, workflow definition or stored tenant config invalid, workflow provisioning unavailable, provisioner selection failed, or a placement hint asks for registered sidecars where the work may not run (`registered_sidecar_not_allowed`)",
+          ErrorResponse,
+        ),
+        502: jsonResponse("Sidecar unavailable", ErrorResponse),
+      },
+    }),
+    validator("json", ProbeWorkflowRequest),
+    async (c) => {
+      const body = c.req.valid("json");
+      const assetRow = await resolveDefinitionAsset(c, body.source);
+      if (assetRow instanceof Response) return assetRow;
+      if (workflowAllocationService?.probeWorkflow === undefined) {
+        return errorResponse(
+          c,
+          "workflow_provisioning_unavailable",
+          "Workflow provisioning is not configured on this Hub",
+        );
+      }
+      try {
+        const answer = await workflowAllocationService.probeWorkflow({
+          tenantId: c.get("tenant").id,
+          source: body.source,
+          entry: body.entry,
+          ...(body.pin !== undefined ? { pin: body.pin } : {}),
+          definitionAssetId: assetRow.id,
+          sourceAuthorityPrincipalId: c.get("principal").id,
+          ...(body.placementHint !== undefined
+            ? { placementHint: body.placementHint }
+            : {}),
+        });
+        const { answeredBy } = answer;
+        return c.json(
+          {
+            ...formatProbedVersion(answer.version),
+            answeredBy: answeredBy.kind,
+            ...(answeredBy.kind === "principal"
+              ? { answeredByPrincipalId: answeredBy.principalId }
+              : {}),
+          },
+          201,
+        );
+      } catch (err) {
+        return provisioningErrorResponse(c, err);
+      }
+    },
+  );
+
+  app.get(
+    "/probes/:definitionVersionId",
+    requireGrant("workflow:*", "read"),
+    describeRoute({
+      tags: ["Workflows"],
+      summary: "Read a probed definition version",
+      description:
+        "Returns a definition version with the access its probe reported it needs, to anyone who may read the tenant's workflows. It does not say whose sidecar reported it: to check that, probe the workflow yourself without a registered placement hint and compare the `definitionVersionId`. A version no probe has reported is not found, nor is one whose definition was last probed before the Hub recorded who gets a Hub token; probe it again.",
+      responses: {
+        200: jsonResponse(
+          "Probed definition version",
+          ProbedDefinitionVersionResponse,
+        ),
+        404: jsonResponse("Probed definition version not found", ErrorResponse),
+      },
+    }),
+    async (c) => {
+      const version = await loadProbedDefinitionVersion(
+        db,
+        c.get("tenant").id,
+        c.req.param("definitionVersionId"),
+      );
+      if (version === null) {
+        return errorResponse(
+          c,
+          "not_found",
+          "Probed definition version not found",
+        );
+      }
+      return c.json(formatProbedVersion(version));
     },
   );
 

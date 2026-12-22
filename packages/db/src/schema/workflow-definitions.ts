@@ -69,11 +69,16 @@ export const workflowDefinition = pgTable(
     // locator + provider + name against the tenant walk-up).
     // Validated as CredentialBinding[] at parse time. A binding is a request
     // the launch-time grant gate authorizes; it consents to nothing on its own.
+    // A definition a probe reported copies them from its wire projection.
     credentialBindings: jsonb("credential_bindings"),
+    // The tools and actions the wire projection gives a Hub token, as
+    // `tool:<id>` and `action:<handler>`. Null until a probe reports them.
+    // Validated as string[] at parse time.
+    hubConsumers: jsonb("hub_consumers"),
     lifecyclePolicy: jsonb("lifecycle_policy"),
     currentVersion: text("current_version").notNull().default("1"),
     status: text("status", {
-      enum: ["deployed", "stopped"],
+      enum: ["probed", "deployed", "stopped"],
     })
       .notNull()
       .default("deployed"),
@@ -107,10 +112,12 @@ export const workflowDefinitionVersion = pgTable(
     // a legitimate state, so the column takes no NOT NULL constraint.
     approvedWireHash: text("approved_wire_hash"),
     // Serializable projection of the deploy-time capability walk, recorded
-    // at approval. A later approval of the same definition overwrites it, so
-    // runs read the copy frozen into their deployment's launch spec instead.
-    // Validated as GrantWalkSnapshot at parse time. Null before approval is a
-    // legitimate state, so the column takes no NOT NULL constraint.
+    // when a probe reports it. Never overwritten: a probe that reports other
+    // grants for the same definition adds a version, so the one a caller
+    // reviewed holds. Runs read the copy frozen into their deployment's launch
+    // spec. Validated as GrantWalkSnapshot at parse time. Null before the
+    // first probe is a legitimate state, so the column takes no NOT NULL
+    // constraint.
     grantSnapshot: jsonb("grant_snapshot"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },

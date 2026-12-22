@@ -54,6 +54,7 @@ export function createProvisionedDeploymentStandIn(opts: {
           entry: args.entry,
           ...(args.pin !== undefined ? { pin: args.pin } : {}),
           definitionAssetId: args.definitionAssetId,
+          approvals: { kind: "approve-probed" },
           getProbeTarget: async () => allocationTarget,
           probeShareable: () => true,
           claimProbeCache: true,
