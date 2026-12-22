@@ -86,6 +86,7 @@ import {
   writeStepStateSeeds,
 } from "./step-state-import";
 import type { InstallAndApproveResult } from "./workflow-probe-gate";
+import { WorkflowProvisioningError } from "./workflow-provisioning-error";
 import { buildReferencedWorkflowSourcePins } from "./workflow-source-pins";
 import {
   DEFAULT_SIDECAR_OPERATION_TIMEOUT_MS,
@@ -111,16 +112,6 @@ const logger = getLogger(["hub-sessions", "workflow-allocation"]);
 
 /** How long the Hub waits, by default, for a placed sidecar to connect. */
 export const DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS = 120_000;
-
-export class WorkflowProvisioningError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "WorkflowProvisioningError";
-    this.code = code;
-  }
-}
 
 export type PrepareProvisionedWorkflowDeploymentArgs = {
   readonly tenantId: string;

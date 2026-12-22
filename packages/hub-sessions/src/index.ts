@@ -173,13 +173,13 @@ export {
   createWorkflowAllocationService,
   DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
   persistWorkflowDeployment,
-  WorkflowProvisioningError,
   type ApprovedWorkflowDefinition,
   type PrepareProvisionedWorkflowDeploymentArgs,
   type PreparedProvisionedWorkflowDeployment,
   type WorkflowAllocationService,
   type WorkflowAllocationServiceDeps,
 } from "./workflow-allocation-service";
+export { WorkflowProvisioningError } from "./workflow-provisioning-error";
 export {
   attachWorkflowDispatchAcknowledgements,
   createWorkflowDispatchService,
