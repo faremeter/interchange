@@ -1,0 +1,1 @@
+ALTER TABLE "workflow_definition_revision" ADD COLUMN "passed_at" timestamp with time zone;

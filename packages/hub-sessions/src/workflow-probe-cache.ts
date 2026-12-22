@@ -46,14 +46,14 @@ type WorkflowRevisionSelector = {
 /**
  * A database lease coordinates probes across Hub processes without holding a
  * transaction open during provisioning. Dependency ranges resolve once per
- * source revision, and a probe that does not pass deletes that revision so the
- * next request resolves them again. Every probe holds the revision with a
- * claim of its own while it runs, so another's failure cannot replace the
- * dependencies it is checking. Only passing results that `shareable` allows
- * are stored, and `artifactId` is set only when the result came from, or was
- * published to, the cache. Without `claim`, a cached result is used but a miss
- * probes under a private claim, so a probe no one else may rely on holds up no
- * one.
+ * source revision. Until a probe passes with them, one that does not pass
+ * deletes that revision so the next request resolves them again; after that
+ * they stay, shared or not. Every probe holds the revision with a claim of
+ * its own while it runs, so another's failure cannot replace the dependencies
+ * it is checking. Only passing results that `shareable` allows are stored, and
+ * `artifactId` is set only when the result came from, or was published to, the
+ * cache. Without `claim`, a cached result is used but a miss probes under a
+ * private claim, so a probe no one else may rely on holds up no one.
  */
 export async function withCachedWorkflowProbe<T>(args: {
   cache: WorkflowProbeCache;
@@ -85,17 +85,21 @@ export async function withCachedWorkflowProbe<T>(args: {
     revisionId,
   });
 
-  async function ensureRevision() {
-    if (await store.hasRevision(revisionId)) return;
-    await store.createRevision({
+  function revisionRow(closure: ToolPackageManifest) {
+    return {
       id: revisionId,
       tenantId,
       assetId: revision.assetId,
       assetCommitSha: revision.assetCommitSha,
       source: revision.source,
       entry: revision.entry,
-      closure: await args.resolveClosure(),
-    });
+      closure,
+    };
+  }
+
+  async function ensureRevision() {
+    if (await store.hasRevision(revisionId)) return;
+    await store.createRevision(revisionRow(await args.resolveClosure()));
   }
 
   // A deleted revision can be created again under the same id with another
@@ -111,9 +115,9 @@ export async function withCachedWorkflowProbe<T>(args: {
     return stored.closure;
   }
 
-  // Freezing exists to keep a validated closure stable. A closure that never
-  // passed is dropped so a fixed dependency release can be picked up; a cache
-  // row still holding the revision keeps it.
+  // Freezing exists to keep a validated closure stable. The store deletes only
+  // a closure that never passed and that no cache row holds, so a fixed
+  // dependency release can be picked up.
   async function dropRevision() {
     try {
       await store.deleteRevision(revisionId);
@@ -211,6 +215,13 @@ export async function withCachedWorkflowProbe<T>(args: {
     if (!args.passed(value)) {
       await abandonRevision();
       return { value };
+    }
+    // A deploy of this source would install the stored dependencies, not the
+    // ones that passed.
+    if (!(await store.keepRevision(revisionRow(closure)))) {
+      throw new Error(
+        "The workflow's dependencies were resolved again while its probe ran; probe it again",
+      );
     }
     if (claimId !== id || !args.cache.shareable()) {
       await abandon();

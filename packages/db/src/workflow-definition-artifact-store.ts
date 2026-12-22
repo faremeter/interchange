@@ -60,8 +60,31 @@ export function createWorkflowDefinitionArtifactStore(db: DB["db"]) {
         .onConflictDoNothing();
     },
 
-    // A running probe or a published result keeps its revision. A claim a
-    // crashed Hub left holds nothing once it expires.
+    /**
+     * Keeps a revision a probe passed with. False when another closure is
+     * stored under its id, which happens only if the probe's claim expired
+     * while it ran. The revision may also be gone then, so this inserts it.
+     */
+    async keepRevision(
+      row: typeof workflowDefinitionRevision.$inferInsert,
+    ): Promise<boolean> {
+      const kept = await db
+        .insert(workflowDefinitionRevision)
+        .values({ ...row, passedAt: sql`now()` })
+        .onConflictDoUpdate({
+          target: workflowDefinitionRevision.id,
+          set: {
+            passedAt: sql`coalesce(${workflowDefinitionRevision.passedAt}, now())`,
+          },
+          setWhere: sql`${workflowDefinitionRevision.closure} = excluded.closure`,
+        })
+        .returning({ id: workflowDefinitionRevision.id });
+      return kept.length === 1;
+    },
+
+    // A revision a probe passed with stays, and so does one a running probe or
+    // a published result holds. A claim a crashed Hub left holds nothing once
+    // it expires.
     async deleteRevision(id: string): Promise<boolean> {
       try {
         return await db.transaction(async (tx) => {
@@ -76,7 +99,12 @@ export function createWorkflowDefinitionArtifactStore(db: DB["db"]) {
             );
           const rows = await tx
             .delete(workflowDefinitionRevision)
-            .where(eq(workflowDefinitionRevision.id, id))
+            .where(
+              and(
+                eq(workflowDefinitionRevision.id, id),
+                isNull(workflowDefinitionRevision.passedAt),
+              ),
+            )
             .returning({ id: workflowDefinitionRevision.id });
           return rows.length === 1;
         });

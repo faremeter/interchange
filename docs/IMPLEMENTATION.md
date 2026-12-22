@@ -321,19 +321,23 @@ The placement design describes capability-based provisioner selection. This sect
 
 `workflow_probe` owns only the probe operation: source, entry, optional pin, status, raw result, failure, and the temporary provisioner binding needed to clean up remote capacity. It does not store catalog offerings, session/domain data, deploy content, or a workflow launch specification.
 
-`workflow_definition_revision` freezes the source asset commit, selected package,
-entry, and complete dependency manifest. Its selector includes the tenant,
-asset, source commit, entry, package pin, and registry identity. Dependency
-ranges resolve once for that revision. When a probe fails or is refused, the
-Hub deletes the revision unless an artifact row, pending or published, still
-references it, so the next deployment resolves the ranges again and probes the
-new manifest. Every running probe holds a pending row, whether or not it may
-publish, so a probe that fails cannot replace the manifest another is still
-checking. A published artifact keeps its revision, and the closure a
-deployment ships is always read from the revision its artifact or claim holds.
-Changing the source revision or registry creates another revision; changing
-the internal probe cache version retains the frozen manifest and probes it
-again.
+`workflow_definition_revision` freezes the source asset commit, selected
+package, entry, and complete dependency manifest. Its selector includes the
+tenant, asset, source commit, entry, package pin, and registry identity.
+Dependency ranges resolve once for that revision. When a probe fails or is
+refused, the Hub deletes the revision, so the next deployment resolves the
+ranges again and probes the new manifest. It keeps a revision that a probe has
+passed with, on any sidecar, and one that an artifact row, pending or
+published, still references. Every running probe holds a pending row, whether
+or not it may publish, so a probe that fails cannot replace the manifest
+another is still checking. A probe that passes after its own row expired and
+its manifest was replaced fails, because a deployment would ship the other
+manifest. The Hub resolved the manifest itself, so a tenant's or principal's
+sidecar whose probe passes keeps it but cannot change it. A dependency release
+that fixes a kept manifest needs a new source commit. The closure a deployment
+ships is always read from its revision. Changing the source revision or
+registry creates another revision; changing the internal probe cache version
+retains the frozen manifest and probes it again.
 
 `workflow_definition_artifact` stores the validated probe result for a revision.
 Its id hashes the revision id with the internal `WORKFLOW_PROBE_CACHE_VERSION`

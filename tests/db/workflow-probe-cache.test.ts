@@ -302,6 +302,53 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(second.artifactId).toBeDefined();
     });
 
+    test.each([
+      { claim: false, failure: "after it" },
+      { claim: false, failure: "while it runs" },
+      { claim: true, failure: "after it" },
+    ])(
+      "an unshared probe that passes keeps its dependencies through another's failure $failure (claim: $claim)",
+      async ({ claim, failure }) => {
+        const unshared = (
+          sendProbe: Parameters<typeof installArgs>[0],
+          readBlob?: () => Promise<Uint8Array>,
+        ) => {
+          const args = installArgs(sendProbe);
+          return {
+            ...args,
+            reads: { ...args.reads, ...(readBlob ? { readBlob } : {}) },
+            cache: { ...args.cache, claim, shareable: () => false },
+          };
+        };
+        const fail = () =>
+          expect(
+            installAndApproveWorkflowDefinition(
+              unshared(async () => {
+                throw new Error("no sidecar connected");
+              }),
+            ),
+          ).rejects.toThrow("no sidecar connected");
+
+        const passed = await installAndApproveWorkflowDefinition(
+          unshared(async () => {
+            if (failure === "while it runs") await fail();
+            return result;
+          }),
+        );
+        if (failure === "after it") await fail();
+
+        const next = await installAndApproveWorkflowDefinition(
+          unshared(
+            async () => result,
+            async () => {
+              throw new Error("A probed revision must keep its dependencies");
+            },
+          ),
+        );
+        expect(next.closure).toEqual(passed.closure);
+      },
+    );
+
     test.each([true, false])(
       "another probe's failure cannot replace the dependencies of a running one (claim: %p)",
       async (claim) => {
@@ -372,6 +419,19 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(await revisions()).toHaveLength(0);
       expect(await h.db.select().from(workflowDefinitionArtifact)).toHaveLength(
         0,
+      );
+    });
+
+    test("a probe that lost its claim fails when its dependencies were resolved again", async () => {
+      const args = installArgs(async () => {
+        await h.db.delete(workflowDefinitionArtifact);
+        await h.db.update(workflowDefinitionRevision).set({
+          closure: { schemaVersion: "1", topLevel: [], entries: [] },
+        });
+        return result;
+      });
+      await expect(installAndApproveWorkflowDefinition(args)).rejects.toThrow(
+        "dependencies were resolved again while its probe ran",
       );
     });
 
