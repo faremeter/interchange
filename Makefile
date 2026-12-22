@@ -106,8 +106,8 @@ test-load: FORCE
 test-e2e: build-admin-ui
 	$(MAKE) test-e2e-run
 
-# Run the suite against an already-built bundle (CI builds it via
-# `make all` and must not build it twice).
+# Run the suite against an already-built bundle. test-e2e builds the
+# bundle first and then runs this target, so the bundle is built once.
 test-e2e-run: FORCE
 	cd tests/admin-ui-e2e && bunx playwright test
 

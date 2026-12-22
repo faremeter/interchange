@@ -10,7 +10,8 @@
 // so the A/B is in one run: validatePush timed against the live scoped handler
 // vs a wrapper that forces changedPathPrefixes:undefined (validate-all).
 //
-// Run with:  bun test tests/workflow-deploy/substrate-walk-microbench.bench.ts
+// Run with:
+//   bun --conditions=intx-src test ./tests/workflow-deploy/substrate-walk-microbench.bench.ts
 // It is named `.bench.ts` so the default `make test` enumeration skips it.
 
 import { describe, test, expect, afterAll, beforeAll } from "bun:test";

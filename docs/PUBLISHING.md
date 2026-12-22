@@ -105,6 +105,11 @@ Publishing is a manual, credentialed operation. The flow:
    version, which a plain `bun install` does not write back. A stale
    lockfile would freeze internal dependencies at the previous version and
    404 on npm even when every `package.json` version is correct.
+   `bin/release` refuses to run unless the working tree is clean, the
+   current branch is `main`, `git config user.signingkey` is set, `jq` and
+   `bun` are on `PATH`, and a `v*` tag already exists. Create the first tag
+   by hand, for example `git tag -s v0.0.0`. It does not push; it prints
+   the `git push` commands to run.
 2. `bin/publish` is the guarded publish path. By default it is a dry run.
    It refuses to proceed unless the working tree is clean, `HEAD` is
    exactly the release tag, every non-private package's `version` equals
@@ -119,8 +124,14 @@ Publishing is a manual, credentialed operation. The flow:
    Deno runs under `--node-modules-dir=manual` so it resolves the
    npm-installed packages. A dry run tolerates a runtime that is not on
    PATH but warns loudly that it went unverified; `--execute` requires
-   all three. Only `bin/publish --execute` runs `bun publish`, leaf-first,
+   all three. The smoke installs the tarballs with `npm`, so `npm` must be
+   on `PATH`. Only `bin/publish --execute` runs `bun publish`, leaf-first,
    under the `faremeter-dist` npm credentials.
+
+`bin/publish --execute` cannot resume after a partial failure. If a run
+stops after it publishes some packages, npm refuses to publish those
+versions again, and `bin/publish` has no step that skips a package
+version that is already on the registry.
 
 The version-sync-before-publish guard exists because the live `0.1.2`
 packages shipped broken — published from a tree whose sibling versions

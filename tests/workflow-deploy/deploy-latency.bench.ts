@@ -24,7 +24,7 @@
 // iterations are the reported samples.
 //
 // Run:
-//   bun run tests/workflow-deploy/deploy-latency.bench.ts \
+//   bun run --conditions=intx-src tests/workflow-deploy/deploy-latency.bench.ts \
 //     [--iterations N] [--out <dir>]
 //
 // Writes <out>/results.json and prints a summary to stdout. Not matched by
