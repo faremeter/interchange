@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 export const ApprovalResponse = type({
   id: "string",
   tenantId: "string",
@@ -30,7 +32,9 @@ export const ApprovalResponse = type({
 });
 
 export const ApproveAction = type({
-  scope: "'once' | 'always'",
+  scope: type("'once' | 'always'").configure({
+    doc: "`once` allows only the suspended call. `always` also records a standing approval, so the run does not ask again for the same tool.",
+  }),
 });
 
 export const RejectAction = type({

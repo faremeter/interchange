@@ -1,7 +1,13 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
+// The field keeps its older name for API compatibility.
+const offeringAgentIdDescription =
+  "Id of the workflow definition the offering publishes. The definition must belong to the same tenant.";
+
 export const CreateOffering = type({
-  agentId: "string",
+  agentId: type("string").configure({ doc: offeringAgentIdDescription }),
   name: "string",
   "description?": "string",
   "pricing?": {
@@ -46,8 +52,10 @@ export const OfferingSearch = type({
 
 export const OfferingDetail = type({
   id: "string",
-  agentId: "string",
-  agentName: "string",
+  agentId: type("string").describe(offeringAgentIdDescription),
+  agentName: type("string").describe(
+    "Name of the workflow definition that `agentId` names.",
+  ),
   tenantId: "string",
   name: "string",
   "description?": "string | null",

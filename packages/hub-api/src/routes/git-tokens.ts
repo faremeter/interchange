@@ -1,7 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { describeRoute, validator } from "hono-openapi";
-import { type } from "arktype";
 
 import { sha256 } from "@intx/crypto";
 import { gitToken } from "@intx/db/schema";
@@ -18,7 +17,15 @@ import {
 } from "@intx/hub-common";
 import { getLogger } from "@intx/log";
 import type { RepoAction } from "@intx/types/repo";
-import { paginatedSchema, ErrorResponse } from "@intx/types";
+import {
+  CreateMeGitToken,
+  CreateTenantGitToken,
+  ErrorResponse,
+  GitTokenMintResponse,
+  GitTokenSummary,
+  paginatedSchema,
+  type RepoActionAliasName,
+} from "@intx/types";
 
 import { unauthorizedResponse, type AppEnv, type TenantEnv } from "../context";
 import { errorResponse } from "../error-response";
@@ -43,85 +50,15 @@ const log = getLogger(["hub", "git-token"]);
  */
 const MIN_LIFETIME_MS = 60_000;
 
-/**
- * Full `RepoAction` vocabulary as used by the substrate. Returned to
- * callers in the mint response and list payloads. The mint INPUT
- * surface is narrower (see `MintableRepoActionType` below); `init`
- * and `writeTree` are hub-internal actions and cannot be minted by
- * user-facing API.
- */
-const RepoActionType = type.enumerated(
-  "init",
-  "writeTree",
-  "receivePack",
-  "createPack",
-  "resolveRef",
-);
-
-const MintableRepoActionType = type.enumerated(
-  "receivePack",
-  "createPack",
-  "resolveRef",
-);
-
-const RepoActionAliasName = type.enumerated("can_read", "can_push");
-
-// Compile-time check that every alias literal accepted by
-// `RepoActionAliasName` is a real key of `RepoActionAliases`. Does
-// NOT enforce the reverse direction; do not rely on this guard
-// alone if `RepoActionAliases` grows new entries.
-const _aliasNameCoverage: Record<keyof typeof RepoActionAliases, true> = {
-  can_read: true,
-  can_push: true,
-};
+// Compile-time check that the alias names hub-common expands and the alias
+// names the mint request accepts are the same set.
+type HubAliasName = keyof typeof RepoActionAliases;
+const _aliasNameCoverage: [RepoActionAliasName] extends [HubAliasName]
+  ? [HubAliasName] extends [RepoActionAliasName]
+    ? true
+    : never
+  : never = true;
 void _aliasNameCoverage;
-
-const ActionInput = MintableRepoActionType.or(RepoActionAliasName);
-
-const CreateTenantGitToken = type({
-  name: "string",
-  resource: "string",
-  refPattern: "string",
-  actions: ActionInput.array(),
-  expiresAt: "string",
-});
-
-const CreateMeGitToken = type({
-  name: "string",
-  resource: "string",
-  refPattern: "string",
-  actions: ActionInput.array(),
-  expiresAt: "string",
-  "tenantId?": "string",
-});
-
-const GitTokenSummary = type({
-  id: "string",
-  userId: "string",
-  "principalId?": "string | null",
-  "tenantId?": "string | null",
-  name: "string",
-  kind: type.enumerated("pat", "svc"),
-  resource: "string",
-  refPattern: "string",
-  actions: RepoActionType.array(),
-  expiresAt: "string",
-  "revokedAt?": "string | null",
-  createdAt: "string",
-});
-
-const GitTokenMintResponse = type({
-  id: "string",
-  secret: "string",
-  name: "string",
-  kind: type.enumerated("pat", "svc"),
-  claims: {
-    resource: "string",
-    refPattern: "string",
-    actions: RepoActionType.array(),
-    expiresAt: "string",
-  },
-});
 
 type MintInput = {
   kind: "pat" | "svc";

@@ -1,5 +1,6 @@
 import { type } from "arktype";
 
+import "./doc-meta";
 import { ConnectorThreadState } from "./context-store";
 import { ConversationTurn, TokenUsage } from "./conversation";
 import {
@@ -13,17 +14,17 @@ import {
 // operations are deliberately absent -- their correlation ids only mean
 // something inside the run that registered them.
 export const StepStateSnapshot = type({
-  version: type("1").describe("Snapshot format version."),
-  turns: ConversationTurn.array().describe(
-    "The step agent's conversation history, oldest first. An import carries no system turn: the imported step keeps the system prompt its deployment approved.",
-  ),
+  version: type("1").configure({ doc: "Snapshot format version." }),
+  turns: ConversationTurn.array().configure({
+    doc: "The step agent's conversation history, oldest first. An import carries no system turn: the imported step keeps the system prompt its deployment approved.",
+  }),
   tokenUsage: TokenUsage,
-  connectorState: ConnectorThreadState.or("null").describe(
-    "Mail thread the agent replies on, or null when no thread is active. An import must carry null: the imported step starts without a thread, and an agent step starts one from the sender of its first mail.",
-  ),
-  "mailboxUidNext?": type("1 <= number.integer <= 4294967295").describe(
-    "The UID the exporting deployment's mailbox assigns next, so every mailbox UID the turns name is below it. A deployment that imports the snapshot numbers its own mail from at least this UID, so those UIDs never name one of its messages. An import accepts at most 2147483648. Absent when the exporting deployment has no mailbox.",
-  ),
+  connectorState: ConnectorThreadState.or("null").configure({
+    doc: "Mail thread the agent replies on, or null when no thread is active. An import must carry null: the imported step starts without a thread, and an agent step starts one from the sender of its first mail.",
+  }),
+  "mailboxUidNext?": type("1 <= number.integer <= 4294967295").configure({
+    doc: "The UID the exporting deployment's mailbox assigns next, so every mailbox UID the turns name is below it. A deployment that imports the snapshot numbers its own mail from at least this UID, so those UIDs never name one of its messages. An import accepts at most 2147483648. Absent when the exporting deployment has no mailbox.",
+  }),
 });
 export type StepStateSnapshot = typeof StepStateSnapshot.infer;
 

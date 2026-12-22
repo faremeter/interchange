@@ -1,5 +1,6 @@
 import { type } from "arktype";
 
+import "./doc-meta";
 import { ToolCredentialHandle } from "./package-json";
 
 export const credentialTypes = [
@@ -95,17 +96,17 @@ const credentialMetadataDescription =
 export const CreateCredential = type({
   providerId: "string",
   name: "string",
-  type: CredType.describe(credentialTypeDescription),
+  type: CredType.configure({ doc: credentialTypeDescription }),
   "principalId?": "string",
   "oauthClientId?": "string",
   "description?": "string",
   secret: "string",
   "refreshSecret?": "string",
-  "scopes?": type("string[]").describe(credentialScopesDescription),
+  "scopes?": type("string[]").configure({ doc: credentialScopesDescription }),
   "expiresAt?": "string",
-  "metadata?": type("Record<string, unknown>").describe(
-    credentialMetadataDescription,
-  ),
+  "metadata?": type("Record<string, unknown>").configure({
+    doc: credentialMetadataDescription,
+  }),
 });
 
 export const UpdateCredential = type({
@@ -113,12 +114,14 @@ export const UpdateCredential = type({
   "description?": "string",
   "secret?": "string",
   "refreshSecret?": "string | null",
-  "scopes?": type("string[] | null").describe(credentialScopesDescription),
+  "scopes?": type("string[] | null").configure({
+    doc: credentialScopesDescription,
+  }),
   "expiresAt?": "string | null",
-  "status?": CredStatus.describe(credentialStatusDescription),
-  "metadata?": type("Record<string, unknown>").describe(
-    credentialMetadataDescription,
-  ),
+  "status?": CredStatus.configure({ doc: credentialStatusDescription }),
+  "metadata?": type("Record<string, unknown>").configure({
+    doc: credentialMetadataDescription,
+  }),
 });
 
 export const CredentialResponse = type({

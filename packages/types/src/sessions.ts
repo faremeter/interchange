@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 export const CreateSession = type({
   agentId: "string",
   "invokerCapabilities?": type({
@@ -55,9 +57,9 @@ export type SendMessage = typeof SendMessage.infer;
 // for it. The hub checks the routing headers and the signature, then relays
 // the bytes it verified.
 export const SignedSendMessage = type({
-  rawMessage: type("string > 0").describe(
-    "A complete RFC 2822 conversation message, signed by the caller's own key and base64-encoded. From must be the caller's address and To the target run's address.",
-  ),
+  rawMessage: type("string > 0").configure({
+    doc: "A complete RFC 2822 conversation message, signed by the caller's own key and base64-encoded. From must be the caller's address and To the target run's address.",
+  }),
   "content?": "never",
   "attachments?": "never",
 });

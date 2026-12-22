@@ -1,5 +1,6 @@
 import { type } from "arktype";
 
+import "./doc-meta";
 import { Capability } from "./capabilities";
 
 export const modelProviderPlugins = [
@@ -16,9 +17,9 @@ export const modelProviderPlugins = [
 // `inference.source:<plugin>:<model>` grant identifier, which is matched as
 // one string: a colon in the plugin would let two provider/model pairs share
 // an approval.
-export const ModelProviderPlugin = type(/^[a-z0-9][a-z0-9._-]*$/).describe(
-  "The inference adapter that serves this provider's models, dispatched by the runtime provider registry: a built-in key or one registered in the sidecar's adapter manifest. Lowercase alphanumerics, `.`, `_` and `-`, starting with an alphanumeric.",
-);
+export const ModelProviderPlugin = type(/^[a-z0-9][a-z0-9._-]*$/).configure({
+  doc: "The inference adapter that serves this provider's models, dispatched by the runtime provider registry: a built-in key or one registered in the sidecar's adapter manifest. Lowercase alphanumerics, `.`, `_` and `-`, starting with an alphanumeric.",
+});
 export type ModelProviderPlugin = typeof ModelProviderPlugin.infer;
 
 export const providerPreferenceModes = ["pin", "prefer"] as const;
@@ -81,9 +82,9 @@ export const InvokerModelPreferences = InvokerModelPreference.array();
 export type InvokerModelPreferences = typeof InvokerModelPreferences.infer;
 
 export const CreateModel = type({
-  canonicalName: type("string").describe(
-    "Tenant-unique canonical model name agents match their requirements against.",
-  ),
+  canonicalName: type("string").configure({
+    doc: "Tenant-unique canonical model name agents match their requirements against.",
+  }),
   "displayName?": "string | null",
   "description?": "string | null",
 });
@@ -95,7 +96,7 @@ export const UpdateModel = type({
 });
 
 export const CreateModelProvider = type({
-  name: type("string").describe("Tenant-unique model-provider name."),
+  name: type("string").configure({ doc: "Tenant-unique model-provider name." }),
   plugin: ModelProviderPlugin,
   baseURL: "string",
   // Exactly one of these must be set; the route rejects a body that sets
@@ -111,29 +112,29 @@ export const UpdateModelProvider = type({
 });
 
 export const CreateModelOffering = type({
-  modelId: type("string").describe(
-    "Catalog id of a model owned by this tenant.",
-  ),
-  providerId: type("string").describe(
-    "Catalog id of a model-provider owned by this tenant.",
-  ),
-  "priority?": type("number").describe(
-    "Ordering hint for source resolution; lower values are preferred first. Defaults to 0.",
-  ),
+  modelId: type("string").configure({
+    doc: "Catalog id of a model owned by this tenant.",
+  }),
+  providerId: type("string").configure({
+    doc: "Catalog id of a model-provider owned by this tenant.",
+  }),
+  "priority?": type("number").configure({
+    doc: "Ordering hint for source resolution; lower values are preferred first. Defaults to 0.",
+  }),
   "deploymentTags?": "string[]",
   "capabilities?": Capability.array(),
-  "quirks?": type("Record<string, unknown>").describe(
-    "Opaque per-deployment adapter accommodations for this offering; the adapter factory validates the provider-specific shape. Omit when the deployment needs none.",
-  ),
+  "quirks?": type("Record<string, unknown>").configure({
+    doc: "Opaque per-deployment adapter accommodations for this offering; the adapter factory validates the provider-specific shape. Omit when the deployment needs none.",
+  }),
 });
 
 export const UpdateModelOffering = type({
   "priority?": "number",
   "deploymentTags?": "string[]",
   "capabilities?": Capability.array(),
-  "quirks?": type("Record<string, unknown> | null").describe(
-    "Replacement quirks bag, or null to clear it back to the adapter's default behavior. Omit to leave unchanged.",
-  ),
+  "quirks?": type("Record<string, unknown> | null").configure({
+    doc: "Replacement quirks bag, or null to clear it back to the adapter's default behavior. Omit to leave unchanged.",
+  }),
   "disabled?": "boolean",
 });
 
@@ -141,36 +142,36 @@ const createPriceDescription = (axis: string): string =>
   `${axis} as a decimal string in this row's \`currency\`, or null if this provider does not charge for it.`;
 
 export const CreatePricingRow = type({
-  currency: type("string").describe(
-    "Fiat currency code or opaque credit unit this row prices in.",
-  ),
-  "effectiveFrom?": type("string").describe(
-    "ISO-8601 timestamp from which this price applies. Defaults to the time of the request.",
-  ),
-  "inputTokenPrice?": type("string | null").describe(
-    createPriceDescription("Cost per input token"),
-  ),
-  "outputTokenPrice?": type("string | null").describe(
-    createPriceDescription("Cost per output token"),
-  ),
-  "cacheReadTokenPrice?": type("string | null").describe(
-    createPriceDescription("Cost per cached-read token"),
-  ),
-  "cacheWriteTokenPrice?": type("string | null").describe(
-    createPriceDescription("Cost per cached-write token"),
-  ),
-  "thinkingTokenPrice?": type("string | null").describe(
-    createPriceDescription("Cost per thinking token"),
-  ),
-  "perRequestFee?": type("string | null").describe(
-    createPriceDescription("Flat fee per request"),
-  ),
-  "perImageFee?": type("string | null").describe(
-    createPriceDescription("Fee per image"),
-  ),
-  "perAudioFee?": type("string | null").describe(
-    createPriceDescription("Fee per audio unit"),
-  ),
+  currency: type("string").configure({
+    doc: "Fiat currency code or opaque credit unit this row prices in.",
+  }),
+  "effectiveFrom?": type("string").configure({
+    doc: "ISO-8601 timestamp from which this price applies. Defaults to the time of the request.",
+  }),
+  "inputTokenPrice?": type("string | null").configure({
+    doc: createPriceDescription("Cost per input token"),
+  }),
+  "outputTokenPrice?": type("string | null").configure({
+    doc: createPriceDescription("Cost per output token"),
+  }),
+  "cacheReadTokenPrice?": type("string | null").configure({
+    doc: createPriceDescription("Cost per cached-read token"),
+  }),
+  "cacheWriteTokenPrice?": type("string | null").configure({
+    doc: createPriceDescription("Cost per cached-write token"),
+  }),
+  "thinkingTokenPrice?": type("string | null").configure({
+    doc: createPriceDescription("Cost per thinking token"),
+  }),
+  "perRequestFee?": type("string | null").configure({
+    doc: createPriceDescription("Flat fee per request"),
+  }),
+  "perImageFee?": type("string | null").configure({
+    doc: createPriceDescription("Fee per image"),
+  }),
+  "perAudioFee?": type("string | null").configure({
+    doc: createPriceDescription("Fee per audio unit"),
+  }),
 });
 
 export const ModelResponse = type({

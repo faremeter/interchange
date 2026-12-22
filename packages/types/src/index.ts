@@ -23,6 +23,7 @@ export * from "./credential-cipher";
 export * from "./signer-identity";
 export * from "./mediated-credential";
 export * from "./assets";
+export * from "./git-tokens";
 export * from "./offerings";
 export * from "./models";
 export * from "./capabilities";

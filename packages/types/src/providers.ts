@@ -1,7 +1,9 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 const pluginDescription =
-  "Identifier of the integration this provider drives (for example the inference backend). Used to dispatch to the matching plugin and as the prefix when forming fully-qualified model ids (`plugin:model`).";
+  "Key of the credential provider that shapes a credential of this provider into the handle a tool or action uses. Sidecars register the built-in `http` provider. The Hub stores the key as given; a consumer that resolves a credential whose key no sidecar registers fails.";
 
 const providerScopesDescription =
   "OAuth scopes associated with this provider integration.";
@@ -14,28 +16,32 @@ const apiBaseUrlDescription =
 
 export const CreateProvider = type({
   name: "string",
-  plugin: type("string").describe(pluginDescription),
-  "apiBaseUrl?": type("string").describe(apiBaseUrlDescription),
+  plugin: type("string").configure({ doc: pluginDescription }),
+  "apiBaseUrl?": type("string").configure({ doc: apiBaseUrlDescription }),
   "authorizationUrl?": "string",
   "tokenUrl?": "string",
   "userInfoUrl?": "string",
-  "scopes?": type("string[]").describe(providerScopesDescription),
-  "metadata?": type("Record<string, unknown>").describe(
-    providerMetadataDescription,
-  ),
+  "scopes?": type("string[]").configure({ doc: providerScopesDescription }),
+  "metadata?": type("Record<string, unknown>").configure({
+    doc: providerMetadataDescription,
+  }),
 });
 
 export const UpdateProvider = type({
   "name?": "string",
-  "plugin?": type("string").describe(pluginDescription),
-  "apiBaseUrl?": type("string | null").describe(apiBaseUrlDescription),
+  "plugin?": type("string").configure({ doc: pluginDescription }),
+  "apiBaseUrl?": type("string | null").configure({
+    doc: apiBaseUrlDescription,
+  }),
   "authorizationUrl?": "string | null",
   "tokenUrl?": "string | null",
   "userInfoUrl?": "string | null",
-  "scopes?": type("string[] | null").describe(providerScopesDescription),
-  "metadata?": type("Record<string, unknown> | null").describe(
-    providerMetadataDescription,
-  ),
+  "scopes?": type("string[] | null").configure({
+    doc: providerScopesDescription,
+  }),
+  "metadata?": type("Record<string, unknown> | null").configure({
+    doc: providerMetadataDescription,
+  }),
 });
 
 export const ProviderResponse = type({

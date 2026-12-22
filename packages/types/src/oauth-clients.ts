@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 const redirectUrisDescription =
   "Allowed OAuth redirect URIs for this client. The authorization callback must match one of these.";
 
@@ -14,22 +16,28 @@ export const CreateOAuthClient = type({
   name: "string",
   clientId: "string",
   clientSecret: "string",
-  "redirectUris?": type("string[]").describe(redirectUrisDescription),
-  "defaultScopes?": type("string[]").describe(defaultScopesDescription),
-  "metadata?": type("Record<string, unknown>").describe(
-    oauthClientMetadataDescription,
-  ),
+  "redirectUris?": type("string[]").configure({ doc: redirectUrisDescription }),
+  "defaultScopes?": type("string[]").configure({
+    doc: defaultScopesDescription,
+  }),
+  "metadata?": type("Record<string, unknown>").configure({
+    doc: oauthClientMetadataDescription,
+  }),
 });
 
 export const UpdateOAuthClient = type({
   "name?": "string",
   "clientId?": "string",
   "clientSecret?": "string",
-  "redirectUris?": type("string[] | null").describe(redirectUrisDescription),
-  "defaultScopes?": type("string[] | null").describe(defaultScopesDescription),
-  "metadata?": type("Record<string, unknown> | null").describe(
-    oauthClientMetadataDescription,
-  ),
+  "redirectUris?": type("string[] | null").configure({
+    doc: redirectUrisDescription,
+  }),
+  "defaultScopes?": type("string[] | null").configure({
+    doc: defaultScopesDescription,
+  }),
+  "metadata?": type("Record<string, unknown> | null").configure({
+    doc: oauthClientMetadataDescription,
+  }),
 });
 
 export const OAuthClientResponse = type({

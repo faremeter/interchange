@@ -13,6 +13,8 @@ export type WorkflowDefinitionVersionStatus =
   (typeof workflowDefinitionVersionStatuses)[number];
 
 import { type } from "arktype";
+
+import "./doc-meta";
 import { StepStateImport } from "./step-state-snapshot";
 import { WorkflowLifecyclePolicy } from "./workflow-lifecycle";
 import { WorkflowDefinitionSource } from "./workflow-sources";
@@ -116,9 +118,13 @@ const SourceOfferingIds = type("string > 0")
 
 export const DeployWorkflowRequest = type({
   source: WorkflowDefinitionSource,
-  entry: "string > 0",
+  entry: type("string > 0").configure({
+    doc: "Path of the `interchange.workflow` entry module that the sidecar evaluates, relative to the root of the definition package.",
+  }),
   sourceOfferingIds: SourceOfferingIds,
-  defaultSourceOfferingId: "string > 0",
+  defaultSourceOfferingId: type("string > 0").configure({
+    doc: "The catalog offering whose inference source starts active. It must be one of `sourceOfferingIds`; the other offerings are the failover chain.",
+  }),
   "pin?": "string > 0",
   "stepState?": StepStateImport,
 });

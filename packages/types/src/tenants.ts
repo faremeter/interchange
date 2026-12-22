@@ -1,5 +1,6 @@
 import { type } from "arktype";
 
+import "./doc-meta";
 import { SidecarCapabilityPolicy } from "./sidecar-capabilities";
 import { WorkflowLifecyclePolicy } from "./workflow-lifecycle";
 
@@ -54,15 +55,22 @@ export const TenantResponse = type({
   updatedAt: "string",
 });
 
+const federationDirectionDescription =
+  "Which way the trust applies between this tenant and the target tenant: `inbound`, `outbound`, or `bilateral` (both ways). The Hub records the value; no route or runtime check reads it yet.";
+
 export const FederationTrust = type({
   tenantId: "string",
   tenantName: "string",
   tenantDomain: "string",
-  direction: "'inbound' | 'outbound' | 'bilateral'",
+  direction: type("'inbound' | 'outbound' | 'bilateral'").describe(
+    federationDirectionDescription,
+  ),
   createdAt: "string",
 });
 
 export const CreateFederationTrust = type({
   targetTenantId: "string",
-  direction: "'inbound' | 'outbound' | 'bilateral'",
+  direction: type("'inbound' | 'outbound' | 'bilateral'").configure({
+    doc: federationDirectionDescription,
+  }),
 });

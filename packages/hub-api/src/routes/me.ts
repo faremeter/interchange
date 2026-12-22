@@ -260,9 +260,9 @@ export function createMeRoutes({ db }: CreateMeRoutesDeps): Hono<AppEnv> {
       tags: ["User"],
       summary: "List sessions across all tenants",
       description:
-        "Aggregates active sessions from all tenants the user belongs to. Each result is tagged with tenantId.",
+        "Stub. Returns an empty array for every caller. The route does not read sessions from any tenant yet.",
       responses: {
-        200: jsonResponse("Sessions across tenants", SessionSummary.array()),
+        200: jsonResponse("Always an empty array", SessionSummary.array()),
       },
     }),
     (_c) => {
@@ -277,9 +277,9 @@ export function createMeRoutes({ db }: CreateMeRoutesDeps): Hono<AppEnv> {
       tags: ["User"],
       summary: "List pending approvals across all tenants",
       description:
-        "Aggregates pending approval requests from all tenants the user belongs to. Each result is tagged with tenantId.",
+        "Stub. Returns an empty array for every caller, even when approvals are pending. The route does not read approvals from any tenant yet. To list the pending approvals of one tenant, use `GET /api/tenants/:tenantId/approvals`.",
       responses: {
-        200: jsonResponse("Approvals across tenants", ApprovalSummary.array()),
+        200: jsonResponse("Always an empty array", ApprovalSummary.array()),
       },
     }),
     (_c) => {
