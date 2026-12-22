@@ -66,7 +66,7 @@
 // 1st, 50th and 200th measured turn, when `--messages` reaches them.
 //
 // Run:
-//   bun run tests/workflow-deploy/latency-gate.bench.ts \
+//   bun run --conditions=intx-src tests/workflow-deploy/latency-gate.bench.ts \
 //     [--messages N] [--out <dir>]
 //
 // Writes <out>/raw-baseline.csv, <out>/raw-unified.csv, and

@@ -32,7 +32,9 @@ for channel validation and schema initialization.
 the workflow-child and probe-child import graphs.
 
 Run it under Bun. Startup requires `SIDECAR_DATA_DIR`, `HUB_WS_URL`,
-`SIDECAR_ID`, and `SIDECAR_TOKEN`. Optional `SIDECAR_CACHE_DIR`
+`SIDECAR_ID`, `SIDECAR_TOKEN`, and `SIDECAR_CREDENTIAL_ENCRYPTION_KEY`, a
+32-byte hex key that seals credential material at rest under
+`SIDECAR_DATA_DIR`. Optional `SIDECAR_CACHE_DIR`
 relocates the tarball cache (defaults to a subdirectory of the data
 dir), and the cache and registry size caps are read through
 `src/config.ts`.

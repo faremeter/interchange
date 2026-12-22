@@ -4,7 +4,8 @@ The control-plane server process. Wires the control-plane packages
 into a single Hono application and exports the Bun server that
 operators run.
 
-`src/index.ts` opens the Postgres connection (`@intx/db`),
+`src/index.ts` awaits `createHubServer` from `src/server.ts` and exports
+its result. `createHubServer` opens the Postgres connection (`@intx/db`),
 constructs the better-auth wrapper and grant store, generates the
 hub's commit signing key, and builds the agent-repo, asset, and
 session services from `@intx/hub-sessions`. It then assembles the
@@ -12,12 +13,17 @@ Hono app with `createApp` from `@intx/hub-api`, mounts the sidecar
 WebSocket upgrade handler, and exports a Bun server object
 (`fetch`, `websocket`, `port`) as the module default.
 
-Run it under Bun. Startup requires `HUB_DATA_DIR` and reads
-Postgres connection settings from `DB_HOST`, `DB_PORT`, `DB_USER`,
+Run it under Bun. Startup requires `HUB_DATA_DIR` and three secrets:
+`BETTER_AUTH_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, and
+`PRINCIPAL_KEY_ENCRYPTION_KEY`. The hub refuses to start without them.
+It reads Postgres connection settings from `DB_HOST`, `DB_PORT`, `DB_USER`,
 `DB_PASSWORD`, and `DB_NAME`. Optional `PG_SCHEMA` pins a dedicated
 schema (used by the integration-test harness), `HUB_MAX_TARBALL_BYTES`
 overrides the 10 MiB tool-package upload cap, and `PORT` sets the
-listen port (default 3000). The optional `WORKFLOW_DEFAULT_*` variables
+listen port (default 3000). `HUB_PROBE_TIMEOUT_MS` sets the time the
+sidecar router waits for one workflow probe (default 60000).
+`HUB_SIDECAR_WEBSOCKET_URL` sets the WebSocket URL that the hub gives to
+sidecar provisioners (default `ws://127.0.0.1:${PORT}/api/sidecars/ws`). The optional `WORKFLOW_DEFAULT_*` variables
 set the platform defaults for workflow lifetime, capacity retention and
 the disconnect limit; see `docs/workflow-lifecycle-policy.md`.
 

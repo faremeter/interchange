@@ -32,28 +32,35 @@ The remaining command gets a clean Hub and admin UI with seed data. It drops and
 
 ### Common Operations
 
-| Task                          | Command                 |
-| ----------------------------- | ----------------------- |
-| Start stack (no seed)         | `bin/dev`               |
-| Start stack with seed         | `bin/dev --seed`        |
-| Start stack without admin UI  | `bin/dev --no-admin-ui` |
-| Full database reset           | `bin/db-reset`          |
-| Full reset (DB + agent state) | `bin/db-reset --clean`  |
-| Apply migrations only         | `bin/db-migrate`        |
-| Seed (requires running hub)   | `bin/seed`              |
-| Full build verification       | `make all`              |
-| Type check only               | `make build`            |
-| Bundle the admin UI           | `make build-admin-ui`   |
-| Lint only                     | `make lint`             |
-| Run tests only                | `make test`             |
-| Admin UI e2e suite            | `make test-e2e`         |
-| Auto-format                   | `make format`           |
-| Regenerate API docs           | `make docs`             |
+| Task                                               | Command                     |
+| -------------------------------------------------- | --------------------------- |
+| Start stack (no seed)                              | `bin/dev`                   |
+| Start stack with seed                              | `bin/dev --seed`            |
+| Start stack without admin UI                       | `bin/dev --no-admin-ui`     |
+| Full database reset                                | `bin/db-reset`              |
+| Full reset (DB + agent state)                      | `bin/db-reset --clean`      |
+| Generate and apply migrations                      | `bin/db-migrate`            |
+| Seed (requires running hub and `.env.hub` DB vars) | `bin/seed`                  |
+| Full build verification                            | `make all`                  |
+| Type check only                                    | `make build`                |
+| Bundle the admin UI                                | `make build-admin-ui`       |
+| Lint only                                          | `make lint`                 |
+| Run tests only                                     | `make test`                 |
+| Fast unit test pass                                | `make test-unit`            |
+| Workflow-deploy test pass                          | `make test-workflow`        |
+| Core integration test pass                         | `make test-core`            |
+| Slow load test                                     | `make test-load`            |
+| Admin UI e2e suite                                 | `make test-e2e`             |
+| Storage browser suite                              | `make test-storage-browser` |
+| Tool package load smoke                            | `make verify-tool-load`     |
+| Auto-format                                        | `make format`               |
+| Regenerate API docs                                | `make docs`                 |
 
 Use the `make` targets above for build, lint, test, format, and docs.
 The Makefile is the authoritative entrypoint: it runs each command
-directly and runs `bin/check-env` to verify the environment before each
-build.
+directly and runs `bin/check-env` to verify the environment. It runs the
+check again only when the `.env-checked` stamp is missing or
+`bin/check-env` changes.
 
 `bin/db-reset` only resets postgres. `--clean` additionally wipes
 `HUB_DATA_DIR` and any configured `SIDECAR_DATA_DIR` so provisioner-managed

@@ -41,7 +41,7 @@
 // before the sample is recorded.
 //
 // Run:
-//   bun run tests/workflow-deploy/boot-restore.bench.ts \
+//   bun run --conditions=intx-src tests/workflow-deploy/boot-restore.bench.ts \
 //     [--sizes 1,5,10,20] [--out <dir>]
 //
 // Writes <out>/results.json and prints a per-N table to stdout. Not matched by

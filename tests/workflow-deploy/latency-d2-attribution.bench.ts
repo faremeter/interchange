@@ -42,7 +42,7 @@
 // scaling with runs/+consumed/ fan-out (run-model change).
 //
 // Run:
-//   bun run tests/workflow-deploy/latency-d2-attribution.bench.ts \
+//   bun run --conditions=intx-src tests/workflow-deploy/latency-d2-attribution.bench.ts \
 //     [--messages N] [--out <dir>] [--repack-every M]
 //
 // Writes <out>/d2-leg-timing.log (raw), <out>/d2-per-message.csv (the

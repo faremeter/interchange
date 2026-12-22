@@ -40,8 +40,9 @@ Do not create standalone TypeScript files in the repository root.
 ## Build and Development Commands
 
 Use the `Makefile` at the repo root for build, lint, test, format, and
-docs. The Makefile verifies the environment via `bin/check-env` before
-each build and runs each command directly.
+docs. The Makefile verifies the environment via `bin/check-env` and runs
+each command directly. It runs the check again only when the
+`.env-checked` stamp is missing or `bin/check-env` changes.
 
 ```bash
 # Full build verification
@@ -50,10 +51,18 @@ make all
 # Individual targets
 make build           # tsc -b --noEmit --force (revalidates the entire graph)
 make build-admin-ui  # admin-ui production bundle (vite build)
-make lint            # Prettier + ESLint + API docs freshness
+make lint            # Prettier, ESLint, API docs freshness, and the bin/ checks:
+                     # check-deps, check-launchers, check-test-enumeration,
+                     # check-ci-test-jobs, exports-shape, publish-metadata
 make format          # Auto-format with Prettier
-make test            # Run bun tests
+make test            # Run bun tests (test-unit + test-workflow + test-core)
+make test-unit       # Fast unit pass
+make test-workflow   # tests/workflow-deploy integration pass
+make test-core       # Inference, hub-api, and db integration pass
+make test-load       # Slow FIFO mail load test (excluded from all)
 make test-e2e        # Admin UI browser end-to-end suite (excluded from all)
+make test-storage-browser # Storage IndexedDB browser suite (excluded from all)
+make verify-tool-load # Tool package pack-and-load smoke (excluded from all)
 make docs            # Regenerate API documentation
 ```
 
@@ -608,18 +617,20 @@ packages/<name>/
 
 ### Multiple Entry Points
 
-Use `exports` in `package.json` for multiple entry points:
+Use `exports` in `package.json` for multiple entry points. Each subpath of a non-private package carries three conditions in this order: `intx-src` for the in-repo TypeScript source, then `types` and `default` for the compiled `dist` output. `bin/exports-shape.ts` checks this shape in `make lint`; see `docs/PUBLISHING.md`.
 
 ```json
 {
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "intx-src": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./schema": {
-      "types": "./src/schema/index.ts",
-      "default": "./src/schema/index.ts"
+      "intx-src": "./src/schema/index.ts",
+      "types": "./dist/schema/index.d.ts",
+      "default": "./dist/schema/index.js"
     }
   }
 }
@@ -739,7 +750,7 @@ Tests that cannot run inside the fast unit pass (they spawn servers, perform rea
 - `test-workflow`: the `tests/workflow-deploy/` integration files (real hub/sidecar processes and real agents) with `--timeout 120000`, `--parallel=$(WF_PARALLEL)` (default 4, raise it on bigger machines, e.g. `make test-workflow WF_PARALLEL=8`), and `--no-isolate` (each worker keeps one global and module registry across its files, so the large `@intx/*` module graph is imported once per worker instead of re-imported per file, cutting the pass's peak RSS by ~1.3GB and its wall clock by ~12% on a 32-core guest). The files are isolated from one another (hub and mock servers bind port 0, data dirs are `mkdtemp` under `os.tmpdir()`, and each file migrates its own unique Postgres schema via `randomSchemaName`), so they are safe to run concurrently; the sidecar subprocess and its workflow-child processes are descendants of the per-file sidecar, so process-tree helpers like `listWorkflowHostChildren` cannot reach another file's children.
 - `test-core`: the `tests/inference/`, `tests/hub-api/`, and `tests/db/` suites with `--timeout 120000`, `--parallel=$(CORE_PARALLEL)` (default 4, raise it on bigger machines, e.g. `make test-core CORE_PARALLEL=8`), and `--no-isolate`. Without `--parallel` bun runs test files serially and this pass measured 41-45s on a 32-core guest vs ~16s at the default 4 workers (~10s at 8-16). The files are isolated from one another (servers bind port 0, data dirs are `mkdtemp` under `os.tmpdir()`, and DB-backed files migrate their own unique Postgres schema per file), so they are safe to run concurrently; `--no-isolate` keeps one global and module registry per worker across its files, amortizing the `@intx/*` import cost exactly as the other lanes do.
 
-CI runs the three passes as separate parallel jobs (see `.github/workflows/ci.yml`), which is why they are distinct targets rather than one. Bun's `[test].pathIgnorePatterns` field is documented but non-functional in bun 1.2.22; positive enumeration via positional args is the only mechanism that works. Two guards keep the enumeration honest: `bin/check-test-enumeration.ts` fails `make lint` if any `*.test.ts` is not reachable from an enumerating target, and `bin/check-ci-test-jobs.ts` fails it if any enumerating pass is not run by a CI job or any job escapes the required "make all" gate.
+CI runs the three passes as separate parallel jobs (see `.github/workflows/ci.yml`), which is why they are distinct targets rather than one. The targets use positive enumeration through positional arguments because Bun's `[test].pathIgnorePatterns` field had no effect when this split was set up, on Bun 1.2.22. This observation is not confirmed for the pinned Bun version. Two guards keep the enumeration honest: `bin/check-test-enumeration.ts` fails `make lint` if any `*.test.ts` is not reachable from an enumerating target, and `bin/check-ci-test-jobs.ts` fails it if any enumerating pass is not run by a CI job or any job escapes the required "make all" gate.
 
 Especially slow tests (e.g. the FIFO mail load case) live in their own files and run via a dedicated `make test-load` target with an even longer timeout, so `make test` stays fast for routine iteration. The load target is run on demand, not by the PR CI graph.
 

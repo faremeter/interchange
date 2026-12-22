@@ -15,5 +15,10 @@ each with a list and detail view, plus a detail view for each run.
 
 Develop with `bun run dev` (Vite dev server), build with
 `bun run build`, and preview a production build with
-`bun run preview`. The dev server proxies `/api` to a running
-`apps/hub`.
+`bun run preview`. The dev server proxies `/api` and `/ws`, and the
+preview server proxies `/api`, to the hub at `ADMIN_UI_HUB_ORIGIN`
+(default `http://localhost:3000`). Both send that origin as the `Origin`
+header on `/api` requests. `bin/dev` sets `ADMIN_UI_HUB_ORIGIN` from the
+hub's `PORT`; a direct `bun run dev` reads it from the shell. If the hub
+runs on another port, `BETTER_AUTH_BASE_URL` must match that port, or
+auth requests that carry a session cookie fail with 403.

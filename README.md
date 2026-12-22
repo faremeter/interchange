@@ -125,7 +125,7 @@ gates every commit through CI.
 
 | Runtime                | Status         | Verified                    |
 | ---------------------- | -------------- | --------------------------- |
-| **Bun** 1.2+           | ✅ Supported   | Every commit (CI) + release |
+| **Bun** 1.4.0+         | ✅ Supported   | Every commit (CI) + release |
 | **Node.js**            | ✅ Supported   | Every release               |
 | **Deno**               | ✅ Supported   | Every release               |
 | **Cloudflare Workers** | 🚧 In progress | —                           |
@@ -139,7 +139,7 @@ is built for these targets (no Node built-ins, no filesystem
 assumptions), and the remaining work is tracked under
 [Project status](#project-status).
 
-Bun 1.2+ is the supported runtime for local development of the full
+Bun 1.4.0+ is the supported runtime for local development of the full
 stack; see [`DEV.md`](./DEV.md).
 
 ## Quickstart
@@ -208,9 +208,10 @@ consumers live in [`examples/`](./examples/README.md).
 
 ### Run the local control plane
 
-From a fresh clone, point git at the repo hooks, install workspace
-dependencies, build, then reset the database and start the Hub and admin UI
-with seed data:
+On a fresh clone, first create the env files and the two PostgreSQL
+roles; see Environment Setup and Database Users in [`DEV.md`](./DEV.md).
+Then point git at the repo hooks, install workspace dependencies, build,
+then reset the database and start the Hub and admin UI with seed data:
 
 ```bash
 git config core.hooksPath .githooks   # required by the environment check
@@ -225,7 +226,7 @@ inject a provisioner; the admin UI E2E harness includes a test-only local-proces
 implementation.
 
 Entry points are in [`apps/`](./apps). Requires
-[Bun](https://bun.sh/) 1.2+, [git](https://git-scm.com/) 2.34+, and
+[Bun](https://bun.sh/) 1.4.0+, [git](https://git-scm.com/) 2.34+, and
 PostgreSQL 15+. See [`DEV.md`](./DEV.md) for everything else —
 environment files, role setup, default ports, seed credentials,
 partial-stack variants, and reset recipes.
@@ -354,18 +355,26 @@ something you can run today:
 
 Build, lint, test, format, and docs all go through the `Makefile` at
 the repo root, which verifies the environment via
-[`bin/check-env`](./bin/check-env) before running each command:
+[`bin/check-env`](./bin/check-env). Make runs the check again only when
+the `.env-checked` stamp is missing or `bin/check-env` changes:
 
-| Target                | Description                                  |
-| --------------------- | -------------------------------------------- |
-| `make all`            | lint + build + admin-ui bundle + test        |
-| `make build`          | type check (`tsc -b --noEmit --force`)       |
-| `make build-admin-ui` | bundle the admin UI (`vite build`)           |
-| `make lint`           | prettier + eslint + API docs freshness       |
-| `make format`         | auto-format                                  |
-| `make test`           | run tests                                    |
-| `make docs`           | regenerate [`docs/API.md`](./docs/API.md)    |
-| `make clean`          | remove `tsbuildinfo`, `dist/`, and env stamp |
+| Target                      | Description                                                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make all`                  | lint + build + admin-ui bundle + test                                                                                                                                 |
+| `make build`                | type check (`tsc -b --noEmit --force`)                                                                                                                                |
+| `make build-admin-ui`       | bundle the admin UI (`vite build`)                                                                                                                                    |
+| `make lint`                 | prettier + eslint + API docs freshness + the `bin/` checks (check-deps, check-launchers, check-test-enumeration, check-ci-test-jobs, exports-shape, publish-metadata) |
+| `make format`               | auto-format                                                                                                                                                           |
+| `make test`                 | run tests                                                                                                                                                             |
+| `make test-unit`            | fast unit test pass                                                                                                                                                   |
+| `make test-workflow`        | workflow-deploy integration pass                                                                                                                                      |
+| `make test-core`            | inference, hub-api, and db integration pass                                                                                                                           |
+| `make test-load`            | slow FIFO mail load test (not in `make all`)                                                                                                                          |
+| `make test-e2e`             | admin UI browser end-to-end suite (not in `make all`)                                                                                                                 |
+| `make test-storage-browser` | storage IndexedDB browser suite (not in `make all`)                                                                                                                   |
+| `make verify-tool-load`     | tool package pack-and-load smoke (not in `make all`)                                                                                                                  |
+| `make docs`                 | regenerate [`docs/API.md`](./docs/API.md)                                                                                                                             |
+| `make clean`                | remove `tsbuildinfo`, `dist/`, and env stamp                                                                                                                          |
 
 Run `make all` before declaring a change correct; individual package
 builds do not guarantee the full project graph compiles.
