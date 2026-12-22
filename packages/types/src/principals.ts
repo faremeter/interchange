@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 export const principalKinds = ["user", "agent", "workflow"] as const;
 export type PrincipalKind = (typeof principalKinds)[number];
 
@@ -46,9 +48,9 @@ export const PrincipalResponse = type({
 });
 
 export const UpdatePrincipal = type({
-  status: UpdatableStatus.describe(
-    "New account state for the principal. Only `active`, `suspended`, and `deactivated` are settable; `invited` is reached only through the invitation flow.",
-  ),
+  status: UpdatableStatus.configure({
+    doc: "New account state for the principal. Only `active`, `suspended`, and `deactivated` are settable; `invited` is reached only through the invitation flow.",
+  }),
 });
 
 export const InviteMember = type({

@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 // The capabilities the production inference runtime demonstrates on the wire,
 // and that the discovery rig probes for. This is the single source of truth for
 // the shared capability vocabulary: @intx/inference-discovery imports this list
@@ -52,8 +54,6 @@ export const CAPABILITIES = [
   ...CURATED_CAPABILITIES,
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
-export const Capability = type
-  .enumerated(...CAPABILITIES)
-  .describe(
-    "A capability a provider advertises for a model: a wire capability the inference runtime supports, or one of the curated tags `long-context` and `prompt-caching`.",
-  );
+export const Capability = type.enumerated(...CAPABILITIES).configure({
+  doc: "A capability a provider advertises for a model: a wire capability the inference runtime supports, or one of the curated tags `long-context` and `prompt-caching`.",
+});

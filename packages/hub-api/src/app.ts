@@ -1,6 +1,6 @@
 import type { Handler, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
-import { openAPIRouteHandler } from "hono-openapi";
+import { generateSpecs } from "hono-openapi";
 
 import { HUB_CONDITION_REGISTRY } from "@intx/authz";
 import { honoLogger, type HonoContext } from "@intx/log/hono";
@@ -23,6 +23,7 @@ import type { ConditionRegistry, GrantStore } from "@intx/types/authz";
 
 import type { AppEnv } from "./context";
 import { createSessionMiddleware } from "./middleware/session";
+import { mapOpenAPIDocs } from "./openapi";
 import {
   createAuthorizeGrant,
   createRequireGrant,
@@ -660,23 +661,30 @@ export function createApp({
     ...(sidecarWsHandler ? { sidecarWsHandler } : {}),
   });
 
-  app.get(
-    "/openapi.json",
-    openAPIRouteHandler(app, {
-      documentation: {
-        info: {
-          title: "Interchange Hub",
-          version: "0.0.0",
+  let openAPIDocument: unknown;
+  app.get("/openapi.json", async (c) => {
+    openAPIDocument ??= mapOpenAPIDocs(
+      await generateSpecs(
+        app,
+        {
+          documentation: {
+            info: {
+              title: "Interchange Hub",
+              version: "0.0.0",
+            },
+          },
+          exclude: [
+            "/openapi.json",
+            "/status",
+            "/api/auth/**",
+            ...ASSET_OPENAPI_EXCLUDE_GLOBS,
+          ],
         },
-      },
-      exclude: [
-        "/openapi.json",
-        "/status",
-        "/api/auth/**",
-        ...ASSET_OPENAPI_EXCLUDE_GLOBS,
-      ],
-    }),
-  );
+        c,
+      ),
+    );
+    return c.json(openAPIDocument);
+  });
 
   return app;
 }

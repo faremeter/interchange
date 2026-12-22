@@ -19,6 +19,7 @@ export {
   requireAuth,
   type CreateResolveTenantDeps,
 } from "./middleware/tenant";
+export { mapDocToDescription } from "./openapi";
 export type { AppEnv, TenantEnv, TenantRow, PrincipalRow } from "./context";
 export type { GetSession, SessionInfo, SessionUser } from "./session";
 export { admitCallerSignedMail } from "./caller-signed-mail";

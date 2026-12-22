@@ -34,7 +34,6 @@ import {
   RunApprovalsResponse,
   OfferingDetail,
   SendMailRequest,
-  MailResponse,
   PauseWorkflowRequest,
   RecoverWorkflowCapacityRequest,
   WorkflowRunEventsResponse,
@@ -1166,11 +1165,10 @@ export function createRunRoutes({
       tags: ["Runs"],
       summary: "List mail for a run",
       description:
-        "Returns parsed JMAP Email objects in reverse chronological order. Cursor-paginated.",
-      parameters: [...pageParameters],
+        "Not implemented. The hub has no durable mail archive for workflow runs, so this route returns `501` with the code `not_implemented` for every run the caller may read.",
       responses: {
-        200: jsonResponse("List of mail", paginatedSchema(MailResponse)),
         404: jsonResponse("Run not found", ErrorResponse),
+        501: jsonResponse("Run mail history is not implemented", ErrorResponse),
       },
     }),
     async (c) => {

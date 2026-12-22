@@ -27,7 +27,6 @@
 import { and, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { describeRoute, validator } from "hono-openapi";
-import { type } from "arktype";
 
 import { sha512Integrity } from "@intx/types/sri";
 import { asset as assetTable } from "@intx/db/schema";
@@ -54,8 +53,13 @@ import type { RepoAction, RepoKind } from "@intx/types/repo";
 import type { ConditionRegistry, GrantStore } from "@intx/types/authz";
 import {
   AssetResponse,
-  ErrorResponse,
   AssetWithOriginResponse,
+  CreateAsset,
+  CreateAssetResponse,
+  ErrorResponse,
+  TarballDeleteResponse,
+  TarballPutResponse,
+  TarballSummary,
 } from "@intx/types";
 
 import type { TenantEnv } from "../context";
@@ -106,27 +110,6 @@ export const SANE_GITIGNORE = [
   "keys/",
   "",
 ].join("\n");
-
-// REST contract -----------------------------------------------------
-
-const KIND_VALUES = ["skill", "package-registry", "workflow"] as const;
-
-const CreateAsset = type({
-  kind: type.enumerated(...KIND_VALUES),
-  name: "string",
-  "displayName?": "string",
-});
-
-const AssetResponseSchema = type({
-  id: "string",
-  tenantId: "string",
-  kind: type.enumerated(...KIND_VALUES),
-  name: "string",
-  displayName: "string | null",
-  creatorPrincipalId: "string | null",
-  createdAt: "string",
-  updatedAt: "string",
-});
 
 // URL parsing for the smart-HTTP routes -----------------------------
 
@@ -359,7 +342,7 @@ export function createAssetRoutes({
       description:
         "Inserts an asset row and initializes the backing git repository with a hub-signed genesis commit and the asset-route .gitignore body.",
       responses: {
-        201: jsonResponse("Asset created", AssetResponseSchema),
+        201: jsonResponse("Asset created", CreateAssetResponse),
         400: jsonResponse("Validation error", ErrorResponse),
         409: jsonResponse("Asset already exists", ErrorResponse),
       },
@@ -433,23 +416,6 @@ export function createAssetRoutes({
   // assets. They look the asset up through `resolveAssetById`, which
   // walks the tenant ancestor chain; a sibling-tenant asset id resolves
   // to null and surfaces as 404 so callers cannot probe across tenants.
-
-  const TarballSummary = type({
-    filename: "string",
-    size: "number",
-    integrity: "string",
-  });
-
-  const TarballListResponse = TarballSummary.array();
-
-  const TarballPutResponse = type({
-    commit: "string",
-    integrity: "string",
-  });
-
-  const TarballDeleteResponse = type({
-    commit: "string",
-  });
 
   // The hub principal is what the package-registry kind authorize
   // grants writes to. Constructing it once keeps the call sites short.
@@ -644,7 +610,7 @@ export function createAssetRoutes({
       description:
         "Returns the current set of tarballs under tarballs/ for the package-registry asset, with size and SRI integrity for each entry.",
       responses: {
-        200: jsonResponse("Tarball list", TarballListResponse),
+        200: jsonResponse("Tarball list", TarballSummary.array()),
         404: jsonResponse("Asset not found", ErrorResponse),
       },
     }),

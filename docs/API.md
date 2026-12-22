@@ -151,7 +151,7 @@ Returns all of the authenticated user's principals across tenants, with tenant n
 
 Query: cursor?, limit?
 
-200: unknown -- List of principals across tenants
+200: { data: PrincipalSummary[], nextCursor: string | null } -- List of principals across tenants
 401: ErrorResponse -- Not authenticated
 
 ### GET /api/me/workflows/runs
@@ -161,21 +161,21 @@ Aggregates running workflow runs from all tenants the user belongs to. Each resu
 
 Query: cursor?, limit?
 
-200: unknown -- Runs across tenants
+200: { data: WorkflowRunSummary[], nextCursor: string | null } -- Runs across tenants
 
 ### GET /api/me/sessions
 List sessions across all tenants
 
-Aggregates active sessions from all tenants the user belongs to. Each result is tagged with tenantId.
+Stub. Returns an empty array for every caller. The route does not read sessions from any tenant yet.
 
-200: SessionSummary[] -- Sessions across tenants
+200: SessionSummary[] -- Always an empty array
 
 ### GET /api/me/approvals
 List pending approvals across all tenants
 
-Aggregates pending approval requests from all tenants the user belongs to. Each result is tagged with tenantId.
+Stub. Returns an empty array for every caller, even when approvals are pending. The route does not read approvals from any tenant yet. To list the pending approvals of one tenant, use `GET /api/tenants/:tenantId/approvals`.
 
-200: ApprovalSummary[] -- Approvals across tenants
+200: ApprovalSummary[] -- Always an empty array
 
 ## Git Tokens
 
@@ -186,7 +186,7 @@ Lists the authenticated user's personal access tokens (`kind: "pat"`). Secrets a
 
 Query: cursor?, limit?
 
-200: unknown -- List of git tokens
+200: { data: GitTokenSummary[], nextCursor: string | null } -- List of git tokens
 401: ErrorResponse -- Not authenticated
 
 ### POST /api/me/git-tokens
@@ -194,9 +194,9 @@ Mint a personal access git token
 
 Mints a personal access token (`kind: "pat"`) for the authenticated user. The plaintext secret is returned exactly once in the response. An optional `tenantId` restricts the token to a single tenant.
 
-Body: unknown
+Body: CreateMeGitToken
 
-201: unknown -- Token minted
+201: GitTokenMintResponse -- Token minted
 400: ErrorResponse -- Validation error
 401: ErrorResponse -- Not authenticated
 
@@ -216,16 +216,16 @@ Lists service tokens (`kind: "svc"`) bound to this tenant. Secrets are never ret
 
 Query: cursor?, limit?
 
-200: unknown -- List of git tokens
+200: { data: GitTokenSummary[], nextCursor: string | null } -- List of git tokens
 
 ### POST /api/tenants/:tenantId/git-tokens
 Mint a tenant-bound service git token
 
 Mints a service token (`kind: "svc"`) bound to the requesting tenant and owned by the calling user. Only a user principal can mint one; a workflow run or an agent gets 403. The plaintext secret is returned exactly once in the response and is never persisted in plaintext.
 
-Body: unknown
+Body: CreateTenantGitToken
 
-201: unknown -- Token minted
+201: GitTokenMintResponse -- Token minted
 400: ErrorResponse -- Validation error
 403: ErrorResponse -- Caller lacks the grant, or is not a user principal
 
@@ -280,7 +280,7 @@ List federation trust relationships
 
 Query: cursor?, limit?
 
-200: unknown -- Federation trusts
+200: { data: FederationTrust[], nextCursor: string | null } -- Federation trusts
 403: ErrorResponse -- Insufficient grants
 
 ### POST /api/tenants/:tenantId/federation
@@ -312,7 +312,7 @@ Lists all principals (users, agents, and workflow runs) in the tenant. Filterabl
 
 Query: kind?: user|agent|workflow, status?: active|suspended|invited|deactivated, cursor?, limit?
 
-200: unknown -- List of principals
+200: { data: PrincipalResponse[], nextCursor: string | null } -- List of principals
 
 ### GET /api/tenants/:tenantId/principals/:principalId
 Get principal details
@@ -360,7 +360,7 @@ Lists both system roles (owner, admin, member) and custom roles.
 
 Query: cursor?, limit?
 
-200: unknown -- List of roles
+200: { data: RoleResponse[], nextCursor: string | null } -- List of roles
 
 ### POST /api/tenants/:tenantId/roles
 Create a custom role
@@ -420,7 +420,7 @@ Lists all grants. Filterable by principalId, roleId, resource pattern, and effec
 
 Query: principalId?, roleId?, resource?, effect?: allow|deny|ask, cursor?, limit?
 
-200: unknown -- List of grants
+200: { data: GrantResponse[], nextCursor: string | null } -- List of grants
 
 ### POST /api/tenants/:tenantId/grants
 Create a grant
@@ -475,7 +475,7 @@ Lists the tenant's top-level workflow runs. Filterable by definitionId and statu
 
 Query: definitionId?, status?: deployed|running|updating|error|stopped, cursor?, limit?
 
-200: unknown -- List of runs
+200: { data: WorkflowRunResponse[], nextCursor: string | null } -- List of runs
 
 ### GET /api/tenants/:tenantId/workflows/runs/blobs/:blobId
 Fetch a blob by ID
@@ -632,12 +632,10 @@ Body: SendMailRequest
 ### GET /api/tenants/:tenantId/workflows/runs/:runId/mail
 List mail for a run
 
-Returns parsed JMAP Email objects in reverse chronological order. Cursor-paginated.
+Not implemented. The hub has no durable mail archive for workflow runs, so this route returns `501` with the code `not_implemented` for every run the caller may read.
 
-Query: cursor?, limit?
-
-200: unknown -- List of mail
 404: ErrorResponse -- Run not found
+501: ErrorResponse -- Run mail history is not implemented
 
 ### GET /api/tenants/:tenantId/workflows/runs/:runId/turns
 List a run's turns
@@ -667,7 +665,7 @@ Lists the workflow definitions for the tenant, most recent first.
 
 Query: cursor?, limit?
 
-200: unknown -- List of workflow definitions
+200: { data: WorkflowDefinitionResponse[], nextCursor: string | null } -- List of workflow definitions
 
 ### GET /api/tenants/:tenantId/workflows/definitions/:definitionId/versions
 List definition versions
@@ -676,7 +674,7 @@ Lists all versions of a workflow definition with status.
 
 Query: cursor?, limit?
 
-200: unknown -- List of versions
+200: { data: WorkflowDefinitionVersion[], nextCursor: string | null } -- List of versions
 404: ErrorResponse -- Definition not found
 
 ### PATCH /api/tenants/:tenantId/workflows/definitions/:definitionId/lifecycle
@@ -782,7 +780,7 @@ Returns pending approval requests within this tenant, newest first.
 
 Query: cursor?, limit?
 
-200: unknown -- List of pending approvals
+200: { data: ApprovalResponse[], nextCursor: string | null } -- List of pending approvals
 403: ErrorResponse -- Caller lacks the tenant-wide approval grant
 
 ### GET /api/tenants/:tenantId/approvals/:approvalId
@@ -827,7 +825,7 @@ List wallets in the tenant
 
 Query: cursor?, limit?
 
-200: unknown -- List of wallets
+200: { data: WalletResponse[], nextCursor: string | null } -- List of wallets
 
 ### POST /api/tenants/:tenantId/wallets
 Create a wallet
@@ -869,7 +867,7 @@ Transaction history for a wallet. Filterable by run, date range, and status.
 
 Query: runId?, startTime?, endTime?, status?: pending|completed|failed, cursor?, limit?
 
-200: unknown -- List of transactions
+200: { data: TransactionResponse[], nextCursor: string | null } -- List of transactions
 
 ## Providers
 
@@ -880,7 +878,7 @@ Lists provider definitions for the tenant, including those inherited from ancest
 
 Query: inherited?: true|false, cursor?, limit?
 
-200: unknown -- List of providers
+200: { data: ProviderResponse[], nextCursor: string | null } -- List of providers
 
 ### POST /api/tenants/:tenantId/providers
 Create a provider definition
@@ -926,7 +924,7 @@ Lists OAuth client registrations for the tenant. Secrets are never returned.
 
 Query: cursor?, limit?
 
-200: unknown -- List of OAuth clients
+200: { data: OAuthClientResponse[], nextCursor: string | null } -- List of OAuth clients
 
 ### POST /api/tenants/:tenantId/oauth-clients
 Register an OAuth client
@@ -971,7 +969,7 @@ Lists credential metadata. Secrets are never returned. Filterable by owner type.
 
 Query: owner?: me|org|all, cursor?, limit?
 
-200: unknown -- List of credentials
+200: { data: CredentialResponse[], nextCursor: string | null } -- List of credentials
 
 ### POST /api/tenants/:tenantId/credentials
 Store a credential
@@ -1029,7 +1027,7 @@ Searches offerings across discoverable agents in the tenant and federated tenant
 
 Query: name?, minPrice?, maxPrice?, paymentMethod?, cursor?, limit?
 
-200: unknown -- List of offerings
+200: { data: OfferingDetail[], nextCursor: string | null } -- List of offerings
 
 ### POST /api/tenants/:tenantId/offerings
 Register an offering
@@ -1080,7 +1078,7 @@ Lists the models created directly on this tenant. Models inherited from ancestor
 
 Query: cursor?, limit?
 
-200: unknown -- List of models
+200: { data: ModelResponse[], nextCursor: string | null } -- List of models
 
 ### POST /api/tenants/:tenantId/catalog/models
 Create a model
@@ -1121,7 +1119,7 @@ Lists the model providers created directly on this tenant. Providers inherited f
 
 Query: cursor?, limit?
 
-200: unknown -- List of model providers
+200: { data: ModelProviderResponse[], nextCursor: string | null } -- List of model providers
 
 ### POST /api/tenants/:tenantId/catalog/providers
 Create a model provider
@@ -1167,7 +1165,7 @@ Lists the model offerings created directly on this tenant. Offerings inherited f
 
 Query: cursor?, limit?
 
-200: unknown -- List of model offerings
+200: { data: ModelOfferingResponse[], nextCursor: string | null } -- List of model offerings
 
 ### POST /api/tenants/:tenantId/catalog/offerings
 Create a model offering
@@ -1227,83 +1225,88 @@ Body: CreatePricingRow
 ### GET /api/tenants/:tenantId/agents/:agentId/logs
 Get agent logs
 
-Structured logs for an agent. Filterable by level and time range.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: returns structured logs for an agent, filtered by level and time range.
 
 Query: level?: debug|info|warn|error, startTime?, endTime?
 
-200: LogEntry[] -- Log entries
-404: ErrorResponse -- Agent not found
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/agents/:agentId/metrics
 Get agent metrics
 
-Returns throughput, latency, error rates, token usage, and cost metrics.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: returns throughput, latency, error rates, token usage, and cost metrics.
 
-200: MetricsResponse -- Agent metrics
-404: ErrorResponse -- Agent not found
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/traces
 Query distributed traces
 
-Searches traces within the tenant. Filterable by agent, session, time range, and trace ID.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: searches the traces in the tenant, filtered by agent, session, time range, and trace ID.
 
 Query: agentId?, sessionId?, traceId?, startTime?, endTime?
 
-200: SpanResponse[] -- List of traces
+403: ErrorResponse -- The caller lacks `read` on `observability:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/traces/:traceId
 Get a full trace
 
-Returns all spans in a trace across agent boundaries.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: returns all spans in a trace across agent boundaries.
 
-200: TraceResponse -- Trace with spans
-404: ErrorResponse -- Trace not found
+403: ErrorResponse -- The caller lacks `read` on `observability:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ## Agent Data
 
 ### GET /api/tenants/:tenantId/agents/:agentId/data
 List files in agent working directory
 
-200: FileEntry[] -- File listing
-404: ErrorResponse -- Agent not found
+Not implemented. Returns `501` with the code `not_implemented`. Planned: lists the files in the agent's working directory.
+
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/agents/:agentId/data/*
 Read a file from agent storage
 
-Reads a file by path from the agent's local storage.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: reads a file by path from the agent's local storage.
 
-200: FileContent -- File content
-404: ErrorResponse -- File or agent not found
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/agents/:agentId/history
 List commits and checkpoints
 
-Returns the agent's change history with commit messages and timestamps.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: returns the agent's change history with commit messages and timestamps.
 
-200: HistoryEntry[] -- History entries
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/agents/:agentId/history/:ref
 Show changes in a commit
 
-Returns the files changed in a specific commit with additions/deletions counts.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: returns the files changed in a commit with addition and deletion counts.
 
-200: CommitDetail -- Commit details
-404: ErrorResponse -- Commit not found
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### GET /api/tenants/:tenantId/agents/:agentId/branches
 List branches
 
-Lists branches in the agent's data repository.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: lists the branches in the agent's data repository.
 
-200: BranchInfo[] -- List of branches
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ### POST /api/tenants/:tenantId/agents/:agentId/history/:ref/restore
 Restore agent data to a previous state
 
-Restores the agent's working directory to the state at the specified commit.
+Not implemented. Returns `501` with the code `not_implemented`. Planned: restores the agent's working directory to the state at the given commit.
 
-204: (no content) -- Data restored
-404: ErrorResponse -- Commit not found
+403: ErrorResponse -- The caller lacks `read` on `agent-data:*`. No grant for this resource is minted today.
+501: ErrorResponse -- Not implemented
 
 ## Assets
 
@@ -1321,9 +1324,9 @@ Create an asset
 
 Inserts an asset row and initializes the backing git repository with a hub-signed genesis commit and the asset-route .gitignore body.
 
-Body: unknown
+Body: CreateAsset
 
-201: unknown -- Asset created
+201: CreateAssetResponse -- Asset created
 400: ErrorResponse -- Validation error
 409: ErrorResponse -- Asset already exists
 
@@ -1340,7 +1343,7 @@ Upload a tarball into a package-registry asset
 
 Commits raw tarball bytes at tarballs/<filename> in the package-registry asset's git tree. Overwrites permitted. The kind handler validates the tarball's package.json before the commit is accepted.
 
-200: unknown -- Tarball stored
+200: TarballPutResponse -- Tarball stored
 400: ErrorResponse -- Invalid filename or rejected content
 404: ErrorResponse -- Asset not found
 
@@ -1349,7 +1352,7 @@ Delete a tarball from a package-registry asset
 
 Removes the named tarball from the package-registry asset and commits the resulting tree. Returns 404 if the asset or filename does not exist.
 
-200: unknown -- Tarball removed
+200: TarballDeleteResponse -- Tarball removed
 400: ErrorResponse -- Invalid filename
 404: ErrorResponse -- Asset or filename not found
 
@@ -1358,7 +1361,7 @@ List tarballs in a package-registry asset
 
 Returns the current set of tarballs under tarballs/ for the package-registry asset, with size and SRI integrity for each entry.
 
-200: unknown -- Tarball list
+200: TarballSummary[] -- Tarball list
 404: ErrorResponse -- Asset not found
 
 ## Type Reference
@@ -1383,6 +1386,8 @@ Source: packages/types/src/me.ts
 `{ scope: "always" | "once" }`
 Source: packages/types/src/approvals.ts
 
+**scope**: `once` allows only the suspended call. `always` also records a standing approval, so the run does not ask again for the same tool.
+
 ### AssetResponse
 `{ createdAt: string, creatorPrincipalId: string | null, displayName: string | null, id: string, kind: string, name: string, tenantId: string, updatedAt: string }`
 Source: packages/types/src/assets.ts
@@ -1395,14 +1400,20 @@ Source: packages/types/src/assets.ts
 
 **kind**: Category of the asset, used together with `name` to address it. The (kind, name) pair is what callers resolve against, and it is unique within a tenant.
 **origin**: Which tenant in the hierarchy this asset row came from, distinguishing locally-defined assets from inherited ones.
+**origin.direct**: True when the asset is declared on the queried tenant itself; false when it is inherited from an ancestor tenant.
+**origin.tenantId**: The tenant that supplied this row -- either the queried tenant itself or an ancestor it inherits from.
 
-### BranchInfo
-`{ name: string, isCurrent?: boolean, lastCommitAt?: string | null, lastCommitMessage?: string | null, lastCommitRef?: string | null }`
-Source: packages/types/src/agent-data.ts
+### CreateAsset
+`{ kind: "package-registry" | "skill" | "workflow", name: string, displayName?: string }`
+Source: packages/types/src/assets.ts
 
-### CommitDetail
-`{ author: string, changes: { path: string, status: "added" | "deleted" | "modified", additions?: number, deletions?: number }[], message: string, ref: string, timestamp: string }`
-Source: packages/types/src/agent-data.ts
+**kind**: Category of the asset, used together with `name` to address it. The (kind, name) pair is what callers resolve against, and it is unique within a tenant.
+
+### CreateAssetResponse
+`{ createdAt: string, creatorPrincipalId: string | null, displayName: string | null, id: string, kind: "package-registry" | "skill" | "workflow", name: string, tenantId: string, updatedAt: string }`
+Source: packages/types/src/assets.ts
+
+**kind**: Category of the asset, used together with `name` to address it. The (kind, name) pair is what callers resolve against, and it is unique within a tenant.
 
 ### CreateCredential
 `{ name: string, providerId: string, secret: string, type: "api_key" | "certificate" | "oauth_token" | "other", description?: string, expiresAt?: string, metadata?: { [string]: unknown }, oauthClientId?: string, principalId?: string, refreshSecret?: string, scopes?: string[] }`
@@ -1416,6 +1427,8 @@ Source: packages/types/src/credentials.ts
 `{ direction: "bilateral" | "inbound" | "outbound", targetTenantId: string }`
 Source: packages/types/src/tenants.ts
 
+**direction**: Which way the trust applies between this tenant and the target tenant: `inbound`, `outbound`, or `bilateral` (both ways). The Hub records the value; no route or runtime check reads it yet.
+
 ### CreateGrant
 `{ action: string, effect: "allow" | "ask" | "deny", origin: "creator" | "invoker" | "role" | "system", resource: string, conditions?: { [string]: unknown } | null, expiresAt?: string | null, principalId?: string | null, roleId?: string | null }`
 Source: packages/types/src/grants.ts
@@ -1423,6 +1436,13 @@ Source: packages/types/src/grants.ts
 **effect**: Outcome when this grant is the one resolved for a request: `allow` permits the action, `deny` blocks it, `ask` requires interactive approval before proceeding. When several grants match, the most specific wins, and at equal specificity the strongest effect wins (`deny` over `ask` over `allow`).
 **origin**: Records where the grant came from: `system` (built-in), `role` (granted via a role), `creator` (from the workflow definition author), or `invoker` (delegated by the workflow deployment's deployer, its invoker of record). Origin is provenance only; it does not affect evaluation precedence.
 **conditions**: Optional map of named conditions that must all pass for the grant to apply, evaluated against a condition registry at authorization time. Grant create and update reject, with a 400, a condition that any registry evaluating the grant cannot evaluate: an unregistered name, a malformed body, or, on a workflow run's principal, a condition the run cannot evaluate. A check with no request to evaluate conditions against, such as delegation at launch, treats a conditioned `deny` or `ask` as applying and a conditioned `allow` as not applying.
+
+### CreateMeGitToken
+`{ actions: ("can_push" | "can_read" | "createPack" | "receivePack" | "resolveRef")[], expiresAt: string, name: string, refPattern: string, resource: string, tenantId?: string }`
+Source: packages/types/src/git-tokens.ts
+
+**actions**: Actions the token allows. Each entry is `receivePack`, `createPack`, `resolveRef`, or an alias: `can_read` expands to `createPack` and `resolveRef`, and `can_push` expands to `receivePack`.
+**expiresAt**: Time at which the token expires, as a date-time string that the JavaScript `Date` parser accepts (ISO 8601 is recommended). It must be at least 60 seconds after the time of the request.
 
 ### CreateModel
 `{ canonicalName: string, description?: string | null, displayName?: string | null }`
@@ -1458,6 +1478,8 @@ Source: packages/types/src/oauth-clients.ts
 `{ agentId: string, name: string, description?: string, pricing?: { base?: { amount: string, currency: string }, bounds?: { max?: string, min?: string }, methods?: string[], negotiable?: boolean }, schema?: { [string]: unknown } }`
 Source: packages/types/src/offerings.ts
 
+**agentId**: Id of the workflow definition the offering publishes. The definition must belong to the same tenant.
+
 ### CreatePricingRow
 `{ currency: string, cacheReadTokenPrice?: string | null, cacheWriteTokenPrice?: string | null, effectiveFrom?: string, inputTokenPrice?: string | null, outputTokenPrice?: string | null, perAudioFee?: string | null, perImageFee?: string | null, perRequestFee?: string | null, thinkingTokenPrice?: string | null }`
 Source: packages/types/src/catalog.ts
@@ -1477,7 +1499,7 @@ Source: packages/types/src/catalog.ts
 `{ name: string, plugin: string, apiBaseUrl?: string, authorizationUrl?: string, metadata?: { [string]: unknown }, scopes?: string[], tokenUrl?: string, userInfoUrl?: string }`
 Source: packages/types/src/providers.ts
 
-**plugin**: Identifier of the integration this provider drives (for example the inference backend). Used to dispatch to the matching plugin and as the prefix when forming fully-qualified model ids (`plugin:model`).
+**plugin**: Key of the credential provider that shapes a credential of this provider into the handle a tool or action uses. Sidecars register the built-in `http` provider. The Hub stores the key as given; a consumer that resolves a credential whose key no sidecar registers fails.
 **apiBaseUrl**: The API origin a credential from this provider authenticates to (for example https://api.github.com). A provider that backs an origin-pinned credential must set it; OAuth-login-only providers may omit it.
 **metadata**: Free-form provider-specific configuration not covered by the typed fields. Not interpreted by the hub.
 **scopes**: OAuth scopes associated with this provider integration.
@@ -1489,6 +1511,13 @@ Source: packages/types/src/roles.ts
 ### CreateTenant
 `{ name: string, slug: /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/ & <= 63, parentId?: string | null }`
 Source: packages/types/src/tenants.ts
+
+### CreateTenantGitToken
+`{ actions: ("can_push" | "can_read" | "createPack" | "receivePack" | "resolveRef")[], expiresAt: string, name: string, refPattern: string, resource: string }`
+Source: packages/types/src/git-tokens.ts
+
+**actions**: Actions the token allows. Each entry is `receivePack`, `createPack`, `resolveRef`, or an alias: `can_read` expands to `createPack` and `resolveRef`, and `can_push` expands to `receivePack`.
+**expiresAt**: Time at which the token expires, as a date-time string that the JavaScript `Date` parser accepts (ISO 8601 is recommended). It must be at least 60 seconds after the time of the request.
 
 ### CreateWallet
 `{ backendType: "credits" | "crypto" | "fiat", currency: string, name: string, config?: { [string]: unknown } }`
@@ -1514,6 +1543,9 @@ Source: packages/types/src/workflows.ts
 `{ defaultSourceOfferingId: string >= 1, entry: string >= 1, source: { assetId: string, kind: "asset", package: { commitSha: string, format: "source", packageName?: string } | { format: "tarball" } } | { kind: "registry", registry: string }, sourceOfferingIds: string >= 1[], pin?: string >= 1, stepState?: { [string]: { connectorState: { cc: string[], replyTo: string, addressed?: string[], lastMessageId?: string, lastReferences?: string[], subject?: string, threadRoot?: string, + (undeclared): reject } | null, tokenUsage: { cacheRead: number, cacheWrite: number, input: number, output: number, thinking: number, + (undeclared): reject }, turns: { content: ({ arguments: { [string]: unknown, + (undeclared): reject }, id: string, name: string, type: "tool_call", signature?: string, + (undeclared): reject } | { blockReason: string >= 1, type: "safety_rating", + (undeclared): reject } | { callId: string, content: ({ source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "audio", + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "document", context?: string, title?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "image", signature?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "video", + (undeclared): reject } | { text: string, type: "text", signature?: string, + (undeclared): reject })[], type: "tool_result", detail?: unknown, isError?: boolean, + (undeclared): reject } | { citedText: string, source: { documentRef?: { index: number, + (undeclared): reject }, title?: string, uri?: string, + (undeclared): reject }, type: "citation", location?: { end: number, kind: "char" | "content-block" | "page", start: number, + (undeclared): reject }, textOffset?: { end: number, start: number, + (undeclared): reject }, + (undeclared): reject } | { code: string, id: string, type: "code_execution_request", language?: string, signature?: string, + (undeclared): reject } | { data: string, type: "redacted_thinking", + (undeclared): reject } | { reason: string >= 1, type: "refusal", + (undeclared): reject } | { requestId: string, status: "aborted" | "error" | "ok" | "timeout", type: "code_execution_result", abortReason?: string, providerOutcome?: string, returnCode?: number, stderr?: string, stdout?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "audio", + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "document", context?: string, title?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "image", signature?: string, + (undeclared): reject } | { source: { data: string, kind: "base64", mimeType: string, + (undeclared): reject } | { kind: "file-reference", mimeType: string, reference: string, + (undeclared): reject } | { kind: "url", mimeType: string, url: string, + (undeclared): reject }, type: "video", + (undeclared): reject } | { text: string, type: "text", signature?: string, + (undeclared): reject } | { thinking: string, type: "thinking", signature?: string, + (undeclared): reject })[], role: "assistant" | "system" | "user", timestamp: number, model?: string, + (undeclared): reject }[], version: 1, mailboxUidNext?: number % 1 & <= 4294967295 & >= 1, + (undeclared): reject } } }`
 Source: packages/types/src/workflows.ts
 
+**defaultSourceOfferingId**: The catalog offering whose inference source starts active. It must be one of `sourceOfferingIds`; the other offerings are the failover chain.
+**entry**: Path of the `interchange.workflow` entry module that the sidecar evaluates, relative to the root of the definition package.
+
 ### ErrorResponse
 `{ error: { code: string, message: string } }`
 Source: packages/types/src/common.ts
@@ -1530,18 +1562,26 @@ Source: packages/types/src/grants.ts
 
 **effect**: The resolved outcome for the query: the effect of the winning grant, or `deny` when no grant matched (authorization fails closed).
 **matchingGrants**: Every grant that matched the requested resource and action, including the one that won. Useful for debugging why a request was allowed, denied, or required approval.
+**matchingGrants[].effect**: Outcome when this grant is the one resolved for a request: `allow` permits the action, `deny` blocks it, `ask` requires interactive approval before proceeding. When several grants match, the most specific wins, and at equal specificity the strongest effect wins (`deny` over `ask` over `allow`).
+**matchingGrants[].origin**: Records where the grant came from: `system` (built-in), `role` (granted via a role), `creator` (from the workflow definition author), or `invoker` (delegated by the workflow deployment's deployer, its invoker of record). Origin is provenance only; it does not affect evaluation precedence.
+**matchingGrants[].specificity**: Computed match-strength score used to rank grants: the count of non-wildcard characters in the resource and action patterns, with exact (wildcard-free) patterns scored far above prefix globs. Higher wins; ties are broken by effect priority.
 
 ### FederationTrust
 `{ createdAt: string, direction: "bilateral" | "inbound" | "outbound", tenantDomain: string, tenantId: string, tenantName: string }`
 Source: packages/types/src/tenants.ts
 
-### FileContent
-`{ content: string, path: string, encoding?: "base64" | "utf-8" }`
-Source: packages/types/src/agent-data.ts
+**direction**: Which way the trust applies between this tenant and the target tenant: `inbound`, `outbound`, or `bilateral` (both ways). The Hub records the value; no route or runtime check reads it yet.
 
-### FileEntry
-`{ path: string, type: "directory" | "file", modifiedAt?: string | null, size?: number | null }`
-Source: packages/types/src/agent-data.ts
+### GitTokenMintResponse
+`{ claims: { actions: ("createPack" | "init" | "receivePack" | "resolveRef" | "writeTree")[], expiresAt: string, refPattern: string, resource: string }, id: string, kind: "pat" | "svc", name: string, secret: string }`
+Source: packages/types/src/git-tokens.ts
+
+**claims.actions**: The actions the token allows, with each alias expanded.
+**secret**: The bearer secret. The hub stores only its digest, so this response is the only place the secret appears.
+
+### GitTokenSummary
+`{ actions: ("createPack" | "init" | "receivePack" | "resolveRef" | "writeTree")[], createdAt: string, expiresAt: string, id: string, kind: "pat" | "svc", name: string, refPattern: string, resource: string, userId: string, principalId?: string | null, revokedAt?: string | null, tenantId?: string | null }`
+Source: packages/types/src/git-tokens.ts
 
 ### GrantResponse
 `{ action: string, createdAt: string, effect: "allow" | "ask" | "deny", id: string, origin: "creator" | "invoker" | "role" | "system", resource: string, tenantId: string, updatedAt: string, conditions?: { [string]: unknown } | null, expiresAt?: string | null, principalId?: string | null, principalName?: string | null, roleId?: string | null, roleName?: string | null }`
@@ -1551,21 +1591,9 @@ Source: packages/types/src/grants.ts
 **origin**: Records where the grant came from: `system` (built-in), `role` (granted via a role), `creator` (from the workflow definition author), or `invoker` (delegated by the workflow deployment's deployer, its invoker of record). Origin is provenance only; it does not affect evaluation precedence.
 **conditions**: Optional map of named conditions that must all pass for the grant to apply, evaluated against a condition registry at authorization time. Grant create and update reject, with a 400, a condition that any registry evaluating the grant cannot evaluate: an unregistered name, a malformed body, or, on a workflow run's principal, a condition the run cannot evaluate. A check with no request to evaluate conditions against, such as delegation at launch, treats a conditioned `deny` or `ask` as applying and a conditioned `allow` as not applying.
 
-### HistoryEntry
-`{ author: string, message: string, ref: string, timestamp: string, filesChanged?: number }`
-Source: packages/types/src/agent-data.ts
-
 ### InviteMember
 `{ email: string, roleId?: string }`
 Source: packages/types/src/principals.ts
-
-### LogEntry
-`{ level: "debug" | "error" | "info" | "warn", message: string, timestamp: string, metadata?: { [string]: unknown } | null }`
-Source: packages/types/src/observability.ts
-
-### MetricsResponse
-`{ agentId: string, avgLatencyMs?: number, cost?: string, errorRate?: number, messageCount?: number, tokenUsage?: { input?: number, output?: number, total?: number } }`
-Source: packages/types/src/observability.ts
 
 ### ModelInfo
 `{ canonicalName: string, id: string, offerings: { capabilities: ("audio-input" | "audio-input-streaming" | "code-execution" | "code-execution-streaming" | "document-input" | "document-input-streaming" | "files-api-reference" | "files-api-reference-streaming" | "function-calling" | "function-calling-multi-turn" | "function-calling-multi-turn-streaming" | "function-calling-with-thinking" | "function-calling-with-thinking-streaming" | "grounding" | "grounding-streaming" | "image-output" | "image-output-streaming" | "long-context" | "plain-text" | "plain-text-streaming" | "prompt-caching" | "reasoning-content" | "reasoning-content-streaming" | "redacted-thinking" | "redacted-thinking-streaming" | "structured-output" | "structured-output-streaming" | "video-input" | "video-input-streaming" | "vision-input" | "vision-input-streaming")[], deploymentTags: string[], offeringId: string, plugin: /^[a-z0-9][a-z0-9._-]*$/, pricing: { createdAt: string, currency: string, effectiveFrom: string, id: string, offeringId: string, tenantId: string, cacheReadTokenPrice?: string | null, cacheWriteTokenPrice?: string | null, inputTokenPrice?: string | null, outputTokenPrice?: string | null, perAudioFee?: string | null, perImageFee?: string | null, perRequestFee?: string | null, thinkingTokenPrice?: string | null }[], priority: number, providerId: string, providerName: string }[], description?: string | null, displayName?: string | null }`
@@ -1573,6 +1601,22 @@ Source: packages/types/src/models.ts
 
 **canonicalName**: The model's tenant-unique canonical name, matched against an agent's model requirements.
 **offerings**: One entry per provider that offers this model in the tenant's resolved catalog, ordered by resolution priority.
+**offerings[].capabilities**: Curated capability tags this provider advertises for this model.
+**offerings[].offeringId**: Catalog primary key of the model-provider offering this entry describes.
+**offerings[].plugin**: The inference adapter that serves this provider's models, dispatched by the runtime provider registry: a built-in key or one registered in the sidecar's adapter manifest. Lowercase alphanumerics, `.`, `_` and `-`, starting with an alphanumeric.
+**offerings[].pricing**: The active price per currency for this offering: for each currency, the latest pricing row in effect at the time of the discovery request.
+**offerings[].pricing[].currency**: Fiat currency code or opaque credit unit this row prices in.
+**offerings[].pricing[].effectiveFrom**: ISO-8601 timestamp from which this price applies. Cost attribution at a past time uses the latest row whose effectiveFrom is at or before that time.
+**offerings[].pricing[].cacheReadTokenPrice**: Cost per cached-read token as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].cacheWriteTokenPrice**: Cost per cached-write token as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].inputTokenPrice**: Cost per input token as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].outputTokenPrice**: Cost per output token as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].perAudioFee**: Fee per audio unit as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].perImageFee**: Fee per image as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].perRequestFee**: Flat fee per request as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].pricing[].thinkingTokenPrice**: Cost per thinking token as a decimal string in the row's `currency`, or null if this provider does not charge for it.
+**offerings[].priority**: Source-resolution ordering hint for this offering; lower values are preferred first.
+**offerings[].providerName**: The model-provider's catalog name, as shown to operators.
 
 ### ModelOfferingResponse
 `{ capabilities: ("audio-input" | "audio-input-streaming" | "code-execution" | "code-execution-streaming" | "document-input" | "document-input-streaming" | "files-api-reference" | "files-api-reference-streaming" | "function-calling" | "function-calling-multi-turn" | "function-calling-multi-turn-streaming" | "function-calling-with-thinking" | "function-calling-with-thinking-streaming" | "grounding" | "grounding-streaming" | "image-output" | "image-output-streaming" | "long-context" | "plain-text" | "plain-text-streaming" | "prompt-caching" | "reasoning-content" | "reasoning-content-streaming" | "redacted-thinking" | "redacted-thinking-streaming" | "structured-output" | "structured-output-streaming" | "video-input" | "video-input-streaming" | "vision-input" | "vision-input-streaming")[], createdAt: string, deploymentTags: string[], disabled: boolean, id: string, modelId: string, priority: number, providerId: string, quirks: { [string]: unknown } | null, tenantId: string, updatedAt: string }`
@@ -1604,6 +1648,9 @@ Source: packages/types/src/oauth-clients.ts
 `{ agentId: string, agentName: string, id: string, name: string, tenantId: string, description?: string | null, pricing?: { base?: { amount: string, currency: string }, bounds?: { max?: string, min?: string }, methods?: string[], negotiable?: boolean }, schema?: { [string]: unknown } | null }`
 Source: packages/types/src/offerings.ts
 
+**agentId**: Id of the workflow definition the offering publishes. The definition must belong to the same tenant.
+**agentName**: Name of the workflow definition that `agentId` names.
+
 ### PauseWorkflowRequest
 `{ releaseCapacity?: boolean, + (undeclared): reject }`
 Source: packages/types/src/workflow-lifecycle.ts
@@ -1633,11 +1680,15 @@ Source: packages/types/src/principals.ts
 **refId**: Identifier of the underlying entity this principal stands for: the auth user id when `kind` is `user`, an agent-instance id when `kind` is `agent`, or a workflow run (`run_...`) or workflow definition (`wfd_...`) id when `kind` is `workflow`. Unique per tenant and kind.
 **status**: Account state of the principal: `active`, `suspended`, `invited` (membership pending acceptance), or `deactivated`.
 
+### PrincipalSummary
+`{ kind: "agent" | "user", principalId: string, roles: { id: string, name: string }[], status: "active" | "deactivated" | "invited" | "suspended", tenantId: string, tenantName: string, tenantSlug: string }`
+Source: packages/types/src/me.ts
+
 ### ProviderResponse
 `{ createdAt: string, id: string, name: string, plugin: string, tenantId: string, updatedAt: string, apiBaseUrl?: string | null, authorizationUrl?: string | null, metadata?: { [string]: unknown } | null, scopes?: string[] | null, tokenUrl?: string | null, userInfoUrl?: string | null }`
 Source: packages/types/src/providers.ts
 
-**plugin**: Identifier of the integration this provider drives (for example the inference backend). Used to dispatch to the matching plugin and as the prefix when forming fully-qualified model ids (`plugin:model`).
+**plugin**: Key of the credential provider that shapes a credential of this provider into the handle a tool or action uses. Sidecars register the built-in `http` provider. The Hub stores the key as given; a consumer that resolves a credential whose key no sidecar registers fails.
 **apiBaseUrl**: The API origin a credential from this provider authenticates to (for example https://api.github.com). A provider that backs an origin-pinned credential must set it; OAuth-login-only providers may omit it.
 **metadata**: Free-form provider-specific configuration not covered by the typed fields. Not interpreted by the hub.
 **scopes**: OAuth scopes associated with this provider integration.
@@ -1645,6 +1696,8 @@ Source: packages/types/src/providers.ts
 ### RecoverWorkflowCapacityRequest
 `{ generation: number % 1 & >= 0 }`
 Source: packages/types/src/workflow-lifecycle.ts
+
+**generation**: The `allocation.generation` value from the run's lifecycle status. The Hub refuses the request with `409` when the generation changed.
 
 ### RejectAction
 `{ message?: string, scope?: "always" | "once" }`
@@ -1659,6 +1712,11 @@ Source: packages/types/src/roles.ts
 Source: packages/types/src/instances.ts
 
 **approvals**: The run's approval decisions, newest first, across every status. A tool an operator turned into a standing allow appears here with scope 'always' and status 'approved'.
+**approvals[].anchorRunId**: The anchor run the approval originates from. Every approval is raised during a workflow run; there is no launched single agent or agent-definition row behind it.
+**approvals[].correlationId**: Ties the approval to the suspension it resolves. The parked run awaits the control signal keyed by this id.
+**approvals[].status**: An approval is 'expired' when its run stopped waiting on it before it was decided. It cannot be decided while expired, and it is 'pending' again if the run waits on it again.
+**approvals[].timeoutAt**: Deadline after which the approval expires. Null records a hold-indefinitely approval with no deadline.
+**approvals[].toolDefinition**: The approver-facing tool snapshot (name, description, input schema) captured at suspend time.
 
 ### RunAuthorizationResponse
 `{ grants: { action: string, effect: "allow" | "ask" | "deny", resource: string }[], runId: string }`
@@ -1670,13 +1728,11 @@ Source: packages/types/src/instances.ts
 `{ content: string, attachments?: { data: string, mimeType: string, name?: string, + (undeclared): reject }[], rawMessage?: never } | { rawMessage: string >= 1, attachments?: never, content?: never }`
 Source: packages/types/src/sessions.ts
 
+**rawMessage**: A complete RFC 2822 conversation message, signed by the caller's own key and base64-encoded. From must be the caller's address and To the target run's address.
+
 ### SessionSummary
 `{ createdAt: string, definitionId: string, definitionName: string, id: string, status: "ended" | "ending" | "idle", tenantId: string, tenantName: string, lastActivityAt?: string | null }`
 Source: packages/types/src/me.ts
-
-### SpanResponse
-`{ name: string, spanId: string, startTime: string, traceId: string, agentId?: string | null, attributes?: { [string]: unknown } | null, durationMs?: number | null, endTime?: string | null, parentSpanId?: string | null, status?: "error" | "ok" }`
-Source: packages/types/src/observability.ts
 
 ### StepStateSnapshot
 `{ connectorState: { cc: string[], replyTo: string, addressed?: string[], lastMessageId?: string, lastReferences?: string[], subject?: string, threadRoot?: string } | null, tokenUsage: { cacheRead: number, cacheWrite: number, input: number, output: number, thinking: number }, turns: { content: ({ arguments: { [string]: unknown }, id: string, name: string, type: "tool_call", signature?: string } | { blockReason: string >= 1, type: "safety_rating" } | { callId: string, content: ({ source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "audio" } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "document", context?: string, title?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "image", signature?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "video" } | { text: string, type: "text", signature?: string })[], type: "tool_result", detail?: unknown, isError?: boolean } | { citedText: string, source: { documentRef?: { index: number }, title?: string, uri?: string }, type: "citation", location?: { end: number, kind: "char" | "content-block" | "page", start: number }, textOffset?: { end: number, start: number } } | { code: string, id: string, type: "code_execution_request", language?: string, signature?: string } | { data: string, type: "redacted_thinking" } | { reason: string >= 1, type: "refusal" } | { requestId: string, status: "aborted" | "error" | "ok" | "timeout", type: "code_execution_result", abortReason?: string, providerOutcome?: string, returnCode?: number, stderr?: string, stdout?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "audio" } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "document", context?: string, title?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "image", signature?: string } | { source: { data: string, kind: "base64", mimeType: string } | { kind: "file-reference", mimeType: string, reference: string } | { kind: "url", mimeType: string, url: string }, type: "video" } | { text: string, type: "text", signature?: string } | { thinking: string, type: "thinking", signature?: string })[], role: "assistant" | "system" | "user", timestamp: number, model?: string }[], version: 1, mailboxUidNext?: number % 1 & <= 4294967295 & >= 1 }`
@@ -1687,13 +1743,34 @@ Source: packages/types/src/step-state-snapshot.ts
 **version**: Snapshot format version.
 **mailboxUidNext**: The UID the exporting deployment's mailbox assigns next, so every mailbox UID the turns name is below it. A deployment that imports the snapshot numbers its own mail from at least this UID, so those UIDs never name one of its messages. An import accepts at most 2147483648. Absent when the exporting deployment has no mailbox.
 
+### TarballDeleteResponse
+`{ commit: string }`
+Source: packages/types/src/assets.ts
+
+### TarballPutResponse
+`{ commit: string, integrity: string }`
+Source: packages/types/src/assets.ts
+
+### TarballSummary
+`{ filename: string, integrity: string, size: number }`
+Source: packages/types/src/assets.ts
+
 ### TenantResponse
 `{ createdAt: string, domain: string, id: string, name: string, slug: string, updatedAt: string, config?: { [string]: unknown, lifecycle?: { capacityRetention?: { cancelled?: string , completed?: string , failed?: string , + (undeclared): reject }, maxDisconnected?: string , maxLifetime?: string , standbyAfter?: string , + (undeclared): reject }, sidecarPlacement?: { capabilities?: { capability: string >= 1, effect: "block" | "require" }[], + (undeclared): reject } }, parentId?: string | null }`
 Source: packages/types/src/tenants.ts
 
-### TraceResponse
-`{ spans: { name: string, spanId: string, startTime: string, traceId: string, agentId?: string | null, attributes?: { [string]: unknown } | null, durationMs?: number | null, endTime?: string | null, parentSpanId?: string | null, status?: "error" | "ok" }[], traceId: string }`
-Source: packages/types/src/observability.ts
+**config.lifecycle.capacityRetention**: How long the Hub keeps a deployment's capacity after the deployment completes, fails, or is cancelled. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The defaults are `completed` `30m`, `failed` `24h`, and `cancelled` `1h` unless the Hub's environment sets others.
+**config.lifecycle.maxDisconnected**: How long the deployment's sidecar may be out of contact before the Hub fails the deployment. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `15m` unless the Hub's environment sets another.
+**config.lifecycle.maxLifetime**: How long a deployment may live before the Hub stops it. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `7d` unless the Hub's environment sets another.
+**config.lifecycle.standbyAfter**: How long every run must wait only on input from outside before the Hub puts the deployment in standby. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be at least `10s`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.
+
+### TransactionResponse
+`{ amount: string, createdAt: string, currency: string, direction: "inbound" | "outbound", id: string, status: "completed" | "failed" | "pending", walletId: string, recipientId?: string | null, requestId?: string | null, runId?: string | null, senderId?: string | null }`
+Source: packages/types/src/wallets.ts
+
+**amount**: Transaction amount as a decimal string in `currency`, stored as a string to preserve precision.
+**direction**: Whether funds moved into the wallet (`inbound`) or out of it (`outbound`).
+**status**: Settlement state of the transaction: `pending` (initiated, not yet settled), `completed`, or `failed`.
 
 ### UpdateCredential
 `{ description?: string, expiresAt?: string | null, metadata?: { [string]: unknown }, name?: string, refreshSecret?: string | null, scopes?: string[] | null, secret?: string, status?: "active" | "error" | "expired" | "revoked" }`
@@ -1748,7 +1825,7 @@ Source: packages/types/src/providers.ts
 
 **apiBaseUrl**: The API origin a credential from this provider authenticates to (for example https://api.github.com). A provider that backs an origin-pinned credential must set it; OAuth-login-only providers may omit it.
 **metadata**: Free-form provider-specific configuration not covered by the typed fields. Not interpreted by the hub.
-**plugin**: Identifier of the integration this provider drives (for example the inference backend). Used to dispatch to the matching plugin and as the prefix when forming fully-qualified model ids (`plugin:model`).
+**plugin**: Key of the credential provider that shapes a credential of this provider into the handle a tool or action uses. Sidecars register the built-in `http` provider. The Hub stores the key as given; a consumer that resolves a credential whose key no sidecar registers fails.
 **scopes**: OAuth scopes associated with this provider integration.
 
 ### UpdateRole
@@ -1759,6 +1836,11 @@ Source: packages/types/src/roles.ts
 `{ config?: { [string]: unknown, lifecycle?: { capacityRetention?: { cancelled?: string , completed?: string , failed?: string , + (undeclared): reject }, maxDisconnected?: string , maxLifetime?: string , standbyAfter?: string , + (undeclared): reject } | null, sidecarPlacement?: { capabilities?: { capability: string >= 1, effect: "block" | "require" }[], + (undeclared): reject } | null }, name?: string }`
 Source: packages/types/src/tenants.ts
 
+**config.lifecycle.capacityRetention**: How long the Hub keeps a deployment's capacity after the deployment completes, fails, or is cancelled. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The defaults are `completed` `30m`, `failed` `24h`, and `cancelled` `1h` unless the Hub's environment sets others.
+**config.lifecycle.maxDisconnected**: How long the deployment's sidecar may be out of contact before the Hub fails the deployment. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `15m` unless the Hub's environment sets another.
+**config.lifecycle.maxLifetime**: How long a deployment may live before the Hub stops it. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `7d` unless the Hub's environment sets another.
+**config.lifecycle.standbyAfter**: How long every run must wait only on input from outside before the Hub puts the deployment in standby. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be at least `10s`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.
+
 ### UpdateWallet
 `{ config?: { [string]: unknown }, name?: string }`
 Source: packages/types/src/wallets.ts
@@ -1768,6 +1850,11 @@ Source: packages/types/src/wallets.ts
 ### UpdateWorkflowDefinitionLifecycle
 `{ lifecycle: { capacityRetention?: { cancelled?: string , completed?: string , failed?: string , + (undeclared): reject }, maxDisconnected?: string , maxLifetime?: string , standbyAfter?: string , + (undeclared): reject }, + (undeclared): reject }`
 Source: packages/types/src/workflows.ts
+
+**lifecycle.capacityRetention**: How long the Hub keeps a deployment's capacity after the deployment completes, fails, or is cancelled. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The defaults are `completed` `30m`, `failed` `24h`, and `cancelled` `1h` unless the Hub's environment sets others.
+**lifecycle.maxDisconnected**: How long the deployment's sidecar may be out of contact before the Hub fails the deployment. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `15m` unless the Hub's environment sets another.
+**lifecycle.maxLifetime**: How long a deployment may live before the Hub stops it. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `7d` unless the Hub's environment sets another.
+**lifecycle.standbyAfter**: How long every run must wait only on input from outside before the Hub puts the deployment in standby. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be at least `10s`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.
 
 ### UserProfile
 `{ createdAt: string, email: string, emailVerified: boolean, id: string, name: string, updatedAt: string, image?: string | null }`
@@ -1786,6 +1873,14 @@ Source: packages/types/src/wallets.ts
 Source: packages/types/src/workflows.ts
 
 **status**: Lifecycle state of the definition: `deployed` (a launchable version is active) or `stopped` (deactivated).
+**lifecycle.capacityRetention**: How long the Hub keeps a deployment's capacity after the deployment completes, fails, or is cancelled. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The defaults are `completed` `30m`, `failed` `24h`, and `cancelled` `1h` unless the Hub's environment sets others.
+**lifecycle.maxDisconnected**: How long the deployment's sidecar may be out of contact before the Hub fails the deployment. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `15m` unless the Hub's environment sets another.
+**lifecycle.maxLifetime**: How long a deployment may live before the Hub stops it. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `7d` unless the Hub's environment sets another.
+**lifecycle.standbyAfter**: How long every run must wait only on input from outside before the Hub puts the deployment in standby. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be at least `10s`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.
+
+### WorkflowDefinitionVersion
+`{ createdAt: string, status: "active" | "failed" | "inactive", version: string }`
+Source: packages/types/src/workflows.ts
 
 ### WorkflowDeploymentResponse
 `{ createdAt: string, definitionAssetId: string, id: string, status: "deployed" | "destroy_failed" | "failed" | "pending" | "recovering" | "released" | "releasing" | "unlinked", tenantId: string }`
@@ -1797,6 +1892,10 @@ Source: packages/types/src/workflows.ts
 `{ allocation: { failureCode: string | null, failureMessage: string | null, generation: number, id: string, status: "allocated" | "destroy_failed" | "failed" | "pending" | "provisioning" | "released" | "releasing" | "replacing" | "unlinked" } | null, cancellationDeadline: string | null, cancellationReason: string | null, cancellationRequestedAt: string | null, capacityReleaseAt: string | null, expiresAt: string | null, policy: { capacityRetention?: { cancelled?: string , completed?: string , failed?: string , + (undeclared): reject }, maxDisconnected?: string , maxLifetime?: string , standbyAfter?: string , + (undeclared): reject }, runId: string, standby: { changedAt: string | null, reason: string | null, state: "awake" | "entering" | "paused" | "pausing" | "resuming" | "standby" | "waking", wakeAt: string | null } | null, status: "cancelled" | "completed" | "deployed" | "failed" | "running" }`
 Source: packages/types/src/workflow-lifecycle.ts
 
+**policy.capacityRetention**: How long the Hub keeps a deployment's capacity after the deployment completes, fails, or is cancelled. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The defaults are `completed` `30m`, `failed` `24h`, and `cancelled` `1h` unless the Hub's environment sets others.
+**policy.maxDisconnected**: How long the deployment's sidecar may be out of contact before the Hub fails the deployment. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `15m` unless the Hub's environment sets another.
+**policy.maxLifetime**: How long a deployment may live before the Hub stops it. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be greater than zero. Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it. The default is `7d` unless the Hub's environment sets another.
+**policy.standbyAfter**: How long every run must wait only on input from outside before the Hub puts the deployment in standby. A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`. It must be at least `10s`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.
 **standby**: Null once the run is terminal. `state` is `awake` while the workflow child runs and no standby is asked for, `entering` until the sidecar stops the child, whether a standby request or the policy's `standbyAfter` asked for it, `standby` once the Hub holds the history it left, and `waking` until the child runs again. A pause goes through `pausing` to `paused`, where only a wake request runs the child again and input waits on the Hub. A paused deployment that kept its copy wakes through `waking` like one in standby. One whose capacity was released has its copy removed, leaving the allocation `unlinked`, and its wake is `resuming` until the deployment runs on the capacity the provisioner chooser placed it on, or back to `paused` when it could not be placed. `wakeAt` is the earliest pending timer of a child in standby, which wakes for it by itself, or of a paused one, which fires it only once a wake runs the child. `reason` says why the state last changed other than as requested: the sidecar refused a standby, pause or wake request, a wake could not place a paused deployment, something other than a wake request woke the child in standby, such as mail or a restart that found new history, the sidecar reported the child running, it reported the child in standby though no standby was asked for, the Hub put the child in standby automatically because every run had waited for the policy's `standbyAfter`, a cancellation ended the standby, or the deployment moved to replacement capacity. While a request or an automatic standby is pending it says why the Hub's last attempt was put off. When none was, it is null for a request, which includes a sidecar that is not connected and history still on its way to the Hub, and a request stays pending for as long as that takes; for an automatic standby it says that every run waited long enough for the Hub to start it.
 
 ### WorkflowRollbackRequest
@@ -1823,6 +1922,10 @@ Source: packages/types/src/instances.ts
 **failureCode**: Why the Hub failed this run's deployment, such as `sidecar_connect_failed`; null for a run the Hub did not fail.
 **failureMessage**: The detail of `failureCode`, such as the error the sidecar reported.
 **runtimeStatus**: Runtime operational state of the live run: `idle` (ready), `busy` (processing a turn), or `waiting_approval` (blocked on an interactive approval before a tool call can proceed). Present only on the run detail, and only while the Hub tracks the run's events.
+
+### WorkflowRunSummary
+`{ address: string, createdAt: string, definitionId: string, definitionName: string, id: string, status: "deployed" | "error" | "running" | "stopped" | "updating", tenantId: string, tenantName: string }`
+Source: packages/types/src/me.ts
 
 ### WorkflowRunTriggerResponse
 `{ address: string, messageId: string, runId: string }`

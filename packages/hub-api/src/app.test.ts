@@ -123,6 +123,48 @@ describe("app", () => {
     }
   });
 
+  test("GET /openapi.json has no doc key on any schema object", async () => {
+    const res = await app.request("/openapi.json");
+    const spec: unknown = await res.json();
+
+    // Keys whose value is data, and keys whose value maps names to schemas
+    // (a name may be `doc`). Every other `doc` key is an unmapped meta value.
+    const dataKeys = new Set([
+      "const",
+      "default",
+      "enum",
+      "example",
+      "examples",
+      "required",
+    ]);
+    const nameMapKeys = new Set([
+      "$defs",
+      "definitions",
+      "dependencies",
+      "dependentSchemas",
+      "patternProperties",
+      "properties",
+      "schemas",
+    ]);
+    const found: string[] = [];
+    const walk = (node: unknown, path: string, names: boolean): void => {
+      if (Array.isArray(node)) {
+        node.forEach((item, i) => walk(item, `${path}/${i}`, false));
+        return;
+      }
+      if (typeof node !== "object" || node === null) return;
+      for (const [key, value] of Object.entries(node)) {
+        const at = `${path}/${key}`;
+        if (!names && key === "doc") found.push(at);
+        if (!names && (dataKeys.has(key) || key.startsWith("x-"))) continue;
+        walk(value, at, !names && nameMapKeys.has(key));
+      }
+    };
+    walk(spec, "#", false);
+
+    expect(found).toEqual([]);
+  });
+
   test("POST with invalid body returns 400", async () => {
     const res = await app.request("/api/tenants", {
       method: "POST",

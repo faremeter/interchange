@@ -2,7 +2,7 @@
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createApp } from "@intx/hub-api";
+import { createApp, mapDocToDescription } from "@intx/hub-api";
 import { createRepoDirectoryReads } from "@intx/hub-sessions";
 import { setup, getLogger } from "@intx/log";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
@@ -55,6 +55,43 @@ type TypeInfo = {
   fieldDescriptions: Record<string, string>;
 };
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+// Walks nested objects so that a description on a field of a nested object,
+// such as `config.lifecycle.maxLifetime`, reaches the reference under its
+// dotted path. It follows the members of a union (`anyOf`) and the items of
+// an array, which it marks with `[]`.
+function collectFieldDescriptions(
+  schema: Record<string, unknown>,
+  prefix: string,
+  out: Record<string, string>,
+): void {
+  const properties = schema["properties"];
+  if (isRecord(properties)) {
+    for (const [field, prop] of Object.entries(properties)) {
+      if (!isRecord(prop)) continue;
+      const path = `${prefix}${field}`;
+      const description = prop["description"];
+      if (typeof description === "string" && !(path in out)) {
+        out[path] = description;
+      }
+      collectFieldDescriptions(prop, `${path}.`, out);
+    }
+  }
+  const members = schema["anyOf"];
+  if (Array.isArray(members)) {
+    for (const member of members) {
+      if (isRecord(member)) collectFieldDescriptions(member, prefix, out);
+    }
+  }
+  const items = schema["items"];
+  if (isRecord(items) && prefix !== "") {
+    collectFieldDescriptions(items, `${prefix.slice(0, -1)}[].`, out);
+  }
+}
+
 const typesByName = new Map<string, TypeInfo>();
 const schemaToNames = new Map<string, string[]>();
 
@@ -77,27 +114,17 @@ for (const file of typeFiles) {
     const t = allTypesMap.get(name);
     if (t === undefined) continue;
 
-    const js = t.toJsonSchema(JSON_SCHEMA_OPTS);
+    // The hub serves each `doc` meta value as `description` in /openapi.json,
+    // so map the local schema the same way before it is matched against it.
+    const js = mapDocToDescription(t.toJsonSchema(JSON_SCHEMA_OPTS));
+    if (!isRecord(js)) continue;
     delete js["$schema"];
 
     const description =
       typeof js["description"] === "string" ? js["description"] : null;
 
     const fieldDescriptions: Record<string, string> = {};
-    const rawProperties = js["properties"];
-    if (typeof rawProperties === "object" && rawProperties !== null) {
-      for (const [field, prop] of Object.entries(rawProperties)) {
-        if (
-          typeof prop === "object" &&
-          prop !== null &&
-          "description" in prop
-        ) {
-          if (typeof prop.description === "string") {
-            fieldDescriptions[field] = prop.description;
-          }
-        }
-      }
-    }
+    collectFieldDescriptions(js, "", fieldDescriptions);
 
     typesByName.set(name, {
       name,
@@ -146,7 +173,37 @@ function matchSchema(schema: JsonSchema, tagHint?: string): string | null {
   return candidates[0] ?? null;
 }
 
+// `paginatedSchema(X)` from `@intx/types` builds a new schema on each call,
+// so a paginated response matches no named export. Recognize its shape,
+// `{ data: X[], nextCursor: string | null }`, and name `X` instead.
+function paginatedItemSchema(schema: JsonSchema): JsonSchema | null {
+  if (schema.type !== "object") return null;
+  const properties = schema["properties"];
+  if (!isRecord(properties)) return null;
+  const keys = Object.keys(properties).sort();
+  if (keys.length !== 2 || keys[0] !== "data" || keys[1] !== "nextCursor") {
+    return null;
+  }
+  const data = properties["data"];
+  if (!isRecord(data) || data["type"] !== "array") return null;
+  const items = data["items"];
+  return isRecord(items) ? items : null;
+}
+
+function resolveTypeName(schema: JsonSchema, tagHint?: string): string | null {
+  const item = paginatedItemSchema(schema);
+  if (item !== null) return matchSchema(item, tagHint);
+  return matchSchema(schema, tagHint);
+}
+
 function formatTypeName(schema: JsonSchema, tagHint?: string): string {
+  const item = paginatedItemSchema(schema);
+  if (item !== null) {
+    const itemName = matchSchema(item, tagHint);
+    return itemName === null
+      ? "unknown"
+      : `{ data: ${itemName}[], nextCursor: string | null }`;
+  }
   const name = matchSchema(schema, tagHint);
   if (!name) return "unknown";
   if (schema.type === "array") return `${name}[]`;
@@ -230,7 +287,7 @@ const endpoints: Endpoint[] = [];
 const usedTypes = new Set<string>();
 
 function trackType(schema: JsonSchema, tagHint?: string): void {
-  const name = matchSchema(schema, tagHint);
+  const name = resolveTypeName(schema, tagHint);
   if (name) usedTypes.add(name);
 }
 

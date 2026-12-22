@@ -1,4 +1,5 @@
 import { type } from "arktype";
+import "./doc-meta";
 import { sidecarAllocationStatuses } from "./sidecar-allocation";
 
 // Fixed policy range with ample headroom for deployment and terminal timestamps.
@@ -68,15 +69,32 @@ const StandbyAfterDuration = LifecycleDuration.narrow(
     ctx.mustBe("at least 10s"),
 );
 
+// Field descriptions for the API reference. docs/workflow-lifecycle-policy.md
+// is the full account of inheritance, ceilings, and the environment overrides.
+const durationFormat =
+  "A duration is a whole number followed by `s`, `m`, `h`, or `d`, at most `36500d`.";
+const inheritance =
+  "Omit it to inherit the value from the tenant hierarchy, or to take the platform default when no tenant sets it.";
+
 export const WorkflowLifecyclePolicy = type({
-  "maxLifetime?": PositiveLifecycleDuration,
-  "maxDisconnected?": PositiveLifecycleDuration,
-  "standbyAfter?": StandbyAfterDuration,
+  "maxLifetime?": PositiveLifecycleDuration.configure({
+    doc: `How long a deployment may live before the Hub stops it. ${durationFormat} It must be greater than zero. ${inheritance} The default is \`7d\` unless the Hub's environment sets another.`,
+  }),
+  "maxDisconnected?": PositiveLifecycleDuration.configure({
+    doc: `How long the deployment's sidecar may be out of contact before the Hub fails the deployment. ${durationFormat} It must be greater than zero. ${inheritance} The default is \`15m\` unless the Hub's environment sets another.`,
+  }),
+  "standbyAfter?": StandbyAfterDuration.configure({
+    doc: `How long every run must wait only on input from outside before the Hub puts the deployment in standby. ${durationFormat} It must be at least \`10s\`. It has no platform default: when no tenant or installed workflow sets it, the deployment is never put in standby unasked.`,
+  }),
   "capacityRetention?": type({
     "completed?": LifecycleDuration,
     "failed?": LifecycleDuration,
     "cancelled?": LifecycleDuration,
-  }).onUndeclaredKey("reject"),
+  })
+    .onUndeclaredKey("reject")
+    .configure({
+      doc: `How long the Hub keeps a deployment's capacity after the deployment completes, fails, or is cancelled. ${durationFormat} ${inheritance} The defaults are \`completed\` \`30m\`, \`failed\` \`24h\`, and \`cancelled\` \`1h\` unless the Hub's environment sets others.`,
+    }),
 }).onUndeclaredKey("reject");
 export type WorkflowLifecyclePolicy = typeof WorkflowLifecyclePolicy.infer;
 
@@ -156,15 +174,17 @@ export const WorkflowLifecycleResponse = type({
 });
 
 export const PauseWorkflowRequest = type({
-  "releaseCapacity?": type("boolean").describe(
-    "Also remove the deployment's copy from its sidecar and release its provider hold once it is paused; the Hub does not carry over files held only on the sidecar, and a wake restores the runs from the Hub's history only. Without it the copy stays, and a wake runs the deployment again on it.",
-  ),
+  "releaseCapacity?": type("boolean").configure({
+    doc: "Also remove the deployment's copy from its sidecar and release its provider hold once it is paused; the Hub does not carry over files held only on the sidecar, and a wake restores the runs from the Hub's history only. Without it the copy stays, and a wake runs the deployment again on it.",
+  }),
 }).onUndeclaredKey("reject");
 
 // Names the allocation generation the caller inspected, so a request based on
 // an outdated status cannot release a later binding.
 export const RecoverWorkflowCapacityRequest = type({
-  generation: "number.integer >= 0",
+  generation: type("number.integer >= 0").configure({
+    doc: "The `allocation.generation` value from the run's lifecycle status. The Hub refuses the request with `409` when the generation changed.",
+  }),
 });
 
 export type WorkflowLifecyclePolicyResolution =

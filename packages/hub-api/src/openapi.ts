@@ -86,4 +86,94 @@ export function jsonResponse(
   };
 }
 
+// Keywords whose value is a JSON value, not a schema. A `doc` key inside one
+// of them is data and keeps its name.
+const LITERAL_KEYWORDS = new Set([
+  "const",
+  "default",
+  "enum",
+  "example",
+  "examples",
+  "required",
+]);
+
+// Keywords whose value maps names to schemas. The names are data (a field may
+// be named `doc`); only the schemas they map to are mapped. A `dependencies`
+// entry is a schema or an array of property names, and an array of names has
+// no `doc` key to map.
+const SCHEMA_MAP_KEYWORDS = new Set([
+  "$defs",
+  "definitions",
+  "dependencies",
+  "dependentSchemas",
+  "patternProperties",
+  "properties",
+]);
+
+// An `x-` extension holds a value that no JSON schema or OpenAPI rule defines,
+// so it keeps its keys.
+function isExtension(key: string): boolean {
+  return key.startsWith("x-");
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function mapSchemaValues(
+  map: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(map).map(([name, schema]) => [
+      name,
+      mapDocToDescription(schema),
+    ]),
+  );
+}
+
+/**
+ * Returns a copy of a JSON schema in which the `doc` meta value of each
+ * schema object (declared in `@intx/types`) becomes its `description`. A
+ * schema object that already has a `description` keeps it and loses `doc`.
+ */
+export function mapDocToDescription(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(mapDocToDescription);
+  if (!isRecord(schema)) return schema;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "doc") {
+      if (!("description" in schema)) out["description"] = value;
+    } else if (LITERAL_KEYWORDS.has(key) || isExtension(key)) {
+      out[key] = value;
+    } else if (SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value)) {
+      out[key] = mapSchemaValues(value);
+    } else {
+      out[key] = mapDocToDescription(value);
+    }
+  }
+  return out;
+}
+
+/**
+ * Applies `mapDocToDescription` to every schema in an OpenAPI document: the
+ * value of each `schema` field and each entry of `components.schemas`.
+ */
+export function mapOpenAPIDocs(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(mapOpenAPIDocs);
+  if (!isRecord(node)) return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "schema") {
+      out[key] = mapDocToDescription(value);
+    } else if (key === "schemas" && isRecord(value)) {
+      out[key] = mapSchemaValues(value);
+    } else if (key === "example" || key === "examples" || isExtension(key)) {
+      out[key] = value;
+    } else {
+      out[key] = mapOpenAPIDocs(value);
+    }
+  }
+  return out;
+}
+
 export { describeRoute, validator };

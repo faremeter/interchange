@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 export const grantEffects = ["allow", "deny", "ask"] as const;
 export type GrantEffect = (typeof grantEffects)[number];
 
@@ -30,11 +32,11 @@ export const CreateGrant = type({
   "principalId?": "string | null",
   resource: "string",
   action: "string",
-  effect: Effect.describe(effectDescription),
-  "conditions?": type("Record<string, unknown> | null").describe(
-    conditionsDescription,
-  ),
-  origin: Origin.describe(originDescription),
+  effect: Effect.configure({ doc: effectDescription }),
+  "conditions?": type("Record<string, unknown> | null").configure({
+    doc: conditionsDescription,
+  }),
+  origin: Origin.configure({ doc: originDescription }),
   "expiresAt?": "string | null",
 }).narrow((g, ctx) => {
   // A grant targets exactly one of a role or a principal -- the same invariant
@@ -50,10 +52,10 @@ export const CreateGrant = type({
 });
 
 export const UpdateGrant = type({
-  "effect?": Effect.describe(effectDescription),
-  "conditions?": type("Record<string, unknown> | null").describe(
-    conditionsDescription,
-  ),
+  "effect?": Effect.configure({ doc: effectDescription }),
+  "conditions?": type("Record<string, unknown> | null").configure({
+    doc: conditionsDescription,
+  }),
   "expiresAt?": "string | null",
 });
 
@@ -79,9 +81,9 @@ export const GrantResponse = type({
 export const EvaluateRequest = type({
   resource: "string",
   action: "string",
-  "consumer?": type("string > 0").describe(
-    "The workflow consumer to evaluate as, such as `action:<handler>` or `tool:<factory id>`. A grant scoped to a consumer by a `{ tool }` condition matches only that consumer; without it, such a grant matches nothing.",
-  ),
+  "consumer?": type("string > 0").configure({
+    doc: "The workflow consumer to evaluate as, such as `action:<handler>` or `tool:<factory id>`. A grant scoped to a consumer by a `{ tool }` condition matches only that consumer; without it, such a grant matches nothing.",
+  }),
 });
 
 export const MatchedGrant = type({

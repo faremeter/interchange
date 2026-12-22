@@ -1,5 +1,7 @@
 import { type } from "arktype";
 
+import "./doc-meta";
+
 export const walletBackendTypes = ["crypto", "fiat", "credits"] as const;
 export type WalletBackendType = (typeof walletBackendTypes)[number];
 
@@ -16,14 +18,18 @@ const balanceDescription =
 
 export const CreateWallet = type({
   name: "string",
-  backendType: BackendType.describe(backendTypeDescription),
+  backendType: BackendType.configure({ doc: backendTypeDescription }),
   currency: "string",
-  "config?": type("Record<string, unknown>").describe(walletConfigDescription),
+  "config?": type("Record<string, unknown>").configure({
+    doc: walletConfigDescription,
+  }),
 });
 
 export const UpdateWallet = type({
   "name?": "string",
-  "config?": type("Record<string, unknown>").describe(walletConfigDescription),
+  "config?": type("Record<string, unknown>").configure({
+    doc: walletConfigDescription,
+  }),
 });
 
 export const WalletResponse = type({
