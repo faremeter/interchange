@@ -544,6 +544,60 @@ function firstConnectDeadline(args: MarkSidecarConnectionLostArgs) {
   return sql`${sql.param(args.firstConnectDeadline, sidecarAllocation.connectDeadline)}::timestamp`;
 }
 
+// Whether the deployment is paused or being placed again after a pause, so
+// losing its capacity keeps it paused instead of failing its runs: every run
+// is at rest, the Hub holds the history they stopped at, and a wake places
+// the deployment again. Taken after the allocation lock and under the anchor
+// lock, the order pack ingestion takes them in, so a pause answer or a wake
+// request cannot commit in between.
+async function heldForWake(
+  tx: DBExecutor,
+  allocationId: string,
+): Promise<HeldDeployment | null> {
+  const [locked] = await tx
+    .select({ anchorRunId: sidecarAllocation.anchorRunId })
+    .from(sidecarAllocation)
+    .where(eq(sidecarAllocation.id, allocationId))
+    .for("update");
+  if (locked === undefined) return null;
+  const [anchor] = await tx
+    .select({
+      status: workflowRun.status,
+      cancellationRequestedAt: workflowRun.cancellationRequestedAt,
+      standbyState: workflowRun.standbyState,
+      standbyReleaseCapacity: workflowRun.standbyReleaseCapacity,
+    })
+    .from(workflowRun)
+    .where(eq(workflowRun.id, locked.anchorRunId))
+    .for("no key update");
+  if (
+    anchor === undefined ||
+    !isLiveWorkflowRunStatus(anchor.status) ||
+    anchor.cancellationRequestedAt !== null
+  )
+    return null;
+  return anchor.standbyState === "paused" || anchor.standbyState === "resuming"
+    ? {
+        allocationId,
+        anchorRunId: locked.anchorRunId,
+        standbyState: anchor.standbyState,
+        releaseCapacity: anchor.standbyReleaseCapacity,
+      }
+    : null;
+}
+
+// Wakes disconnected cleanup now, but keeps failure backoff and the
+// replacement delay before the old provider hold is released.
+const cleanupWakeAt = sql`case
+  when ${sidecarAllocation.status} in ('releasing', 'replacing')
+    and (${sidecarAllocation.destroyAttempts} > 0 or
+      (${sidecarAllocation.status} = 'replacing' and not ${sidecarAllocation.providerHoldReleased}))
+    and ${sidecarAllocation.nextAttemptAt} is not null
+    and ${sidecarAllocation.nextAttemptAt} is distinct from ${sidecarAllocation.connectDeadline}
+  then ${sidecarAllocation.nextAttemptAt}
+  else now()
+end`;
+
 // A report that ends the sidecar's reconnect window holds its row until it
 // commits. Waiting for it lets the deadline written next see that report.
 async function shareAllocationSidecar(tx: DBExecutor, allocationId: string) {
@@ -713,49 +767,6 @@ function buildSidecarAllocationStore(
         throw new Error("Initialization lease expired");
       return true;
     });
-  }
-
-  // Whether the deployment is paused or being placed again after a pause, so
-  // losing its capacity keeps it paused instead of failing its runs: every run
-  // is at rest, the Hub holds the history they stopped at, and a wake places
-  // the deployment again. Taken after the allocation lock and under the anchor
-  // lock, the order pack ingestion takes them in, so a pause answer or a wake
-  // request cannot commit in between.
-  async function heldForWake(
-    tx: DBExecutor,
-    allocationId: string,
-  ): Promise<HeldDeployment | null> {
-    const [locked] = await tx
-      .select({ anchorRunId: sidecarAllocation.anchorRunId })
-      .from(sidecarAllocation)
-      .where(eq(sidecarAllocation.id, allocationId))
-      .for("update");
-    if (locked === undefined) return null;
-    const [anchor] = await tx
-      .select({
-        status: workflowRun.status,
-        cancellationRequestedAt: workflowRun.cancellationRequestedAt,
-        standbyState: workflowRun.standbyState,
-        standbyReleaseCapacity: workflowRun.standbyReleaseCapacity,
-      })
-      .from(workflowRun)
-      .where(eq(workflowRun.id, locked.anchorRunId))
-      .for("no key update");
-    if (
-      anchor === undefined ||
-      !isLiveWorkflowRunStatus(anchor.status) ||
-      anchor.cancellationRequestedAt !== null
-    )
-      return null;
-    return anchor.standbyState === "paused" ||
-      anchor.standbyState === "resuming"
-      ? {
-          allocationId,
-          anchorRunId: locked.anchorRunId,
-          standbyState: anchor.standbyState,
-          releaseCapacity: anchor.standbyReleaseCapacity,
-        }
-      : null;
   }
 
   // A wake that could not place the deployment leaves it paused, saying why,
@@ -3034,19 +3045,7 @@ function buildSidecarAllocationStore(
       const [updated] = await db
         .update(sidecarAllocation)
         .set({
-          // Wake disconnected cleanup immediately, but preserve failure backoff
-          // and the replacement delay before releasing the old provider hold.
-          nextAttemptAt: preserveRetryBackoff
-            ? sql`case
-                when ${sidecarAllocation.status} in ('releasing', 'replacing')
-                  and (${sidecarAllocation.destroyAttempts} > 0 or
-                    (${sidecarAllocation.status} = 'replacing' and not ${sidecarAllocation.providerHoldReleased}))
-                  and ${sidecarAllocation.nextAttemptAt} is not null
-                  and ${sidecarAllocation.nextAttemptAt} is distinct from ${sidecarAllocation.connectDeadline}
-                then ${sidecarAllocation.nextAttemptAt}
-                else now()
-              end`
-            : sql`now()`,
+          nextAttemptAt: preserveRetryBackoff ? cleanupWakeAt : sql`now()`,
           // A reconnect ends an initialized copy's disconnect window before
           // the readiness pass. Preserve the first-connect limit until deploy
           // completes; repeated hellos must not extend initialization forever.
