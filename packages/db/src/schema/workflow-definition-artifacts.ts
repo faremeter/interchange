@@ -28,6 +28,10 @@ export const workflowDefinitionRevision = pgTable(
     source: jsonb("source").notNull(),
     entry: text("entry").notNull(),
     closure: jsonb("closure").notNull(),
+    // When a probe first passed with this closure. From then on a failed probe
+    // no longer deletes the revision, so the source commit keeps deploying the
+    // dependencies that were probed.
+    passedAt: timestamp("passed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

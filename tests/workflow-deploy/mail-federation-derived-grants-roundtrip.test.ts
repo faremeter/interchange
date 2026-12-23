@@ -218,6 +218,7 @@ function createRoutingSidecarRouter(): SidecarRouter {
     subscribeAgent: () => notImplRouter("subscribeAgent"),
     dispatchAgentEvent: () => undefined,
     getConnectedSidecars: () => [],
+    disconnectSidecar: () => undefined,
     getRoutableAddresses: () => [],
     getConnectorState: () => null,
     events: createSidecarEmitter(),

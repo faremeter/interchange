@@ -208,6 +208,7 @@ to reconnect. Those windows are usually longer, but a policy can set
 | First deploy not completed, after a disconnect or Hub start | The 2-minute first-connect window; at a Hub start, a later deadline the generation already has |
 | First deploy completed, after a disconnect or Hub start     | The allocation's `maxDisconnected`                                                             |
 | The sidecar's provisioner ended its reconnect window        | None                                                                                           |
+| A registered sidecar was unregistered or is revoked         | None                                                                                           |
 
 An operator cancel after the grace can destroy a sidecar that would
 still reconnect. That is intended: the operator asked for the run to stop. An
@@ -235,7 +236,10 @@ sidecar reconnects. If the sidecar has been destroyed, operator recovery is
 required. Exhausted retries, permanent provider rejection, `provisioner_unavailable`,
 and `sidecar_cleanup_preparation_timeout` require operator recovery: after
 confirming removal outside the Hub, `POST .../capacity/recover` releases the
-allocation on the caller's word. Where cleanup
+allocation on the caller's word. Unregistering or revoking a registered
+sidecar resumes its disconnect timeouts, exhausted retries and preparation
+timeouts, since its provisioner then confirms removal without the machine.
+Where cleanup
 remains, its binding allows inventory reports without restoring workflow routes.
 Removal is confirmed by an undeploy acknowledgement
 or by provider destruction that guarantees the worker and its restorable state
@@ -401,7 +405,8 @@ policy, deadlines, and cleanup errors. After a cleanup disconnect timeout,
 automatic cleanup resumes only if the sidecar reconnects. If the sidecar has been
 destroyed, operator recovery is required. Exhausted retries, permanent provider
 rejection, `provisioner_unavailable`, and `sidecar_cleanup_preparation_timeout`
-require operator recovery.
+require operator recovery. Unregistering or revoking a registered sidecar
+resumes its disconnect timeouts, exhausted retries and preparation timeouts.
 `POST /api/tenants/:tenantId/workflows/runs/:runId/capacity/recover` releases a
 `destroy_failed` allocation once removal is confirmed outside the Hub. It takes
 the allocation `generation` from the lifecycle status, requires the `recover`

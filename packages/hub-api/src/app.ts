@@ -37,6 +37,7 @@ import type {
   MailSendAuthorizer,
   RepoStore,
   SessionService,
+  SidecarRegistrationService,
   SidecarRouter,
   WorkflowAllocationService,
   WorkflowLifecycleService,
@@ -52,6 +53,7 @@ import { createGrantRoutes, createEvaluateRoutes } from "./routes/grants";
 import { createRunRoutes } from "./routes/runs";
 import { createMailSendAuthorizer } from "./mail-send-authorization";
 import { createWorkflowRoutes } from "./routes/workflows";
+import { createSidecarRoutes } from "./routes/sidecars";
 import { createWorkflowDefinitionRoutes } from "./routes/workflow-definitions";
 import {
   createApprovalRoutes,
@@ -142,6 +144,7 @@ export type MountHubRoutesDeps = {
   sidecarRouter: SidecarRouter;
   sessionService: SessionService;
   workflowAllocationService?: WorkflowAllocationService;
+  sidecarRegistrationService?: SidecarRegistrationService;
   workflowDispatch?: WorkflowDispatch;
   workflowLifecycleService?: WorkflowLifecycleService;
   eventCollectors: EventCollectorRegistry;
@@ -224,6 +227,7 @@ export function mountHubRoutes(
     sidecarRouter,
     sessionService,
     workflowAllocationService,
+    sidecarRegistrationService,
     workflowDispatch,
     workflowLifecycleService,
     eventCollectors,
@@ -388,7 +392,7 @@ export function mountHubRoutes(
     }),
   );
 
-  // Definition version/rollback management needs neither the asset service
+  // Reading and configuring definitions needs neither the asset service
   // nor the repo store, so it mounts unconditionally -- definition management
   // stays available even when the gated `/workflows` deploy surface is off.
   // Registered before that surface as a defensive measure: the concrete
@@ -506,6 +510,16 @@ export function mountHubRoutes(
     "/api/tenants/:tenantId/models",
     createModelDiscoveryRoutes({ db, requireGrant }),
   );
+  if (sidecarRegistrationService !== undefined) {
+    app.route(
+      "/api/tenants/:tenantId/sidecars",
+      createSidecarRoutes({
+        db,
+        sidecarRegistrationService,
+        authorizeGrant,
+      }),
+    );
+  }
   if (repoStore !== null) {
     app.route(
       "/api/tenants/:tenantId/git-tokens",
@@ -564,6 +578,7 @@ export type CreateAppOpts = {
   sidecarRouter: SidecarRouter;
   sessionService: SessionService;
   workflowAllocationService?: WorkflowAllocationService;
+  sidecarRegistrationService?: SidecarRegistrationService;
   workflowDispatch?: WorkflowDispatch;
   workflowLifecycleService?: WorkflowLifecycleService;
   eventCollectors: EventCollectorRegistry;
@@ -606,6 +621,7 @@ export function createApp({
   sidecarRouter,
   sessionService,
   workflowAllocationService,
+  sidecarRegistrationService,
   workflowDispatch,
   workflowLifecycleService,
   eventCollectors,
@@ -641,6 +657,9 @@ export function createApp({
     sessionService,
     ...(workflowAllocationService !== undefined
       ? { workflowAllocationService }
+      : {}),
+    ...(sidecarRegistrationService !== undefined
+      ? { sidecarRegistrationService }
       : {}),
     ...(workflowDispatch !== undefined ? { workflowDispatch } : {}),
     ...(workflowLifecycleService !== undefined

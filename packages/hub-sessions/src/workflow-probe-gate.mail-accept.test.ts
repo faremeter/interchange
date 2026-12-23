@@ -89,7 +89,7 @@ describe("gateAndFreezeProbeResult mail.accept grant requirements", () => {
       approvals: { kind: "approve-probed" },
       persist: async () => {
         persisted += 1;
-        return { definitionId: "def-1" };
+        return { definitionId: "def-1", definitionVersionId: "ver-1" };
       },
     });
 
@@ -228,7 +228,7 @@ describe("gateAndFreezeProbeResult mail.accept walk markers", () => {
       approvals: { kind: "approve-probed" },
       persist: async () => {
         persisted += 1;
-        return { definitionId: "def-1" };
+        return { definitionId: "def-1", definitionVersionId: "ver-1" };
       },
     });
 
@@ -248,7 +248,7 @@ describe("gateAndFreezeProbeResult mail.accept walk markers", () => {
       approvals: { kind: "approve-probed" },
       persist: async () => {
         persisted += 1;
-        return { definitionId: "def-1" };
+        return { definitionId: "def-1", definitionVersionId: "ver-1" };
       },
     });
 

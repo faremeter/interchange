@@ -6,7 +6,7 @@
 // single struct that the hub app passes to `createSidecarRouter` as
 // `lookups`.
 
-import { eq, and, asc, inArray, isNotNull, isNull } from "drizzle-orm";
+import { eq, and, asc, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import type { DB, DBExecutor } from "@intx/db";
 import {
   closeWorkflowHistory,
@@ -28,6 +28,7 @@ import {
   liveWorkflowRunStatuses,
   isLiveWorkflowRunStatus,
   sessionMail,
+  sidecar,
   sidecarAllocation,
   workflowRun,
 } from "@intx/db/schema";
@@ -273,6 +274,18 @@ export function createHubSessionLookups(
   const dispatchStore = createWorkflowRunDispatchStore(db);
 
   return {
+    async recordSidecarAdapterManifest(sidecarId, adapterManifestDigest) {
+      await db
+        .update(sidecar)
+        .set({ adapterManifestDigest, updatedAt: new Date() })
+        .where(
+          and(
+            eq(sidecar.id, sidecarId),
+            ne(sidecar.adapterManifestDigest, adapterManifestDigest),
+          ),
+        );
+    },
+
     readWorkflowRunRefTips(agentAddress, opts) {
       return readWorkflowRunRefTips(
         agentRepoStore.repoStore,

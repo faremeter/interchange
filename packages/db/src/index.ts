@@ -58,6 +58,7 @@ export {
 export {
   createRunTokenStore,
   deleteRunTokensForPrincipals,
+  readRunPlacement,
   type RunTokenStore,
 } from "./run-token-store";
 export { lookupLocalPrincipalSigner } from "./signer-identity";
@@ -159,6 +160,31 @@ export {
   type SidecarProvisionerBinding,
 } from "./sidecar-reuse";
 export {
+  custodianMayRun,
+  deploymentPlacedFor,
+  readDelegatedCreator,
+  readDeploymentWork,
+  readProbeWork,
+  readRunDeploymentOrigin,
+  readSidecarCustodian,
+  registeredSidecarMayRun,
+  resolveActingFor,
+  type ActingFor,
+  type ActingForResolution,
+  type RunDeploymentOrigin,
+  type SidecarWork,
+} from "./sidecar-custodian";
+export {
+  createSidecarRegistrationStore,
+  lockPersonalSidecars,
+  registeredSidecar,
+  visibleRegisteredSidecars,
+  type RegisteredSidecar,
+  type RegisterSidecarArgs,
+  type RegisteringCustodian,
+  type SidecarRegistrationStore,
+} from "./sidecar-registration-store";
+export {
   createWorkflowProbeStore,
   type BindWorkflowProbeSidecarArgs,
   type CreateWorkflowProbeArgs,
@@ -170,10 +196,11 @@ export {
   type WorkflowDefinitionArtifactStore,
 } from "./workflow-definition-artifact-store";
 export {
-  createWorkflowDefinitionStore,
   loadDeploymentGrantSnapshot,
+  loadProbedDefinitionVersion,
+  recordWorkflowDefinitionDeployed,
   resolveDefinitionIdForAsset,
-  type WorkflowDefinitionRollbackResult,
+  type ProbedWorkflowDefinitionVersion,
   type WorkflowDefinitionSelector,
 } from "./workflow-definition-store";
 export {

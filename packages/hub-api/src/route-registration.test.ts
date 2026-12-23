@@ -11,6 +11,7 @@ import {
   type AssetService,
   type RepoStore,
   type SessionService,
+  type SidecarRegistrationService,
 } from "@intx/hub-sessions";
 import { createNodeStorageRuntime } from "@intx/storage-isogit/node";
 
@@ -28,10 +29,30 @@ const sessionService: SessionService = {
   },
 };
 
+const sidecarRegistrationService: SidecarRegistrationService = {
+  adapterManifest: undefined,
+  loadsCurrentAdapterManifest() {
+    throw new Error(
+      "mock: sidecarRegistrationService.loadsCurrentAdapterManifest not implemented",
+    );
+  },
+  register() {
+    throw new Error(
+      "mock: sidecarRegistrationService.register not implemented",
+    );
+  },
+  unregister() {
+    throw new Error(
+      "mock: sidecarRegistrationService.unregister not implemented",
+    );
+  },
+};
+
 function createRegistrationApp() {
-  // The deploy, signal and asset route groups mount only with a repo
-  // store and an asset service. Registration never calls either, so
-  // placeholders are enough to list the routes.
+  // The deploy, signal, asset and sidecar route groups mount only with a
+  // repo store, an asset service and a sidecar registration service.
+  // Registration never calls them, so placeholders are enough to list the
+  // routes.
   return createApp({
     getSession: async () => null,
     authHandler: () => new Response("", { status: 404 }),
@@ -50,6 +71,7 @@ function createRegistrationApp() {
     repoStore: {
       directoryReads: createRepoDirectoryReads(createNodeStorageRuntime()),
     } as RepoStore,
+    sidecarRegistrationService,
     maxTarballBytes: 10_000_000,
   });
 }
@@ -131,6 +153,29 @@ const GRANT_EXEMPTIONS: GrantExemption[] = [
     path: `/assets/:kind/${SMART_HTTP_REPO_SEGMENT}/git-receive-pack`,
     reason:
       "resolveSmartHttp (assets): git token, asset:<id> verdict after the asset lookup",
+  },
+  {
+    method: "POST",
+    path: "/sidecars",
+    reason:
+      "denyUnlessBodyGrant: sidecar:* / create or manage; custodian from the body",
+  },
+  {
+    method: "GET",
+    path: "/sidecars",
+    reason:
+      "visibleTo: sidecar:* / create for the caller's own, manage for the tenant's",
+  },
+  {
+    method: "GET",
+    path: "/sidecars/adapter-manifest",
+    reason: "visibleTo: sidecar:* / create or manage",
+  },
+  {
+    method: "DELETE",
+    path: "/sidecars/:sidecarId",
+    reason:
+      "visibleTo: sidecar:* / create for the caller's own, manage for the tenant's",
   },
 ];
 
@@ -283,7 +328,7 @@ describe("tenant route grant checks", () => {
     ).toEqual([]);
   });
 
-  test("the check sees the route groups that mount only with a repo store", () => {
+  test("the check sees the route groups that mount only with their optional deps", () => {
     const registered = new Set(
       createRegistrationApp().routes.map((r) => `${r.method} ${r.path}`),
     );
@@ -291,6 +336,7 @@ describe("tenant route grant checks", () => {
       "POST /workflows/deployments",
       "GET /git-tokens",
       "GET /assets",
+      "GET /sidecars",
     ].map((route) => {
       const [method, path] = route.split(" ");
       return `${method} ${TENANT_PREFIX}${path}`;

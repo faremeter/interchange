@@ -73,6 +73,11 @@ export type SidecarDeploymentView = {
   readonly allocationId: string;
   readonly generation: number;
   readonly tenantId: string;
+  /**
+   * Whom it is for, as placement passes it to the provisioner: its deployer,
+   * or the person a deployment on registered sidecars acts for.
+   */
+  readonly principalId: string;
   readonly anchorRunId: string;
   readonly address?: string;
   readonly definitionId: string;
@@ -88,15 +93,37 @@ export type SidecarProbeView = {
   readonly allocationId: string;
   readonly generation: number;
   readonly tenantId: string;
+  /**
+   * Whom the probed deployment is for. A probe started before the Hub
+   * recorded this reads `unrecorded`.
+   */
+  readonly principalId: string;
   readonly status: HostedWorkflowProbeStatus;
   readonly externalRef?: string;
 };
+
+/**
+ * Who controls a sidecar's machine, and so may see the work the Hub sends it.
+ * The operator runs provisioned capacity and may run anything. A tenant's
+ * sidecar takes only that tenant's work, and a principal's only work for that
+ * principal.
+ */
+export type SidecarCustodian =
+  | { readonly kind: "operator" }
+  | { readonly kind: "tenant"; readonly tenantId: string }
+  | {
+      readonly kind: "principal";
+      readonly tenantId: string;
+      readonly principalId: string;
+    };
 
 /** One sidecar as the Hub's database records it. */
 export type SidecarView = {
   readonly sidecarId: string;
   readonly retired: boolean;
   readonly adapterManifestDigest: string;
+  /** The scope its provisioner last gave it in an accepted ensure. */
+  readonly scope?: string;
   /**
    * From this Hub's connection to the sidecar. Absent means unknown, not
    * disconnected: another Hub may hold the connection.

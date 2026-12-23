@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { resolveHubApiOrigin } from "./hub-api-origin";
+import { resolveHubApiOrigin, sidecarWebSocketURLAt } from "./hub-api-origin";
 
 describe("resolveHubApiOrigin", () => {
   test("reduces an http or https URL to its origin", () => {
@@ -51,5 +51,16 @@ describe("resolveHubApiOrigin", () => {
       reported.push("more than an origin"),
     );
     expect(reported).toEqual([]);
+  });
+});
+
+describe("sidecarWebSocketURLAt", () => {
+  test("keeps the origin's host and its TLS", () => {
+    expect(sidecarWebSocketURLAt("https://hub.example:8443")).toBe(
+      "wss://hub.example:8443/api/sidecars/ws",
+    );
+    expect(sidecarWebSocketURLAt("http://10.0.0.5:3000")).toBe(
+      "ws://10.0.0.5:3000/api/sidecars/ws",
+    );
   });
 });

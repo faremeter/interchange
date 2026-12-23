@@ -13,6 +13,7 @@ import {
   createPrincipalStore,
   deleteRunTokensForPrincipals,
   isReferencedRowViolation,
+  lockPersonalSidecars,
   parsePrincipalRow,
 } from "@intx/db";
 import type { DB, GrantStoreFactory, PrincipalKeyStore } from "@intx/db";
@@ -118,7 +119,7 @@ export type CreatePrincipalRoutesDeps = {
   db: DB["db"];
   requireGrant: RequireGrant;
   grantStoreFor: GrantStoreFactory;
-  sidecarRouter: Pick<SidecarRouter, "sendRunGrants">;
+  sidecarRouter: Pick<SidecarRouter, "sendRunGrants" | "disconnectSidecar">;
 };
 
 // A run principal whose run still exists cannot be removed: the run names it
@@ -127,6 +128,17 @@ class RunPrincipalReferencedError extends Error {
   constructor() {
     super("Principal is still referenced by its run");
     this.name = "RunPrincipalReferencedError";
+  }
+}
+
+// Deleting a principal deletes their sidecars, and a probe on one would lose
+// it.
+class PersonalSidecarProbingError extends Error {
+  constructor() {
+    super(
+      "A probe is running on the principal's sidecar; retry once it finishes",
+    );
+    this.name = "PersonalSidecarProbingError";
   }
 }
 
@@ -306,8 +318,8 @@ export function createPrincipalRoutes({
 
       // Deactivating a principal also deletes its run tokens, in the same
       // transaction, so reactivating it cannot bring a token back. A deployer
-      // that is not active delegates nothing, so the runs it deployed are
-      // re-derived.
+      // that is not active delegates nothing, so the runs it deployed or that
+      // act for it are re-derived.
       const updated = await changeDelegatorGrants(
         delegatorDeps,
         tenantCtx.id,
@@ -350,13 +362,17 @@ export function createPrincipalRoutes({
     describeRoute({
       tags: ["Principals"],
       summary: "Remove principal from tenant",
-      description: "Removes a principal from the tenant.",
+      description:
+        "Removes a principal from the tenant, and deletes the sidecars registered as theirs.",
       responses: {
         204: {
           description: "Principal removed",
         },
         403: jsonResponse("Insufficient grants", ErrorResponse),
-        409: jsonResponse("Principal is still referenced", ErrorResponse),
+        409: jsonResponse(
+          "Principal is still referenced, or a probe is running on their sidecar",
+          ErrorResponse,
+        ),
       },
     }),
     async (c) => {
@@ -374,17 +390,18 @@ export function createPrincipalRoutes({
       //     those dependents. A credential pre-check would miss
       //     agent_session.principal_id (NO ACTION),
       //     workflow_run_launch_spec.source_authority_principal_id (restrict),
+      //     workflow_run_launch_spec.acting_for_principal_id (restrict),
       //     and workflow_definition.creator_principal_id (NO ACTION). The delete
       //     fires a violation only for a row actually being deleted, so the
       //     catch maps it to a 409 instead of a 500. A run principal is the
       //     exception: its run names it by `refId`, which no foreign key
       //     covers, and it holds the deployment's signing key. The handler
       //     refuses it with the same 409 while its run exists.
-      // Grants, role assignments, and principal keys cascade from the
-      // principal. An asset it created loses its creator, so the runs that
-      // delegate from it as creator are found before the delete and
-      // re-derived after it. The violation aborts the transaction, so it is
-      // mapped outside it.
+      // Grants, role assignments, principal keys and the principal's own
+      // sidecars cascade from the principal. An asset it created loses its
+      // creator, so the runs that delegate from it as creator are found
+      // before the delete and re-derived after it. The violation aborts the
+      // transaction, so it is mapped outside it.
       let deleted;
       try {
         deleted = await changeDelegatorGrants(
@@ -410,6 +427,11 @@ export function createPrincipalRoutes({
               )
               .limit(1);
             if (run !== undefined) throw new RunPrincipalReferencedError();
+            const sidecarIds = await lockPersonalSidecars(tx, {
+              tenantId: tenantCtx.id,
+              principalId,
+            });
+            if (sidecarIds === null) throw new PersonalSidecarProbingError();
             const anchorRunIds = await findDelegatedAnchorRunIds(
               tx,
               tenantCtx.id,
@@ -425,13 +447,16 @@ export function createPrincipalRoutes({
               )
               .returning();
             return {
-              value: rows,
+              value: { rows, sidecarIds },
               principalIds: [],
               anchorRunIds: rows.length === 0 ? [] : anchorRunIds,
             };
           },
         );
       } catch (err) {
+        if (err instanceof PersonalSidecarProbingError) {
+          return errorResponse(c, "conflict", err.message);
+        }
         if (
           !(err instanceof RunPrincipalReferencedError) &&
           !isReferencedRowViolation(err)
@@ -441,8 +466,12 @@ export function createPrincipalRoutes({
         return errorResponse(c, "conflict", "Principal is still referenced");
       }
 
-      if (deleted.length === 0) {
+      if (deleted.rows.length === 0) {
         return errorResponse(c, "not_found", "Principal not found");
+      }
+      // Other Hubs close theirs at their next revocation sweep.
+      for (const sidecarId of deleted.sidecarIds) {
+        sidecarRouter.disconnectSidecar(sidecarId);
       }
 
       return c.body(null, 204);

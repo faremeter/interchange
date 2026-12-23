@@ -259,6 +259,9 @@ export const HelloFrame = type({
   "cachedSenderAddresses?": type("string")
     .array()
     .atMostLength(MAX_CACHED_SENDER_ADDRESSES_FRAME),
+  // The digest of the adapter manifest the sidecar loaded, so the Hub places
+  // work on it by what it runs rather than what it was handed.
+  "adapterManifestDigest?": /^[0-9a-f]{64}$/,
 }).narrow(({ incarnations, capacity }, ctx) => {
   const retained = incarnations.filter(
     (incarnation) => incarnation.retention === "kept",

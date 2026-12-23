@@ -12,7 +12,14 @@ import { eq } from "drizzle-orm";
 import { deriveRunPrincipalId } from "@intx/hub-common";
 
 import { createInMemoryGrantStore } from "@intx/authz";
-import { credential, principal, principalKey, runToken } from "@intx/db/schema";
+import {
+  credential,
+  principal,
+  principalKey,
+  runToken,
+  sidecar,
+  workflowProbe,
+} from "@intx/db/schema";
 import { createApp, type GetSession } from "@intx/hub-api";
 import {
   createSidecarEmitter,
@@ -82,7 +89,7 @@ function notImpl(name: string): never {
   throw new Error(`mock: ${name} not implemented`);
 }
 
-function createMockSidecarRouter(): SidecarRouter {
+function createMockSidecarRouter(disconnected: string[] = []): SidecarRouter {
   return {
     handleOpen: () => notImpl("handleOpen"),
     handleMessage: () => notImpl("handleMessage"),
@@ -98,6 +105,9 @@ function createMockSidecarRouter(): SidecarRouter {
     subscribeAgent: () => notImpl("subscribeAgent"),
     dispatchAgentEvent: () => undefined,
     getConnectedSidecars: () => [],
+    disconnectSidecar: (sidecarId) => {
+      disconnected.push(sidecarId);
+    },
     getRoutableAddresses: () => [],
     getConnectorState: () => null,
     events: createSidecarEmitter(),
@@ -222,7 +232,7 @@ async function setup(grants: GrantRule[] = [readPrincipalsGrant()]) {
   });
 }
 
-async function setupDelete() {
+async function setupDelete(disconnected: string[] = []) {
   await seedTenants(h.db, [{ id: TENANT_ID }]);
   await seedPrincipal(h.db, {
     id: ACTOR_PRINCIPAL_ID,
@@ -247,7 +257,7 @@ async function setupDelete() {
     authHandler: () => new Response("", { status: 404 }),
     db: h.db,
     grantStore: createInMemoryGrantStore([managePrincipalsGrant()]),
-    sidecarRouter: createMockSidecarRouter(),
+    sidecarRouter: createMockSidecarRouter(disconnected),
     sessionService: createMockSessionService(),
     eventCollectors: createMockEventCollectors(),
     assetService: null,
@@ -448,6 +458,122 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { method: "DELETE" },
       );
       expect(res.status).toBe(204);
+    });
+
+    async function seedSidecar(
+      id: string,
+      custodianPrincipalId: string | null,
+      retiredAt: Date | null = null,
+    ) {
+      await h.db.insert(sidecar).values({
+        id,
+        tokenHashSha256: new TextEncoder().encode(id),
+        provisionerId: "registered",
+        provisionerApiVersion: 2,
+        provisionerBindingFingerprint: "registered:1",
+        adapterManifestDigest: "digest",
+        custodianTenantId: TENANT_ID,
+        custodianPrincipalId,
+        registeredByPrincipalId: TARGET_PRINCIPAL_ID,
+        retiredAt,
+      });
+    }
+
+    async function seedProbe(
+      id: string,
+      sidecarId: string,
+      status: "probing" | "failed",
+    ) {
+      await h.db.insert(workflowProbe).values({
+        id,
+        tenantId: TENANT_ID,
+        principalId: TARGET_PRINCIPAL_ID,
+        definitionAssetId: ASSET_ID,
+        source: { kind: "registry", registry: "npmjs" },
+        entry: "./workflow.js",
+        status,
+        provisionerId: "registered",
+        provisionerApiVersion: 2,
+        provisionerBindingFingerprint: "registered:1",
+        adapterManifestDigest: "digest",
+        sidecarId,
+      });
+    }
+
+    test("removes a principal's own sidecars with it and closes their connections", async () => {
+      const disconnected: string[] = [];
+      const app = await setupDelete(disconnected);
+      await seedAsset(h.db, {
+        id: ASSET_ID,
+        tenantId: TENANT_ID,
+        kind: "workflow",
+        name: "wf",
+      });
+      await seedSidecar("sc_live", TARGET_PRINCIPAL_ID);
+      await seedSidecar("sc_retired", TARGET_PRINCIPAL_ID, new Date());
+      await seedSidecar("sc_tenant", null);
+      await seedProbe("wpb_finished", "sc_retired", "failed");
+
+      const res = await app.request(
+        `/api/tenants/${TENANT_ID}/principals/${TARGET_PRINCIPAL_ID}`,
+        { method: "DELETE" },
+      );
+      expect(res.status).toBe(204);
+
+      expect(
+        await h.db
+          .select({
+            id: sidecar.id,
+            registeredByPrincipalId: sidecar.registeredByPrincipalId,
+          })
+          .from(sidecar),
+      ).toEqual([{ id: "sc_tenant", registeredByPrincipalId: null }]);
+      expect(
+        await h.db
+          .select({ id: workflowProbe.id, sidecarId: workflowProbe.sidecarId })
+          .from(workflowProbe),
+      ).toEqual([{ id: "wpb_finished", sidecarId: null }]);
+      expect(disconnected).toEqual(["sc_live", "sc_retired"]);
+    });
+
+    test("refuses to remove a principal while a probe runs on their sidecar", async () => {
+      const disconnected: string[] = [];
+      const app = await setupDelete(disconnected);
+      await seedAsset(h.db, {
+        id: ASSET_ID,
+        tenantId: TENANT_ID,
+        kind: "workflow",
+        name: "wf",
+      });
+      await seedSidecar("sc_live", TARGET_PRINCIPAL_ID);
+      await seedProbe("wpb_running", "sc_live", "probing");
+
+      const res = await app.request(
+        `/api/tenants/${TENANT_ID}/principals/${TARGET_PRINCIPAL_ID}`,
+        { method: "DELETE" },
+      );
+      expect(res.status).toBe(409);
+      const body: unknown = await res.json();
+      if (!isObject(body)) throw new Error("expected object body");
+      const error = body["error"];
+      if (!isObject(error)) throw new Error("expected error body");
+      expect(error["code"]).toBe("conflict");
+      expect(error["message"]).toBe(
+        "A probe is running on the principal's sidecar; retry once it finishes",
+      );
+
+      expect(
+        await h.db
+          .select({ id: workflowProbe.id, sidecarId: workflowProbe.sidecarId })
+          .from(workflowProbe),
+      ).toEqual([{ id: "wpb_running", sidecarId: "sc_live" }]);
+      expect(
+        await h.db
+          .select({ id: principal.id })
+          .from(principal)
+          .where(eq(principal.id, TARGET_PRINCIPAL_ID)),
+      ).toEqual([{ id: TARGET_PRINCIPAL_ID }]);
+      expect(disconnected).toEqual([]);
     });
 
     test("returns not found for an unknown principal", async () => {

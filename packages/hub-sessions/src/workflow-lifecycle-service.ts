@@ -808,7 +808,9 @@ export function createWorkflowLifecycleService({
       runId,
       async (tx, run, allocation): Promise<ReleaseResult> => {
         // Report the cleanup outcome before pending history can mask it.
-        // Disconnect timeouts resume on reconnect; other failures need an operator.
+        // Disconnect timeouts resume on reconnect. Unregistering or revoking a
+        // registered sidecar also resumes exhausted retries and preparation
+        // timeouts; other failures need an operator.
         if (allocation?.status === "destroy_failed") {
           if (
             allocation.failureCode ===

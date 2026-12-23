@@ -240,14 +240,19 @@ export async function startHubAccessEnv(args: {
       db: h.db,
       runTokenStore: {
         ...runTokenStore,
-        async loadDelivery(principalId) {
-          const tokens = await runTokenStore.loadDelivery(principalId);
+        async loadDelivery(principalId, executor, placed) {
+          const tokens = await runTokenStore.loadDelivery(
+            principalId,
+            executor,
+            placed,
+          );
           for (const { consumer, token } of tokens)
             delivered.set(token, { principalId, consumer });
           return tokens;
         },
       },
       hubApiOrigin: hub.url.origin,
+      sidecarMayHostWork: async () => true,
     }),
   });
   built.app = createApp({

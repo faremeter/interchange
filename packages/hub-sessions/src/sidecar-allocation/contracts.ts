@@ -15,6 +15,19 @@ export type EnsureSidecarRequest = {
   readonly tenantId: string;
   readonly anchorRunId: string;
   /**
+   * Whom the work is for: its deployer, or the person a deployment on
+   * registered sidecars acts for; for a probe, the same for the deployment it
+   * probes for. A provisioner may use it to pick or keep sidecars per
+   * principal.
+   */
+  readonly principalId: string;
+  /**
+   * The deployer's placement hint. The Hub reads only a `registered` hint,
+   * which sends the work to registered sidecars. It is user input: do not
+   * treat it as permission to place work on a sidecar.
+   */
+  readonly placementHint?: string;
+  /**
    * A new sidecar identity minted for this generation. Capacity the
    * provisioner starts authenticates with it; a provisioner that places the
    * work on a sidecar it already runs returns that sidecar's id instead.
@@ -75,7 +88,8 @@ export type SidecarOperationFailure = typeof SidecarOperationFailure.infer;
  * `sidecarId` names a sidecar this provisioner started for earlier work that
  * now also hosts this generation; omit it when the request's own identity is
  * used. The Hub accepts only a sidecar minted for the same provisioner binding
- * and adapter manifest that is not retired, whether or not it still hosts
+ * whose last reported adapter manifest matches the request's, that is not
+ * retired and whose custodian may run the work, whether or not it still hosts
  * other work. A rejected ensure, or a destroy that confirms cleanup, retires
  * the identity. A deployment also needs the sidecar to have fewer active
  * reservations than the capacity it advertised in hello. Copies
@@ -91,11 +105,17 @@ export type SidecarOperationFailure = typeof SidecarOperationFailure.infer;
  * that is full rejects with `capacity_exhausted`. A destroy does not always
  * follow a rejected ensure before the next one, which may go to another
  * provisioner, so do not rely on it.
+ *
+ * `scope` is an opaque value of the provisioner's choosing, such as the
+ * tenant or principal a sidecar serves. The Hub stores it on the sidecar the
+ * work landed on, replacing any earlier one, and returns it from
+ * `listSidecars`. It never reads it.
  */
 export const EnsureSidecarResult = type({
   kind: "'accepted'",
   "externalRef?": "string",
   "sidecarId?": "string",
+  "scope?": "0 < string <= 256",
 }).or(SidecarOperationFailure);
 export type EnsureSidecarResult = typeof EnsureSidecarResult.infer;
 
@@ -142,13 +162,19 @@ export const SidecarStoppedOptions = type({
 });
 export type SidecarStoppedOptions = typeof SidecarStoppedOptions.infer;
 
+export const ListSidecarsOptions = type({
+  "sidecarIds?": type("string > 0").array(),
+});
+export type ListSidecarsOptions = typeof ListSidecarsOptions.infer;
+
 /** Calls the Hub offers a provisioner through `attach`. */
 export interface SidecarProvisionerHost {
   /**
    * The sidecars minted under this provisioner's current binding and what is
    * on them, so a provisioner needs no record of its own: every sidecar not
    * retired, idle ones included, and every retired one with work left. Sidecars
-   * of an older binding are not listed, and may still run healthy work.
+   * of an older binding are not listed, and may still run healthy work. Pass
+   * `sidecarIds` to read only those of them.
    *
    * This is a hint for placement and for catching up after a restart, not a
    * reason to stop a sidecar. A worker missing from the list may have started
@@ -157,7 +183,7 @@ export interface SidecarProvisionerHost {
    * until then the list shows it as `provisioning` on the identity the request
    * offered.
    */
-  listSidecars(): Promise<readonly SidecarView[]>;
+  listSidecars(options?: ListSidecarsOptions): Promise<readonly SidecarView[]>;
   /**
    * Retires a sidecar only if nothing is left on it; stop a sidecar that may
    * host other work only on `retired`. Owed cleanup counts as work. A copy the
@@ -233,8 +259,9 @@ export type SidecarCredentialIdentity =
 export type SidecarCredentials = {
   readonly sidecarId: string;
   /**
-   * The identity is retired with neither current work nor cleanup left. Its
-   * handshake undeploys what the sidecar reports and closes.
+   * The identity may take no more work, being retired or registered by someone
+   * no longer authorized, and has nothing left it may host. Its handshake
+   * undeploys what the sidecar reports and closes.
    */
   readonly retired?: true;
 };
@@ -272,13 +299,18 @@ export interface SidecarCredentialResolver {
   /**
    * Resolves a bearer token to its sidecar, or null for an unknown token. A
    * retired one with neither current work nor cleanup left resolves marked
-   * `retired`. A sidecar hosting nothing current still resolves.
+   * `retired`, and so does a revoked one once its cleanup is done. A sidecar
+   * hosting nothing current still resolves.
    */
   resolve(token: string): Promise<SidecarCredentials | null>;
-  /** The current bindings of a sidecar, empty when it hosts nothing. */
+  /**
+   * The current bindings of a sidecar, empty when it hosts nothing. A revoked
+   * one gets only its cleanup.
+   */
   resolveBindings(
     sidecarId: string,
   ): Promise<readonly SidecarCredentialIdentity[]>;
+  /** Work and probes on a revoked sidecar are never current. */
   isCurrent(
     identity: SidecarCredentialIdentity,
     use: SidecarIdentityUse,

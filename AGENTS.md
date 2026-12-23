@@ -24,7 +24,7 @@ bin/db-reset && bin/dev --seed
 
 `bun install` materializes the workspace symlinks under `node_modules/@intx/`;
 without it `make build` fails with `TS2307: Cannot find module '@intx/...'`.
-The remaining command gets a clean Hub and admin UI with seed data. It drops and recreates the database, runs migrations, grants permissions, starts both applications, and seeds test data. The production Hub composition registers no sidecar provisioner, so this stack cannot probe or deploy workflows until a provisioner is injected.
+The remaining command gets a clean Hub and admin UI with seed data. It drops and recreates the database, runs migrations, grants permissions, starts both applications, and seeds test data. The production Hub composition registers no operator sidecar provisioner, so this stack probes and deploys workflows only on sidecars a tenant or principal registers (placement hint `registered`) until a provisioner is injected.
 
 - Hub: `http://localhost:3000`
 - Admin UI: `http://localhost:5173`

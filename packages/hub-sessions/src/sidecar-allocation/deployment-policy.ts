@@ -1,5 +1,6 @@
 import {
   createWorkflowRunLaunchSpecStore,
+  deploymentPlacedFor,
   resolveTenantSidecarCapabilityPolicies,
   type DB,
 } from "@intx/db";
@@ -9,6 +10,16 @@ import type {
 } from "@intx/types";
 
 import type { EffectiveSidecarCapabilityPolicy } from "./capability-policy";
+
+/** Whom a deployment's work is for, and where its deployer would like it to run. */
+export type DeploymentFor = {
+  /**
+   * Its deployer, or the person a deployment on registered sidecars acts
+   * for.
+   */
+  readonly principalId: string;
+  readonly placementHint?: string;
+};
 
 /** What a deployment's provisioner must satisfy: tenant policy plus the workflow's own requirements. */
 export function deploymentCapabilityPolicy(
@@ -44,5 +55,33 @@ export function createDeploymentCapabilityPolicyResolver(db: DB["db"]) {
       tenantPolicies,
       spec.frozenApprovalBundle.projection,
     );
+  };
+}
+
+/**
+ * Resolves whom a deployment that already exists is for and its placement
+ * hint, both frozen at deploy.
+ */
+export function createDeploymentForResolver(db: DB["db"]) {
+  const launchSpecs = createWorkflowRunLaunchSpecStore(db);
+  return async (deployment: {
+    readonly anchorRunId: string;
+  }): Promise<DeploymentFor> => {
+    const spec = await launchSpecs.get(deployment.anchorRunId);
+    if (spec === null) {
+      throw new Error(
+        `Deployment ${deployment.anchorRunId} has no launch specification`,
+      );
+    }
+    return {
+      principalId: deploymentPlacedFor({
+        placementHint: spec.placementHint,
+        deployerId: spec.sourceAuthorityPrincipalId,
+        actingForId: spec.actingForPrincipalId,
+      }),
+      ...(spec.placementHint !== null
+        ? { placementHint: spec.placementHint }
+        : {}),
+    };
   };
 }

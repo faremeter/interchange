@@ -8,8 +8,9 @@ import type {
   SidecarProvisioner,
 } from "@intx/hub-sessions";
 
+import { sidecarLaunch } from "./sidecar-launch";
+
 const DEFAULT_STOP_TIMEOUT_MS = 1_000;
-const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
 export interface LocalSidecarProcess {
   readonly pid: number;
@@ -80,28 +81,14 @@ function spawnSidecarProcess({
   request,
   dataDir,
 }: Parameters<SpawnLocalSidecar>[0]): LocalSidecarProcess {
-  const childProcess = Bun.spawn(
-    ["bun", "run", "--conditions=intx-src", "apps/sidecar/src/index.ts"],
-    {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        HUB_WS_URL: request.hubWebSocketUrl,
-        SIDECAR_ID: request.sidecarId,
-        SIDECAR_TOKEN: request.token,
-        SIDECAR_DATA_DIR: dataDir,
-        SIDECAR_CREDENTIAL_ENCRYPTION_KEY:
-          "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-        // The ensure request is the declaration channel; setting it
-        // unconditionally keeps an ambient manifest in process.env from
-        // leaking into a spawned sidecar the hub did not configure.
-        SIDECAR_ADAPTER_MANIFEST: JSON.stringify(request.adapterManifest ?? []),
-      },
-      stdin: "ignore",
-      stdout: "inherit",
-      stderr: "inherit",
-    },
-  );
+  const { command, args, cwd, env } = sidecarLaunch(request, dataDir);
+  const childProcess = Bun.spawn([command, ...args], {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
   return {
     pid: childProcess.pid,
     exited: childProcess.exited,

@@ -12,17 +12,31 @@ import {
   workflowProbe,
   workflowRun,
 } from "@intx/db/schema";
+import { getLogger } from "@intx/log";
 
 import type {
   SidecarCredentialIdentity,
   SidecarCredentialResolver,
   SidecarIdentityUse,
 } from "../sidecar-allocation/contracts";
+import {
+  createRegisteredSidecarAuthorizer,
+  createSidecarHostingCheck,
+  sidecarHostingColumns,
+  type RegisteredSidecarAuthorizer,
+} from "../sidecar-allocation/registered-sidecars";
 import type { SidecarAuthenticator } from "./sidecar-contracts";
+
+const logger = getLogger(["hub", "ws", "sidecar"]);
+
+function isCleanup(binding: SidecarCredentialIdentity): boolean {
+  return binding.kind === "cleanup";
+}
 
 export type CreateSidecarTokenAuthenticatorDeps = {
   db: DB["db"];
   now?: () => Date;
+  authorizeRegisteredSidecar?: RegisteredSidecarAuthorizer;
 };
 
 /**
@@ -33,19 +47,28 @@ export type CreateSidecarTokenAuthenticatorDeps = {
  * currently hosts. An unknown token resolves to `null`; a retired one with
  * neither current work nor cleanup left resolves marked `retired`. A sidecar
  * that hosts nothing current still resolves and stays connected, idle, after
- * its handshake undeploys what it reports. The claimed `sidecarId` on the
- * frame is ignored: identity is derived from the token alone.
+ * its handshake undeploys what it reports. A registered sidecar that was
+ * unregistered, or whose registrar is no longer authorized, hosts only its
+ * cleanup, and resolves marked `retired` once none is left. The claimed
+ * `sidecarId` on the frame is ignored: identity is derived from the token
+ * alone.
  */
 export function createSidecarCredentialResolver({
   db,
   now = () => new Date(),
+  authorizeRegisteredSidecar = createRegisteredSidecarAuthorizer({ db }),
 }: CreateSidecarTokenAuthenticatorDeps): SidecarCredentialResolver {
   const cleanupStatus = inArray(sidecarAllocation.status, [
     "releasing",
     "replacing",
     "destroy_failed",
   ]);
-  async function resolveBindings(
+  const { mayHostWork, sidecarMayHostWork } = createSidecarHostingCheck({
+    db,
+    authorizeRegisteredSidecar,
+  });
+
+  async function readBindings(
     sidecarId: string,
   ): Promise<SidecarCredentialIdentity[]> {
     const [allocations, probes] = await Promise.all([
@@ -120,20 +143,59 @@ export function createSidecarCredentialResolver({
     ];
   }
 
+  async function resolveBindings(
+    sidecarId: string,
+  ): Promise<SidecarCredentialIdentity[]> {
+    const [row, bindings] = await Promise.all([
+      db.query.sidecar.findFirst({
+        columns: sidecarHostingColumns,
+        where: eq(sidecar.id, sidecarId),
+      }),
+      readBindings(sidecarId),
+    ]);
+    if (
+      row === undefined ||
+      bindings.every(isCleanup) ||
+      (await mayHostWork(row))
+    )
+      return bindings;
+    return bindings.filter(isCleanup);
+  }
+
   async function resolve(token: string) {
     const tokenHash = await sha256(token);
     const row = await db.query.sidecar.findFirst({
-      columns: { id: true, retiredAt: true },
+      columns: sidecarHostingColumns,
       where: eq(sidecar.tokenHashSha256, tokenHash),
     });
     if (row === undefined) return null;
-    // Work still current on a retired sidecar keeps its reconnects.
-    if (row.retiredAt !== null && (await resolveBindings(row.id)).length === 0)
-      return { sidecarId: row.id, retired: true as const };
-    return { sidecarId: row.id };
+    const mayHost = await mayHostWork(row);
+    if (row.retiredAt === null && mayHost) return { sidecarId: row.id };
+    if (row.retiredAt === null)
+      logger.warn`Sidecar ${row.id} may host only cleanup: whoever registered it may no longer run work on it`;
+    // A retired sidecar, or one that may host only cleanup, reconnects only
+    // for what it may still host.
+    const left = (await readBindings(row.id)).filter(
+      (binding) => mayHost || isCleanup(binding),
+    );
+    return left.length === 0
+      ? { sidecarId: row.id, retired: true as const }
+      : { sidecarId: row.id };
   }
 
   async function isCurrent(
+    identity: SidecarCredentialIdentity,
+    use: SidecarIdentityUse,
+  ): Promise<boolean> {
+    if (identity.kind === "cleanup") return identityIsCurrent(identity, use);
+    const [current, hostable] = await Promise.all([
+      identityIsCurrent(identity, use),
+      sidecarMayHostWork(identity.sidecarId),
+    ]);
+    return current && hostable;
+  }
+
+  async function identityIsCurrent(
     identity: SidecarCredentialIdentity,
     use: SidecarIdentityUse,
   ): Promise<boolean> {

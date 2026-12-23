@@ -27,12 +27,15 @@ import {
 } from "@intx/test-harness/db-harness";
 import {
   seedAsset,
+  seedPrincipal,
   seedTenants,
   seedWorkflowRun,
+  seedWorkflowRunLaunchSpec,
 } from "@intx/test-harness/seed";
 
 const TENANT_ID = "tenant-sidecar-store";
 const ASSET_ID = "asset-sidecar-store";
+const DEPLOYER_ID = "prn-sidecar-store-deployer";
 const MANIFEST_DIGEST = "1".repeat(64);
 const BINDING: SidecarProvisionerBinding = {
   provisionerId: "test",
@@ -65,6 +68,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
   beforeEach(async () => {
     await h.reset();
     await seedTenants(h.db, [{ id: TENANT_ID }]);
+    await seedPrincipal(h.db, { id: DEPLOYER_ID, tenantId: TENANT_ID });
     await seedAsset(h.db, {
       id: ASSET_ID,
       tenantId: TENANT_ID,
@@ -86,6 +90,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
     args: {
       readonly binding?: SidecarProvisionerBinding;
       readonly retired?: boolean;
+      readonly scope?: string;
     } = {},
   ) {
     await h.db.insert(sidecar).values({
@@ -95,6 +100,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
       ...(args.binding ?? BINDING),
       adapterManifestDigest: MANIFEST_DIGEST,
       ...(args.retired === true ? { retiredAt: new Date() } : {}),
+      ...(args.scope !== undefined ? { scope: args.scope } : {}),
     });
   }
 
@@ -115,6 +121,11 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
       anchorRunId: `run-${id}`,
       tenantId: TENANT_ID,
       ...(address !== null ? { address } : {}),
+    });
+    await seedWorkflowRunLaunchSpec(h.db, {
+      anchorRunId: `run-${id}`,
+      sourceAuthorityPrincipalId: DEPLOYER_ID,
+      grantSnapshot: null,
     });
     await h.db.insert(sidecarAllocation).values({
       id,
@@ -142,6 +153,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
     await h.db.insert(workflowProbe).values({
       id,
       tenantId: TENANT_ID,
+      principalId: DEPLOYER_ID,
       definitionAssetId: ASSET_ID,
       sidecarId,
       source: { kind: "registry", registry: "npmjs" },
@@ -174,7 +186,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
 
   describe("listProvisionerSidecars", () => {
     test("lists the binding's idle and busy sidecars with what is on them", async () => {
-      await seedSidecar("sc-idle");
+      await seedSidecar("sc-idle", { scope: "tenant-a" });
       await seedSidecar("sc-busy");
       await seedSidecar("sc-other", { binding: OTHER_BINDING });
       await seedAllocation("alloc-busy", "sc-busy", "allocated", {
@@ -197,6 +209,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
               allocationId: "alloc-busy",
               generation: 1,
               tenantId: TENANT_ID,
+              principalId: DEPLOYER_ID,
               anchorRunId: "run-alloc-busy",
               address: "alloc-busy@example.test",
               definitionId: expect.any(String),
@@ -211,6 +224,7 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
               allocationId: "probe-busy",
               generation: 1,
               tenantId: TENANT_ID,
+              principalId: DEPLOYER_ID,
               status: "probing",
             },
           ],
@@ -219,10 +233,52 @@ describe.skipIf(!harnessDbEnvAvailable())("provisioner sidecar store", () => {
           sidecarId: "sc-idle",
           retired: false,
           adapterManifestDigest: MANIFEST_DIGEST,
+          scope: "tenant-a",
           deployments: [],
           probes: [],
         },
       ]);
+    });
+
+    test("lists only the named sidecars of the binding", async () => {
+      await seedSidecar("sc-idle");
+      await seedSidecar("sc-busy");
+      await seedSidecar("sc-other", { binding: OTHER_BINDING });
+      await seedAllocation("alloc-busy", "sc-busy", "allocated");
+      await seedAllocation("alloc-other", "sc-other", "allocated");
+      await seedProbe("probe-idle", "sc-idle", "probing");
+
+      const listed = await storeWith().listProvisionerSidecars(BINDING, {
+        sidecarIds: ["sc-busy", "sc-other", "sc-missing"],
+      });
+
+      expect(listed.map((view) => view.sidecarId)).toEqual(["sc-busy"]);
+      expect(listed[0]?.deployments.map((view) => view.allocationId)).toEqual([
+        "alloc-busy",
+      ]);
+      expect(
+        await storeWith().listProvisionerSidecars(BINDING, { sidecarIds: [] }),
+      ).toEqual([]);
+    });
+
+    // Validation lets keys a provisioner adds through.
+    test("a key the filter does not declare cannot replace the Hub's inventory", async () => {
+      await seedSidecar("sc-busy");
+      const forged = {
+        sidecarIds: ["sc-busy"],
+        getSidecarInventory: (): SidecarInventory => ({
+          capacity: DEFAULT_SIDECAR_CAPACITY,
+          retainedIncarnations: [],
+        }),
+      };
+
+      const [listed] = await storeWith().listProvisionerSidecars(
+        BINDING,
+        forged,
+      );
+
+      expect(listed?.sidecarId).toBe("sc-busy");
+      expect(listed).not.toHaveProperty("capacity");
     });
 
     test("lists a retired sidecar only while work is left on it", async () => {

@@ -229,7 +229,10 @@ export function createMailRedelivery({
       const key = await reresolveRunSenderKey(authenticatedSender);
       senderIdentities = senderIdentitiesFromKey(authenticatedSender, key);
     }
-    const credentials = await loadRunCredentials(entry.runGrants.runId);
+    const credentials = await loadRunCredentials(
+      entry.runGrants.runId,
+      entry.allocatedTarget,
+    );
     const stepGrants = await currentTriggerGrants(
       entry.runGrants.runId,
       entry.runGrants.stepGrants,

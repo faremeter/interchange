@@ -443,10 +443,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
           entry: WORKFLOW_ENTRY,
           pin,
           definitionAssetId: SOURCE_ASSET_ID,
+          approvals: { kind: "approve-probed" },
           getProbeTarget: async () => {
             probeTargets++;
             return target;
           },
+          probeShareable: () => true,
+          claimProbeCache: true,
         });
       const first = await install();
       const second = await install();

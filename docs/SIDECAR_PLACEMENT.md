@@ -94,45 +94,55 @@ The Hub still checks current placement policy for every deployment.
 A cache hit skips the probe sidecar but not the probe choice. The Hub asks the
 probe chooser for a probe provisioner before it reads the cache. A deploy
 therefore needs a probe provisioner that matches the probe policy, even when
-the cache holds the result, and fails if the chooser selects none.
+the cache holds the result, and fails if the chooser selects none. A deploy
+whose placement hint asks for a [registered sidecar](#registered-sidecars) uses
+the built-in `registered` provisioner instead.
 
 An omitted capability is unknown. It does not mean blocked. Provisioners decide
 internally whether to create, isolate, share, or reuse their backing capacity.
 To place a probe or deployment on a sidecar it already runs, a provisioner
 answers `ensure` with that sidecar's id instead of starting capacity for the
 identity the request carries. The Hub accepts that sidecar only when it was
-minted for the same provisioner binding, whether or not it still hosts other
-work, and has not been retired; otherwise it rejects the placement with
-`sidecar_reuse_rejected`. The provisioner decides whether a sidecar with no work
-left keeps running idle for later work or stops. The Hub keeps an idle sidecar
-connected and routes nothing to it. A provisioner that keeps it running answers
-`cleanup: required`, and the Hub removes the deployment over that connection if
-it has not already. Stopping a sidecar in answer to a `destroy` must remove its
-restorable deployment state and report `cleanup: confirmed`; one that may host
-other work needs `retireIfIdle`, below, to answer `retired` first. A provider
-returning `cleanup: required` must keep a sidecar cleanup path available.
+minted for the same provisioner binding, last reported the same adapter
+manifest, has not been retired or revoked, and has a custodian that may run the
+work, whether or not it still hosts other work; otherwise it rejects the
+placement with `sidecar_reuse_rejected`. The provisioner decides whether a
+sidecar with no work left keeps running idle for later work or stops. The Hub
+keeps an idle sidecar connected and routes nothing to it. A provisioner that
+keeps it running answers `cleanup: required`, and the Hub removes the deployment
+over that connection if it has not already. Stopping a sidecar in answer to a
+`destroy` must remove its restorable deployment state and report
+`cleanup: confirmed`; one that may host other work needs `retireIfIdle`, below,
+to answer `retired` first. A provider returning `cleanup: required` must keep a
+sidecar cleanup path available.
 
 The Hub retires a sidecar identity once it learns that no sidecar runs with
 it: its `ensure` was rejected, a `destroy` confirmed cleanup, or its
 provisioner reported it stopped. A retired identity takes no new work, but
 work still on it keeps reconnecting, so work on a sidecar a provisioner wrongly
-reported gone is not cut off. Once neither current work nor a cleanup
-obligation is left on it, the Hub refuses its next handshake: it asks the
-sidecar to undeploy everything it reports and closes the socket. Only new
-handshakes are refused; a connection already open stays open, idle, until it
-closes.
+reported gone is not cut off. Only unregistering retires a registered sidecar,
+and it ends its work; see [Registered sidecars](#registered-sidecars). Once
+neither current work nor a cleanup obligation is left on it, the Hub refuses
+its next handshake: it asks the sidecar to undeploy everything it reports and
+closes the socket. Only new handshakes are refused; a connection already open
+stays open, idle, until it closes.
 
 The Hub calls the optional `attach` hook once at start with a host whose calls
 are scoped to that provisioner's current binding, so a provisioner needs no
 record of its own of what is on its sidecars.
 
 `listSidecars` returns every sidecar not retired, idle ones included, and every
-retired one with work left, with the deployments and probes on each. A sidecar's
-`capacity` is present only on the Hub holding its connection; absent means
-unknown, not disconnected. The list is a hint. The Hub records which sidecar a
-placement chose only after `ensure` returns; until then the list shows it as
-`provisioning` on the identity the request offered. A provisioner capping probes
-per sidecar can therefore overshoot, since probe placement has no room check.
+retired one with work left, with the deployments and probes on each, and each
+one's tenant and principal. Given `sidecarIds`, it returns only those of them. A
+sidecar's `scope` is the opaque value its provisioner last returned from an
+accepted `ensure` placing work on it. The Hub stores it and never reads it, so a
+provisioner can tell whom an idle sidecar serves without a record of its own. A
+sidecar's `capacity` is present only on the Hub holding its connection; absent
+means unknown, not disconnected. The list is a hint. The Hub records which
+sidecar a placement chose only after `ensure` returns; until then the list shows
+it as `provisioning` on the identity the request offered. A provisioner capping
+probes per sidecar can therefore overshoot, since probe placement has no room
+check.
 
 `retireIfIdle` is what permits stopping a sidecar that may host other work. It
 retires the sidecar only when nothing is left on it, and answers `retired`,
@@ -334,13 +344,15 @@ answers `ensure` with a sidecar it already runs must return one that booted
 with the `adapterManifest` the request carries. This rule also applies when the
 provisioner retries an `ensure` for the same generation. The Hub records a
 digest of the manifest with each probe and allocation generation and with each
-sidecar identity it mints. It accepts a reused sidecar only when the sidecar's
-digest matches the request's. Thus the Hub refuses reuse across a manifest
-change. A deployment that adopts its probe's sidecar goes through the same
-check, which it passes unless the sidecar was retired, because the same call
-created that probe under the same manifest. A sidecar
-recorded before the Hub kept these digests never matches. A manifest change applies to new placements only: work that
-runs stays on its sidecar.
+sidecar identity it mints, and replaces a sidecar's digest with the one its
+hello reports. It accepts a reused sidecar only when the sidecar's digest
+matches the request's. Thus the Hub refuses reuse across a manifest change. A
+deployment that adopts its probe's sidecar goes through the same check. A
+sidecar recorded before the Hub kept these digests matches only once its hello
+reports one. A manifest change applies to new placements only: work that runs
+stays on its sidecar. A probe needs no connection to be placed, so one placed
+on a disconnected sidecar is checked against the last digest the Hub recorded
+for it.
 
 Work placed on a sidecar a provisioner already runs gets the same 2 minutes to
 connect as a new sidecar, even while that sidecar is restarting: after that a
@@ -490,8 +502,11 @@ proofs. Neither reconnect nor Hub restart reopens them, and their reported copie
 are not removed through the hello orphan-cleanup path. A copy whose removal or
 retained storage is confirmed does not occupy an active slot; the failed provider
 obligation remains recorded independently. Unconfirmed copies keep their active
-reservation. Both failures require operator recovery; there is no in-product
-action to retry cleanup. After confirming outside the Hub that the copy and its
+reservation. Unregistering or revoking a
+[registered sidecar](#registered-sidecars) resumes exhaustion, as it does a
+disconnect or preparation timeout. Otherwise both failures require operator
+recovery; there is no in-product action to retry cleanup. After confirming
+outside the Hub that the copy and its
 provider hold are gone, a principal with the run's `recover` action releases the
 reservation through `POST /api/tenants/:tenantId/workflows/runs/:runId/capacity/recover`.
 The Hub does not verify that claim and records who made it. Reconnects resume
@@ -520,6 +535,275 @@ failure records the cleanup reason on the still-live workflow. Dispatch abandonm
 caused by that failure records the cleanup error separately.
 Successful release after a reconnect clears the disconnect-timeout marker.
 Detailed cleanup history is kept in logs.
+
+## Sidecar custodians
+
+Every sidecar identity has a custodian: whoever controls the machine it runs
+on, and so can read the work the Hub sends it, including the plaintext secrets
+of every credential that work uses and the run's own Hub token, which lets
+them act with every grant the run holds. A sidecar the Hub minted for a
+provisioner's `ensure` belongs to the operator. A sidecar that a tenant or a
+principal [registers](#registered-sidecars) belongs to that tenant or
+principal. The custodian is fixed for the identity's life, because nothing the
+Hub already sent can be taken back. Deleting a principal deletes their
+sidecars instead, and the Hub closes their connections. The delete is refused
+while a probe runs on one of them.
+
+The Hub places on a sidecar only work its custodian may run:
+
+| Custodian | Work it may run                           |
+| --------- | ----------------------------------------- |
+| Operator  | Any                                       |
+| Tenant    | That tenant's deployments and probes      |
+| Principal | Deployments and probes for that principal |
+
+A deployment is for the principal who deployed it, except one that asks for
+[registered sidecars](#registered-sidecars), which is for the person it acts
+for. A deployment whose grant requirements delegate its creator's authority
+(`source: "creator"`) runs on a sidecar of a tenant or a principal only when
+it is for the creator, and only on the creator's own sidecar, so no one gains
+the creator's authority by running the work. The Hub reads the requirements
+from the deployment's frozen grant snapshot, which also covers requirements a
+probe on a sidecar of a tenant or a principal reported falsely. Requirements
+sourced from the invoker delegate the deployer's own authority. Grants added
+to a run directly reach the machine with the run's token, like any other.
+
+Whoever runs a tenant's sidecar can also change the history of the work on it
+and deploy code of their own with its runs' Hub tokens. Once a deployment has
+been placed on a tenant's sidecar, neither it nor anything its runs deploy
+after that, probes included, may be placed on a principal's sidecar, so none
+of it reaches anyone's own machine. Work that went to a tenant's sidecar
+because the person's own was offline therefore never moves back to it.
+
+The reuse check enforces this, so a provisioner that names another custodian's
+sidecar is refused with `sidecar_reuse_rejected`.
+
+A probe that ran on a sidecar of a tenant or a principal is used for that
+deployment but is not published to the probe cache, because its custodian
+controls what the sidecar reported. A deployment onto
+[registered sidecars](#registered-sidecars) still uses a result the cache
+holds, but on a miss it probes without claiming the cache, so it holds up no
+other deployment.
+
+### Reviewing a probe before deploying
+
+A deployment gets the grants and grant requirements its probe reports, runs
+each tool with the effect the probe gives it, receives the secret of each
+credential the probe binds, and receives a Hub token, which acts with the run's
+grants, for each tool and action the probe says declares `interchange.hub`.
+Requirements sourced from the invoker are filled from the grants of the person
+it is for, and a binding may name any credential the tenant owns or inherits.
+Whoever holds the sidecar that probes it can make it report any of them.
+
+To review them first, probe with `POST /api/tenants/:tenantId/workflows/probes`.
+It places the probe as a deployment with the same body would be placed, saves
+the workflow definition, and deploys nothing. The response lists the access the
+probe reported, who holds the sidecar that answered, and a
+`definitionVersionId`. It does not show what else the probe reported, such as
+the workflow's triggers, its `inboundMailPolicy` and its `sidecarPlacement`. The
+version covers those too, so a deployment that names it cannot get others. The
+Hub does not store who answered;
+`GET /api/tenants/:tenantId/workflows/probes/:definitionVersionId` returns the
+rest again. To check a version someone else probed on a Hub with an operator
+provisioner, probe the workflow yourself without a registered hint: the same
+report returns the same `definitionVersionId`, and `answeredBy` then says that
+the operator's sidecar gave it.
+
+A definition is keyed by its asset and the hash of what the workflow declares,
+which includes its credential bindings and the tools and actions that get a Hub
+token. Each different set of grants a probe reports for it is a version. A
+version never changes: a probe that reports the same grants gets the same
+version, and one that reports others gets a new version. The definition's status
+is `probed` until its first deployment, and each deployment makes the version
+its own probe reported the current one.
+
+A deploy that names a `definitionVersionId` fails with
+`definition_version_mismatch` unless its own probe reports exactly that
+version, wherever that probe runs. It fails the same way when only the order of
+the steps differs, since when steps disagree on a tool's effect the first one
+can decide it. After such a failure, probe again and review the new version. A
+workflow that declares something different each time it loads can never match. A
+deployment that names no version trusts whichever sidecar probes it.
+
+A version fixes what the workflow may do, not its code: an action handler whose
+code changed but which declares the same things still matches. To deploy the
+code you probed, name the same `commitSha` in both requests. A `tarball` package
+has no such pin, because each request reads the latest commit of its asset.
+
+## Registered sidecars
+
+A tenant or a principal can run a sidecar on a machine of their own and
+register it with `POST /api/tenants/:tenantId/sidecars`. `custodian:
+"principal"` registers one of the caller's own and needs a user principal with
+the `sidecar:*` `create` grant; `custodian: "tenant"` registers one of the
+tenant's and needs `sidecar:*` `manage`. A workflow run can register neither,
+because a grant scoped to its consumer would not hold when the Hub checks the
+grant again later. The request may carry up to 16 labels. The Hub mints the
+identity and returns the sidecar id, its token, the Hub's sidecar WebSocket URL
+and the adapter manifest. The token is shown only once. The machine starts a
+sidecar with them, which connects and stays idle until work is placed on it.
+The [sidecar](../apps/sidecar/README.md) reads them from its environment:
+`HUB_WS_URL` is `hubWebSocketUrl`, `SIDECAR_ID` and `SIDECAR_TOKEN` are the id
+and token, and `SIDECAR_ADAPTER_MANIFEST` is the adapter manifest as JSON, left
+unset when the response has none. The Hub does not supply the other two it
+needs: `SIDECAR_DATA_DIR`, a durable directory, and
+`SIDECAR_CREDENTIAL_ENCRYPTION_KEY`, a 32-byte hex key that seals credential
+material at rest.
+
+The Hub always registers a built-in provisioner, `registered`, that places work
+on these sidecars. It is a candidate only for work whose placement hint asks
+for a registered sidecar, and then the only one, chosen as the default chooser
+would without asking the operator's chooser:
+
+| Hint                 | Places the work on                                 |
+| -------------------- | -------------------------------------------------- |
+| `registered`         | Any registered sidecar whose custodian may run it  |
+| `registered:<label>` | Such a sidecar that was registered with that label |
+
+The id `registered` is reserved: the Hub refuses to start when an operator
+provisioner uses it too.
+
+A deployment that asks for registered sidecars acts for one person, recorded
+with it: the user who deployed it, or, when a run deployed it, the person that
+run's own deployment acts for. The Hub places it, and probes it, as that
+person's work. Deploy refuses a registered hint with
+`registered_sidecar_not_allowed` when:
+
+- a run deploys it whose own deployment did not ask for registered sidecars,
+  so a run on the operator's capacity never sends work to someone's machine;
+- a principal that is neither a user nor a run deploys it;
+- the person it would act for is not active;
+- once the probe has frozen the grant requirements, no registered sidecar may
+  hold the authority the deployment delegates.
+
+Choosing registered sidecars for a workflow therefore lets every deployment it
+makes use them too, or only the tenant's once a tenant's sidecar [had
+it](#sidecar-custodians). Whoever runs its machine can also deploy with its Hub
+token without asking for registered sidecars. Such a deployment still acts for
+that person, and so does anything it deploys in turn, but it is placed as the
+work of the run that deployed it. Deploy also refuses a `registered:` hint
+whose label no sidecar can carry.
+
+Its `ensure` picks among those sidecars the ones connected to this Hub, booted
+with the current adapter manifest, and with a free active slot: the person's
+own first, unless a tenant's sidecar had the work, then the one with the most
+free slots. It rejects with `registered_sidecar_not_allowed` once that person
+is no longer active. When no sidecar qualifies it rejects with
+`no_registered_sidecar`, which is retryable, so a deployment retries through
+its provisioning backoff while one connects; a probe fails at once. The
+rejection says when only a tenant's sidecar may run the work. It declares no
+capabilities, because the Hub cannot check what a machine it does not run
+guarantees, so it matches no work or tenant policy that requires or blocks one.
+The [probe rules](#probe-policy) do not apply to it. Its `destroy` answers
+`cleanup: required` and leaves the sidecar running, except for an unregistered
+or revoked sidecar, whose machine may be gone for good: there it answers
+`cleanup: confirmed`. A revoked sidecar counts as one until the Hub gives it
+its reconnect window back.
+
+A Hub reaches only the sidecars connected to it. With several Hubs, a
+registered sidecar therefore takes only work its own Hub places, and placement
+on another Hub rejects as if no sidecar were connected.
+
+A registered sidecar takes work only while it runs the Hub's current adapter
+manifest, which the registration response carries and
+`GET .../sidecars/adapter-manifest` returns. After the operator changes the
+manifest, it takes no new work until it restarts with the new one. The sidecar
+list shows such a sidecar with `adapterManifestCurrent: false`, and a
+`no_registered_sidecar` rejection says how many connected sidecars that may run
+the work load another manifest.
+
+With `sidecar:*` `create` a caller lists their own registered sidecars with
+`GET`, and with `sidecar:*` `manage` every registered sidecar in the tenant,
+personal ones included, so one whose custodian left can still be removed.
+`DELETE .../sidecars/:sidecarId` retires one the caller may list and revokes
+it, as described below. Its work gets no reconnect window, as when a provisioner
+reports a sidecar stopped with `endReconnectWindow`, and the Hub releases that
+work without waiting for the machine to clean up, including work whose cleanup
+was waiting for the machine or had stopped: it timed out waiting, ran out of
+retries or timed out preparing. A connected sidecar is told to undeploy it.
+Once the work is released, the Hub refuses the sidecar's token. Whatever is
+still on the machine, such as a copy of a run on a machine that was only
+offline, is left to its custodian, who should stop it. A caller with neither
+grant gets 403 from both routes, so a principal who lost `create` cannot remove
+their own sidecar. The sidecar is revoked by then, and takes work again without
+a new registration once they regain the grant.
+
+### Registering is a trusted action
+
+A registered sidecar runs on a machine the Hub does not control. It receives
+the plaintext secret of every credential its work uses, tenant credentials
+and credentials inherited from parent tenants included, and the run's Hub
+token, and whoever controls the machine can use them along with everything
+else the work handles. When it probes the work, it also picks which credentials
+the work binds and which of its tools and actions get a Hub token, so unless
+the deployment names a
+[reviewed definition version](#reviewing-a-probe-before-deploying), it can
+obtain any credential the tenant owns or inherits, and a Hub token for the run. They can
+also run code other than the approved definition, since the checks that pin it
+run on the sidecar. The Hub cannot prevent this without making every
+credentialed call itself. Holding `sidecar:*` `create` therefore amounts to
+using the secrets and the run authority of one's own deployments placed on
+one's sidecars, and holding `sidecar:*` `manage` to using those of every
+deployment placed on the tenant's sidecars. A deployment may bind any
+credential the tenant owns or inherits, so a holder of either grant who may
+also deploy can read every one of those secrets. Grant them only to principals
+trusted with those. The default owner and admin roles hold both through their
+`*` grants, so every owner and admin may register sidecars by default.
+
+The [custodian rule](#sidecar-custodians) bounds what registering exposes. A
+principal's sidecar runs only deployments for that principal, so registering
+one never exposes another principal's work. A tenant's sidecar runs every
+deployment of that tenant that asks for registered sidecars and delegates no
+creator's authority, whoever it is for, so the tenant's registrar can read
+that work too.
+
+So can anyone who may deploy there. The stock sidecar does not isolate the
+deployments it hosts from each other or from itself, so the code of any
+deployment on a tenant's sidecar can read the run state, credentials and Hub
+tokens of every other one, and the sidecar's own token, which connects as that
+sidecar. Placing a deployment on it needs only the grant to deploy and a
+registered hint, or a run already on registered sidecars. Register a tenant's
+sidecar only if everyone who may deploy in the tenant is trusted with all the
+work it will host. Where they are not, each person can register their own.
+
+Labels are not scoped by custodian: `registered:<label>` matches a tenant's
+sidecar as well as the person's own. The person's own sidecar is picked first,
+but no hint keeps work to it, so when it is offline or full the work goes to a
+tenant's sidecar with the same label.
+
+The Hub holds a deployment that acts for a person to what that person may do,
+wherever it runs. A run's own `mail.send:*:*` grant does not apply alone: the
+run sends only where that person may send too, and nowhere once they are no
+longer active. When a run deployed it, each of its invoker requirements needs
+that person's authority as well as the deploying run's. The mail of a
+deployment on registered sidecars also carries no `asset` coordinate, so other
+deployments of the same asset do not admit it by `mail.accept:asset:<id>`.
+
+The Hub records who registered each sidecar. The sidecar takes work only while
+that principal exists, is active and still holds the grant registering it
+needed, and until it is unregistered. Otherwise it is revoked: the `registered`
+provisioner skips it, the Hub places no work on it, and the Hub ends its work as
+it does when the sidecar is unregistered. The work gets no reconnect window, so
+its runs fail, or move to other capacity when they are paused or parked, and the
+Hub releases it without waiting for the machine to clean up. A connected sidecar
+is told to undeploy it once the Hub has handled what the sidecar already sent.
+If that takes more than 5 seconds, the Hub closes the connection instead and
+drops what it has not handled, such as run history. Either way the Hub tokens
+the sidecar was sent stop working. Once the registrar may run work on the
+sidecar again, it takes work again, with a reconnect window. Once no cleanup is
+left, the Hub treats the sidecar's handshakes as it does a retired sidecar's.
+
+The Hub checks this before it deploys to a registered sidecar or sends it a
+credential secret or a run's Hub token, so a revoked sidecar receives none of
+them, rotated credentials included. Once a sidecar is unregistered, every Hub
+also refuses to send its work mail. Losing a grant has no event of its own, so
+every 30 seconds each Hub also checks the registered sidecars connected to it
+and every registered sidecar that hosts work: work on a revoked sidecar ends
+within 5 seconds of that check, and a Hub still routing to an unregistered one
+stops. Until then a revoked sidecar can still receive mail, and either can
+receive its runs' grants, which carry no secret. A run that starts on a revoked
+sidecar starts without its Hub token. Secrets the sidecar received before it
+was revoked cannot be taken back, so rotate them.
 
 ## Tenant policy
 
@@ -556,11 +840,13 @@ await createHubServer({
 ```
 
 Probe rules are enforced independently from tenant policy and apply only to
-probe provisioner selection. They do not become workflow requirements. After
-the probe, the deployment chooser selects the deployment provisioner. If that
-provisioner is not the probe's provisioner with the same API version and
-binding fingerprint, the Hub releases the probe capacity and creates the
-deployment through the selected provisioner.
+probe provisioner selection. They do not become workflow requirements. They
+keep unapproved code off the operator's capacity, so they do not apply to a
+probe on [registered sidecars](#registered-sidecars), which run on their
+custodian's machines. After the probe, the deployment chooser selects the
+deployment provisioner. If that provisioner is not the probe's provisioner
+with the same API version and binding fingerprint, the Hub releases the probe
+capacity and creates the deployment through the selected provisioner.
 
 Probe and deployment provisioners are configured as separate lists. The same
 provisioner may appear in both lists, which permits the Hub to adopt matching
@@ -588,13 +874,24 @@ capacity, or both to implement another policy such as round-robin selection or
 priority with overflow. The chooser receives the matching provisioners and a
 context:
 
-| Field         | Meaning                                                                  |
-| ------------- | ------------------------------------------------------------------------ |
-| `purpose`     | `probe`, `deployment`, or `resume` for a paused deployment a wake places |
-| `tenantId`    | The deploying tenant                                                     |
-| `anchorRunId` | The deployment's anchor run, also while its probe is being placed        |
-| `signal`      | Aborts when the Hub stops waiting for the choice                         |
-| `attempts`    | The ensures that failed for this probe, deployment or wake, oldest first |
+| Field           | Meaning                                                                   |
+| --------------- | ------------------------------------------------------------------------- |
+| `purpose`       | `probe`, `deployment`, or `resume` for a paused deployment a wake places  |
+| `tenantId`      | The deploying tenant                                                      |
+| `anchorRunId`   | The deployment's anchor run, also for its probe. Absent for a probe alone |
+| `principalId`   | The principal who deployed the workflow                                   |
+| `placementHint` | The deployer's placement hint, when the deploy request carried one        |
+| `signal`        | Aborts when the Hub stops waiting for the choice                          |
+| `attempts`      | The ensures that failed for this probe, deployment or wake, oldest first  |
+
+`ensure` receives the same `principalId`, or for a deployment on registered
+sidecars the person it acts for, and the same `placementHint`. Both are frozen
+at deploy, so every later placement of the deployment, including a
+replacement or a wake, passes the same ones. The Hub reads the hint only to
+send work to [registered sidecars](#registered-sidecars); a hint that asks for
+one never reaches the chooser. The hint is user input, so a provisioner must
+not treat it as permission to place work anywhere; a provisioner may use the
+principal and the hint to keep sidecars per principal, or ignore them.
 
 ### Choosing for a wake
 

@@ -103,8 +103,8 @@ authoritative type shapes.
   — the reconciler that claims due allocations and asks a provisioner
   to ensure or destroy their sidecars, and the scheduler that polls it
   for due work.
-- `createDeploymentCapabilityPolicyResolver`, `adapterManifestDigest`
-  — the capability policy and adapter manifest checks of a placement.
+- `createDeploymentCapabilityPolicyResolver` — the capability policy
+  check of a placement.
 - `createSidecarTokenAuthenticator`, `createSidecarCredentialResolver`
   — authenticate a connecting sidecar and resolve its credentials.
 

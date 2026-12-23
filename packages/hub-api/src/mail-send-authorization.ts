@@ -25,9 +25,15 @@ import type {
   MailSendResult,
   MailSendSender,
 } from "@intx/hub-sessions";
-import { resolveLocalMailParty, type LocalMailParty } from "@intx/db";
+import {
+  readRunDeploymentOrigin,
+  resolveLocalMailParty,
+  type LocalMailParty,
+} from "@intx/db";
 import { principal } from "@intx/db/schema";
 import { getLogger } from "@intx/log";
+
+import { collectActingForGrants } from "./run-grant-materialization";
 
 const logger = getLogger(["hub-api", "mail-send-authorization"]);
 
@@ -228,6 +234,9 @@ export type MailSendAuthorizerDeps = {
  * a local party, and no domain that is a host name, such as an address
  * literal -- matches no grant, so it is refused.
  *
+ * A run whose deployment acts for a person sends only where that person may
+ * send too, and nowhere once they are no longer active.
+ *
  * The send check has no consumer, so it evaluates conditions with
  * `MAIL_SEND_CONDITION_REGISTRY` and not the hub's full registry. A stored
  * grant with a condition outside it throws, and the send fails closed.
@@ -243,9 +252,24 @@ export function createMailSendAuthorizer(
     const resolved = await resolveSender(deps.db, sender);
     if (!resolved.ok) return resolved;
 
-    const senderGrants = await deps
-      .grantStoreFor(deps.db)
-      .collectGrants(resolved.principalId, resolved.tenantId);
+    const grantStore = deps.grantStoreFor(deps.db);
+    const senderGrants = await grantStore.collectGrants(
+      resolved.principalId,
+      resolved.tenantId,
+    );
+    const origin = await readRunDeploymentOrigin(deps.db, resolved.principalId);
+    // Whoever runs a registered sidecar can send anything as a run on it, and
+    // deploy a run elsewhere that sends for them.
+    const actingForGrants =
+      origin !== null &&
+      (origin.onRegisteredSidecars || origin.actingForId !== null)
+        ? await collectActingForGrants(
+            deps.db,
+            grantStore,
+            resolved.tenantId,
+            origin.actingForId,
+          )
+        : null;
 
     const decisions: MailSendDecision[] = [];
     for (const recipient of recipients) {
@@ -257,11 +281,19 @@ export function createMailSendAuthorizer(
         decisions.push({ recipient, outcome: "unresolved", allowed: false });
         continue;
       }
-      const result = await evaluateMailSend({
+      let result = await evaluateMailSend({
         recipientCoordinates: coordinates,
         senderGrants,
         registry: MAIL_SEND_CONDITION_REGISTRY,
       });
+      if (result.allowed && actingForGrants !== null) {
+        const bound = await evaluateMailSend({
+          recipientCoordinates: coordinates,
+          senderGrants: actingForGrants,
+          registry: MAIL_SEND_CONDITION_REGISTRY,
+        });
+        if (!bound.allowed) result = bound;
+      }
       decisions.push({ recipient, outcome: "evaluated", ...result });
     }
     return { ok: true, decisions };

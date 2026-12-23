@@ -171,6 +171,8 @@ export function parseWorkflowDefinitionRow(
       row.credentialBindings === null || row.credentialBindings === undefined
         ? null
         : CredentialBindingArray.assert(row.credentialBindings),
+    hubConsumers:
+      row.hubConsumers == null ? null : StringArray.assert(row.hubConsumers),
   };
 }
 
@@ -180,6 +182,10 @@ export function parseWorkflowDefinitionVersionRow(
   return {
     ...row,
     status: WorkflowDefinitionVersionStatusValidator.assert(row.status),
+    grantSnapshot:
+      row.grantSnapshot == null
+        ? null
+        : GrantWalkSnapshot.assert(row.grantSnapshot),
   };
 }
 

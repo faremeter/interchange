@@ -173,7 +173,7 @@ describe("attachSidecarProvisioners", () => {
     expect(retired).toBe(0);
   });
 
-  test("lists the sidecars of the provisioner's own binding", async () => {
+  test("lists the binding's sidecars, filtered by valid sidecarIds", async () => {
     const hosts: SidecarProvisionerHost[] = [];
     const listed: unknown[] = [];
     const sidecars = [
@@ -189,20 +189,29 @@ describe("attachSidecarProvisioners", () => {
       provisioners: [provisioner("sandbox", hosts)],
       retireProvisionerSidecar: async () => null,
       ...unusedHostCalls,
-      listProvisionerSidecars: async (binding) => {
-        listed.push(binding);
+      listProvisionerSidecars: async (binding, options) => {
+        listed.push([binding, options]);
         return sidecars;
       },
       isConnected,
     });
 
     expect(await hosts[0]?.listSidecars()).toEqual(sidecars);
+    expect(await hosts[0]?.listSidecars({ sidecarIds: ["sc-idle"] })).toEqual(
+      sidecars,
+    );
+    const binding = {
+      provisionerId: "sandbox",
+      provisionerApiVersion: 2,
+      provisionerBindingFingerprint: "sandbox:v1",
+    };
     expect(listed).toEqual([
-      {
-        provisionerId: "sandbox",
-        provisionerApiVersion: 2,
-        provisionerBindingFingerprint: "sandbox:v1",
-      },
+      [binding, {}],
+      [binding, { sidecarIds: ["sc-idle"] }],
     ]);
+    await expect(hosts[0]?.listSidecars({ sidecarIds: [""] })).rejects.toThrow(
+      "invalid listSidecars call",
+    );
+    expect(listed).toHaveLength(2);
   });
 });

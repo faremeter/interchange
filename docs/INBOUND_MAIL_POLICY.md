@@ -173,6 +173,9 @@ Each relation admits a sender that stands in that relation to the deployment:
 - `principals` and `assets` name explicit senders by literal id. An id may not
   contain `:` or `*`.
 
+`self` and `assets` admit a deployment by its asset. A deployment on registered
+sidecars sends mail with no asset coordinate, so neither admits it.
+
 The default is deny. A workflow that declares no `mailAccept`, or declares no
 rule that matches the sender, refuses the mail unless an operator grant on the
 run principal admits the sender. The run principal exists from deploy, but an
@@ -195,15 +198,16 @@ At launch, each rule except `correspondent` becomes a
 `mail.accept:<coord-type>:<id>` grant on the run principal. A `correspondent`
 grant for a party is added when the run mails that party. The hub resolves the
 sender to its coordinates: its principal id, the asset behind its definition
-(for a deployment whose definition has an asset), and its tenant id. The first
-mail that fires a run is checked against the run's staged grants before the run
-exists. Later mail is checked against the grants that `collectGrants` returns
-for the run principal: its direct grants and the grants of its roles in the
-run's tenant. An operator can therefore refuse a sender with a `deny` on the
-run principal or one of its roles. The deny's action must match `accept`, the
-action of the launch and `correspondent` grants. The action does not change the
-rank, so a `deny` with the action `*` overrides an `accept` allow at the same
-coordinate.
+(for a deployment whose definition has an asset and that does not run on
+registered sidecars, whose machines can send anything as the run), and its
+tenant id. The first mail that fires a run is checked against the run's staged
+grants before the run exists. Later mail is checked against the grants that
+`collectGrants` returns for the run principal: its direct grants and the grants
+of its roles in the run's tenant. An operator can therefore refuse a sender
+with a `deny` on the run principal or one of its roles. The deny's action must
+match `accept`, the action of the launch and `correspondent` grants. The action
+does not change the rank, so a `deny` with the action `*` overrides an `accept`
+allow at the same coordinate.
 
 The grants that match any of the sender's coordinates form one set, and one
 grant wins. The order is:

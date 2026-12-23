@@ -40,3 +40,9 @@ export function resolveHubApiOrigin(
   }
   return url.origin;
 }
+
+export function sidecarWebSocketURLAt(origin: string): string {
+  const url = new URL("/api/sidecars/ws", origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.href;
+}

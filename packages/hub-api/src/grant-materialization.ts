@@ -58,6 +58,9 @@ export type ResolveGrantMaterializationArgs = {
   // The invoker's collected grants. Used to authorize invoker-sourced
   // requirements.
   invokerGrants: GrantRule[];
+  // Grants that must also allow each invoker-sourced requirement, from
+  // `loadInvokerBound`. Absent when there is no bound.
+  invokerBound?: GrantRule[];
   // The creator's collected grants. Used to authorize creator-sourced
   // requirements. Empty when the definition declares no creator requirements.
   creatorGrants: GrantRule[];
@@ -206,7 +209,26 @@ export async function resolveRequirementGrant(
         },
       };
     }
-    const allowExpiresAt = earlier(decision.expiresAt, ctx.invokerExpiresAt);
+    let allowExpiresAt = earlier(decision.expiresAt, ctx.invokerExpiresAt);
+    if (ctx.invokerBound !== undefined) {
+      const bound = await authorizeActionUntil(
+        delegatableInvokerGrants(ctx.invokerBound),
+        req.resource,
+        req.action,
+        { conditions: "pessimistic" },
+      );
+      if (!bound.ok) {
+        return {
+          ok: false,
+          rejection: {
+            status: 403,
+            code: "insufficient_grants",
+            message: `The principal this deployment acts for lacks authority for ${req.resource}/${req.action} (${bound.reason})`,
+          },
+        };
+      }
+      allowExpiresAt = earlier(bound.expiresAt, allowExpiresAt);
+    }
     return {
       ok: true,
       row: makeGrantRow({

@@ -10,9 +10,18 @@ import { CreateOAuthClient } from "./oauth-clients";
 import { UpdatePrincipal } from "./principals";
 import { CreateProvider } from "./providers";
 import { SignedSendMessage } from "./sessions";
+import { RegisterSidecarRequest } from "./sidecar-registration";
 import { StepStateSnapshot } from "./step-state-snapshot";
 import { CreateWallet } from "./wallets";
 import { RecoverWorkflowCapacityRequest } from "./workflow-lifecycle";
+import { DeployWorkflowRequest, ProbeWorkflowRequest } from "./workflows";
+
+const deployBody = {
+  source: { kind: "registry", registry: "npm" },
+  entry: "index.ts",
+  sourceOfferingIds: ["offering"],
+  defaultSourceOfferingId: "offering",
+};
 
 function errorSummary(result: unknown): string {
   if (!(result instanceof type.errors)) {
@@ -143,6 +152,49 @@ describe("doc meta", () => {
       }),
       constraint: "version must be 1",
       doc: "Snapshot format version",
+    },
+    {
+      name: "DeployWorkflowRequest.placementHint",
+      result: DeployWorkflowRequest({
+        ...deployBody,
+        placementHint: "x".repeat(257),
+      }),
+      constraint: "placementHint must be at most length 256",
+      doc: "Where the deployer",
+    },
+    {
+      name: "RegisterSidecarRequest.custodian",
+      result: RegisterSidecarRequest({ custodian: "x" }),
+      constraint: '"principal" or "tenant"',
+      doc: "Who controls the machine",
+    },
+    {
+      name: "RegisterSidecarRequest.labels",
+      result: RegisterSidecarRequest({
+        custodian: "tenant",
+        labels: Array.from({ length: 17 }, (_, i) => `l${String(i)}`),
+      }),
+      constraint: "labels must be at most length 16",
+      doc: "Labels a placement hint",
+    },
+    {
+      name: "DeployWorkflowRequest.definitionVersionId",
+      result: DeployWorkflowRequest({
+        ...deployBody,
+        definitionVersionId: "",
+      }),
+      constraint: "definitionVersionId must be non-empty",
+      doc: "A definition version a probe",
+    },
+    {
+      name: "ProbeWorkflowRequest.placementHint",
+      result: ProbeWorkflowRequest({
+        source: deployBody.source,
+        entry: deployBody.entry,
+        placementHint: "",
+      }),
+      constraint: "placementHint must be non-empty",
+      doc: "Where the probe should run",
     },
   ];
 

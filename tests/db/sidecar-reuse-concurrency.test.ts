@@ -27,11 +27,14 @@ import {
 } from "@intx/test-harness/db-harness";
 import {
   seedAsset,
+  seedPrincipal,
   seedTenants,
   seedWorkflowRun,
+  seedWorkflowRunLaunchSpec,
 } from "@intx/test-harness/seed";
 
 const TENANT_ID = "tenant-reuse-locks";
+const DEPLOYER_ID = "prn-reuse-locks-deployer";
 const ASSET_ID = "asset-reuse-locks";
 const SHARED_SIDECAR_ID = "sidecar-shared";
 const MANIFEST_DIGEST = "1".repeat(64);
@@ -70,6 +73,7 @@ describe.skipIf(!harnessDbEnvAvailable())("sidecar ownership locking", () => {
   beforeEach(async () => {
     await h.reset();
     await seedTenants(h.db, [{ id: TENANT_ID }]);
+    await seedPrincipal(h.db, { id: DEPLOYER_ID, tenantId: TENANT_ID });
     await seedAsset(h.db, {
       id: ASSET_ID,
       tenantId: TENANT_ID,
@@ -118,6 +122,7 @@ describe.skipIf(!harnessDbEnvAvailable())("sidecar ownership locking", () => {
     await h.db.insert(workflowProbe).values({
       id: "probe-holder",
       tenantId: TENANT_ID,
+      principalId: DEPLOYER_ID,
       definitionAssetId: ASSET_ID,
       sidecarId,
       source: { kind: "registry", registry: "npmjs" },
@@ -669,6 +674,11 @@ describe.skipIf(!harnessDbEnvAvailable())("sidecar ownership locking", () => {
       id: "run-adopted",
       anchorRunId: "run-adopted",
       tenantId: TENANT_ID,
+    });
+    await seedWorkflowRunLaunchSpec(h.db, {
+      anchorRunId: "run-adopted",
+      sourceAuthorityPrincipalId: DEPLOYER_ID,
+      grantSnapshot: null,
     });
     const store = createSidecarAllocationStore(h.db, {
       getSidecarInventory: () => undefined,

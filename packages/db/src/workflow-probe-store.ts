@@ -7,6 +7,7 @@ import type { DB, DBExecutor } from "./client";
 import { sidecar, workflowProbe, type WorkflowProbeStatus } from "./schema";
 import {
   assertSidecarReusable,
+  recordSidecarScope,
   lockSidecars,
   retireSidecar,
 } from "./sidecar-reuse";
@@ -20,6 +21,12 @@ export type WorkflowProbe = WorkflowProbeRow;
 export type CreateWorkflowProbeArgs = {
   readonly id: string;
   readonly tenantId: string;
+  /**
+   * Whom the probed deployment is for: its deployer, or the person a
+   * deployment on registered sidecars acts for.
+   */
+  readonly principalId: string;
+  readonly tenantSidecarsOnly: boolean;
   readonly definitionAssetId: string;
   readonly source: WorkflowDefinitionSource;
   readonly entry: string;
@@ -92,6 +99,8 @@ export function createWorkflowProbeStore(db: DBHandle) {
         .values({
           id: args.id,
           tenantId: args.tenantId,
+          principalId: args.principalId,
+          tenantSidecarsOnly: args.tenantSidecarsOnly,
           definitionAssetId: args.definitionAssetId,
           source: args.source,
           entry: args.entry,
@@ -167,6 +176,7 @@ export function createWorkflowProbeStore(db: DBHandle) {
       probeId: string;
       sidecarId?: string;
       externalRef?: string;
+      scope?: string;
       now?: Date;
     }): Promise<WorkflowProbe | null> {
       return db.transaction(async (tx) => {
@@ -195,6 +205,7 @@ export function createWorkflowProbeStore(db: DBHandle) {
                 probe.provisionerBindingFingerprint,
             },
             adapterManifestDigest: probe.adapterManifestDigest,
+            placing: probe,
           });
         }
         const [updated] = await tx
@@ -219,6 +230,12 @@ export function createWorkflowProbeStore(db: DBHandle) {
         if (reusedSidecarId !== undefined && boundSidecarId !== null) {
           await tx.delete(sidecar).where(eq(sidecar.id, boundSidecarId));
         }
+        if (args.scope !== undefined && updated.sidecarId !== null)
+          await recordSidecarScope(tx, {
+            sidecarId: updated.sidecarId,
+            scope: args.scope,
+            now: timestamp(args.now),
+          });
         return updated;
       });
     },

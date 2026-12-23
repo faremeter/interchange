@@ -758,7 +758,7 @@ export function createRunRoutes({
       tags: ["Runs"],
       summary: "Release workflow capacity",
       description:
-        "Durably requests release of a terminal top-level run's allocation. Poll the Location header for cleanup status. Stopped cleanup returns 409. After a cleanup disconnect timeout, automatic cleanup resumes only if the sidecar reconnects. If the sidecar has been destroyed, operator recovery is required. Exhausted retries, permanent provider rejections, `provisioner_unavailable`, and `sidecar_cleanup_preparation_timeout` require operator recovery. Reconnects and this request do not restart exhausted cleanup. Once removal is confirmed outside the Hub, `POST .../capacity/recover` releases the allocation. Returns 503 while accepted run history cannot yet be reconciled; retry later.",
+        "Durably requests release of a terminal top-level run's allocation. Poll the Location header for cleanup status. Stopped cleanup returns 409. After a cleanup disconnect timeout, automatic cleanup resumes only if the sidecar reconnects. If the sidecar has been destroyed, operator recovery is required. Exhausted retries, permanent provider rejections, `provisioner_unavailable`, and `sidecar_cleanup_preparation_timeout` require operator recovery. Reconnects and this request do not restart exhausted cleanup. Unregistering or revoking a registered sidecar resumes its disconnect timeouts, exhausted retries and preparation timeouts. Once removal is confirmed outside the Hub, `POST .../capacity/recover` releases the allocation. Returns 503 while accepted run history cannot yet be reconciled; retry later.",
       responses: {
         202: { description: "Release requested" },
         204: { description: "Capacity already released or absent" },
@@ -802,19 +802,19 @@ export function createRunRoutes({
           return errorResponse(
             c,
             "conflict",
-            "Automatic cleanup retries are exhausted; operator intervention is required",
+            "Automatic cleanup retries are exhausted; operator intervention is required. Unregistering or revoking a registered sidecar resumes its cleanup.",
           );
         case "cleanup_failed":
           return errorResponse(
             c,
             "conflict",
-            "Capacity cleanup failed permanently; operator intervention is required",
+            "Capacity cleanup stopped; operator intervention is required. Unregistering or revoking a registered sidecar resumes cleanup that timed out preparing.",
           );
         case "cleanup_disconnected":
           return errorResponse(
             c,
             "conflict",
-            "Cleanup timed out waiting for the sidecar; capacity remains reserved. Automatic cleanup resumes only if the sidecar reconnects. If the sidecar has been destroyed, operator recovery is required.",
+            "Cleanup timed out waiting for the sidecar; capacity remains reserved. Automatic cleanup resumes only if the sidecar reconnects or, for a registered sidecar, is unregistered or revoked. If the sidecar has been destroyed, operator recovery is required.",
           );
         case "released":
           return c.body(null, 204);

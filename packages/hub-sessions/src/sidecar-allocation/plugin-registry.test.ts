@@ -32,6 +32,7 @@ function choiceContext(
     purpose: "deployment",
     tenantId: "tnt-1",
     anchorRunId: "run-1",
+    principalId: "prn-1",
     signal: new AbortController().signal,
     attempts: [],
     ...overrides,
@@ -326,5 +327,104 @@ describe("createSidecarPluginRegistry", () => {
         source: { kind: "workflow" },
       });
     }
+  });
+
+  describe("registered sidecars", () => {
+    const anyPolicy = { tenantPolicies: [], workflowRules: [] };
+
+    test("go only to work whose hint asks for one, without the chooser", async () => {
+      const containers = provisioner("containers");
+      const registered = provisioner("registered");
+      const chosen: (readonly SidecarProvisioner[])[] = [];
+      const registry = createSidecarPluginRegistry({
+        provisioners: [containers],
+        chooser: (candidates) => {
+          chosen.push(candidates);
+          return candidates[0] ?? null;
+        },
+        registeredSidecars: registered,
+      });
+
+      for (const placementHint of ["registered", "registered:gpu"])
+        expect(
+          await registry.selectProvisioner(
+            anyPolicy,
+            choiceContext({ placementHint }),
+          ),
+        ).toEqual({ ok: true, provisioner: registered });
+      for (const placementHint of [undefined, "laptop", "registeredx"])
+        expect(
+          await registry.selectProvisioner(
+            anyPolicy,
+            choiceContext(placementHint !== undefined ? { placementHint } : {}),
+          ),
+        ).toEqual({ ok: true, provisioner: containers });
+      expect(chosen).toEqual([[containers], [containers], [containers]]);
+      expect(registry.getProvisioner("registered")).toBe(registered);
+    });
+
+    test("work that asks for one never falls back to the operator's capacity", async () => {
+      const registry = createSidecarPluginRegistry({
+        provisioners: [provisioner("containers")],
+      });
+
+      for (const placementHint of ["registered", "registered:gpu"])
+        expect(
+          await registry.selectProvisioner(
+            anyPolicy,
+            choiceContext({ placementHint }),
+          ),
+        ).toEqual({ ok: false, reason: "no_match", mismatches: {} });
+    });
+
+    test("do not match work that requires a capability", async () => {
+      const registry = createSidecarPluginRegistry({
+        provisioners: [
+          provisioner("containers", "containers:v1", [
+            { capability: "runtime:browser", state: "available" },
+          ]),
+        ],
+        registeredSidecars: provisioner("registered"),
+      });
+
+      const selection = await registry.selectProvisioner(
+        {
+          tenantPolicies: [],
+          workflowRules: [{ capability: "runtime:browser", effect: "require" }],
+        },
+        choiceContext({ placementHint: "registered" }),
+      );
+      expect(selection).toMatchObject({ ok: false, reason: "no_match" });
+      if (!selection.ok && selection.reason === "no_match")
+        expect(Object.keys(selection.mismatches)).toEqual(["registered"]);
+    });
+
+    test("take probes the probe rules would keep off the operator's capacity", async () => {
+      const registered = provisioner("registered");
+      const registry = createSidecarPluginRegistry({
+        provisioners: [provisioner("containers")],
+        registeredSidecars: registered,
+      });
+      const policy = {
+        tenantPolicies: [],
+        probeRules: [
+          { capability: "isolation:workload", effect: "require" as const },
+        ],
+        workflowRules: [],
+      };
+
+      expect(
+        await registry.selectProvisioner(
+          policy,
+          choiceContext({ purpose: "probe", placementHint: "registered" }),
+        ),
+      ).toEqual({ ok: true, provisioner: registered });
+      expect(
+        await registry.selectProvisioner(
+          policy,
+          choiceContext({ purpose: "probe" }),
+        ),
+      ).toMatchObject({ ok: false, reason: "no_match" });
+    });
   });
 });

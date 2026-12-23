@@ -6,12 +6,14 @@ import { describe, test, expect } from "bun:test";
 
 import { computeWireDefinitionHash } from "@intx/types/wire-definition-hash";
 import type { CredentialBinding } from "@intx/types";
+import { HUB_CREDENTIAL_HANDLE } from "@intx/types/credential-delivery";
 import type { WorkflowDefinitionSource } from "@intx/types/workflow-sources";
 import { WorkflowProjectionDefinition } from "@intx/types/sidecar";
 import { action, defineWorkflow, projectLiveToInert } from "@intx/workflow";
 
 import {
   gateAndFreezeProbeResult,
+  type FrozenApproval,
   type PersistFrozenApprovalFn,
 } from "./workflow-probe-gate";
 import type { WorkflowProbeResult } from "./ws/sidecar-contracts";
@@ -34,6 +36,7 @@ const persistMustNotRun: PersistFrozenApprovalFn = async () => {
 // can refuse it.
 async function probeFor(
   credentialBindings: readonly CredentialBinding[],
+  handles: readonly string[] = ["gh"],
 ): Promise<WorkflowProbeResult> {
   const projection = WorkflowProjectionDefinition.assert(
     projectLiveToInert(
@@ -43,7 +46,7 @@ async function probeFor(
         steps: {
           push: action({
             handler: "push",
-            credentials: ["gh"],
+            credentials: [...handles],
             effect: { requires: ["call"] },
           }),
         },
@@ -92,19 +95,25 @@ describe("gateAndFreezeProbeResult credential bindings", () => {
     );
   });
 
-  test("approves deliverable bindings", async () => {
-    let persisted = 0;
+  test("approves deliverable bindings and freezes them with the Hub consumers", async () => {
+    const saved: FrozenApproval[] = [];
     const result = await gateAndFreezeProbeResult({
       assetId: "asset-1",
       source: DEFINITION_SOURCE,
-      probeResult: await probeFor([pushBinding]),
+      probeResult: await probeFor([pushBinding], ["gh", HUB_CREDENTIAL_HANDLE]),
       approvals: { kind: "approve-probed" },
-      persist: async () => {
-        persisted += 1;
-        return { definitionId: "def-1" };
+      persist: async (approval) => {
+        saved.push(approval);
+        return { definitionId: "def-1", definitionVersionId: "ver-1" };
       },
     });
-    expect(result.ok).toBe(true);
-    expect(persisted).toBe(1);
+    expect(result).toMatchObject({
+      ok: true,
+      definitionId: "def-1",
+      definitionVersionId: "ver-1",
+    });
+    expect(saved).toMatchObject([
+      { credentialBindings: [pushBinding], hubConsumers: ["action:push"] },
+    ]);
   });
 });

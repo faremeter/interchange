@@ -167,7 +167,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { principalId: RUN_PRINCIPAL_ID, consumers: [CONSUMER] },
         h.db,
       );
-      const [delivered] = await store.loadDelivery(RUN_PRINCIPAL_ID);
+      const [delivered] = await store.loadDelivery(
+        RUN_PRINCIPAL_ID,
+        h.db,
+        async () => true,
+      );
       if (delivered === undefined) throw new Error("expected a run token");
       token = delivered.token;
     });
@@ -320,7 +324,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
           { principalId: otherRunPrincipalId, consumers: [CONSUMER] },
           h.db,
         );
-        const [otherDelivered] = await store.loadDelivery(otherRunPrincipalId);
+        const [otherDelivered] = await store.loadDelivery(
+          otherRunPrincipalId,
+          h.db,
+          async () => true,
+        );
         if (otherDelivered === undefined) {
           throw new Error("expected a run token");
         }
@@ -413,7 +421,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { principalId: USER_PRINCIPAL_ID, consumers: [CONSUMER] },
         h.db,
       );
-      const [userToken] = await store.loadDelivery(USER_PRINCIPAL_ID);
+      const [userToken] = await store.loadDelivery(
+        USER_PRINCIPAL_ID,
+        h.db,
+        async () => true,
+      );
       if (userToken === undefined) throw new Error("expected a run token");
       const res = await makeApp([RUN_EVERYTHING]).request(RUNS, {
         headers: { authorization: `Bearer ${userToken.token}` },

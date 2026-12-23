@@ -98,6 +98,10 @@ export type SidecarRouter = {
    */
   getConnectorState(agentAddress: string): ConnectorThreadState | null;
   sendAgentUndeploy(agentAddress: string, reason: string): Promise<void>;
+  /**
+   * Material goes only to an identity that is still current. A push to one
+   * that is not, such as a revoked sidecar's, detaches it and rejects.
+   */
   sendCredentialsUpdate(
     agentAddress: string,
     delivery: CredentialDelivery,
@@ -140,6 +144,11 @@ export type SidecarRouter = {
   dispatchAgentEvent(agentAddress: string, event: unknown): void;
 
   getConnectedSidecars(): string[];
+  /**
+   * Closes the sidecar's connection to this Hub now, without waiting for the
+   * frames queued on it, and ends its work as a lost connection does.
+   */
+  disconnectSidecar(sidecarId: string): void;
   getRoutableAddresses(): string[];
 
   /** Event map and emission semantics live in `sidecar-events.ts`. */

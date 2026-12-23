@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   index,
   integer,
@@ -40,6 +41,14 @@ export const workflowProbe = pgTable(
     tenantId: text("tenant_id")
       .notNull()
       .references(() => tenant.id, { onDelete: "restrict" }),
+    // Whom the probed deployment is for: its deployer, or the person a
+    // deployment on registered sidecars acts for. No foreign key: probes
+    // from before this column hold the placeholder 'unrecorded'.
+    principalId: text("principal_id").notNull(),
+    // As the probed deployment's launch spec would record it.
+    tenantSidecarsOnly: boolean("tenant_sidecars_only")
+      .notNull()
+      .default(false),
     definitionAssetId: text("definition_asset_id")
       .notNull()
       .references(() => asset.id, { onDelete: "restrict" }),
@@ -57,8 +66,10 @@ export const workflowProbe = pgTable(
     provisionerBindingFingerprint: text(
       "provisioner_binding_fingerprint",
     ).notNull(),
+    // A finished probe outlives a sidecar deleted with its principal
+    // custodian.
     sidecarId: text("sidecar_id").references(() => sidecar.id, {
-      onDelete: "restrict",
+      onDelete: "set null",
     }),
     // The digest of the adapter manifest that the Hub sends in the ensure for
     // this probe. For a probe with a sidecar, it is the manifest that the

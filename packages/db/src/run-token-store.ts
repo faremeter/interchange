@@ -1,4 +1,13 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  or,
+} from "drizzle-orm";
 
 import { sha256 } from "@intx/crypto";
 import { actionConsumer, toolConsumer } from "@intx/authz";
@@ -12,6 +21,9 @@ import {
 import type { DB, DBExecutor } from "./client";
 import { principal } from "./schema/principals";
 import { runToken } from "./schema/run-tokens";
+import { sidecar } from "./schema/sidecar";
+import { sidecarAllocation } from "./schema/sidecar-allocation";
+import { workflowRun } from "./schema/workflow-run";
 
 type DBHandle = DB["db"];
 
@@ -59,6 +71,137 @@ export async function deleteRunTokensForPrincipals(
     .where(inArray(runToken.principalId, [...principalIds]));
 }
 
+async function dropRunTokenSecretsOfDeployments(
+  tx: DBExecutor,
+  anchorRunIds: readonly string[],
+): Promise<void> {
+  await tx
+    .update(runToken)
+    .set({ tokenHashSha256: null, sealedToken: null })
+    .where(
+      inArray(
+        runToken.principalId,
+        tx
+          .select({ id: principal.id })
+          .from(principal)
+          .innerJoin(
+            workflowRun,
+            and(
+              eq(workflowRun.id, principal.refId),
+              eq(workflowRun.tenantId, principal.tenantId),
+            ),
+          )
+          .where(
+            and(
+              eq(principal.kind, "workflow"),
+              inArray(workflowRun.anchorRunId, [...anchorRunIds]),
+            ),
+          ),
+      ),
+    );
+}
+
+/**
+ * Drop the secret of every token the deployment's runs hold, so a copy that
+ * was sent them can no longer use them. Each token gets a new secret when it
+ * is next delivered. Needs no cipher, so the transaction that moves the
+ * deployment calls it.
+ */
+export async function dropDeploymentRunTokenSecrets(
+  tx: DBExecutor,
+  anchorRunId: string,
+): Promise<void> {
+  await dropRunTokenSecretsOfDeployments(tx, [anchorRunId]);
+}
+
+/**
+ * Drop the token secrets of every deployment on a registered sidecar that is
+ * being revoked or unregistered, as `dropDeploymentRunTokenSecrets` does for
+ * one that moves. The caller must have recorded that first, under the
+ * sidecar's row lock. Locking the work here waits for any delivery minting
+ * under `readRunPlacement`'s lock, and a later one sees the record.
+ */
+export async function dropSidecarRunTokenSecrets(
+  tx: DBExecutor,
+  sidecarId: string,
+): Promise<void> {
+  const work = await tx
+    .select({ anchorRunId: sidecarAllocation.anchorRunId })
+    .from(sidecarAllocation)
+    .where(
+      and(
+        eq(sidecarAllocation.sidecarId, sidecarId),
+        notInArray(sidecarAllocation.status, ["released", "failed"]),
+      ),
+    )
+    .for("update");
+  if (work.length === 0) return;
+  await dropRunTokenSecretsOfDeployments(
+    tx,
+    work.map(({ anchorRunId }) => anchorRunId),
+  );
+}
+
+/**
+ * The tenant of `runId` and the sidecar it runs on, while its deployment is
+ * allocated at `placement`; null when the run is not placed there. With
+ * `lock`, for a delivery that mints a new secret, the allocation stays
+ * locked for share until the transaction ends, and a registered sidecar that
+ * was revoked or unregistered does not count. A move or revocation that drops
+ * the run's secrets locks that row first, so a secret minted under the lock
+ * lands wholly before the drop or sees that the run left or its sidecar may
+ * not have it.
+ */
+export async function readRunPlacement(
+  executor: DBExecutor,
+  runId: string,
+  placement: { readonly allocationId: string; readonly generation: number },
+  { lock = false }: { readonly lock?: boolean } = {},
+): Promise<{
+  readonly tenantId: string;
+  readonly sidecarId: string | null;
+} | null> {
+  const query = executor
+    .select({
+      tenantId: workflowRun.tenantId,
+      sidecarId: sidecarAllocation.sidecarId,
+    })
+    .from(sidecarAllocation)
+    .innerJoin(
+      workflowRun,
+      eq(workflowRun.anchorRunId, sidecarAllocation.anchorRunId),
+    )
+    .where(
+      and(
+        eq(workflowRun.id, runId),
+        eq(sidecarAllocation.id, placement.allocationId),
+        eq(sidecarAllocation.generation, placement.generation),
+        eq(sidecarAllocation.status, "allocated"),
+      ),
+    );
+  if (!lock) return (await query)[0] ?? null;
+  const [row] = await query.for("share", { of: sidecarAllocation });
+  if (row === undefined) return null;
+  if (row.sidecarId === null) return row;
+  // Its own statement, so it sees a revocation that committed while the lock
+  // was awaited: revoking only locks the allocation, which the read above
+  // then returns as it was.
+  const [revoked] = await executor
+    .select({ id: sidecar.id })
+    .from(sidecar)
+    .where(
+      and(
+        eq(sidecar.id, row.sidecarId),
+        isNotNull(sidecar.custodianTenantId),
+        or(
+          isNotNull(sidecar.retiredAt),
+          isNotNull(sidecar.reconnectWindowEndedAt),
+        ),
+      ),
+    );
+  return revoked === undefined ? row : null;
+}
+
 export type CreateRunTokenStoreDeps = {
   db: DBHandle;
   /**
@@ -78,6 +221,47 @@ export type CreateRunTokenStoreDeps = {
  * for delivery. No method other than `loadDelivery` returns a secret.
  */
 export function createRunTokenStore({ db, cipher }: CreateRunTokenStoreDeps) {
+  async function mintSecret(id: string) {
+    const token = generateBearerSecret(RUN_TOKEN_PREFIX);
+    return {
+      token,
+      tokenHashSha256: await sha256(token),
+      sealedToken: await cipher.encrypt(
+        token,
+        runTokenAad(id, SEALED_TOKEN_COLUMN),
+      ),
+    };
+  }
+
+  function unseal(id: string, sealedToken: string): Promise<string> {
+    return cipher.decrypt(sealedToken, runTokenAad(id, SEALED_TOKEN_COLUMN));
+  }
+
+  // Concurrent deliveries all deliver the secret the first of them minted.
+  // Null once the token is gone with its principal.
+  async function mintDroppedSecret(
+    executor: DBExecutor,
+    id: string,
+  ): Promise<string | null> {
+    const { token, ...secret } = await mintSecret(id);
+    const [minted] = await executor
+      .update(runToken)
+      .set(secret)
+      .where(and(eq(runToken.id, id), isNull(runToken.sealedToken)))
+      .returning({ id: runToken.id });
+    if (minted !== undefined) return token;
+    const [current] = await executor
+      .select({ sealedToken: runToken.sealedToken })
+      .from(runToken)
+      .where(eq(runToken.id, id));
+    if (current === undefined) return null;
+    if (current.sealedToken === null)
+      throw new Error(
+        `Run token ${id} lost its secret again while it was being delivered`,
+      );
+    return unseal(id, current.sealedToken);
+  }
+
   return {
     /**
      * Mint a token for each consumer the principal does not hold one for yet.
@@ -95,18 +279,15 @@ export function createRunTokenStore({ db, cipher }: CreateRunTokenStoreDeps) {
           );
         }
         const id = generateId("runToken");
-        const token = generateBearerSecret(RUN_TOKEN_PREFIX);
+        const { tokenHashSha256, sealedToken } = await mintSecret(id);
         await tx
           .insert(runToken)
           .values({
             id,
             principalId: args.principalId,
             consumer,
-            tokenHashSha256: await sha256(token),
-            sealedToken: await cipher.encrypt(
-              token,
-              runTokenAad(id, SEALED_TOKEN_COLUMN),
-            ),
+            tokenHashSha256,
+            sealedToken,
           })
           .onConflictDoNothing({
             target: [runToken.principalId, runToken.consumer],
@@ -130,23 +311,35 @@ export function createRunTokenStore({ db, cipher }: CreateRunTokenStoreDeps) {
       return row;
     },
 
-    /** Unseal every token the principal holds, ordered by consumer. */
-    async loadDelivery(principalId: string): Promise<RunTokenDelivery[]> {
-      const rows = await db
+    /**
+     * Unseal every token the principal holds, ordered by consumer, while
+     * `placed` agrees the run is still where the delivery goes. A token whose
+     * secret was dropped gets a new one first; `placed` is told so, since it
+     * must then hold the placement until commit. See `readRunPlacement`.
+     */
+    async loadDelivery(
+      principalId: string,
+      executor: DBExecutor,
+      placed: (forNewSecret: boolean) => Promise<boolean>,
+    ): Promise<RunTokenDelivery[]> {
+      const rows = await executor
         .select()
         .from(runToken)
         .where(eq(runToken.principalId, principalId))
         .orderBy(asc(runToken.consumer));
+      if (rows.length === 0) return [];
+      // Asked after the rows are read: a secret among them minted after the
+      // run moved committed after the move, so this read sees the move.
+      if (!(await placed(rows.some((row) => row.sealedToken === null))))
+        return [];
       const delivery: RunTokenDelivery[] = [];
       for (const row of rows) {
-        delivery.push({
-          id: row.id,
-          consumer: row.consumer,
-          token: await cipher.decrypt(
-            row.sealedToken,
-            runTokenAad(row.id, SEALED_TOKEN_COLUMN),
-          ),
-        });
+        const token =
+          row.sealedToken === null
+            ? await mintDroppedSecret(executor, row.id)
+            : await unseal(row.id, row.sealedToken);
+        if (token !== null)
+          delivery.push({ id: row.id, consumer: row.consumer, token });
       }
       return delivery;
     },

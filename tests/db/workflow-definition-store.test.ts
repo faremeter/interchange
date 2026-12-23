@@ -19,13 +19,13 @@ import {
   workflowDefinitionVersion,
 } from "@intx/db/schema";
 import {
-  createWorkflowDefinitionStore,
+  recordWorkflowDefinitionDeployed,
   resolveDefinitionIdForAsset,
 } from "@intx/db";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 describe.skipIf(!harnessDbEnvAvailable())(
-  "createWorkflowDefinitionStore.rollback (real DB)",
+  "workflow definition store (real DB)",
   () => {
     let h: TestDb;
 
@@ -65,59 +65,32 @@ describe.skipIf(!harnessDbEnvAvailable())(
       ]);
     }
 
-    async function versionStatus(version: string): Promise<string | undefined> {
-      const row = await h.db.query.workflowDefinitionVersion.findFirst({
-        where: and(
-          eq(workflowDefinitionVersion.definitionId, "wfd_1"),
-          eq(workflowDefinitionVersion.version, version),
-        ),
-      });
-      return row?.status;
-    }
-
-    test("rolls back: activates the target, deactivates current, repoints currentVersion", async () => {
+    test("concurrent deployments of two versions leave one active version, the current one", async () => {
       await seedDefinition();
-      const store = createWorkflowDefinitionStore(h.db);
+      const deploy = (definitionVersionId: string) =>
+        h.db.transaction((tx) =>
+          recordWorkflowDefinitionDeployed(tx, {
+            definitionId: "wfd_1",
+            definitionVersionId,
+          }),
+        );
 
-      const result = await store.rollback("tnt_root", "wfd_1", "1");
-
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.definition.currentVersion).toBe("1");
-      }
-      expect(await versionStatus("1")).toBe("active");
-      expect(await versionStatus("2")).toBe("inactive");
+      await Promise.all([
+        deploy("wdv_1"),
+        deploy("wdv_2"),
+        deploy("wdv_1"),
+        deploy("wdv_2"),
+      ]);
 
       const def = await h.db.query.workflowDefinition.findFirst({
         where: eq(workflowDefinition.id, "wfd_1"),
       });
-      expect(def?.currentVersion).toBe("1");
-    });
-
-    test("returns definition_not_found for an unknown definition", async () => {
-      await seedDefinition();
-      const store = createWorkflowDefinitionStore(h.db);
-      const result = await store.rollback("tnt_root", "wfd_missing", "1");
-      expect(result).toEqual({ ok: false, reason: "definition_not_found" });
-    });
-
-    test("returns definition_not_found across a tenant boundary", async () => {
-      await seedDefinition();
-      await seedTenants(h.db, [{ id: "tnt_other" }]);
-      const store = createWorkflowDefinitionStore(h.db);
-      const result = await store.rollback("tnt_other", "wfd_1", "1");
-      expect(result).toEqual({ ok: false, reason: "definition_not_found" });
-      // The cross-tenant miss changed nothing.
-      expect(await versionStatus("2")).toBe("active");
-    });
-
-    test("returns version_not_found for an unknown version", async () => {
-      await seedDefinition();
-      const store = createWorkflowDefinitionStore(h.db);
-      const result = await store.rollback("tnt_root", "wfd_1", "99");
-      expect(result).toEqual({ ok: false, reason: "version_not_found" });
-      // No partial write: the active version is unchanged.
-      expect(await versionStatus("2")).toBe("active");
+      const active = await h.db.query.workflowDefinitionVersion.findMany({
+        where: eq(workflowDefinitionVersion.status, "active"),
+      });
+      expect(active.map((row) => row.version)).toEqual([
+        def?.currentVersion ?? "",
+      ]);
     });
 
     test("resolveDefinitionIdForAsset resolves a folded selector and nulls a miss", async () => {

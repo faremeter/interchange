@@ -29,6 +29,7 @@ function createRequest(
     generation,
     tenantId: "tnt_test",
     anchorRunId: "run_test",
+    principalId: "prn_test",
     sidecarId,
     token: `token_${String(generation)}`,
     hubWebSocketUrl: "ws://127.0.0.1:3000/api/sidecars/ws",

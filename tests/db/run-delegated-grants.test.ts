@@ -103,6 +103,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
       perStep?: GrantWalkSnapshot["perStep"];
       creator?: string | null;
       deployer?: string;
+      // Deploy onto registered sidecars, acting for this principal.
+      actingFor?: string;
       tenantId?: string;
       status?: "deployed" | "running" | "completed";
       principalCreatedAt?: Date;
@@ -156,6 +158,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
                 perStep: opts.perStep ?? [],
                 grantRequirements: opts.requirements,
               },
+        ...(opts.actingFor !== undefined
+          ? {
+              placementHint: "registered",
+              actingForPrincipalId: opts.actingFor,
+            }
+          : {}),
       });
       return runPrincipalId;
     }
@@ -488,6 +496,41 @@ describe.skipIf(!harnessDbEnvAvailable())(
         await grantDeployerVault();
 
         expect(await rederive([DEPLOYER])).toEqual([]);
+        expect(await runGrants(run)).toEqual([]);
+      });
+
+      test("on registered sidecars, an invoker row needs the person the run acts for to hold it too", async () => {
+        const PERSON = "prn_person";
+        await seedPrincipal(h.db, {
+          id: PERSON,
+          tenantId: TENANT,
+          kind: "user",
+          refId: `${PERSON}-user`,
+        });
+        const run = await seedDeployment({
+          anchorRunId: "run_a",
+          requirements: [VAULT_INVOKER],
+          actingFor: PERSON,
+        });
+        await grantDeployerVault();
+
+        await rederive([DEPLOYER]);
+        expect(await runGrants(run)).toEqual([]);
+
+        await seedGrant(h.db, {
+          id: "grt_person_vault",
+          tenantId: TENANT,
+          principalId: PERSON,
+          resource: "secret:vault",
+          action: "use",
+        });
+        await rederive([PERSON]);
+        expect(summary(await runGrants(run))).toEqual([
+          "invoker secret:vault/use allow",
+        ]);
+
+        await h.db.delete(grant).where(eq(grant.id, "grt_person_vault"));
+        await rederive([PERSON]);
         expect(await runGrants(run)).toEqual([]);
       });
 
@@ -1674,6 +1717,23 @@ describe.skipIf(!harnessDbEnvAvailable())(
         const run = await seedSweptDeployment({
           anchorRunId: "run_a",
           deployer: "prn_foreign",
+        });
+
+        expect(await sweep()).toEqual(["run_a@tenant.example"]);
+        expect(await runGrants(run)).toEqual([]);
+      });
+
+      test("a suspended person a registered deployment acts for counts as not active", async () => {
+        await seedPrincipal(h.db, {
+          id: "prn_person",
+          tenantId: TENANT,
+          kind: "user",
+          refId: "prn_person-user",
+          status: "suspended",
+        });
+        const run = await seedSweptDeployment({
+          anchorRunId: "run_a",
+          actingFor: "prn_person",
         });
 
         expect(await sweep()).toEqual(["run_a@tenant.example"]);

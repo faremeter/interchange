@@ -19,6 +19,7 @@ import {
   materializeWorkflowAssets,
   sourceAssetGitDir,
 } from "@intx/hub-agent/node";
+import { adapterManifestDigest } from "@intx/types/adapter-manifest";
 import { hexEncode } from "@intx/types/hex";
 import { createWorkflowRunLocalRepoStore } from "@intx/hub-sessions/substrate";
 import {
@@ -356,6 +357,7 @@ const orchestrator = createSidecarOrchestrator({
   runtime: storageRuntime,
   hubURL: hubWsUrl,
   capacity,
+  adapterManifestDigest: await adapterManifestDigest(adapterManifest),
   sidecarId,
   token: sidecarToken,
   dataDir,

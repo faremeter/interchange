@@ -35,8 +35,9 @@ pull in the shapes they need:
 - `@intx/types/grants` — grant creation, update, and evaluation schemas,
   grant requirements, approval items, and effect/origin enums.
 - `@intx/types/adapter-manifest` — the operator-declared custom inference
-  adapter manifest schema and `parseAdapterManifestEnv`, the reader for
-  `SIDECAR_ADAPTER_MANIFEST`.
+  adapter manifest schema, `parseAdapterManifestEnv`, the reader for
+  `SIDECAR_ADAPTER_MANIFEST`, and `adapterManifestDigest`, by which the Hub
+  tells whether a sidecar loaded the current manifest.
 - `@intx/types/authz` — grant rules, condition contexts, and
   authorization result shapes shared between `@intx/authz` and the
   hub, and the `<namespace>:<coord-type>:<id>` coordinate grammar
@@ -92,7 +93,9 @@ pull in the shapes they need:
   and the repository substrate.
 - `@intx/types/grant-snapshot` — `GrantWalkSnapshot`, the per-step grant
   declarations and workflow grant requirements serialized for deployment,
-  and `serializeGrantWalk`, which builds it from a capability walk.
+  `serializeGrantWalk`, which builds it from a capability walk, and
+  `sameGrantWalkSnapshot`, which tells whether two give a run the same
+  grants.
 - `@intx/types/grant-wire` — the `WireGrantRule` validator for grants
   that round-trip through JSON.
 - `@intx/types/tool-packages` — schemas for the tool-package

@@ -35,7 +35,7 @@ The tradeoff is longer URLs. `/api/tenants/tnt_abc/workflows/runs/run_xyz` is mo
 
 ### Why running agents and definitions are separate route groups
 
-Workflow runs live under `/workflows/runs`; workflow definitions — the first-class blueprint model — are managed under `/workflows/definitions`. They are separate route groups because they are different resource types: a run is a live executing entity with state, an address, a principal, and offerings, while a definition is a catalog blueprint carrying versioning and rollback.
+Workflow runs live under `/workflows/runs`; workflow definitions — the first-class blueprint model — are managed under `/workflows/definitions`. They are separate route groups because they are different resource types: a run is a live executing entity with state, an address, a principal, and offerings, while a definition is a catalog blueprint with versions.
 
 Keeping them separate means listing a tenant's runs does not require knowing definition IDs, and a definition can be retired while its historical runs stay queryable. Runs are first-class tenant resources alongside wallets, credentials, and approvals.
 
@@ -168,11 +168,16 @@ An approve with `scope: "always"` changes the effect of the run principal's `ask
 The workflow-process model (see LAYOUT.md and ARCHITECTURE.md) is driven through a tenant-scoped route group at `/api/tenants/:tenantId/workflows`, a notable group in the same sense as the git and mail surfaces. It exposes a deployment resource with members for launching, driving, and observing workflow runs:
 
 - Deploy a workflow and list a tenant's workflow deployments (`POST` and `GET .../workflows/deployments`). A deploy can import state for the workflow's top-level agent steps, and for the agent steps in the inline body of a top-level onTrigger section, through its `stepState` field.
+- Probe a workflow without deploying it, and read the definition version the probe saved (`POST .../workflows/probes`, `GET .../workflows/probes/:definitionVersionId`). A deploy that names the `definitionVersionId` fails unless its own probe reports exactly that version; see [Reviewing a probe before deploying](SIDECAR_PLACEMENT.md#reviewing-a-probe-before-deploying).
 - Drive a running deployment by delivering a signal or inbound mail (`POST .../workflows/:runId/signals`, `POST .../workflows/:runId/mail`).
 - Observe a deployment's runs and per-run events (`GET .../workflows/:runId/runs`, `GET .../workflows/:runId/runs/:eventRunId/events`).
 - Export an agent step's durable state as a snapshot a later deployment can import (`GET .../workflows/runs/:runId/steps/:stepId/state`). `stepId` is a top-level agent step's id, or `<section>.<step>` for an agent step in the inline body of a top-level onTrigger section.
 
 As with the other groups, the exhaustive per-endpoint request and response shapes live in the generated route reference (`docs/API.md`); this section describes the group's shape and role, not each endpoint.
+
+## Registered Sidecars
+
+`/api/tenants/:tenantId/sidecars` lets a principal register a sidecar they or their tenant run, list the registered sidecars they may see, read the adapter manifest those sidecars must load, and unregister one. Registering a personal sidecar needs `sidecar:*` `create` and a tenant's needs `sidecar:*` `manage`, checked in the handler because the body names the custodian; a workflow run can register neither. With `sidecar:*` `create` a caller lists and unregisters their own sidecars, and with `sidecar:*` `manage` every registered sidecar in the tenant; any other sidecar answers 404, and a caller with neither grant gets 403, also from the adapter manifest. Both grants let their holder read the credential secrets of the work placed on the sidecars they register; see [Registering is a trusted action](SIDECAR_PLACEMENT.md#registering-is-a-trusted-action).
 
 ## Mail and Streaming
 

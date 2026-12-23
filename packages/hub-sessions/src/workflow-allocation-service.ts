@@ -6,17 +6,28 @@ import {
   createWorkflowProbeStore,
   createWorkflowRunLaunchSpecStore,
   insertRunPrincipal,
+  loadProbedDefinitionVersion,
   loadRunPrincipalActiveKey,
   resolveTenantSidecarCapabilityPolicies,
   resolveDeploymentLifecyclePolicy,
   canExecuteWorkflowRun,
+  custodianMayRun,
+  deploymentPlacedFor,
   resolveSourcesByOfferingIds,
+  readDelegatedCreator,
+  readSidecarCustodian,
+  recordWorkflowDefinitionDeployed,
+  registeredSidecarMayRun,
+  resolveActingFor,
   SidecarInventoryUnavailableError,
   SidecarReuseRejectedError,
   WORKFLOW_HISTORY_WAIT_MS,
+  type ActingFor,
   type DB,
   type DBExecutor,
+  type ProbedWorkflowDefinitionVersion,
   type SidecarAllocation,
+  type SidecarWork,
   type WorkflowProbe,
   type WorkflowRunLaunchSpecStore,
 } from "@intx/db";
@@ -25,12 +36,15 @@ import { eq } from "drizzle-orm";
 import { deriveRunPrincipalId, generateId } from "@intx/hub-common";
 import { getLogger } from "@intx/log";
 import {
+  adapterManifestDigest,
   hexEncode,
   lifecycleDeadline,
   lifecycleDurationMs,
+  registeredSidecarHint,
   SidecarCapabilityRule,
   type AdapterManifest,
   type CredentialCipher,
+  type SidecarCustodian,
   type StepStateImport,
   type WorkflowLifecycleDefaults,
 } from "@intx/types";
@@ -49,12 +63,12 @@ import { formatRunAddress } from "@intx/types/agent-address";
 
 import type { LocalRepoStore } from "./repo-store";
 import {
-  adapterManifestDigest,
   deploymentCapabilityPolicy,
   DestroySidecarResult,
   EnsureSidecarResult,
   formatProvisionerMismatches,
   type EffectiveSidecarCapabilityPolicy,
+  type SidecarHostingCheck,
   type SidecarPluginRegistry,
   type SidecarProvisioner,
   type SidecarProvisionerAttempt,
@@ -75,7 +89,12 @@ import {
   removeStepStateSeeds,
   writeStepStateSeeds,
 } from "./step-state-import";
-import type { InstallAndApproveResult } from "./workflow-probe-gate";
+import type {
+  InstallAndApproveResult,
+  ProbeApprovalPolicy,
+  ReviewedDefinitionVersion,
+} from "./workflow-probe-gate";
+import { WorkflowProvisioningError } from "./workflow-provisioning-error";
 import { buildReferencedWorkflowSourcePins } from "./workflow-source-pins";
 import {
   DEFAULT_SIDECAR_OPERATION_TIMEOUT_MS,
@@ -88,30 +107,25 @@ import {
   SidecarOperationTimeoutError,
   type SidecarReconciliationContext,
 } from "./sidecar-allocation/operation";
+import {
+  randomSidecarId,
+  randomSidecarToken,
+} from "./sidecar-allocation/sidecar-credentials";
 
 // How often the Hub looks for history a deployment that stopped on its own
 // committed, while it waits for it.
 const STOPPED_HISTORY_POLL_MS = 1_000;
+
+const APPROVE_PROBED: ProbeApprovalPolicy = { kind: "approve-probed" };
 
 const logger = getLogger(["hub-sessions", "workflow-allocation"]);
 
 /** How long the Hub waits, by default, for a placed sidecar to connect. */
 export const DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS = 120_000;
 
-export class WorkflowProvisioningError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "WorkflowProvisioningError";
-    this.code = code;
-  }
-}
-
-export type PrepareProvisionedWorkflowDeploymentArgs = {
+/** A workflow source to probe, placed as a deployment of it would be. */
+export type ProbeWorkflowArgs = {
   readonly tenantId: string;
-  readonly anchorRunId: string;
-  readonly deploymentDomain: string;
   /** Where the definition's bytes come from at probe time. */
   readonly source: WorkflowDefinitionSource;
   /** The `interchange.workflow` entry-module path the sidecar evaluates. */
@@ -122,8 +136,15 @@ export type PrepareProvisionedWorkflowDeploymentArgs = {
    */
   readonly pin?: string;
   readonly definitionAssetId: string;
-  readonly sessionId: string;
   readonly sourceAuthorityPrincipalId: string;
+  /** The deployer's placement hint for the provisioner chooser and provisioners. */
+  readonly placementHint?: string;
+};
+
+export type PrepareProvisionedWorkflowDeploymentArgs = ProbeWorkflowArgs & {
+  readonly anchorRunId: string;
+  readonly deploymentDomain: string;
+  readonly sessionId: string;
   readonly sourceOfferingIds: readonly string[];
   readonly defaultSourceOfferingId: string;
   /**
@@ -131,11 +152,22 @@ export type PrepareProvisionedWorkflowDeploymentArgs = {
    * top-level agent step of the approved definition.
    */
   readonly stepState?: StepStateImport;
+  /**
+   * A probed version of the same asset's definition. The deployment fails
+   * unless its own probe reports exactly that version.
+   */
+  readonly definitionVersionId?: string;
 };
 
 /** A definition the Hub installed and whose approval passed. */
 export type ApprovedWorkflowDefinition = InstallAndApproveResult & {
   approval: Extract<InstallAndApproveResult["approval"], { ok: true }>;
+};
+
+/** What a probe reported, and who holds the sidecar that answered it. */
+export type WorkflowProbeAnswer = {
+  readonly version: ProbedWorkflowDefinitionVersion;
+  readonly answeredBy: SidecarCustodian;
 };
 
 export type PreparedProvisionedWorkflowDeployment = {
@@ -148,6 +180,8 @@ export type PreparedProvisionedWorkflowDeployment = {
 export type WorkflowAllocationService = {
   initialize?(): Promise<void>;
   reconcileReleasingProbes?(): Promise<void>;
+  /** Probe a workflow source and save its definition, deploying nothing. */
+  probeWorkflow?(args: ProbeWorkflowArgs): Promise<WorkflowProbeAnswer>;
   prepareProvisionedDeployment(
     args: PrepareProvisionedWorkflowDeploymentArgs,
   ): Promise<PreparedProvisionedWorkflowDeployment>;
@@ -196,6 +230,8 @@ export type WorkflowAllocationServiceDeps = {
    * registry is the authority that admits `model_provider.plugin` values.
    */
   readonly adapterManifest?: AdapterManifest;
+  /** Whether a registered probe sidecar may still host the deployment. */
+  readonly sidecarMayHostWork: SidecarHostingCheck["sidecarMayHostWork"];
   readonly createAllocationId?: () => string;
   readonly createSidecarId?: () => string;
   readonly createToken?: () => string;
@@ -207,14 +243,6 @@ export type WorkflowAllocationServiceDeps = {
 
 function randomAllocationId(): string {
   return `sal_${hexEncode(crypto.getRandomValues(new Uint8Array(16)))}`;
-}
-
-function randomSidecarId(): string {
-  return `sc_${hexEncode(crypto.getRandomValues(new Uint8Array(16)))}`;
-}
-
-function randomToken(): string {
-  return `intx_sc_${hexEncode(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
 
 function selectProvisioner(
@@ -232,6 +260,30 @@ function selectProvisioner(
     formatProvisionerMismatches(selection.mismatches),
   );
 }
+
+type ChooseProvisioner = (
+  plugins: SidecarPluginRegistry,
+  purpose: "probe" | "deployment",
+  policy: EffectiveSidecarCapabilityPolicy,
+  attempts: readonly SidecarProvisionerAttempt[],
+) => Promise<SidecarProvisionerSelection>;
+
+type ProbedWorkflowSource = {
+  readonly approved: ApprovedWorkflowDefinition;
+  /** The probe that answered; null when the probe cache did. */
+  readonly probe: WorkflowProbe | null;
+  /** Who holds the sidecar that answered. */
+  readonly answeredBy: SidecarCustodian;
+  readonly actingFor: ActingFor | null;
+  /**
+   * The tenant policies last read while placing the probe; the deployment's
+   * provisioner is chosen against them.
+   */
+  readonly tenantPolicies: EffectiveSidecarCapabilityPolicy["tenantPolicies"];
+  readonly adapterManifestDigest: string;
+  /** Chooses for the same tenant, principal and hint the probe was placed for. */
+  readonly chooseProvisioner: ChooseProvisioner;
+};
 
 // `error` is what the deploy request fails with if no other provisioner is
 // tried.
@@ -281,7 +333,8 @@ function createProvisionedHarnessConfig(args: {
 
 /**
  * Write the rows a deployment holds before its allocation: the anchor run,
- * its run principal, the creator's read grant and the frozen launch spec.
+ * its run principal, the creator's read grant and the frozen launch spec, and
+ * make its definition version the current one.
  * Returns how long its sidecar may stay disconnected, for the allocation.
  */
 export async function persistWorkflowDeployment(
@@ -296,6 +349,7 @@ export async function persistWorkflowDeployment(
     defaultLifecyclePolicy: WorkflowLifecycleDefaults;
     launchSpecStore: WorkflowRunLaunchSpecStore;
     createdAt: Date;
+    actingFor: ActingFor | null;
   },
 ): Promise<{ maxDisconnectedMs: number }> {
   const { request, approved, createdAt } = args;
@@ -364,10 +418,14 @@ export async function persistWorkflowDeployment(
       definitionArtifactId: approved.artifactId ?? null,
       sourceOfferingIds: [...request.sourceOfferingIds],
       defaultSourceOfferingId: request.defaultSourceOfferingId,
+      placementHint: request.placementHint ?? null,
+      actingForPrincipalId: args.actingFor?.principalId ?? null,
+      tenantSidecarsOnly: args.actingFor?.tenantSidecarsOnly ?? false,
       createdAt,
     },
     tx,
   );
+  await recordWorkflowDefinitionDeployed(tx, approved.approval);
   return { maxDisconnectedMs: lifecycleDurationMs(lifecycle.maxDisconnected) };
 }
 
@@ -383,13 +441,14 @@ export function createWorkflowAllocationService({
   hubWebSocketUrl,
   defaultLifecyclePolicy,
   adapterManifest,
+  sidecarMayHostWork,
   createAllocationId = randomAllocationId,
   createSidecarId = randomSidecarId,
-  createToken = randomToken,
+  createToken = randomSidecarToken,
   connectTimeoutMs = DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
   operationTimeoutMs = DEFAULT_SIDECAR_OPERATION_TIMEOUT_MS,
   now = () => new Date(),
-}: WorkflowAllocationServiceDeps): WorkflowAllocationService {
+}: WorkflowAllocationServiceDeps): Required<WorkflowAllocationService> {
   const allocationStore = createSidecarAllocationStore(db, {
     getSidecarInventory: allocationRouter.getSidecarInventory,
   });
@@ -545,6 +604,7 @@ export function createWorkflowAllocationService({
     /** Probe capacity to turn into the deployment's allocation, if any. */
     adoptedProbe: WorkflowProbe | null;
     adapterManifestDigest: string;
+    actingFor: ActingFor | null;
   }): Promise<PreparedProvisionedWorkflowDeployment> {
     const { request, approved, provisioner, adoptedProbe } = args;
     const probeSidecarId = adoptedProbe?.sidecarId ?? null;
@@ -568,6 +628,7 @@ export function createWorkflowAllocationService({
         defaultLifecyclePolicy,
         launchSpecStore,
         createdAt,
+        actingFor: args.actingFor,
       });
       if (adoptedProbe !== null) {
         if (probeSidecarId === null) {
@@ -690,53 +751,59 @@ export function createWorkflowAllocationService({
     }
   }
 
-  async function prepareProvisionedDeployment(
-    args: PrepareProvisionedWorkflowDeploymentArgs,
-  ): Promise<PreparedProvisionedWorkflowDeployment> {
-    if (args.sourceOfferingIds.length === 0) {
-      throw new WorkflowProvisioningError(
-        "invalid_source_offerings",
-        "Provisioned workflow deployment requires at least one catalog offering",
-      );
+  // Keeps the caller's error.
+  async function releaseFailedProbe(
+    probe: WorkflowProbe | null,
+    error: unknown,
+  ): Promise<void> {
+    if (probe === null) return;
+    try {
+      await releaseProbe(probe, "failed", {
+        code: "probe_failed",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } catch {
+      // The durable `releasing` row remains discoverable for periodic cleanup.
     }
-    if (!args.sourceOfferingIds.includes(args.defaultSourceOfferingId)) {
-      throw new WorkflowProvisioningError(
-        "invalid_source_offerings",
-        "The default source offering must be present in the source offering chain",
-      );
-    }
+  }
 
-    const [sourceCheck, deployTenantPolicies] = await Promise.all([
-      resolveSourcesByOfferingIds(
-        db,
-        args.tenantId,
-        args.sourceOfferingIds,
-        credentialCipher,
-      ),
-      resolveTenantSidecarCapabilityPolicies(db, args.tenantId),
-    ]);
-    if (!sourceCheck.ok) {
+  // Places a probe as a deployment of the source would be placed, and gates
+  // its answer. On success the caller owns the returned probe and releases
+  // it.
+  async function probeWorkflowSource(
+    args: ProbeWorkflowArgs,
+    options: {
+      readonly anchorRunId?: string;
+      readonly approvals: ProbeApprovalPolicy;
+    },
+  ): Promise<ProbedWorkflowSource> {
+    const resolution = await resolveActingFor(db, {
+      tenantId: args.tenantId,
+      deployerId: args.sourceAuthorityPrincipalId,
+      placementHint: args.placementHint,
+    });
+    if (!resolution.ok) {
       throw new WorkflowProvisioningError(
-        "source_offering_unavailable",
-        `Catalog offering ${sourceCheck.offeringId} cannot be used by the deployment authority`,
+        "registered_sidecar_not_allowed",
+        resolution.message,
       );
     }
-
-    const defaultSource = sourceCheck.sources.find(
-      (source) => source.id === args.defaultSourceOfferingId,
-    );
-    if (defaultSource === undefined) {
-      throw new WorkflowProvisioningError(
-        "invalid_source_offerings",
-        `Default offering ${args.defaultSourceOfferingId} was not resolved for deployment ${args.anchorRunId}`,
-      );
-    }
-    const chooseProvisioner = (
-      plugins: SidecarPluginRegistry,
-      purpose: "probe" | "deployment",
-      policy: EffectiveSidecarCapabilityPolicy,
-      attempts: readonly SidecarProvisionerAttempt[],
-    ): Promise<SidecarProvisionerSelection> =>
+    const { actingFor } = resolution;
+    const placementPrincipalId = deploymentPlacedFor({
+      placementHint: args.placementHint ?? null,
+      deployerId: args.sourceAuthorityPrincipalId,
+      actingForId: actingFor?.principalId ?? null,
+    });
+    const placementHintField =
+      args.placementHint !== undefined
+        ? { placementHint: args.placementHint }
+        : {};
+    const chooseProvisioner: ChooseProvisioner = (
+      plugins,
+      purpose,
+      policy,
+      attempts,
+    ) =>
       runSidecarOperation(
         "Sidecar provisioner choice",
         operationTimeoutMs,
@@ -744,7 +811,11 @@ export function createWorkflowAllocationService({
           plugins.selectProvisioner(policy, {
             purpose,
             tenantId: args.tenantId,
-            anchorRunId: args.anchorRunId,
+            ...(options.anchorRunId !== undefined
+              ? { anchorRunId: options.anchorRunId }
+              : {}),
+            principalId: placementPrincipalId,
+            ...placementHintField,
             signal,
             attempts,
           }),
@@ -752,7 +823,10 @@ export function createWorkflowAllocationService({
     // Read again before each choice that follows a failed probe ensure: the
     // policy can change while an attempt runs. The deployment is matched
     // against the newest read.
-    let tenantPolicies = deployTenantPolicies;
+    let tenantPolicies = await resolveTenantSidecarCapabilityPolicies(
+      db,
+      args.tenantId,
+    );
     const probePolicy = (): EffectiveSidecarCapabilityPolicy => ({
       tenantPolicies,
       probeRules: configuredProbeCapabilityRules,
@@ -766,7 +840,6 @@ export function createWorkflowAllocationService({
     // The probe is assigned inside a closure, which TypeScript does not track,
     // so a plain `let` would stay narrowed to `null` below.
     const probeHolder: { current: WorkflowProbe | null } = { current: null };
-    let stepStateWriteStarted = false;
 
     // Each call uses its own probe row, so a failed one keeps the binding its
     // cleanup needs.
@@ -780,6 +853,8 @@ export function createWorkflowAllocationService({
       probeHolder.current = await probeStore.create({
         id: probeId,
         tenantId: args.tenantId,
+        principalId: placementPrincipalId,
+        tenantSidecarsOnly: actingFor?.tenantSidecarsOnly ?? false,
         definitionAssetId: args.definitionAssetId,
         source: args.source,
         entry: args.entry,
@@ -825,6 +900,8 @@ export function createWorkflowAllocationService({
                 // The provisioner contract treats this as an opaque owner id. A
                 // probe has no workflow run, so its own id is the honest owner.
                 anchorRunId: bound.id,
+                principalId: placementPrincipalId,
+                ...placementHintField,
                 sidecarId,
                 token,
                 hubWebSocketUrl,
@@ -862,6 +939,7 @@ export function createWorkflowAllocationService({
           ...(ensured.externalRef !== undefined
             ? { externalRef: ensured.externalRef }
             : {}),
+          ...(ensured.scope !== undefined ? { scope: ensured.scope } : {}),
           now: now(),
         });
       } catch (error) {
@@ -931,12 +1009,17 @@ export function createWorkflowAllocationService({
 
     try {
       let resultRecorded = false;
+      // Set inside a closure, like the probe holder above.
+      const answer: { custodian: SidecarCustodian | null } = {
+        custodian: null,
+      };
       const approved = await preparedDeployer.installAndApproveWorkflowSource({
         tenantId: args.tenantId,
         source: args.source,
         entry: args.entry,
         ...(args.pin !== undefined ? { pin: args.pin } : {}),
         definitionAssetId: args.definitionAssetId,
+        approvals: options.approvals,
         getProbeTarget,
         onProbeResult: async (result) => {
           const probe = probeHolder.current;
@@ -950,7 +1033,16 @@ export function createWorkflowAllocationService({
             );
           }
           resultRecorded = true;
+          if (probe.sidecarId === null) {
+            throw new Error(`Workflow probe ${probe.id} has no sidecar`);
+          }
+          answer.custodian = await readSidecarCustodian(db, probe.sidecarId);
         },
+        // Only the operator's machines are trusted to report honestly; any
+        // other answer is relied on by this request alone.
+        probeShareable: () => answer.custodian?.kind === "operator",
+        // A registered sidecar's probe is never shared, so it holds up no one.
+        claimProbeCache: registeredSidecarHint(args.placementHint) === null,
       });
       if (probeHolder.current !== null && !resultRecorded) {
         throw new Error(
@@ -959,13 +1051,160 @@ export function createWorkflowAllocationService({
       }
       if (!approved.approval.ok) {
         throw new Error(
-          "prepareProvisionedDeployment: install did not yield an approved definition",
+          "probeWorkflowSource: install did not yield an approved definition",
         );
       }
-      const narrowed = {
-        ...approved,
-        approval: approved.approval,
+      return {
+        approved: { ...approved, approval: approved.approval },
+        probe: probeHolder.current,
+        // No custodian means the cache answered, and it holds only operator
+        // answers.
+        answeredBy: answer.custodian ?? { kind: "operator" },
+        actingFor,
+        tenantPolicies,
+        adapterManifestDigest: digest,
+        chooseProvisioner,
       };
+    } catch (error) {
+      await releaseFailedProbe(probeHolder.current, error);
+      throw error;
+    }
+  }
+
+  async function reviewedVersion(
+    args: PrepareProvisionedWorkflowDeploymentArgs,
+    definitionVersionId: string,
+  ): Promise<ReviewedDefinitionVersion> {
+    const version = await loadProbedDefinitionVersion(
+      db,
+      args.tenantId,
+      definitionVersionId,
+    );
+    if (version === null) {
+      throw new WorkflowProvisioningError(
+        "definition_version_not_found",
+        `Probed definition version ${definitionVersionId} not found`,
+      );
+    }
+    if (version.assetId !== args.definitionAssetId) {
+      throw new WorkflowProvisioningError(
+        "definition_version_mismatch",
+        `Definition version ${definitionVersionId} is of another workflow asset`,
+      );
+    }
+    return {
+      kind: "reviewed-version",
+      wireHash: version.wireHash,
+      grantSnapshot: version.grantSnapshot,
+    };
+  }
+
+  async function probeWorkflow(
+    args: ProbeWorkflowArgs,
+  ): Promise<WorkflowProbeAnswer> {
+    const probed = await probeWorkflowSource(args, {
+      approvals: APPROVE_PROBED,
+    });
+    let version: ProbedWorkflowDefinitionVersion | null;
+    try {
+      const { definitionVersionId } = probed.approved.approval;
+      version = await loadProbedDefinitionVersion(
+        db,
+        args.tenantId,
+        definitionVersionId,
+      );
+      if (version === null) {
+        throw new Error(
+          `Definition version ${definitionVersionId} missing after its probe`,
+        );
+      }
+    } catch (error) {
+      await releaseFailedProbe(probed.probe, error);
+      throw error;
+    }
+    if (probed.probe !== null) {
+      // The version stands either way; the releasing-probe sweep retries a
+      // cleanup that fails here.
+      try {
+        await releaseProbe(probed.probe, "succeeded");
+      } catch (error) {
+        logger.warn`releasing workflow probe ${probed.probe.id} failed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    return { version, answeredBy: probed.answeredBy };
+  }
+
+  async function prepareProvisionedDeployment(
+    args: PrepareProvisionedWorkflowDeploymentArgs,
+  ): Promise<PreparedProvisionedWorkflowDeployment> {
+    if (args.sourceOfferingIds.length === 0) {
+      throw new WorkflowProvisioningError(
+        "invalid_source_offerings",
+        "Provisioned workflow deployment requires at least one catalog offering",
+      );
+    }
+    if (!args.sourceOfferingIds.includes(args.defaultSourceOfferingId)) {
+      throw new WorkflowProvisioningError(
+        "invalid_source_offerings",
+        "The default source offering must be present in the source offering chain",
+      );
+    }
+
+    const sourceCheck = await resolveSourcesByOfferingIds(
+      db,
+      args.tenantId,
+      args.sourceOfferingIds,
+      credentialCipher,
+    );
+    if (!sourceCheck.ok) {
+      throw new WorkflowProvisioningError(
+        "source_offering_unavailable",
+        `Catalog offering ${sourceCheck.offeringId} cannot be used by the deployment authority`,
+      );
+    }
+
+    const defaultSource = sourceCheck.sources.find(
+      (source) => source.id === args.defaultSourceOfferingId,
+    );
+    if (defaultSource === undefined) {
+      throw new WorkflowProvisioningError(
+        "invalid_source_offerings",
+        `Default offering ${args.defaultSourceOfferingId} was not resolved for deployment ${args.anchorRunId}`,
+      );
+    }
+    const probed = await probeWorkflowSource(args, {
+      anchorRunId: args.anchorRunId,
+      approvals:
+        args.definitionVersionId === undefined
+          ? APPROVE_PROBED
+          : await reviewedVersion(args, args.definitionVersionId),
+    });
+    const { approved, actingFor } = probed;
+    let stepStateWriteStarted = false;
+    try {
+      let registeredWork: SidecarWork | undefined;
+      if (
+        actingFor !== null &&
+        registeredSidecarHint(args.placementHint) !== null
+      ) {
+        const work = {
+          tenantId: args.tenantId,
+          ...actingFor,
+          ...(await readDelegatedCreator(db, {
+            tenantId: args.tenantId,
+            definitionId: approved.approval.definitionId,
+            requirements: approved.grantSnapshot.grantRequirements,
+          })),
+        };
+        registeredWork = work;
+        if (!registeredSidecarMayRun(work))
+          throw new WorkflowProvisioningError(
+            "registered_sidecar_not_allowed",
+            work.tenantSidecarsOnly
+              ? "This workflow delegates its creator's authority, so it may run only on its creator's own sidecar, where nothing deployed from a tenant's sidecar may run"
+              : "This workflow delegates its creator's authority, so it may run on a registered sidecar only for its creator",
+          );
+      }
       const config = createProvisionedHarnessConfig({
         anchorRunId: args.anchorRunId,
         deploymentDomain: args.deploymentDomain,
@@ -1001,20 +1240,34 @@ export function createWorkflowAllocationService({
         );
       }
       const deploymentProvisioner = selectProvisioner(
-        await chooseProvisioner(
+        await probed.chooseProvisioner(
           deploymentPlugins,
           "deployment",
-          deploymentCapabilityPolicy(tenantPolicies, approved.projection),
+          deploymentCapabilityPolicy(
+            probed.tenantPolicies,
+            approved.projection,
+          ),
           [],
         ),
       );
-      const probe = probeHolder.current;
+      const probe = probed.probe;
+      // The probe was placed before its result named whose authority the
+      // deployment delegates, and its sidecar may have been revoked since, so
+      // it may be one the deployment may not run on. The deployment is then
+      // placed as after a cache hit.
       const adoptedProbe =
         probe !== null &&
         deploymentProvisioner.id === probe.provisionerId &&
         deploymentProvisioner.apiVersion === probe.provisionerApiVersion &&
         deploymentProvisioner.bindingFingerprint ===
-          probe.provisionerBindingFingerprint
+          probe.provisionerBindingFingerprint &&
+        (registeredWork === undefined ||
+          (probe.sidecarId !== null &&
+            custodianMayRun(
+              await readSidecarCustodian(db, probe.sidecarId),
+              registeredWork,
+            ) &&
+            (await sidecarMayHostWork(probe.sidecarId))))
           ? probe
           : null;
       if (probe !== null && adoptedProbe === null) {
@@ -1046,23 +1299,14 @@ export function createWorkflowAllocationService({
       }
       return await createDeployment({
         request: args,
-        approved: narrowed,
+        approved,
         provisioner: deploymentProvisioner,
         adoptedProbe,
-        adapterManifestDigest: digest,
+        adapterManifestDigest: probed.adapterManifestDigest,
+        actingFor,
       });
     } catch (error) {
-      try {
-        const probe = probeHolder.current;
-        if (probe !== null)
-          await releaseProbe(probe, "failed", {
-            code: "probe_failed",
-            message: error instanceof Error ? error.message : String(error),
-          });
-      } catch {
-        // Preserve the primary probe/provisioning error. The durable
-        // `releasing` row remains discoverable for periodic cleanup.
-      }
+      await releaseFailedProbe(probed.probe, error);
       if (stepStateWriteStarted) await discardUnclaimedStepStateSeeds(args);
       throw error;
     }
@@ -1282,6 +1526,7 @@ export function createWorkflowAllocationService({
   return {
     initialize,
     reconcileReleasingProbes,
+    probeWorkflow,
     prepareProvisionedDeployment,
     deployReadyAllocation,
   };

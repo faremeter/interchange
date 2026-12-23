@@ -11,6 +11,7 @@ import {
   workflowDefinitionVersion,
 } from "@intx/db/schema";
 import { generateId } from "@intx/hub-common";
+import type { WorkflowDefinitionStatus } from "@intx/types";
 
 /**
  * The first-class `workflow_definition` a selector names, created if absent. A
@@ -19,9 +20,9 @@ import { generateId } from "@intx/hub-common";
  * by the selector's wire hash, so a run can anchor on a first-class definition.
  * A single asset backs many definitions distinguished by their wire hash, so
  * distinct hashes over one asset yield distinct definitions.
- * `currentVersion`/`status` are left to the table defaults; the definition
- * carries no `modelRequirements` manifest, so it deploys as a workflow rather
- * than launching as an instance.
+ * `currentVersion` is left to the table default, and so is `status` unless
+ * `initialStatus` names one; the definition carries no `modelRequirements`
+ * manifest, so it deploys as a workflow rather than launching as an instance.
  *
  * Idempotent and concurrency-safe: the definition insert conflicts on the
  * unique `(assetId, wireHash)` and the version on `(definitionId, version)`, so
@@ -34,6 +35,7 @@ import { generateId } from "@intx/hub-common";
 export async function ensureWorkflowDefinitionForAsset(
   db: DBExecutor,
   selector: WorkflowDefinitionSelector,
+  initialStatus?: WorkflowDefinitionStatus,
 ): Promise<{ definitionId: string; created: boolean }> {
   const { assetId, wireHash } = selector;
   // The lifecycle override route writes every definition of the asset under
@@ -74,6 +76,7 @@ export async function ensureWorkflowDefinitionForAsset(
       name: assetRow.name,
       description: assetRow.displayName,
       lifecyclePolicy: installed?.lifecyclePolicy ?? null,
+      ...(initialStatus !== undefined ? { status: initialStatus } : {}),
     })
     .onConflictDoNothing({
       target: [workflowDefinition.assetId, workflowDefinition.wireHash],

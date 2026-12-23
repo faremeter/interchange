@@ -396,6 +396,28 @@ describe.skipIf(!harnessDbEnvAvailable())(
       expect(sends).toBe(1);
     });
 
+    test("refuses work on an unregistered sidecar but not on a retired operator sidecar", async () => {
+      let sends = 0;
+      const send = () => {
+        sends += 1;
+        return true;
+      };
+      await h.db
+        .update(sidecar)
+        .set({ retiredAt: new Date() })
+        .where(eq(sidecar.id, target.sidecarId));
+      expect(await withExecutableWorkflowRun(h.db, target, send)).toBe(true);
+
+      await h.db
+        .update(sidecar)
+        .set({ custodianTenantId: target.tenantId })
+        .where(eq(sidecar.id, target.sidecarId));
+      await expect(
+        withExecutableWorkflowRun(h.db, target, send),
+      ).rejects.toThrow("not available");
+      expect(sends).toBe(1);
+    });
+
     test("reports a stopping run as not executable after its allocation is retired", async () => {
       await h.db
         .update(workflowRun)

@@ -11,13 +11,13 @@ import type {
   RunGrantsFrame,
   WorkflowRunRefTips,
 } from "@intx/types/sidecar";
-import type { CredentialDelivery } from "@intx/types/credential-delivery";
 import type { RepoId } from "@intx/types/repo";
 import type { ApprovalSnapshot } from "@intx/types/tool-execution";
 import type { ConnectorThreadState } from "@intx/types/context-store";
 import type { SignalKind } from "@intx/types";
 import type { MatchedGrant } from "@intx/authz";
 import type { ResolvedSenderPrincipal } from "@intx/db";
+import type { RunCredentialsLoader } from "../run-credentials";
 import type { MailAcceptCoordinate } from "@intx/types/mail-accept";
 import { getLogger } from "@intx/log";
 
@@ -289,13 +289,14 @@ export type SidecarLookups = {
    * credential refs. */
   resyncCredentials?: (agentAddress: string) => void;
 
-  /** Loads a deployment run's hub credentials (its run tokens) by run id, or
-   * null when it has none. The wire layer attaches the result to each
-   * `run.grants` barrier it sends ahead of a trigger mail, so a replayed
-   * barrier carries them again. Absent: barriers carry no hub credentials.
-   * It may throw; the wire layer logs a fault and sends the barrier without
-   * them, so a load failure never drops the mail it precedes. */
-  loadRunCredentials?: (runId: string) => Promise<CredentialDelivery | null>;
+  /** Loads a deployment run's hub credentials (its run tokens) by run id for
+   * the placement a barrier goes to, or null when it has none there. The wire
+   * layer attaches the result to each `run.grants` barrier it sends ahead of
+   * a trigger mail, so a replayed barrier carries them again. Absent:
+   * barriers carry no hub credentials. It may throw; the wire layer logs a
+   * fault and sends the barrier without them, so a load failure never drops
+   * the mail it precedes. */
+  loadRunCredentials?: RunCredentialsLoader;
 
   /** Loads a deployment run's committed grants by run id, or null when the run
    * has no run principal. The wire layer loads them when it sends:
@@ -478,6 +479,14 @@ export type SidecarLookups = {
     agentAddress: string,
     opts: { readonly durable: boolean },
   ) => Promise<WorkflowRunRefTips>;
+  /**
+   * Records the adapter manifest a sidecar reports it loaded, so placement
+   * matches what it runs rather than what it was handed.
+   */
+  recordSidecarAdapterManifest?: (
+    sidecarId: string,
+    adapterManifestDigest: string,
+  ) => Promise<void>;
   /**
    * Closes the history of a deployment whose anchor run ended, so the Hub
    * takes no more packs from `source`, once the receives that can still move

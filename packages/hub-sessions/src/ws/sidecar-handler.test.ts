@@ -187,6 +187,64 @@ describe("SidecarRouter allocation routing", () => {
     expect(lastFrame(ws)).toEqual({ type: "welcome", routed: [], refTips: {} });
   });
 
+  test("disconnects a sidecar without waiting for the frames queued on it", async () => {
+    const stuck = Promise.withResolvers<readonly SidecarAuthIdentity[]>();
+    let reads = 0;
+    const router = createSidecarRouter({
+      withExecutableWorkflowRun: async (_target, send) => send(),
+      authenticateSidecar: async ({ sidecarId }) => ({ sidecarId }),
+      resolveSidecarBindings: async () => {
+        reads += 1;
+        return reads === 1 ? [identity] : stuck.promise;
+      },
+      validateSidecarIdentity: async () => true,
+    });
+    router.fenceAllocation(identity.allocationId, identity.generation);
+    const ws = await connect(router, [identity.workflowRunAddress]);
+    expect(router.holdsAllocatedBinding(target)).toBe(true);
+    const sync = router.syncSidecar(identity.sidecarId);
+    await waitUntil(() => reads === 2);
+
+    router.disconnectSidecar(identity.sidecarId);
+
+    expect(ws.closed).toBe(true);
+    expect(router.getConnectedSidecars()).toEqual([]);
+    expect(router.holdsAllocatedBinding(target)).toBe(false);
+    stuck.resolve([identity]);
+    await sync;
+    expect(router.holdsAllocatedBinding(target)).toBe(false);
+  });
+
+  test("disconnects both sockets of a sidecar that is registering again", async () => {
+    const stuck = Promise.withResolvers<readonly SidecarAuthIdentity[]>();
+    let reads = 0;
+    const router = createSidecarRouter({
+      withExecutableWorkflowRun: async (_target, send) => send(),
+      authenticateSidecar: async ({ sidecarId }) => ({ sidecarId }),
+      resolveSidecarBindings: async () => {
+        reads += 1;
+        return reads === 1 ? [identity] : stuck.promise;
+      },
+      validateSidecarIdentity: async () => true,
+    });
+    router.fenceAllocation(identity.allocationId, identity.generation);
+    const first = await connect(router, [identity.workflowRunAddress]);
+    const second = await connect(router, [identity.workflowRunAddress]);
+    await waitUntil(() => reads === 2);
+
+    router.disconnectSidecar(identity.sidecarId);
+
+    expect(first.closed).toBe(true);
+    expect(second.closed).toBe(true);
+    expect(router.getConnectedSidecars()).toEqual([]);
+    expect(router.holdsAllocatedBinding(target)).toBe(false);
+    stuck.resolve([identity]);
+    await tick();
+    expect(router.getConnectedSidecars()).toEqual([]);
+    expect(router.holdsAllocatedBinding(target)).toBe(false);
+    expect(framesOf(second, "welcome")).toEqual([]);
+  });
+
   test("undeploys what a retired sidecar reports and closes its handshake", async () => {
     const router = createSidecarRouter({
       withExecutableWorkflowRun: async (_target, send) => send(),
@@ -512,6 +570,34 @@ describe("SidecarRouter allocation routing", () => {
     ).rejects.toThrow("is not current");
   });
 
+  test("does not deploy to a sidecar revoked while the deploy waited", async () => {
+    let current = true;
+    const router = createSidecarRouter({
+      withExecutableWorkflowRun: async (_target, send) => send(),
+      ...sidecarAuth(() => [identity]),
+      validateSidecarIdentity: async () => current,
+      requestTimeoutMs: 500,
+    });
+    router.fenceAllocation(identity.allocationId, identity.generation);
+    const ws = await connect(router);
+
+    await expect(
+      router.sendAgentDeployToAllocation(
+        target,
+        identity.workflowRunAddress,
+        config,
+        TEST_WORKFLOW,
+        undefined,
+        async () => {
+          current = false;
+        },
+      ),
+    ).rejects.toThrow("no longer current");
+    expect(ws.sent.map((raw) => JSON.parse(raw).type)).not.toContain(
+      "agent.deploy",
+    );
+  });
+
   test("restores workflow history without making the address routable", async () => {
     const router = createAllocatedRouter();
     const ws = await connect(router);
@@ -657,6 +743,55 @@ describe("SidecarRouter allocation routing", () => {
       }),
     ]);
     expect(signals[0]).not.toHaveProperty("correlationId");
+  });
+
+  test("sends credential material only on an identity that is still current", async () => {
+    let current = true;
+    const router = createSidecarRouter({
+      withExecutableWorkflowRun: async (_target, send) => send(),
+      ...sidecarAuth(() => [identity]),
+      validateSidecarIdentity: async (_identity, use) =>
+        use !== "routing" || current,
+      requestTimeoutMs: 500,
+    });
+    router.fenceAllocation(identity.allocationId, identity.generation);
+    const ws = await connect(router, [identity.workflowRunAddress]);
+    const address = identity.workflowRunAddress;
+    const material = {
+      bindings: [],
+      materials: [
+        {
+          credentialId: "cred-1",
+          providerKey: "test",
+          origin: "tenant",
+          secret: "s3cret",
+        },
+      ],
+    };
+    const settled: Promise<unknown>[] = [];
+
+    settled.push(
+      router.sendCredentialsUpdate(address, material).catch(() => undefined),
+    );
+    await waitForFrame(ws, (frame) => frame.type === "credentials.update");
+
+    current = false;
+    settled.push(
+      router
+        .sendCredentialsUpdate(address, { bindings: [], materials: [] }, [
+          "cred-1",
+        ])
+        .catch(() => undefined),
+    );
+    expect(framesOf(ws, "credentials.update")).toHaveLength(2);
+
+    await expect(
+      router.sendCredentialsUpdate(address, material),
+    ).rejects.toThrow("no longer current");
+    expect(framesOf(ws, "agent.undeploy")).toHaveLength(1);
+    expect(framesOf(ws, "credentials.update")).toHaveLength(2);
+    expect(router.getRoutableAddresses()).toEqual([]);
+    await Promise.all(settled);
   });
 
   test("advancing the fence detaches and rejects the old generation", async () => {

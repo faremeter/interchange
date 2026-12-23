@@ -71,8 +71,11 @@ import {
   installAndApproveWorkflowDefinition,
   type InstallAndApproveArgs,
   type InstallAndApproveResult,
+  type ProbeApprovalPolicy,
+  type ProbeGateResult,
 } from "./workflow-probe-gate";
 import { DEFAULT_PROBE_LEASE_TIMING } from "./workflow-probe-cache";
+import { WorkflowProvisioningError } from "./workflow-provisioning-error";
 import { buildReferencedWorkflowSourcePins } from "./workflow-source-pins";
 import { workflowSourceRepoKind } from "./workflow-source-repo-kind";
 import type { SidecarReconciliationContext } from "./sidecar-allocation/operation";
@@ -128,17 +131,31 @@ export type InstallAndApproveWorkflowSourceParams = {
   pin?: string;
   /** The definition asset: a workflow source tree or package-registry tarball. */
   definitionAssetId: string;
+  /**
+   * What the probe may report: the definition version a deployment names, or
+   * `approve-probed` to approve whatever the probe reports.
+   */
+  approvals: ProbeApprovalPolicy;
   /** Called only on a cache miss, immediately before sending the probe. */
   getProbeTarget(): Promise<AllocatedSidecarTarget>;
   /** Optional durable handoff invoked with the raw probe answer. */
   onProbeResult?: (result: WorkflowProbeResult) => Promise<void>;
+  /** Asked after a probe passes; only true lets other deployments reuse it. */
+  probeShareable: () => boolean;
+  /** False uses a cached probe result but neither waits for nor publishes one. */
+  claimProbeCache: boolean;
 };
 
-// Deploys never read the grant snapshot; triggers read it from the launch spec.
+// Deploys never read the grant snapshot, which triggers read from the launch
+// spec, nor the definition version, which the deployment's creation records.
 type DeployableApproval = Omit<
   InstallAndApproveResult,
-  "grantSnapshot" | "artifactId"
->;
+  "approval" | "grantSnapshot" | "artifactId"
+> & {
+  readonly approval:
+    | Omit<Extract<ProbeGateResult, { ok: true }>, "definitionVersionId">
+    | Extract<ProbeGateResult, { ok: false }>;
+};
 
 /**
  * Inputs to deploy a previously-frozen code-sourced approval bundle to a
@@ -733,7 +750,10 @@ async function emitSourceRefDeployFrame(
   // throws before anything is reserved, so the allocation retries the deploy.
   const hub =
     hubConsumers.length > 0
-      ? await args.loadRunCredentials(args.anchorRunId)
+      ? await args.loadRunCredentials(
+          args.anchorRunId,
+          sendArgs.allocationTarget,
+        )
       : null;
   const frameArgs =
     hub === null
@@ -925,7 +945,7 @@ export function createSessionService(
     const common = {
       entry: params.entry,
       assetId: params.definitionAssetId,
-      approvals: { kind: "approve-probed" } as const,
+      approvals: params.approvals,
       router: {
         sendProbe: async (args: SendProbeArgs) =>
           requireAllocationRouter().sendProbeToAllocation(
@@ -982,6 +1002,8 @@ export function createSessionService(
         tenantId: params.tenantId,
         store: createWorkflowDefinitionArtifactStore(dbHandle),
         lease: DEFAULT_PROBE_LEASE_TIMING,
+        shareable: params.probeShareable,
+        claim: params.claimProbeCache,
         registryKey:
           source.package.format === "source"
             ? `${registryName}:${requireRegistryConfig(registryName).url}`
@@ -1089,6 +1111,12 @@ export function createSessionService(
     const installArgs = await buildInstallArgs(params);
     const approved = await installAndApproveWorkflowDefinition(installArgs);
     if (!approved.approval.ok) {
+      if (approved.approval.reason === "reviewed_version_mismatch") {
+        throw new WorkflowProvisioningError(
+          "definition_version_mismatch",
+          `The workflow is not the reviewed definition version (${describeProbeGateRefusal(approved.approval)}); probe it again to review what it needs now`,
+        );
+      }
       throw new WorkflowDefinitionInvalidError(
         approved.projection.id,
         `code-sourced workflow install did not approve (${describeProbeGateRefusal(approved.approval)})`,

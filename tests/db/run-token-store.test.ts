@@ -70,7 +70,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         h.db,
       );
 
-      const delivery = await s.loadDelivery(RUN_PRINCIPAL);
+      const delivery = await s.loadDelivery(
+        RUN_PRINCIPAL,
+        h.db,
+        async () => true,
+      );
       expect(delivery.map((d) => d.consumer)).toEqual([
         "action:handler",
         "tool:pkg",
@@ -88,9 +92,13 @@ describe.skipIf(!harnessDbEnvAvailable())(
       const s = store();
       const args = { principalId: RUN_PRINCIPAL, consumers: ["action:h"] };
       await s.mintIfAbsent(args, h.db);
-      const [before] = await s.loadDelivery(RUN_PRINCIPAL);
+      const [before] = await s.loadDelivery(
+        RUN_PRINCIPAL,
+        h.db,
+        async () => true,
+      );
       await s.mintIfAbsent(args, h.db);
-      const after = await s.loadDelivery(RUN_PRINCIPAL);
+      const after = await s.loadDelivery(RUN_PRINCIPAL, h.db, async () => true);
       expect(after).toEqual(before === undefined ? [] : [before]);
     });
 
@@ -100,7 +108,11 @@ describe.skipIf(!harnessDbEnvAvailable())(
         { principalId: RUN_PRINCIPAL, consumers: ["action:h"] },
         h.db,
       );
-      const [delivered] = await s.loadDelivery(RUN_PRINCIPAL);
+      const [delivered] = await s.loadDelivery(
+        RUN_PRINCIPAL,
+        h.db,
+        async () => true,
+      );
       if (delivered === undefined) throw new Error("expected a token");
 
       expect(await s.findByHash(await sha256(delivered.token))).toEqual({
@@ -128,7 +140,8 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .select()
         .from(runToken)
         .where(eq(runToken.principalId, RUN_PRINCIPAL));
-      if (row === undefined) throw new Error("expected a row");
+      if (row === undefined || row.sealedToken === null)
+        throw new Error("expected a sealed row");
       expect(isCiphertext(row.sealedToken)).toBe(true);
 
       // A sealed token moved onto another row must not unseal there.
@@ -136,7 +149,74 @@ describe.skipIf(!harnessDbEnvAvailable())(
         .update(runToken)
         .set({ sealedToken: row.sealedToken })
         .where(eq(runToken.principalId, OTHER_PRINCIPAL));
-      await expect(s.loadDelivery(OTHER_PRINCIPAL)).rejects.toThrow();
+      await expect(
+        s.loadDelivery(OTHER_PRINCIPAL, h.db, async () => true),
+      ).rejects.toThrow();
+    });
+
+    test("a token whose secret was dropped gets a new one when next delivered", async () => {
+      const s = store();
+      await s.mintIfAbsent(
+        { principalId: RUN_PRINCIPAL, consumers: ["action:h"] },
+        h.db,
+      );
+      const [before] = await s.loadDelivery(
+        RUN_PRINCIPAL,
+        h.db,
+        async () => true,
+      );
+      if (before === undefined) throw new Error("expected a token");
+      await h.db
+        .update(runToken)
+        .set({ tokenHashSha256: null, sealedToken: null })
+        .where(eq(runToken.id, before.id));
+      expect(await s.findByHash(await sha256(before.token))).toBeUndefined();
+
+      const [[after], [again]] = await Promise.all([
+        s.loadDelivery(RUN_PRINCIPAL, h.db, async () => true),
+        s.loadDelivery(RUN_PRINCIPAL, h.db, async () => true),
+      ]);
+      if (after === undefined) throw new Error("expected a new token");
+      expect(after.id).toBe(before.id);
+      expect(after.token).not.toBe(before.token);
+      expect(again).toEqual(after);
+      expect(await s.findByHash(await sha256(after.token))).toMatchObject({
+        id: before.id,
+      });
+    });
+
+    test("delivers only while the caller says the run is placed, and says when it would mint", async () => {
+      const s = store();
+      await s.mintIfAbsent(
+        { principalId: RUN_PRINCIPAL, consumers: ["action:h"] },
+        h.db,
+      );
+      const asked: boolean[] = [];
+      const placed = (answer: boolean) => async (forNewSecret: boolean) => {
+        asked.push(forNewSecret);
+        return answer;
+      };
+      expect(await s.loadDelivery(RUN_PRINCIPAL, h.db, placed(false))).toEqual(
+        [],
+      );
+      expect(
+        await s.loadDelivery(RUN_PRINCIPAL, h.db, placed(true)),
+      ).toHaveLength(1);
+      expect(asked).toEqual([false, false]);
+
+      await h.db
+        .update(runToken)
+        .set({ tokenHashSha256: null, sealedToken: null })
+        .where(eq(runToken.principalId, RUN_PRINCIPAL));
+      expect(await s.loadDelivery(RUN_PRINCIPAL, h.db, placed(false))).toEqual(
+        [],
+      );
+      expect(asked).toEqual([false, false, true]);
+      const [row] = await h.db
+        .select({ sealedToken: runToken.sealedToken })
+        .from(runToken)
+        .where(eq(runToken.principalId, RUN_PRINCIPAL));
+      expect(row?.sealedToken).toBeNull();
     });
 
     test("refuses a consumer that is not a tool or an action", async () => {
@@ -159,8 +239,12 @@ describe.skipIf(!harnessDbEnvAvailable())(
         h.db,
       );
       await deleteRunTokensForPrincipals(h.db, [RUN_PRINCIPAL]);
-      expect(await s.loadDelivery(RUN_PRINCIPAL)).toEqual([]);
-      expect(await s.loadDelivery(OTHER_PRINCIPAL)).toHaveLength(1);
+      expect(
+        await s.loadDelivery(RUN_PRINCIPAL, h.db, async () => true),
+      ).toEqual([]);
+      expect(
+        await s.loadDelivery(OTHER_PRINCIPAL, h.db, async () => true),
+      ).toHaveLength(1);
     });
 
     test("deleting the principal deletes its tokens", async () => {
@@ -170,7 +254,9 @@ describe.skipIf(!harnessDbEnvAvailable())(
         h.db,
       );
       await h.db.delete(principal).where(eq(principal.id, RUN_PRINCIPAL));
-      expect(await s.loadDelivery(RUN_PRINCIPAL)).toEqual([]);
+      expect(
+        await s.loadDelivery(RUN_PRINCIPAL, h.db, async () => true),
+      ).toEqual([]);
     });
   },
 );

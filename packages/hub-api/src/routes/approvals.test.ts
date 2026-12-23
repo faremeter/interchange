@@ -300,6 +300,7 @@ function createMockSidecarRouter(
     subscribeAgent: () => notImpl("subscribeAgent"),
     dispatchAgentEvent: () => undefined,
     getConnectedSidecars: () => [],
+    disconnectSidecar: () => undefined,
     getRoutableAddresses: () => [],
     getConnectorState: () => null,
     events: createSidecarEmitter(),

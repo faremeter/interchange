@@ -32,6 +32,7 @@ export {
   type InstallAndApproveResult,
   type ProbeGateResult,
   type ProbeApprovalPolicy,
+  type ReviewedDefinitionVersion,
   type ApproveProbedGrants,
 } from "./workflow-probe-gate";
 export { committedReadsToSourceTree } from "./committed-source-tree";
@@ -113,12 +114,21 @@ export {
   type RunCredentialsLoader,
 } from "./run-credentials";
 export {
-  adapterManifestDigest,
   attachSidecarProvisioners,
   chooseFirstSidecarProvisioner,
   createDeploymentCapabilityPolicyResolver,
+  createDeploymentForResolver,
   createSidecarPluginRegistry,
   createSidecarAllocationReconciler,
+  createRegisteredSidecarAuthorizer,
+  createRegisteredSidecarProvisioner,
+  createSidecarHostingCheck,
+  createSidecarRegistrationService,
+  sidecarRegistrationAction,
+  syncRevokedSidecars,
+  type RegisteredSidecarAuthorizer,
+  type SidecarHostingCheck,
+  type SidecarRegistrationService,
   type CreateSidecarPluginRegistryOpts,
   type DestroySidecarRequest,
   type DestroySidecarResult,
@@ -134,6 +144,7 @@ export {
   type SidecarProvisionerAttempt,
   type SidecarProvisionerChoiceContext,
   type SidecarProvisionerChooser,
+  type ListSidecarsOptions,
   type SidecarProvisionerHost,
   type SidecarStoppedOptions,
   type SidecarStoppedResult,
@@ -163,13 +174,15 @@ export {
   createWorkflowAllocationService,
   DEFAULT_WORKFLOW_CONNECT_TIMEOUT_MS,
   persistWorkflowDeployment,
-  WorkflowProvisioningError,
   type ApprovedWorkflowDefinition,
   type PrepareProvisionedWorkflowDeploymentArgs,
+  type ProbeWorkflowArgs,
+  type WorkflowProbeAnswer,
   type PreparedProvisionedWorkflowDeployment,
   type WorkflowAllocationService,
   type WorkflowAllocationServiceDeps,
 } from "./workflow-allocation-service";
+export { WorkflowProvisioningError } from "./workflow-provisioning-error";
 export {
   attachWorkflowDispatchAcknowledgements,
   createWorkflowDispatchService,

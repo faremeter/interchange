@@ -58,7 +58,7 @@ function recordingPersist(): {
   const calls: FrozenApproval[] = [];
   const persist: PersistFrozenApprovalFn = async (approval) => {
     calls.push(approval);
-    return { definitionId: "def-1" };
+    return { definitionId: "def-1", definitionVersionId: "ver-1" };
   };
   return { persist, calls };
 }

@@ -10,7 +10,7 @@ import {
   type SidecarAllocation,
   type SidecarAllocationStore,
 } from "@intx/db";
-import { hexEncode } from "@intx/types";
+import { adapterManifestDigest, hexEncode } from "@intx/types";
 import { configureSync, getConfig } from "@intx/log";
 
 import { SessionLaunchError } from "../session-service";
@@ -29,7 +29,6 @@ import {
   TEST_TARGET,
   tick,
 } from "../ws/sidecar-handler.test-helpers";
-import { adapterManifestDigest } from "./adapter-manifest-digest";
 import type { EnsureSidecarResult, SidecarProvisioner } from "./contracts";
 import {
   SidecarDeploymentMissingError,
@@ -154,6 +153,7 @@ function deps(args: {
   otherProvisioners?: readonly SidecarProvisioner[];
   chooser?: SidecarProvisionerChooser;
   placementPolicy?: SidecarAllocationReconcilerDeps["resolvePlacementPolicy"];
+  deploymentFor?: SidecarAllocationReconcilerDeps["resolveDeploymentFor"];
   fences?: [string, number][];
   retired?: [string, number][];
   ready?: boolean;
@@ -182,6 +182,8 @@ function deps(args: {
     resolvePlacementPolicy:
       args.placementPolicy ??
       (async () => ({ tenantPolicies: [], workflowRules: [] })),
+    resolveDeploymentFor:
+      args.deploymentFor ?? (async () => ({ principalId: "prn_deployer" })),
     router: {
       waitForSidecarInventory: async () => undefined,
       getCleanupConnection: () =>
@@ -3993,6 +3995,7 @@ describe("createSidecarAllocationReconciler", () => {
           candidates: ["test", "overflow"],
           aborted: false,
           purpose: "deployment",
+          principalId: "prn_deployer",
           tenantId: "tenant-1",
           anchorRunId: "run-anchor",
           attempts: [fullAttempt],
@@ -8834,5 +8837,141 @@ describe("reconciliation ownership", () => {
     disconnectWrite.resolve(null);
     await Promise.all([disconnected, connected]);
     expect(calls).toEqual(["disconnect", "connect"]);
+  });
+});
+
+describe("the placement frozen with a deployment", () => {
+  const placed = {
+    principalId: "prn_deployer",
+    placementHint: "laptop",
+  };
+  const deploymentFor = async () => placed;
+  // Only a choice reads tenant policy, so one that no longer parses holds up
+  // no placement that keeps its provisioner.
+  const placementPolicy = async (): Promise<never> => {
+    throw new Error("The tenant's sidecar policy does not parse");
+  };
+
+  function recording(ensured: unknown[]): SidecarProvisioner {
+    return testProvisioner({
+      async ensure(request) {
+        ensured.push(request);
+        return { kind: "accepted", scope: "scope-from-provisioner" };
+      },
+    });
+  }
+
+  function claimOnce(row: SidecarAllocation) {
+    let claimed = false;
+    return async () => {
+      if (claimed) return null;
+      claimed = true;
+      return row;
+    };
+  }
+
+  test("reaches the ensure of a first placement", async () => {
+    const ensured: unknown[] = [];
+    const scopes: (string | undefined)[] = [];
+    const store = fakeStore({
+      claimNextReconcilable: claimOnce(allocation()),
+      bindInitialSidecar: async () =>
+        allocation({
+          status: "provisioning",
+          generation: 1,
+          sidecarId: "sc-new",
+          connectDeadline: new Date(NOW.getTime() + 120_000),
+          reconciliationLeaseId: "lease-1",
+        }),
+      markAllocated: async (args) => {
+        scopes.push(args.scope);
+        return null;
+      },
+    });
+
+    await createSidecarAllocationReconciler(
+      deps({
+        store,
+        provisioner: recording(ensured),
+        deploymentFor,
+        placementPolicy,
+      }),
+    ).reconcileNext();
+
+    expect(ensured).toEqual([expect.objectContaining(placed)]);
+    expect(scopes).toEqual(["scope-from-provisioner"]);
+  });
+
+  test("reaches the ensure of a replacement", async () => {
+    const ensured: unknown[] = [];
+    const replacing = allocation({
+      status: "replacing",
+      generation: 2,
+      sidecarId: "sc-old",
+      externalRef: "vm-old",
+    });
+    const store = fakeStore({
+      claimNextReconcilable: claimOnce(replacing),
+      bindReplacementSidecar: async () =>
+        allocation({
+          ...replacing,
+          status: "provisioning",
+          sidecarId: "sc-new",
+          connectDeadline: new Date(NOW.getTime() + 120_000),
+          reconciliationLeaseId: "lease-1",
+        }),
+      markAllocated: async () => null,
+    });
+
+    await createSidecarAllocationReconciler(
+      deps({
+        store,
+        provisioner: recording(ensured),
+        deploymentFor,
+        placementPolicy,
+      }),
+    ).reconcileNext();
+
+    expect(ensured).toEqual([expect.objectContaining(placed)]);
+  });
+
+  test("reaches the chooser and the ensure of a wake", async () => {
+    const ensured: unknown[] = [];
+    const contexts: unknown[] = [];
+    const resuming = allocation({
+      status: "replacing",
+      generation: 3,
+      deploymentCleanupConfirmed: true,
+      providerHoldReleased: true,
+    });
+    const store = fakeStore({
+      claimNextReconcilable: claimOnce(resuming),
+      getAnchorStandbyState: async () => "resuming",
+      bindReplacementSidecar: async (args) =>
+        allocation({
+          ...resuming,
+          ...args.binding,
+          status: "provisioning",
+          generation: 4,
+          sidecarId: args.sidecarId,
+          connectDeadline: args.connectDeadline,
+        }),
+      markAllocated: async () => null,
+    });
+
+    await createSidecarAllocationReconciler(
+      deps({
+        store,
+        provisioner: recording(ensured),
+        deploymentFor,
+        chooser: (candidates, { purpose, principalId, placementHint }) => {
+          contexts.push({ purpose, principalId, placementHint });
+          return candidates[0] ?? null;
+        },
+      }),
+    ).reconcileNext();
+
+    expect(contexts).toEqual([{ purpose: "resume", ...placed }]);
+    expect(ensured).toEqual([expect.objectContaining(placed)]);
   });
 });

@@ -60,14 +60,54 @@ export function createWorkflowDefinitionArtifactStore(db: DB["db"]) {
         .onConflictDoNothing();
     },
 
-    // Any artifact row, pending or published, keeps its revision.
+    /**
+     * Keeps a revision a probe passed with. False when another closure is
+     * stored under its id, which happens only if the probe's claim expired
+     * while it ran. The revision may also be gone then, so this inserts it.
+     */
+    async keepRevision(
+      row: typeof workflowDefinitionRevision.$inferInsert,
+    ): Promise<boolean> {
+      const kept = await db
+        .insert(workflowDefinitionRevision)
+        .values({ ...row, passedAt: sql`now()` })
+        .onConflictDoUpdate({
+          target: workflowDefinitionRevision.id,
+          set: {
+            passedAt: sql`coalesce(${workflowDefinitionRevision.passedAt}, now())`,
+          },
+          setWhere: sql`${workflowDefinitionRevision.closure} = excluded.closure`,
+        })
+        .returning({ id: workflowDefinitionRevision.id });
+      return kept.length === 1;
+    },
+
+    // A revision a probe passed with stays, and so does one a running probe or
+    // a published result holds. A claim a crashed Hub left holds nothing once
+    // it expires.
     async deleteRevision(id: string): Promise<boolean> {
       try {
-        const rows = await db
-          .delete(workflowDefinitionRevision)
-          .where(eq(workflowDefinitionRevision.id, id))
-          .returning({ id: workflowDefinitionRevision.id });
-        return rows.length === 1;
+        return await db.transaction(async (tx) => {
+          await tx
+            .delete(workflowDefinitionArtifact)
+            .where(
+              and(
+                eq(workflowDefinitionArtifact.revisionId, id),
+                isNull(workflowDefinitionArtifact.result),
+                sql`${workflowDefinitionArtifact.leaseExpiresAt} <= clock_timestamp()`,
+              ),
+            );
+          const rows = await tx
+            .delete(workflowDefinitionRevision)
+            .where(
+              and(
+                eq(workflowDefinitionRevision.id, id),
+                isNull(workflowDefinitionRevision.passedAt),
+              ),
+            )
+            .returning({ id: workflowDefinitionRevision.id });
+          return rows.length === 1;
+        });
       } catch (error) {
         if (isReferencedRowViolation(error)) return false;
         throw error;

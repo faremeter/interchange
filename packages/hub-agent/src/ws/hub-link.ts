@@ -727,6 +727,8 @@ export type HubLinkConfig = {
    */
   getIncarnations?: () => HostedIncarnation[];
   capacity: SidecarCapacity;
+  /** The digest of the adapter manifest this sidecar loaded, for its hello. */
+  adapterManifestDigest?: string;
   /**
    * Returns the rotatable (non-run) sender addresses the Hub should resolve
    * again: those this sidecar holds cached keys for, those whose cached key
@@ -901,6 +903,7 @@ export function createHubLink(config: HubLinkConfig): HubLink {
     workflowProbeExecutor = defaultWorkflowProbeExecutor,
     getIncarnations = () => [],
     capacity,
+    adapterManifestDigest,
     getCachedSenderAddresses = () => [],
     onWorkflowAddressesRoutable,
     onWorkflowAddressesUnroutable,
@@ -1979,6 +1982,8 @@ export function createHubLink(config: HubLinkConfig): HubLink {
     if (ws !== connection || welcomed) return;
     welcomed = true;
     stopWelcomeTimer();
+    // Opening the socket is not acceptance; a refused token connects too.
+    logger.info`The Hub accepted this sidecar`;
     const socket = welcomedSocket();
     if (socket !== null) sendPendingWakes(socket);
     flush();
@@ -2266,6 +2271,9 @@ export function createHubLink(config: HubLinkConfig): HubLink {
         capacity,
         incarnations: getIncarnations(),
         ...(cachedSenderAddresses.length > 0 ? { cachedSenderAddresses } : {}),
+        ...(adapterManifestDigest !== undefined
+          ? { adapterManifestDigest }
+          : {}),
       });
       // A Hub that never answers would otherwise hold back everything this
       // sidecar must deliver for as long as the socket stays up.

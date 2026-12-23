@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 
 import {
   WorkflowLifecyclePolicy,
@@ -18,6 +18,7 @@ import { getAncestorChain } from "./tenant-hierarchy";
 import { tenant } from "./schema/tenants";
 import { workflowDefinition } from "./schema/workflow-definitions";
 import { isLiveWorkflowRunStatus, workflowRun } from "./schema/workflow-run";
+import { sidecar } from "./schema/sidecar";
 import { sidecarAllocation } from "./schema/sidecar-allocation";
 
 export type WorkflowRunExecutionTarget = {
@@ -126,6 +127,7 @@ export async function withExecutableWorkflowRun(
     const [allocation] = await tx
       .select({ id: sidecarAllocation.id })
       .from(sidecarAllocation)
+      .innerJoin(sidecar, eq(sidecar.id, sidecarAllocation.sidecarId))
       .where(
         and(
           eq(sidecarAllocation.id, target.allocationId),
@@ -135,6 +137,10 @@ export async function withExecutableWorkflowRun(
           eq(sidecarAllocation.tenantId, target.tenantId),
           eq(sidecarAllocation.anchorRunId, target.anchorRunId),
           eq(sidecarAllocation.status, "allocated"),
+          // An unregistered sidecar takes no work, even through a Hub whose
+          // revocation sweep has not reached it yet. An operator's sidecar
+          // keeps its connected work after its provisioner retires it.
+          or(isNull(sidecar.retiredAt), isNull(sidecar.custodianTenantId)),
         ),
       );
     signal?.throwIfAborted();

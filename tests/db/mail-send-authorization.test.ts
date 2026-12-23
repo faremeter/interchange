@@ -16,6 +16,7 @@ import {
   role,
   tenant as tenantTable,
   workflowDefinition,
+  workflowRunLaunchSpec,
 } from "@intx/db/schema";
 import { deriveRunPrincipalId } from "@intx/hub-common";
 import { createMailSendAuthorizer } from "@intx/hub-api";
@@ -29,6 +30,7 @@ import {
   seedGrant,
   seedPrincipal,
   seedWorkflowRun,
+  seedWorkflowRunLaunchSpec,
   tenantSlugFromId,
 } from "@intx/test-harness/seed";
 
@@ -383,6 +385,127 @@ describe.skipIf(!harnessDbEnvAvailable())(
         recipients: [SENDER_ADDRESS],
       });
       expect(result.ok && result.decisions[0]?.allowed).toBe(true);
+    });
+
+    describe("a run on registered sidecars", () => {
+      const PERSON = "prn_person";
+      const PERSON_ADDRESS = `usr_person@${DOMAIN}`;
+      const EXTERNAL = "someone@example.com";
+
+      beforeEach(async () => {
+        await seedPrincipal(h.db, {
+          id: PERSON,
+          tenantId: TENANT,
+          kind: "user",
+          refId: "usr_person",
+          status: "active",
+        });
+        await seedGrant(h.db, {
+          id: "grt_person_send",
+          tenantId: TENANT,
+          principalId: PERSON,
+          resource: `mail.send:tenant:${TENANT}`,
+          action: "send",
+        });
+        await seedWorkflowRunLaunchSpec(h.db, {
+          anchorRunId: SENDER_RUN,
+          sourceAuthorityPrincipalId: PERSON,
+          grantSnapshot: null,
+        });
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({
+            placementHint: "registered:laptop",
+            actingForPrincipalId: PERSON,
+          })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, SENDER_RUN));
+        await grantSender("mail.send:*:*");
+      });
+
+      test("sends only where the person it acts for may send too", async () => {
+        expect(await decide([PERSON_ADDRESS, EXTERNAL])).toEqual([
+          { recipient: PERSON_ADDRESS, allowed: true },
+          { recipient: EXTERNAL, allowed: false },
+        ]);
+
+        const asPrincipal = await authorize({
+          sender: {
+            kind: "principal",
+            principalId: SENDER_PRINCIPAL,
+            tenantId: TENANT,
+          },
+          recipients: [EXTERNAL],
+        });
+        expect(asPrincipal.ok && asPrincipal.decisions[0]?.allowed).toBe(false);
+      });
+
+      test("sends nowhere once the person it acts for is no longer active", async () => {
+        await h.db
+          .update(principal)
+          .set({ status: "deactivated" })
+          .where(eq(principal.id, PERSON));
+        expect(await decide([PERSON_ADDRESS])).toEqual([
+          { recipient: PERSON_ADDRESS, allowed: false },
+        ]);
+      });
+
+      test("a run deployed by another run is bound by the person, not that run", async () => {
+        const DEPLOYING_RUN = "run_deploying";
+        const DEPLOYING_PRINCIPAL = "prn_deploying";
+        await seedPrincipal(h.db, {
+          id: DEPLOYING_PRINCIPAL,
+          tenantId: TENANT,
+          kind: "workflow",
+          refId: DEPLOYING_RUN,
+          status: "active",
+        });
+        await seedGrant(h.db, {
+          id: "grt_deploying_send",
+          tenantId: TENANT,
+          principalId: DEPLOYING_PRINCIPAL,
+          resource: "mail.send:*:*",
+          action: "send",
+        });
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({ sourceAuthorityPrincipalId: DEPLOYING_PRINCIPAL })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, SENDER_RUN));
+        expect(await decide([PERSON_ADDRESS, EXTERNAL])).toEqual([
+          { recipient: PERSON_ADDRESS, allowed: true },
+          { recipient: EXTERNAL, allowed: false },
+        ]);
+      });
+
+      test("sends nowhere when it records no one it acts for", async () => {
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({ actingForPrincipalId: null })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, SENDER_RUN));
+        expect(await decide([PERSON_ADDRESS])).toEqual([
+          { recipient: PERSON_ADDRESS, allowed: false },
+        ]);
+      });
+
+      test("a run it deployed elsewhere is bound by the person too", async () => {
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({ placementHint: null })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, SENDER_RUN));
+        expect(await decide([PERSON_ADDRESS, EXTERNAL])).toEqual([
+          { recipient: PERSON_ADDRESS, allowed: true },
+          { recipient: EXTERNAL, allowed: false },
+        ]);
+      });
+
+      test("another placement hint leaves the run's own grant alone", async () => {
+        await h.db
+          .update(workflowRunLaunchSpec)
+          .set({ placementHint: "sidecar:laptop", actingForPrincipalId: null })
+          .where(eq(workflowRunLaunchSpec.anchorRunId, SENDER_RUN));
+        expect(await decide([EXTERNAL])).toEqual([
+          { recipient: EXTERNAL, allowed: true },
+        ]);
+      });
     });
 
     test("a domain deny reaches every spelling of an external recipient", async () => {

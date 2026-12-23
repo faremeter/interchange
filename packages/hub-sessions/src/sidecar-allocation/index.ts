@@ -11,7 +11,9 @@ export {
 } from "./plugin-registry";
 export {
   createDeploymentCapabilityPolicyResolver,
+  createDeploymentForResolver,
   deploymentCapabilityPolicy,
+  type DeploymentFor,
 } from "./deployment-policy";
 export {
   matchSidecarCapabilityPolicy,
@@ -30,6 +32,7 @@ export {
   type SidecarCredentials,
   type SidecarIdentityUse,
   type SidecarProvisioner,
+  type ListSidecarsOptions,
   type SidecarProvisionerHost,
   type SidecarStoppedOptions,
   type SidecarStoppedResult,
@@ -38,7 +41,17 @@ export {
   attachSidecarProvisioners,
   type AttachSidecarProvisionersDeps,
 } from "./provisioner-host";
-export { adapterManifestDigest } from "./adapter-manifest-digest";
+export {
+  createRegisteredSidecarAuthorizer,
+  createRegisteredSidecarProvisioner,
+  createSidecarHostingCheck,
+  createSidecarRegistrationService,
+  sidecarRegistrationAction,
+  syncRevokedSidecars,
+  type RegisteredSidecarAuthorizer,
+  type SidecarHostingCheck,
+  type SidecarRegistrationService,
+} from "./registered-sidecars";
 export {
   createSidecarAllocationReconciler,
   type SidecarAllocationReconciler,

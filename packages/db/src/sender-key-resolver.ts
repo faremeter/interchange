@@ -6,6 +6,7 @@ import { getLogger } from "@intx/log";
 import type { DBExecutor } from "./client";
 import { resolveLocalMailParty } from "./local-mail-party";
 import type { PrincipalKeyStore } from "./principal-key-store";
+import { readRunDeploymentOrigin } from "./sidecar-custodian";
 import {
   loadRunPrincipalActiveKey,
   runPrincipalHasActiveKey,
@@ -28,9 +29,11 @@ const logger = getLogger(["db", "sender-key-resolver"]);
  * sender's own `principalId` and its `tenantId`. A run sender additionally
  * carries the `assetId` of the workflow asset that backs its definition,
  * because a `mail.accept` grant can target every deployment of an asset. The
- * `assetId` is null when the definition has no asset. `senderCoordinates`
- * renders these ids as the `MailAcceptCoordinate` set the gate compares against
- * with no translation.
+ * `assetId` is null when the definition has no asset, and when the run is on
+ * registered sidecars, whose machines can send anything as the run, so its
+ * mail does not speak for the asset. `senderCoordinates` renders these ids as
+ * the `MailAcceptCoordinate` set the gate compares against with no
+ * translation.
  *
  * A run's `principalId` is nullable: a deployment's run principal holds its
  * signing key (recorded when its initialization completes) before the first
@@ -61,8 +64,8 @@ export type SenderKeyResolution =
  * set the admission gate matches `mail.accept` grants against. A user sender
  * yields `principal` + `tenant`; a run sender additionally yields `asset`, since
  * a run belongs to a definition whose workflow asset a grant can target. A run
- * whose definition has no asset yields no `asset` coordinate, so an asset grant
- * never matches it. The ids are returned in the `@intx/types` coordinate shape
+ * with no `assetId` yields no `asset` coordinate, so an asset grant never
+ * matches it. The ids are returned in the `@intx/types` coordinate shape
  * so the gate compares without translating.
  *
  * Returns `null` when the sender has no principal to key on -- a run that holds
@@ -157,12 +160,12 @@ export async function resolveSenderKey(
     // first trigger links its run principal, so it CAN sign yet has no linked
     // principal. The key still resolves (the send path is unaffected);
     // `senderCoordinates` fails closed on the null principal for admission.
-    // `assetId` is null when the definition has no asset.
+    const origin = await readRunDeploymentOrigin(db, party.principalId);
     return {
       source: "run",
       publicKey,
       principalId: party.linkedPrincipalId,
-      assetId: party.assetId,
+      assetId: origin?.onRegisteredSidecars === true ? null : party.assetId,
       tenantId: party.tenantId,
     };
   }

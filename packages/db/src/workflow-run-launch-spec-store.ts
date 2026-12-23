@@ -8,7 +8,7 @@ type DBHandle = DB["db"];
 type LaunchSpecInsert = typeof workflowRunLaunchSpec.$inferInsert;
 type ParsedLaunchSpec = ReturnType<typeof parseWorkflowRunLaunchSpecRow>;
 
-/** Store for immutable workflow recovery inputs keyed by anchor run. */
+/** Store for the inputs a deployment launches from, keyed by anchor run. */
 export function createWorkflowRunLaunchSpecStore(db: DBHandle) {
   return {
     async create(
@@ -20,6 +20,9 @@ export function createWorkflowRunLaunchSpecStore(db: DBHandle) {
         schemaVersion: row.schemaVersion ?? 1,
         definitionArtifactId: row.definitionArtifactId ?? null,
         grantSnapshot: row.grantSnapshot ?? null,
+        placementHint: row.placementHint ?? null,
+        actingForPrincipalId: row.actingForPrincipalId ?? null,
+        tenantSidecarsOnly: row.tenantSidecarsOnly ?? false,
         createdAt: row.createdAt ?? new Date(),
       });
       const [inserted] = await (tx ?? db)
